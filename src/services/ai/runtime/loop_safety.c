@@ -92,8 +92,8 @@ is_untrusted_tool(const char* tool_name)
     if (strcmp(tool_name, "use_skill") == 0 || strcmp(tool_name, "confirm_l3_skill") == 0) {
         return true;
     }
-    /* MCP 远端工具：实际路由名为 mcp:<id>:<tool>（冒号，见 tools/dispatcher.c 的
-       "mcp:" 前缀分发）；同时保留旧的下划线前缀以覆盖历史命名。两者都必须包裹，
+    /* MCP 远端/本地工具：当前路由名为 mcp__<id>__<tool> / mcp_local__<server>__<tool>
+       （兼容旧 mcp:<id>:<tool> / mcp_local:<server>:<tool>）。都必须包裹，
        否则 MCP 抓取的外部内容会零包裹直进模型上下文（Prompt Injection 主通道）。 */
     if (strncmp(tool_name, "mcp:", 4) == 0 || strncmp(tool_name, "mcp_", 4) == 0) {
         return true;

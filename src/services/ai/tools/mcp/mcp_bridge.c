@@ -5,7 +5,7 @@
  * 三条入口：
  *  1. mcp_bridge_merge_tools：内置工具 + 当前用户已启用 MCP 缓存工具合并为
  *     一个堆分配 csilk_ai_tool_t* 数组（loop.c step4 喂 LLM）。
- *  2. mcp_bridge_dispatch：dispatcher 对 "mcp:<id>:<tool>" 前缀路由目标，
+ *  2. mcp_bridge_dispatch：dispatcher 对 "mcp__<id>__<tool>"（兼容旧 "mcp:<id>:<tool>"）前缀路由目标，
  *     完整 R-MCP 策略 + 远端调用 + 审计。
  *  3. mcp_bridge_refresh_server：controller /test + /refresh 实装，
  *     initialize + tools/list 回写缓存 + discovered_at。
@@ -159,12 +159,19 @@ mcp_bridge_merge_tools(csilk_db_pool_t* pool, int64_t user_id, size_t* out_count
     for (size_t i = 0; i < cached_count; i++) {
         const mf_mcp_server_tool_t* t = &cached[i];
 
-        /* name = t->qualified_name（已是 "mcp:<id>:<tool>"） */
-        char* qn = (char*)calloc(1, strlen(t->qualified_name) + 1);
+        /* name 统一格式化为 LLM API 安全的 "mcp__<id>__<sanitized_tool>"（<=64 字符），
+           避免 DB 旧缓存里的冒号/非法字符触发 HTTP 400。 */
+        char llm_name[MF_MCP_LLM_TOOL_NAME_MAX + 1];
+        mf_mcp_format_qualified_name(
+            t->server_id,
+            t->tool_name[0] ? t->tool_name : t->qualified_name,
+            llm_name,
+            sizeof(llm_name));
+        char* qn = (char*)calloc(1, strlen(llm_name) + 1);
         if (!qn) {
             goto oom;
         }
-        strcpy(qn, t->qualified_name);
+        strcpy(qn, llm_name);
 
         char* desc = (char*)calloc(1, MF_MCP_TOOL_DESC_MAX);
         if (!desc) {
@@ -245,7 +252,7 @@ mcp_bridge_free_merged(const csilk_ai_tool_t* arr, size_t count)
 }
 
 /* ================================================================== */
-/* dispatcher 路由目标：执行单个 "mcp:<id>:<tool>" 调用               */
+/* dispatcher 路由目标：执行单个 "mcp__<id>__<tool>"（兼容旧 "mcp:<id>:<tool>"）调用 */
 /* ================================================================== */
 
 char*
@@ -263,7 +270,7 @@ mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const c
     int64_t server_id = 0;
     char    bare_tool[128] = {0};
     if (parse_mcp_qualified_name(tool_name, &server_id, bare_tool, sizeof(bare_tool)) != 0) {
-        return strdup("{\"error\":\"malformed MCP tool name (expected mcp:<serverId>:<tool>)\"}");
+        return strdup("{\"error\":\"malformed MCP tool name (expected mcp__<serverId>__<tool>)\"}");
     }
 
     /* 3. 取服务器配置（校验归属 + enabled） */
@@ -293,8 +300,13 @@ mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const c
             ctx->pool, ctx->user_id, server_id, &cached, &cached_count);
         if (rc == 0 && cached) {
             for (size_t i = 0; i < cached_count; i++) {
-                if (strcmp(cached[i].tool_name, bare_tool) == 0) {
+                char cand[MF_MCP_LLM_TOOL_NAME_MAX + 1];
+                mf_mcp_format_qualified_name(server_id, cached[i].tool_name, cand, sizeof(cand));
+                if (strcmp(cached[i].tool_name, bare_tool) == 0 ||
+                    strcmp(cand, tool_name) == 0 ||
+                    strcmp(cached[i].qualified_name, tool_name) == 0) {
                     target = &cached[i];
+                    snprintf(bare_tool, sizeof(bare_tool), "%s", cached[i].tool_name);
                     break;
                 }
             }

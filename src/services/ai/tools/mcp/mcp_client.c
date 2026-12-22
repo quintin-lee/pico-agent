@@ -317,6 +317,77 @@ mf_mcp_client_initialize(mf_mcp_client_t* c, char* out_err, size_t err_sz)
     return ok;
 }
 
+static bool
+mcp_is_valid_fn_char(unsigned char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+           c == '_' || c == '-';
+}
+
+void
+mf_mcp_format_qualified_name(int64_t server_id, const char* tool_name, char* out, size_t out_cap)
+{
+    if (!out || out_cap == 0) {
+        return;
+    }
+    const char* raw = (tool_name && tool_name[0]) ? tool_name : "tool";
+    char        san[192];
+    size_t      si = 0;
+    for (const char* p = raw; *p && si + 1 < sizeof(san); p++) {
+        unsigned char c = (unsigned char)*p;
+        san[si++] = mcp_is_valid_fn_char(c) ? (char)c : '_';
+    }
+    if (si == 0) {
+        memcpy(san, "tool", 4);
+        si = 4;
+    }
+    san[si] = '\0';
+
+    char full[256];
+    int  n = snprintf(full, sizeof(full), "mcp__%lld__%s", (long long)server_id, san);
+    if (n < 0) {
+        out[0] = '\0';
+        return;
+    }
+    size_t full_len = (size_t)n < sizeof(full) ? (size_t)n : sizeof(full) - 1;
+    size_t max_len = MF_MCP_LLM_TOOL_NAME_MAX;
+    if (out_cap - 1 < max_len) {
+        max_len = out_cap - 1;
+    }
+    if (full_len <= max_len) {
+        memcpy(out, full, full_len);
+        out[full_len] = '\0';
+        return;
+    }
+
+    char key[256];
+    int  kn = snprintf(key, sizeof(key), "%lld\x1f%s", (long long)server_id, raw);
+    size_t klen = (kn > 0) ? ((size_t)kn < sizeof(key) ? (size_t)kn : sizeof(key) - 1) : 0;
+    uint32_t h = 2166136261U;
+    for (size_t i = 0; i < klen; i++) {
+        h ^= (unsigned char)key[i];
+        h *= 16777619U;
+    }
+
+    char   suffix[16];
+    int    sn = snprintf(suffix, sizeof(suffix), "_%08x", h);
+    size_t slen = (sn > 0) ? (size_t)sn : 0;
+    if (slen >= out_cap) {
+        out[0] = '\0';
+        return;
+    }
+    size_t plen = max_len > slen ? (max_len - slen) : 0;
+    if (plen > full_len) {
+        plen = full_len;
+    }
+    char prefix[MF_MCP_LLM_TOOL_NAME_MAX + 1];
+    memcpy(prefix, full, plen);
+    prefix[plen] = '\0';
+    memcpy(out, prefix, plen);
+    memcpy(out + plen, suffix, slen);
+    out[plen + slen] = '\0';
+}
+
 int
 mf_mcp_client_list_tools(mf_mcp_client_t*       c,
                          int64_t                server_id,
@@ -382,12 +453,9 @@ mf_mcp_client_list_tools(mf_mcp_client_t*       c,
             continue;
         }
         kept++;
-        /* qualified_name = mcp:<serverId>:<tool_name> */
-        snprintf(e->qualified_name,
-                 sizeof(e->qualified_name),
-                 "mcp:%lld:%s",
-                 (long long)server_id,
-                 e->tool_name);
+        /* qualified_name = mcp__<serverId>__<sanitized_tool_name> (LLM API safe <=64 chars) */
+        mf_mcp_format_qualified_name(
+            server_id, e->tool_name, e->qualified_name, sizeof(e->qualified_name));
 
         const csilk_json_t* desc_j = csilk_json_get(t, "description");
         if (desc_j && csilk_json_is_string(desc_j)) {

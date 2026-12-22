@@ -15,6 +15,13 @@
 
 #define LOCAL_MCP_MAX_SERVERS 32
 #define LOCAL_MCP_MAX_TOOL_FILTERS 32
+#define LOCAL_MCP_LLM_TOOL_NAME_MAX 64
+
+typedef struct {
+    char llm_name[LOCAL_MCP_LLM_TOOL_NAME_MAX + 1];
+    char server_name[128];
+    char tool_name[128];
+} local_mcp_tool_entry_t;
 
 typedef struct {
     char   enabled_tools[LOCAL_MCP_MAX_TOOL_FILTERS][128];
@@ -57,11 +64,12 @@ local_mcp_tool_is_allowed(const local_mcp_tool_filter_t* flt, const char* tool_n
 }
 
 typedef struct {
-    bool             valid;
-    char             workspace_root[PATH_MAX];
-    char             fingerprint[512];
-    csilk_ai_tool_t* tools;
-    size_t           count;
+    bool                    valid;
+    char                    workspace_root[PATH_MAX];
+    char                    fingerprint[512];
+    csilk_ai_tool_t*        tools;
+    local_mcp_tool_entry_t* entries;
+    size_t                  count;
 } local_mcp_cache_t;
 
 static pthread_mutex_t   s_cache_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1050,11 +1058,111 @@ coding_local_mcp_free_tools(csilk_ai_tool_t* tools, size_t count)
     free(tools);
 }
 
+static bool
+local_mcp_is_valid_fn_char(unsigned char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+           c == '_' || c == '-';
+}
+
+static void
+local_mcp_sanitize_segment(const char* src, char* dst, size_t dst_cap, const char* fallback)
+{
+    if (!dst || dst_cap == 0) {
+        return;
+    }
+    const char* raw = (src && src[0]) ? src : (fallback ? fallback : "item");
+    size_t      di = 0;
+    for (const char* p = raw; *p && di + 1 < dst_cap; p++) {
+        unsigned char c = (unsigned char)*p;
+        dst[di++] = local_mcp_is_valid_fn_char(c) ? (char)c : '_';
+    }
+    if (di == 0 && fallback) {
+        snprintf(dst, dst_cap, "%s", fallback);
+        return;
+    }
+    dst[di] = '\0';
+}
+
+static uint32_t
+local_mcp_fnv1a_32_pair(const char* a, const char* b)
+{
+    uint32_t    h = 2166136261U;
+    const char* parts[2] = {a ? a : "", b ? b : ""};
+    for (int i = 0; i < 2; i++) {
+        const unsigned char* p = (const unsigned char*)parts[i];
+        while (*p) {
+            h ^= *p++;
+            h *= 16777619U;
+        }
+        if (i == 0) {
+            h ^= 0x1fU;
+            h *= 16777619U;
+        }
+    }
+    return h;
+}
+
+static void
+local_mcp_format_llm_name(const char* server_name,
+                          const char* tool_name,
+                          bool        force_hash,
+                          unsigned    collision_seq,
+                          char*       out,
+                          size_t      out_cap)
+{
+    if (!out || out_cap == 0) {
+        return;
+    }
+    char s_san[128];
+    char t_san[128];
+    local_mcp_sanitize_segment(server_name, s_san, sizeof(s_san), "server");
+    local_mcp_sanitize_segment(tool_name, t_san, sizeof(t_san), "tool");
+
+    char full[320];
+    int  n = snprintf(full, sizeof(full), "mcp_local__%s__%s", s_san, t_san);
+    if (n < 0) {
+        out[0] = '\0';
+        return;
+    }
+    size_t full_len = (size_t)n < sizeof(full) ? (size_t)n : sizeof(full) - 1;
+    size_t max_len = LOCAL_MCP_LLM_TOOL_NAME_MAX;
+    if (out_cap - 1 < max_len) {
+        max_len = out_cap - 1;
+    }
+    if (!force_hash && collision_seq == 0 && full_len <= max_len) {
+        memcpy(out, full, full_len);
+        out[full_len] = '\0';
+        return;
+    }
+
+    uint32_t h = local_mcp_fnv1a_32_pair(server_name, tool_name);
+    char     suffix[24];
+    int      sn = (collision_seq == 0) ? snprintf(suffix, sizeof(suffix), "_%08x", h)
+                                       : snprintf(suffix, sizeof(suffix), "_%08x_%u", h, collision_seq);
+    size_t   slen = (sn > 0) ? ((size_t)sn < sizeof(suffix) ? (size_t)sn : sizeof(suffix) - 1) : 0;
+    if (slen >= out_cap) {
+        out[0] = '\0';
+        return;
+    }
+    size_t plen = max_len > slen ? (max_len - slen) : 0;
+    if (plen > full_len) {
+        plen = full_len;
+    }
+    char prefix[LOCAL_MCP_LLM_TOOL_NAME_MAX + 1];
+    memcpy(prefix, full, plen);
+    prefix[plen] = '\0';
+    memcpy(out, prefix, plen);
+    memcpy(out + plen, suffix, slen);
+    out[plen + slen] = '\0';
+}
+
 void
 coding_local_mcp_invalidate_cache(void)
 {
     pthread_mutex_lock(&s_cache_lock);
     coding_local_mcp_free_tools(s_cache.tools, s_cache.count);
+    free(s_cache.entries);
     memset(&s_cache, 0, sizeof(s_cache));
     pthread_mutex_unlock(&s_cache_lock);
     (void)mf_mcp_stdio_pool_shutdown();
@@ -1071,21 +1179,20 @@ coding_local_mcp_list_server_tools(const char* workspace_root,
     }
     size_t           tcnt = 0;
     csilk_ai_tool_t* tools = coding_local_mcp_build_tools(workspace_root, &tcnt);
-    if (!tools || tcnt == 0) {
-        coding_local_mcp_free_tools(tools, tcnt);
-        return 0;
-    }
-    char prefix[160];
-    snprintf(prefix, sizeof(prefix), "mcp_local:%s:", server_name);
-    size_t plen = strlen(prefix);
-    size_t matched = 0;
-    for (size_t i = 0; i < tcnt && matched < max_items; i++) {
-        const char* nm = tools[i].function.name;
-        if (nm && strncmp(nm, prefix, plen) == 0 && nm[plen]) {
-            snprintf(out_names[matched++], 128, "%s", nm + plen);
+    coding_local_mcp_free_tools(tools, tcnt);
+
+    const char* ws_key = workspace_root ? workspace_root : "";
+    size_t      matched = 0;
+    pthread_mutex_lock(&s_cache_lock);
+    if (s_cache.valid && s_cache.entries && strcmp(s_cache.workspace_root, ws_key) == 0) {
+        for (size_t i = 0; i < s_cache.count && matched < max_items; i++) {
+            if (strcmp(s_cache.entries[i].server_name, server_name) == 0 &&
+                s_cache.entries[i].tool_name[0]) {
+                snprintf(out_names[matched++], 128, "%s", s_cache.entries[i].tool_name);
+            }
         }
     }
-    coding_local_mcp_free_tools(tools, tcnt);
+    pthread_mutex_unlock(&s_cache_lock);
     return matched;
 }
 
@@ -1114,8 +1221,9 @@ coding_local_mcp_build_tools(const char* workspace_root, size_t* out_count)
     }
     pthread_mutex_unlock(&s_cache_lock);
 
-    csilk_ai_tool_t* built = NULL;
-    size_t           total = 0;
+    csilk_ai_tool_t*        built = NULL;
+    local_mcp_tool_entry_t* entries = NULL;
+    size_t                  total = 0;
 
     for (size_t i = 0; i < cfg.count; i++) {
         const mf_mcp_server_t* srv = &cfg.servers[i];
@@ -1156,33 +1264,58 @@ coding_local_mcp_build_tools(const char* workspace_root, size_t* out_count)
             (csilk_ai_tool_t*)realloc(built, (total + tcnt) * sizeof(csilk_ai_tool_t));
         if (nb) {
             built = nb;
-            for (size_t j = 0; j < tcnt; j++) {
-                if (!local_mcp_tool_is_allowed(&cfg.filters[i], tools[j].tool_name)) {
-                    continue;
+            local_mcp_tool_entry_t* ne = (local_mcp_tool_entry_t*)realloc(
+                entries, (total + tcnt) * sizeof(local_mcp_tool_entry_t));
+            if (ne) {
+                entries = ne;
+                for (size_t j = 0; j < tcnt; j++) {
+                    if (!local_mcp_tool_is_allowed(&cfg.filters[i], tools[j].tool_name)) {
+                        continue;
+                    }
+                    char llm_name[LOCAL_MCP_LLM_TOOL_NAME_MAX + 1];
+                    local_mcp_format_llm_name(
+                        srv->name, tools[j].tool_name, false, 0, llm_name, sizeof(llm_name));
+                    for (unsigned seq = 0; seq < 1024; seq++) {
+                        bool dup = false;
+                        for (size_t k = 0; k < total; k++) {
+                            if (strcmp(entries[k].llm_name, llm_name) == 0) {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        if (!dup) {
+                            break;
+                        }
+                        local_mcp_format_llm_name(
+                            srv->name, tools[j].tool_name, true, seq, llm_name, sizeof(llm_name));
+                    }
+                    csilk_json_t* schema = tools[j].input_schema[0]
+                                               ? csilk_json_parse(tools[j].input_schema)
+                                               : NULL;
+                    if (!schema) {
+                        schema = csilk_json_object();
+                    }
+                    snprintf(entries[total].llm_name, sizeof(entries[total].llm_name), "%s", llm_name);
+                    snprintf(entries[total].server_name,
+                             sizeof(entries[total].server_name),
+                             "%s",
+                             srv->name);
+                    snprintf(entries[total].tool_name,
+                             sizeof(entries[total].tool_name),
+                             "%s",
+                             tools[j].tool_name);
+                    built[total++] = (csilk_ai_tool_t){
+                        .type = "function",
+                        .function =
+                            {
+                                .name = strdup(llm_name),
+                                .description = strdup(tools[j].description[0]
+                                                          ? tools[j].description
+                                                          : "(local MCP tool)"),
+                                .parameters_json = schema,
+                            },
+                    };
                 }
-                char qname[320];
-                snprintf(qname,
-                         sizeof(qname),
-                         "mcp_local:%s:%s",
-                         srv->name,
-                         tools[j].tool_name);
-                csilk_json_t* schema = tools[j].input_schema[0]
-                                           ? csilk_json_parse(tools[j].input_schema)
-                                           : NULL;
-                if (!schema) {
-                    schema = csilk_json_object();
-                }
-                built[total++] = (csilk_ai_tool_t){
-                    .type = "function",
-                    .function =
-                        {
-                            .name = strdup(qname),
-                            .description = strdup(tools[j].description[0]
-                                                      ? tools[j].description
-                                                      : "(local MCP tool)"),
-                            .parameters_json = schema,
-                        },
-                };
             }
         }
         free(tools);
@@ -1195,7 +1328,9 @@ coding_local_mcp_build_tools(const char* workspace_root, size_t* out_count)
 
     pthread_mutex_lock(&s_cache_lock);
     coding_local_mcp_free_tools(s_cache.tools, s_cache.count);
+    free(s_cache.entries);
     s_cache.tools = built;
+    s_cache.entries = entries;
     s_cache.count = total;
     s_cache.valid = true;
     snprintf(s_cache.workspace_root, sizeof(s_cache.workspace_root), "%s", ws_key);
@@ -1213,25 +1348,115 @@ coding_local_mcp_dispatch(const char*         workspace_root,
                           const char*         qualified_name,
                           const csilk_json_t* args)
 {
-    if (!qualified_name || strncmp(qualified_name, "mcp_local:", 10) != 0) {
+    if (!qualified_name) {
         return strdup("{\"error\":\"malformed local MCP tool name\"}");
     }
-    const char* rest = qualified_name + 10;
-    const char* sep = strchr(rest, ':');
-    if (!sep || sep == rest || !sep[1]) {
-        return strdup("{\"error\":\"malformed local MCP tool name (expected mcp_local:<server>:<tool>)\"}");
+    bool is_new_fmt = (strncmp(qualified_name, "mcp_local__", 11) == 0);
+    bool is_legacy_fmt = (strncmp(qualified_name, "mcp_local:", 10) == 0);
+    if (!is_new_fmt && !is_legacy_fmt) {
+        return strdup("{\"error\":\"malformed local MCP tool name\"}");
     }
-    char server_name[128];
-    size_t slen = (size_t)(sep - rest);
-    if (slen >= sizeof(server_name)) {
-        return strdup("{\"error\":\"local MCP server name too long\"}");
-    }
-    memcpy(server_name, rest, slen);
-    server_name[slen] = '\0';
-    const char* tool_name = sep + 1;
 
     local_mcp_cfg_t cfg;
     load_all_servers(workspace_root, &cfg);
+
+    char server_name[128] = {0};
+    char tool_name[128] = {0};
+
+    if (is_legacy_fmt) {
+        const char* rest = qualified_name + 10;
+        const char* sep = strchr(rest, ':');
+        if (!sep || sep == rest || !sep[1]) {
+            return strdup(
+                "{\"error\":\"malformed local MCP tool name (expected mcp_local:<server>:<tool>)\"}");
+        }
+        size_t slen = (size_t)(sep - rest);
+        if (slen >= sizeof(server_name)) {
+            return strdup("{\"error\":\"local MCP server name too long\"}");
+        }
+        memcpy(server_name, rest, slen);
+        server_name[slen] = '\0';
+        snprintf(tool_name, sizeof(tool_name), "%s", sep + 1);
+    } else {
+        const char* ws_key = workspace_root ? workspace_root : "";
+        bool        resolved = false;
+        bool        cache_fresh = false;
+
+        pthread_mutex_lock(&s_cache_lock);
+        if (s_cache.valid && s_cache.entries && strcmp(s_cache.workspace_root, ws_key) == 0 &&
+            strcmp(s_cache.fingerprint, cfg.fingerprint) == 0) {
+            cache_fresh = true;
+            for (size_t i = 0; i < s_cache.count; i++) {
+                if (strcmp(s_cache.entries[i].llm_name, qualified_name) == 0) {
+                    snprintf(server_name, sizeof(server_name), "%s", s_cache.entries[i].server_name);
+                    snprintf(tool_name, sizeof(tool_name), "%s", s_cache.entries[i].tool_name);
+                    resolved = true;
+                    break;
+                }
+            }
+        }
+        pthread_mutex_unlock(&s_cache_lock);
+
+        const char* rest = qualified_name + 11;
+        size_t      best_srv_idx = SIZE_MAX;
+        size_t      best_slen = 0;
+        const char* candidate_tool = NULL;
+        if (!resolved) {
+            for (size_t i = 0; i < cfg.count; i++) {
+                char s_san[128];
+                local_mcp_sanitize_segment(cfg.servers[i].name, s_san, sizeof(s_san), "server");
+                size_t slen = strlen(s_san);
+                if (slen > best_slen && strncmp(rest, s_san, slen) == 0 && rest[slen] == '_' &&
+                    rest[slen + 1] == '_' && rest[slen + 2] != '\0') {
+                    best_slen = slen;
+                    best_srv_idx = i;
+                    candidate_tool = rest + slen + 2;
+                }
+            }
+        }
+
+        if (!resolved && !cache_fresh &&
+            (best_srv_idx == SIZE_MAX || strlen(qualified_name) == LOCAL_MCP_LLM_TOOL_NAME_MAX)) {
+            size_t           tmp_cnt = 0;
+            csilk_ai_tool_t* tmp_tools = coding_local_mcp_build_tools(workspace_root, &tmp_cnt);
+            coding_local_mcp_free_tools(tmp_tools, tmp_cnt);
+
+            pthread_mutex_lock(&s_cache_lock);
+            if (s_cache.valid && s_cache.entries && strcmp(s_cache.workspace_root, ws_key) == 0) {
+                for (size_t i = 0; i < s_cache.count; i++) {
+                    if (strcmp(s_cache.entries[i].llm_name, qualified_name) == 0) {
+                        snprintf(
+                            server_name, sizeof(server_name), "%s", s_cache.entries[i].server_name);
+                        snprintf(tool_name, sizeof(tool_name), "%s", s_cache.entries[i].tool_name);
+                        resolved = true;
+                        break;
+                    }
+                }
+            }
+            pthread_mutex_unlock(&s_cache_lock);
+        }
+
+        if (!resolved) {
+            if (best_srv_idx != SIZE_MAX && candidate_tool) {
+                snprintf(server_name, sizeof(server_name), "%s", cfg.servers[best_srv_idx].name);
+                snprintf(tool_name, sizeof(tool_name), "%s", candidate_tool);
+            } else {
+                const char* sep = strstr(rest, "__");
+                if (!sep || sep == rest || !sep[2]) {
+                    return strdup(
+                        "{\"error\":\"malformed local MCP tool name (expected mcp_local__<server>__<tool>)\"}");
+                }
+                size_t slen = (size_t)(sep - rest);
+                if (slen >= sizeof(server_name)) {
+                    return strdup("{\"error\":\"local MCP server name too long\"}");
+                }
+                memcpy(server_name, rest, slen);
+                server_name[slen] = '\0';
+                snprintf(tool_name, sizeof(tool_name), "%s", sep + 2);
+            }
+        }
+    }
+
     const mf_mcp_server_t* srv = find_server_by_name(&cfg, server_name);
     if (!srv || !srv->enabled) {
         return strdup("{\"error\":\"local MCP server not found or disabled\"}");

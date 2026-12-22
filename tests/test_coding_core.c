@@ -13,6 +13,7 @@
 #include "services/ai/policy/permission.h"
 #include "services/ai/tools/context.h"
 #include "services/ai/tools/dispatcher.h"
+#include "services/ai/tools/mcp/mcp_client.h"
 #include "services/ai/tools/registry.h"
 
 #include <assert.h>
@@ -654,14 +655,118 @@ main(void)
     assert(mcp_tcnt == 1);
     size_t built_cnt = 0;
     csilk_ai_tool_t* built_tools = coding_local_mcp_build_tools(ws, &built_cnt);
-    assert(built_tools && built_cnt == 1 && strcmp(built_tools[0].function.name, "mcp_local:pyecho:ping") == 0);
+    assert(built_tools && built_cnt == 1 && strcmp(built_tools[0].function.name, "mcp_local__pyecho__ping") == 0);
     coding_local_mcp_free_tools(built_tools, built_cnt);
-    char* r_mcp = ai_tool_dispatch(ctx, "mcp_local:pyecho:ping", "{\"msg\":\"hello\"}");
+    char* r_mcp = ai_tool_dispatch(ctx, "mcp_local__pyecho__ping", "{\"msg\":\"hello\"}");
     assert(r_mcp && strstr(r_mcp, "PONG:hello") != NULL);
     free(r_mcp);
+    /* Legacy colon-separated qualified name remains dispatchable */
+    char* r_mcp_legacy = ai_tool_dispatch(ctx, "mcp_local:pyecho:ping", "{\"msg\":\"legacy\"}");
+    assert(r_mcp_legacy && strstr(r_mcp_legacy, "PONG:legacy") != NULL);
+    free(r_mcp_legacy);
     assert(coding_local_mcp_remove_server("pyecho", mcp_err, sizeof(mcp_err)) == 0);
     assert(coding_local_mcp_list_servers(ws, minfos, 4) == 0);
     coding_local_mcp_invalidate_cache();
+
+    /* 21b. LLM-safe sanitization & >64-char truncation with exact raw name round-trip */
+    {
+        char san_py[600];
+        snprintf(san_py, sizeof(san_py), "%s/san_mcp.py", fake_home);
+        const char* long_raw_tool =
+            "very_long_namespace.operation_name_with_extra_segments_to_exceed_sixty_four_chars";
+        write_text(san_py,
+                   "import json, sys\n"
+                   "for line in sys.stdin:\n"
+                   "    line = line.strip()\n"
+                   "    if not line:\n"
+                   "        continue\n"
+                   "    req = json.loads(line)\n"
+                   "    mid = req.get('id')\n"
+                   "    method = req.get('method')\n"
+                   "    if mid is None:\n"
+                   "        continue\n"
+                   "    if method == 'initialize':\n"
+                   "        res = {'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'san', 'version': '1.0'}}\n"
+                   "    elif method == 'tools/list':\n"
+                   "        res = {'tools': [\n"
+                   "            {'name': 'ns.action:run/v2', 'description': 'special', 'inputSchema': {'type': 'object'}},\n"
+                   "            {'name': 'very_long_namespace.operation_name_with_extra_segments_to_exceed_sixty_four_chars', 'description': 'long', 'inputSchema': {'type': 'object'}}\n"
+                   "        ]}\n"
+                   "    elif method == 'tools/call':\n"
+                   "        res = {'content': [{'type': 'text', 'text': 'RAW_TOOL=' + req.get('params', {}).get('name', '')}]}\n"
+                   "    else:\n"
+                   "        res = {}\n"
+                   "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': mid, 'result': res}) + '\\n')\n"
+                   "    sys.stdout.flush()\n");
+        const char* san_args[1] = {san_py};
+        char        san_err[256] = {0};
+        assert(coding_local_mcp_add_server("my.srv", "python3", san_args, 1, false, san_err, sizeof(san_err)) == 0);
+        size_t           san_cnt = 0;
+        csilk_ai_tool_t* san_tools = coding_local_mcp_build_tools(ws, &san_cnt);
+        assert(san_tools && san_cnt == 2);
+        for (size_t i = 0; i < san_cnt; i++) {
+            const char* fn = san_tools[i].function.name;
+            assert(fn && fn[0] != '\0');
+            size_t flen = strlen(fn);
+            assert(flen >= 1 && flen <= 64);
+            for (size_t k = 0; k < flen; k++) {
+                unsigned char c = (unsigned char)fn[k];
+                bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                          (c >= '0' && c <= '9') || c == '_' || c == '-';
+                assert(ok);
+            }
+        }
+        char raw_names[4][128];
+        size_t rn_cnt = coding_local_mcp_list_server_tools(ws, "my.srv", raw_names, 4);
+        assert(rn_cnt == 2);
+        assert(strcmp(raw_names[0], "ns.action:run/v2") == 0);
+        assert(strcmp(raw_names[1], long_raw_tool) == 0);
+
+        char* r_sp = ai_tool_dispatch(ctx, san_tools[0].function.name, "{}");
+        assert(r_sp && strstr(r_sp, "RAW_TOOL=ns.action:run/v2") != NULL);
+        free(r_sp);
+
+        char* r_lg = ai_tool_dispatch(ctx, san_tools[1].function.name, "{}");
+        assert(r_lg && strstr(r_lg, "RAW_TOOL=very_long_namespace.operation_name_with_extra_segments_to_exceed_sixty_four_chars") != NULL);
+        free(r_lg);
+
+        /* Cold-cache dispatch on truncated hash name must still resolve raw name */
+        char lg_llm_name[65];
+        snprintf(lg_llm_name, sizeof(lg_llm_name), "%s", san_tools[1].function.name);
+        coding_local_mcp_free_tools(san_tools, san_cnt);
+        coding_local_mcp_invalidate_cache();
+        char* r_lg_cold = ai_tool_dispatch(ctx, lg_llm_name, "{}");
+        assert(r_lg_cold && strstr(r_lg_cold, "RAW_TOOL=very_long_namespace.operation_name_with_extra_segments_to_exceed_sixty_four_chars") != NULL);
+        free(r_lg_cold);
+
+        assert(coding_local_mcp_remove_server("my.srv", san_err, sizeof(san_err)) == 0);
+        coding_local_mcp_invalidate_cache();
+        unlink(san_py);
+
+        /* Remote MCP formatter checks */
+        char rf[192];
+        mf_mcp_format_qualified_name(7, "query_orders", rf, sizeof(rf));
+        assert(strcmp(rf, "mcp__7__query_orders") == 0);
+
+        mf_mcp_format_qualified_name(7, "ns.tool:v1/run", rf, sizeof(rf));
+        assert(strcmp(rf, "mcp__7__ns_tool_v1_run") == 0);
+        for (size_t k = 0; rf[k]; k++) {
+            unsigned char c = (unsigned char)rf[k];
+            assert((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                   (c >= '0' && c <= '9') || c == '_' || c == '-');
+        }
+
+        char rf1[192], rf2[192];
+        mf_mcp_format_qualified_name(42, long_raw_tool, rf1, sizeof(rf1));
+        mf_mcp_format_qualified_name(42, long_raw_tool, rf2, sizeof(rf2));
+        assert(strlen(rf1) <= 64 && strlen(rf1) >= 1);
+        assert(strcmp(rf1, rf2) == 0);
+        for (size_t k = 0; rf1[k]; k++) {
+            unsigned char c = (unsigned char)rf1[k];
+            assert((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                   (c >= '0' && c <= '9') || c == '_' || c == '-');
+        }
+    }
 
     /* 22. Multi-file Codex apply_patch dry_run, End of File, truncated rejection, & multi-file undo */
     {
@@ -911,8 +1016,8 @@ main(void)
         assert(nt == 1 && strcmp(tnames[0], "ping_tool") == 0);
 
         csilk_json_t* empty_args = csilk_json_object();
-        char* d1 = coding_local_mcp_dispatch(ws, "mcp_local:pool_demo:ping_tool", empty_args);
-        char* d2 = coding_local_mcp_dispatch(ws, "mcp_local:pool_demo:ping_tool", empty_args);
+        char* d1 = coding_local_mcp_dispatch(ws, "mcp_local__pool_demo__ping_tool", empty_args);
+        char* d2 = coding_local_mcp_dispatch(ws, "mcp_local__pool_demo__ping_tool", empty_args);
         csilk_json_free(empty_args);
         assert(d1 && strstr(d1, "PONG_POOLED") != NULL);
         assert(d2 && strstr(d2, "PONG_POOLED") != NULL);
@@ -1514,13 +1619,13 @@ main(void)
         assert(coding_local_mcp_test_server(ws, "flt_mock", &test_cnt, merr, sizeof(merr)) == 0);
         assert(test_cnt == 1);
         csilk_json_t* fargs = csilk_json_object();
-        char* ok_call = coding_local_mcp_dispatch(ws, "mcp_local:flt_mock:keep_me", fargs);
+        char* ok_call = coding_local_mcp_dispatch(ws, "mcp_local__flt_mock__keep_me", fargs);
         assert(ok_call && strstr(ok_call, "VAL=ENV_VAR_OK") != NULL);
         free(ok_call);
-        char* blk_call = coding_local_mcp_dispatch(ws, "mcp_local:flt_mock:drop_me", fargs);
+        char* blk_call = coding_local_mcp_dispatch(ws, "mcp_local__flt_mock__drop_me", fargs);
         assert(blk_call && strstr(blk_call, "disabled by server policy") != NULL);
         free(blk_call);
-        char* blk_other = coding_local_mcp_dispatch(ws, "mcp_local:flt_mock:other_tool", fargs);
+        char* blk_other = coding_local_mcp_dispatch(ws, "mcp_local__flt_mock__other_tool", fargs);
         assert(blk_other && strstr(blk_other, "disabled by server policy") != NULL);
         free(blk_other);
         csilk_json_free(fargs);

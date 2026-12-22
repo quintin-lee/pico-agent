@@ -137,7 +137,7 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
     /* 1.5 MCP 前缀路由 (MCP Tool Resolver) — 远端工具直接经 mcp_bridge 分发，
        不进入内置 ai_tool_find / schema / 业务校验；R-MCP 策略与审计在 bridge 内完成。
        远端结果同样必须 PII 脱敏后再回灌 LLM。 */
-    if (strncmp(tool_name, "mcp:", 4) == 0) {
+    if (strncmp(tool_name, "mcp__", 5) == 0 || strncmp(tool_name, "mcp:", 4) == 0) {
         if (privacy_mode == AI_PRIVACY_RATIO_ONLY) {
             ai_audit_record_t audit = {
                 .stage = AI_AUDIT_STAGE_REJECTION,
@@ -167,7 +167,7 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
         return masked ? masked : strdup("{\"error\":\"empty tool execution result\"}");
     }
 
-    if (strncmp(tool_name, "mcp_local:", 10) == 0) {
+    if (strncmp(tool_name, "mcp_local__", 11) == 0 || strncmp(tool_name, "mcp_local:", 10) == 0) {
         if (!ctx->workspace_root[0]) {
             return strdup("{\"error\":\"local_mcp_disabled: no workspace configured\"}");
         }

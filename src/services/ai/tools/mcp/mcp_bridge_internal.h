@@ -60,7 +60,7 @@ mcp_tool_is_stale(const mf_mcp_server_tool_t* tool, int cache_ttl_sec)
 }
 
 /* ================================================================== */
-/* 解析 "mcp:<serverId>:<toolName>" → (server_id, tool_name)           */
+/* 解析 "mcp__<serverId>__<toolName>"（兼容旧 "mcp:<serverId>:<toolName>"） */
 /* ================================================================== */
 
 /*
@@ -73,29 +73,51 @@ parse_mcp_qualified_name(const char* qualified,
                          char*       out_tool,
                          size_t      out_tool_sz)
 {
-    if (!qualified || strncmp(qualified, "mcp:", 4) != 0) {
+    if (!qualified || !out_server_id || !out_tool || out_tool_sz == 0) {
         return 1;
     }
-    const char* after_prefix = qualified + 4;
+    if (strncmp(qualified, "mcp__", 5) == 0) {
+        const char* after_prefix = qualified + 5;
+        char        id_buf[32] = {0};
+        size_t      i = 0;
+        while (after_prefix[i] >= '0' && after_prefix[i] <= '9' && i < sizeof(id_buf) - 1) {
+            id_buf[i] = after_prefix[i];
+            i++;
+        }
+        if (i == 0 || after_prefix[i] != '_' || after_prefix[i + 1] != '_') {
+            return 1;
+        }
+        *out_server_id = strtoll(id_buf, NULL, 10);
+        const char* tool_start = after_prefix + i + 2;
+        if (!tool_start[0]) {
+            return 1;
+        }
+        strncpy(out_tool, tool_start, out_tool_sz - 1);
+        out_tool[out_tool_sz - 1] = '\0';
+        return 0;
+    }
+    if (strncmp(qualified, "mcp:", 4) == 0) {
+        const char* after_prefix = qualified + 4;
+        char        id_buf[32] = {0};
+        size_t      i = 0;
+        while (after_prefix[i] && after_prefix[i] != ':' && i < sizeof(id_buf) - 1) {
+            id_buf[i] = after_prefix[i];
+            i++;
+        }
+        if (i == 0 || after_prefix[i] != ':') {
+            return 1; /* 缺少第二个冒号 */
+        }
+        *out_server_id = strtoll(id_buf, NULL, 10);
 
-    char   id_buf[32] = {0};
-    size_t i = 0;
-    while (after_prefix[i] && after_prefix[i] != ':' && i < sizeof(id_buf) - 1) {
-        id_buf[i] = after_prefix[i];
-        i++;
+        const char* tool_start = after_prefix + i + 1;
+        if (!tool_start[0]) {
+            return 1; /* 空工具名 */
+        }
+        strncpy(out_tool, tool_start, out_tool_sz - 1);
+        out_tool[out_tool_sz - 1] = '\0';
+        return 0;
     }
-    if (i == 0 || after_prefix[i] != ':') {
-        return 1; /* 缺少第二个冒号 */
-    }
-    *out_server_id = strtoll(id_buf, NULL, 10);
-
-    const char* tool_start = after_prefix + i + 1;
-    if (!tool_start[0]) {
-        return 1; /* 空工具名 */
-    }
-    strncpy(out_tool, tool_start, out_tool_sz - 1);
-    out_tool[out_tool_sz - 1] = '\0';
-    return 0;
+    return 1;
 }
 
 /* 把 risk_level 字符串映射为 ai_risk_level_t；未知/空 → AI_RISK_LOW */

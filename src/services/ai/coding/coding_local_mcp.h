@@ -72,7 +72,7 @@ int coding_local_mcp_test_server(const char* workspace_root,
 
 /**
  * @brief Build csilk_ai_tool_t definitions for all enabled local MCP servers.
- *        Qualified tool names have the form `mcp_local:<server>:<tool>`.
+ *        Qualified tool names have the form `mcp_local__<server>__<tool>` (<=64 chars, LLM-safe).
  */
 csilk_ai_tool_t* coding_local_mcp_build_tools(const char* workspace_root, size_t* out_count);
 
@@ -105,7 +105,8 @@ size_t coding_local_mcp_list_server_tools(const char* workspace_root,
                                           size_t      max_items);
 
 /**
- * @brief Route a `mcp_local:<server>:<tool>` call to the corresponding local MCP server.
+ * @brief Route a `mcp_local__<server>__<tool>` (or legacy `mcp_local:<server>:<tool>`) call
+ *        to the corresponding local MCP server.
  */
 char* coding_local_mcp_dispatch(const char*         workspace_root,
                                 const char*         qualified_name,

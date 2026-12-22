@@ -21,6 +21,13 @@
 
 #define MCP_IO_BUFFER_SIZE 4096
 #define MCP_MAX_FRAME_SIZE (1 << 20) /* 1 MB */
+#define MF_MCP_LLM_TOOL_NAME_MAX 64
+
+/**
+ * @brief Format an LLM-API-safe qualified MCP tool name (`^[a-zA-Z0-9_-]{1,64}$`).
+ *        Uses `mcp__<serverId>__<sanitizedTool>`, appending `_<fnv32>` hash when > 64 chars.
+ */
+void mf_mcp_format_qualified_name(int64_t server_id, const char* tool_name, char* out, size_t out_cap);
 
 typedef struct {
     char   buf[MCP_IO_BUFFER_SIZE];

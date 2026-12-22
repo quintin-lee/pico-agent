@@ -570,8 +570,9 @@ lookup_tool_groups(const char* name)
     if (!name || !name[0]) {
         return AI_TOOL_GROUP_ALL; /* fail-open */
     }
-    if (strncmp(name, "mcp:", 4) == 0) {
-        return AI_TOOL_GROUP_CORE; /* 始终保留外部 MCP 工具 */
+    if (strncmp(name, "mcp:", 4) == 0 || strncmp(name, "mcp__", 5) == 0 ||
+        strncmp(name, "mcp_local__", 11) == 0 || strncmp(name, "mcp_local:", 10) == 0) {
+        return AI_TOOL_GROUP_CORE; /* 始终保留外部/本地 MCP 工具 */
     }
     size_t n = sizeof(s_tool_groups) / sizeof(s_tool_groups[0]);
     for (size_t i = 0; i < n; i++) {
