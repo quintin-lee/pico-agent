@@ -596,8 +596,69 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
         exp_md = os.path.join(td, "exported.md")
         r = subprocess.run([bin_path, "sessions", "export", sid0, exp_md], env=env, capture_output=True, text=True)
         assert r.returncode == 0 and os.path.exists(exp_md), r.stderr
-        r = subprocess.run([bin_path, "sessions", "delete", sid0], env=env, capture_output=True, text=True)
+        # Phase 3: sessions search & prune
+        r = subprocess.run([bin_path, "sessions", "search", "RenamedSession", "--all", "--json"], env=env, capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
+        sr = json.loads(r.stdout)
+        assert len(sr) == 1 and sr[0]["id"] == sid0 and sr[0]["matched_in"] == "title", sr
+        r = subprocess.run([bin_path, "sessions", "prune", "--keep", "0", "--all", "--dry-run", "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        pj = json.loads(r.stdout)
+        assert pj["dry_run"] is True and pj["pruned_count"] >= 1, pj
+        r = subprocess.run([bin_path, "sessions", "prune", "--keep", "0", "--all", "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and json.loads(r.stdout)["pruned_count"] >= 1, r.stderr
+
+        # Phase 3: execpolicy validate (.rules match/not_match)
+        good_r = os.path.join(td, "good.rules")
+        with open(good_r, "w") as f:
+            f.write('prefix_rule(pattern=["git","status"], decision="allow", match=["git status -s"], not_match=["git push"])\n')
+        bad_r = os.path.join(td, "bad.rules")
+        with open(bad_r, "w") as f:
+            f.write('prefix_rule(pattern=["git","status"], decision="allow", match=["git push"])\n')
+        r = subprocess.run([bin_path, "execpolicy", "validate", "--rules", good_r, "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and json.loads(r.stdout)["ok"] is True and json.loads(r.stdout)["passed"] == 2, r.stdout
+        r = subprocess.run([bin_path, "execpolicy", "validate", "--rules", bad_r, "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode != 0 and json.loads(r.stdout)["ok"] is False and json.loads(r.stdout)["failed"] == 1, r.stdout
+
+        # Phase 3: completion scripts include new sub-actions
+        for sh in ("bash", "zsh", "fish"):
+            r = subprocess.run([bin_path, "completion", sh], env=env, capture_output=True, text=True)
+            assert r.returncode == 0 and "prune" in r.stdout and "read-resource" in r.stdout and "validate" in r.stdout, f"completion {sh}: {r.stdout}"
+
+        # Phase 3: mcp tools / resources / read-resource
+        mscript = os.path.join(td, "mcp_cli_mock.py")
+        with open(mscript, "w") as f:
+            f.write(
+                "import json, sys\n"
+                "for line in sys.stdin:\n"
+                "    line = line.strip()\n"
+                "    if not line: continue\n"
+                "    m = json.loads(line)\n"
+                "    mid = m.get('id')\n"
+                "    if mid is None: continue\n"
+                "    meth = m.get('method')\n"
+                "    if meth == 'initialize':\n"
+                "        res = {'protocolVersion':'2024-11-05','capabilities':{'tools':{},'resources':{}},'serverInfo':{'name':'cm','version':'1.0'}}\n"
+                "    elif meth == 'tools/list':\n"
+                "        res = {'tools':[{'name':'hello_tool','description':'hi','inputSchema':{'type':'object'}}]}\n"
+                "    elif meth == 'resources/list':\n"
+                "        res = {'resources':[{'uri':'doc://readme','name':'readme','mimeType':'text/plain'}]}\n"
+                "    elif meth == 'resources/read':\n"
+                "        res = {'contents':[{'uri':m['params']['uri'],'text':'CLI_MCP_RES_OK'}]}\n"
+                "    else:\n"
+                "        res = {}\n"
+                "    sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':mid,'result':res}) + '\\n')\n"
+                "    sys.stdout.flush()\n"
+            )
+        r = subprocess.run([bin_path, "mcp", "add", "cli_mock", "--", "python3", mscript], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "mcp", "tools", "cli_mock", "-C", ws, "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and "hello_tool" in json.loads(r.stdout)["tools"], r.stdout
+        r = subprocess.run([bin_path, "mcp", "resources", "cli_mock", "-C", ws, "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and "doc://readme" in r.stdout, r.stdout
+        r = subprocess.run([bin_path, "mcp", "read-resource", "cli_mock", "doc://readme", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and "CLI_MCP_RES_OK" in r.stdout, r.stdout
+        subprocess.run([bin_path, "mcp", "remove", "cli_mock"], env=env, capture_output=True, text=True)
 
         # mcp add --env --header --bearer-env --timeout / get / disable / enable
         r = subprocess.run(

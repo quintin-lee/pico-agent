@@ -1527,6 +1527,38 @@ main(void)
         coding_local_mcp_invalidate_cache();
         unlink(mcp_toml);
         unsetenv("PICO_FWD_TEST");
+
+        /* Phase 3: .rules match / not_match validator */
+        char good_rules[PATH_MAX];
+        char bad_rules[PATH_MAX];
+        snprintf(good_rules, sizeof(good_rules), "%s/good.rules", fake_home);
+        snprintf(bad_rules, sizeof(bad_rules), "%s/bad.rules", fake_home);
+        FILE* grf = fopen(good_rules, "wb");
+        assert(grf != NULL);
+        fputs("prefix_rule(\n"
+              "    pattern = [\"git\", [\"status\", \"diff\"]],\n"
+              "    decision = \"allow\",\n"
+              "    justification = \"read-only git\",\n"
+              "    match = [\"git status\", [\"git\", \"diff\", \"--stat\"]],\n"
+              "    not_match = [\"git push origin main\", [\"git\", \"commit\"]],\n"
+              ")\n", grf);
+        fclose(grf);
+        size_t vr = 0, vp = 0, vf = 0;
+        char verr[256] = {0};
+        assert(coding_exec_policy_validate_rules_file(good_rules, &vr, &vp, &vf, verr, sizeof(verr)) == 0);
+        assert(vr == 1 && vp == 4 && vf == 0);
+
+        FILE* brf = fopen(bad_rules, "wb");
+        assert(brf != NULL);
+        fputs("prefix_rule(\n"
+              "    pattern = [\"git\", \"status\"],\n"
+              "    decision = \"allow\",\n"
+              "    match = [\"git push\"],\n"
+              "    not_match = [\"git status -s\"],\n"
+              ")\n", brf);
+        fclose(brf);
+        assert(coding_exec_policy_validate_rules_file(bad_rules, &vr, &vp, &vf, verr, sizeof(verr)) != 0);
+        assert(vr == 1 && vp == 0 && vf == 2 && verr[0] != '\0');
     }
 
     unsetenv("PICO_AGENT_HOME");

@@ -132,6 +132,12 @@ size_t                coding_exec_policy_parse_rules_file(const char*           
 size_t                coding_exec_policy_load_rules_dir(const char*            dir_path,
                                                         ai_exec_policy_rule_t* out_rules,
                                                         size_t                 max_rules);
+int                   coding_exec_policy_validate_rules_file(const char* path,
+                                                             size_t*     out_rules,
+                                                             size_t*     out_passed,
+                                                             size_t*     out_failed,
+                                                             char*       err_buf,
+                                                             size_t      err_cap);
 bool                  coding_resolve_git_dirs(const char* workspace_root,
                                               char*       out_git_dir,
                                               size_t      dir_cap,

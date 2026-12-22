@@ -431,6 +431,23 @@ main(void)
     rmdir(ws_codex_dir);
     unsetenv("PICO_AGENT_HOME");
 
+    /* 12. @file:L2-L3 and @file:2 line-range expansion */
+    char range_file[512];
+    snprintf(range_file, sizeof(range_file), "%s/lines.txt", ws);
+    const char* lines_body = "line_one\nline_two\nline_three\nline_four\n";
+    write_file(range_file, lines_body, strlen(lines_body));
+    char rsum[256] = {0};
+    char* rexp = pico_cli_expand_at_mentions(ws, "Check @lines.txt:L2-L3 and @lines.txt:4.", rsum, sizeof(rsum));
+    assert(rexp != NULL);
+    assert(strstr(rexp, "--- lines.txt:L2-L3 ---") != NULL);
+    assert(strstr(rexp, "   2: line_two\n") != NULL);
+    assert(strstr(rexp, "   3: line_three\n") != NULL);
+    assert(strstr(rexp, "line_one") == NULL);
+    assert(strstr(rexp, "--- lines.txt:L4 ---") != NULL);
+    assert(strstr(rexp, "   4: line_four\n") != NULL);
+    assert(strstr(rsum, "lines.txt:L2-L3") != NULL && strstr(rsum, "lines.txt:L4") != NULL);
+    free(rexp);
+
     /* Cleanup */
     char cmd[600];
     snprintf(cmd, sizeof(cmd), "rm -rf %s %s", ws, sess_dir);

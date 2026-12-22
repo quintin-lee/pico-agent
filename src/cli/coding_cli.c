@@ -2652,10 +2652,12 @@ pico_cli_run_sessions(int argc, char** argv)
     if (argc > 0 && (strcmp(argv[0], "--help") == 0 || strcmp(argv[0], "-h") == 0)) {
         printf("Usage:\n"
                "  pico-agent sessions [list] [-C <dir>] [--all] [--json]\n"
+               "  pico-agent sessions search <query> [-C <dir>] [--all] [--json]\n"
                "  pico-agent sessions show <id> [--json]\n"
                "  pico-agent sessions rename <id> <title>\n"
                "  pico-agent sessions delete <id>\n"
-               "  pico-agent sessions export <id> [out.md]\n");
+               "  pico-agent sessions export <id> [out.md]\n"
+               "  pico-agent sessions prune [--days <N>] [--keep <N>] [-C <dir>] [--all] [--dry-run] [--json]\n");
         return 0;
     }
 
@@ -2715,6 +2717,179 @@ pico_cli_run_sessions(int argc, char** argv)
                    items[i].message_count,
                    items[i].total_tokens,
                    items[i].title[0] ? items[i].title : "(untitled)");
+        }
+        return 0;
+    }
+
+    if (strcmp(sub, "search") == 0) {
+        if (argc < 2) {
+            fprintf(stderr, "Usage: pico-agent sessions search <query> [-C <dir>] [--all] [--json]\n");
+            return 1;
+        }
+        const char* query = argv[1];
+        const char* cwd = ".";
+        bool        show_all = false;
+        bool        as_json = false;
+        for (int i = 2; i < argc; i++) {
+            if ((strcmp(argv[i], "-C") == 0 || strcmp(argv[i], "--cwd") == 0) && i + 1 < argc) {
+                cwd = argv[++i];
+            } else if (strcmp(argv[i], "--all") == 0 || strcmp(argv[i], "-a") == 0) {
+                show_all = true;
+            } else if (strcmp(argv[i], "--json") == 0) {
+                as_json = true;
+            }
+        }
+        char ws_real[PATH_MAX];
+        if (!realpath(cwd, ws_real)) {
+            snprintf(ws_real, sizeof(ws_real), "%s", cwd);
+        }
+        pico_cli_session_meta_t items[64];
+        int n = pico_cli_session_list(show_all ? NULL : ws_real, items, 64);
+        if (n < 0) n = 0;
+
+        csilk_json_t* arr = as_json ? csilk_json_array() : NULL;
+        int matched = 0;
+        for (int i = 0; i < n; i++) {
+            const char* matched_in = NULL;
+            if (strcasestr(items[i].title, query) != NULL) {
+                matched_in = "title";
+            } else if (strcasestr(items[i].id, query) != NULL) {
+                matched_in = "id";
+            } else if (strcasestr(items[i].workspace_root, query) != NULL) {
+                matched_in = "workspace";
+            } else {
+                pico_cli_session_meta_t m2;
+                csilk_json_t*           hist = NULL;
+                if (pico_cli_session_load(items[i].id, &m2, &hist) == 0 && hist) {
+                    size_t mc = csilk_json_array_size(hist);
+                    for (size_t mi = 0; mi < mc; mi++) {
+                        const csilk_json_t* msg = csilk_json_array_get(hist, mi);
+                        const char* content = msg ? csilk_json_get_string(msg, "content") : NULL;
+                        if (content && strcasestr(content, query) != NULL) {
+                            matched_in = "message";
+                            break;
+                        }
+                    }
+                }
+                csilk_json_free(hist);
+            }
+            if (!matched_in) {
+                continue;
+            }
+            matched++;
+            if (as_json) {
+                csilk_json_t* o = csilk_json_object();
+                csilk_json_add_string(o, "id", items[i].id);
+                csilk_json_add_string(o, "title", items[i].title);
+                csilk_json_add_string(o, "workspace_root", items[i].workspace_root);
+                csilk_json_add_int(o, "message_count", items[i].message_count);
+                csilk_json_add_int(o, "total_tokens", items[i].total_tokens);
+                csilk_json_add_int(o, "updated_at", items[i].updated_at);
+                csilk_json_add_string(o, "matched_in", matched_in);
+                csilk_json_array_append(arr, o);
+            } else {
+                printf("%-22s  [%s]  msgs=%-3d  %s\n",
+                       items[i].id,
+                       matched_in,
+                       items[i].message_count,
+                       items[i].title[0] ? items[i].title : "(untitled)");
+            }
+        }
+        if (as_json) {
+            char* s = csilk_json_serialize_pretty(arr, NULL);
+            csilk_json_free(arr);
+            if (s) {
+                printf("%s\n", s);
+                free(s);
+            }
+        } else if (matched == 0) {
+            printf("No sessions matching '%s'.\n", query);
+        }
+        return 0;
+    }
+
+    if (strcmp(sub, "prune") == 0) {
+        const char* cwd = ".";
+        bool        show_all = false;
+        bool        dry_run = false;
+        bool        as_json = false;
+        bool        has_days = false;
+        int         days_n = 0;
+        bool        has_keep = false;
+        int         keep_n = 0;
+        for (int i = arg_i; i < argc; i++) {
+            if ((strcmp(argv[i], "-C") == 0 || strcmp(argv[i], "--cwd") == 0) && i + 1 < argc) {
+                cwd = argv[++i];
+            } else if (strcmp(argv[i], "--all") == 0 || strcmp(argv[i], "-a") == 0) {
+                show_all = true;
+            } else if (strcmp(argv[i], "--dry-run") == 0 || strcmp(argv[i], "-n") == 0) {
+                dry_run = true;
+            } else if (strcmp(argv[i], "--json") == 0) {
+                as_json = true;
+            } else if (strcmp(argv[i], "--days") == 0 && i + 1 < argc) {
+                days_n = atoi(argv[++i]);
+                has_days = (days_n >= 0);
+            } else if (strcmp(argv[i], "--keep") == 0 && i + 1 < argc) {
+                keep_n = atoi(argv[++i]);
+                has_keep = (keep_n >= 0);
+            }
+        }
+        if (!has_days && !has_keep) {
+            fprintf(stderr, "Usage: pico-agent sessions prune [--days <N>] [--keep <N>] [-C <dir>] [--all] [--dry-run] [--json]\n");
+            return 1;
+        }
+        char ws_real[PATH_MAX];
+        if (!realpath(cwd, ws_real)) {
+            snprintf(ws_real, sizeof(ws_real), "%s", cwd);
+        }
+        pico_cli_session_meta_t items[128];
+        int n = pico_cli_session_list(show_all ? NULL : ws_real, items, 128);
+        if (n < 0) n = 0;
+        int64_t now = (int64_t)time(NULL);
+        csilk_json_t* pruned_ids = as_json ? csilk_json_array() : NULL;
+        int pruned_cnt = 0;
+        int kept_cnt = 0;
+        for (int i = 0; i < n; i++) {
+            bool drop = false;
+            if (has_keep && i >= keep_n) {
+                drop = true;
+            }
+            if (has_days && items[i].updated_at > 0 &&
+                (now - items[i].updated_at) >= (int64_t)days_n * 86400LL) {
+                drop = true;
+            }
+            if (!drop) {
+                kept_cnt++;
+                continue;
+            }
+            if (!dry_run) {
+                if (pico_cli_session_delete(items[i].id) != 0) {
+                    kept_cnt++;
+                    continue;
+                }
+            }
+            pruned_cnt++;
+            if (as_json) {
+                csilk_json_array_append(pruned_ids, csilk_json_string_new(items[i].id));
+            }
+        }
+        if (as_json) {
+            csilk_json_t* o = csilk_json_object();
+            csilk_json_add_bool(o, "dry_run", dry_run);
+            csilk_json_add_int(o, "pruned_count", pruned_cnt);
+            csilk_json_add_int(o, "kept_count", kept_cnt);
+            csilk_json_add_array(o, "pruned_ids", pruned_ids);
+            char* s = csilk_json_serialize_pretty(o, NULL);
+            csilk_json_free(o);
+            if (s) {
+                printf("%s\n", s);
+                free(s);
+            }
+        } else {
+            printf("%s %d session(s) (kept %d).\n",
+                   dry_run ? "Would prune" : "Pruned",
+                   pruned_cnt,
+                   kept_cnt);
         }
         return 0;
     }
@@ -3049,7 +3224,10 @@ pico_cli_run_mcp(int argc, char** argv)
                "  pico-agent mcp enable <name>\n"
                "  pico-agent mcp disable <name>\n"
                "  pico-agent mcp remove <name>\n"
-               "  pico-agent mcp test <name> [--cwd <dir>]\n");
+               "  pico-agent mcp test <name> [--cwd <dir>]\n"
+               "  pico-agent mcp tools <name> [-C <dir>] [--json]\n"
+               "  pico-agent mcp resources [name] [-C <dir>] [--json]\n"
+               "  pico-agent mcp read-resource <name> <uri> [-C <dir>]\n");
         return 0;
     }
 
@@ -3230,6 +3408,128 @@ pico_cli_run_mcp(int argc, char** argv)
             return 1;
         }
         printf("MCP server '%s' OK (%zu tool(s) discovered)\n", name, tcnt);
+        return 0;
+    }
+
+    if (strcmp(sub, "tools") == 0) {
+        if (argc < 2) {
+            fprintf(stderr, "Usage: pico-agent mcp tools <name> [-C <dir>] [--json]\n");
+            return 1;
+        }
+        const char* name = argv[1];
+        const char* cwd = ".";
+        bool        as_json = false;
+        for (int i = 2; i < argc; i++) {
+            if ((strcmp(argv[i], "--cwd") == 0 || strcmp(argv[i], "-C") == 0) && i + 1 < argc) {
+                cwd = argv[++i];
+            } else if (strcmp(argv[i], "--json") == 0) {
+                as_json = true;
+            }
+        }
+        char ws_real[PATH_MAX];
+        if (!realpath(cwd, ws_real)) snprintf(ws_real, sizeof(ws_real), "%s", cwd);
+        char   names[64][128];
+        size_t tcnt = coding_local_mcp_list_server_tools(ws_real, name, names, 64);
+        if (as_json) {
+            csilk_json_t* o = csilk_json_object();
+            csilk_json_add_string(o, "server", name);
+            csilk_json_t* arr = csilk_json_array();
+            for (size_t i = 0; i < tcnt; i++) {
+                csilk_json_array_append(arr, csilk_json_string_new(names[i]));
+            }
+            csilk_json_add_array(o, "tools", arr);
+            char* s = csilk_json_serialize_pretty(o, NULL);
+            csilk_json_free(o);
+            if (s) {
+                printf("%s\n", s);
+                free(s);
+            }
+            return 0;
+        }
+        if (tcnt == 0) {
+            printf("No tools discovered for MCP server '%s'.\n", name);
+            return 0;
+        }
+        for (size_t i = 0; i < tcnt; i++) {
+            printf("%s\n", names[i]);
+        }
+        return 0;
+    }
+
+    if (strcmp(sub, "resources") == 0) {
+        const char* server_filter = NULL;
+        const char* cwd = ".";
+        bool        as_json = false;
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "--cwd") == 0 || strcmp(argv[i], "-C") == 0) && i + 1 < argc) {
+                cwd = argv[++i];
+            } else if (strcmp(argv[i], "--json") == 0) {
+                as_json = true;
+            } else if (argv[i][0] != '-' && !server_filter) {
+                server_filter = argv[i];
+            }
+        }
+        char ws_real[PATH_MAX];
+        if (!realpath(cwd, ws_real)) snprintf(ws_real, sizeof(ws_real), "%s", cwd);
+        char  err_buf[256] = {0};
+        char* rjson = coding_local_mcp_list_resources(ws_real, server_filter, err_buf, sizeof(err_buf));
+        if (!rjson) {
+            fprintf(stderr, "Error: %s\n", err_buf[0] ? err_buf : "failed to list MCP resources");
+            return 1;
+        }
+        if (as_json) {
+            printf("%s\n", rjson);
+            free(rjson);
+            return 0;
+        }
+        csilk_json_t* doc = csilk_json_parse(rjson);
+        free(rjson);
+        const csilk_json_t* items = doc ? csilk_json_get_array(doc, "resources") : NULL;
+        size_t cnt = items ? csilk_json_array_size(items) : 0;
+        if (cnt == 0) {
+            printf("No MCP resources found.\n");
+        } else {
+            for (size_t i = 0; i < cnt; i++) {
+                const csilk_json_t* it = csilk_json_array_get(items, i);
+                const char* sv = it ? csilk_json_get_string(it, "server") : "";
+                const char* uri = it ? csilk_json_get_string(it, "uri") : "";
+                const char* nm = it ? csilk_json_get_string(it, "name") : "";
+                const char* mt = it ? csilk_json_get_string(it, "mimeType") : "";
+                printf("%-16s  %s  %s%s%s\n",
+                       sv ? sv : "",
+                       uri ? uri : "",
+                       nm ? nm : "",
+                       (mt && mt[0]) ? "  " : "",
+                       mt ? mt : "");
+            }
+        }
+        csilk_json_free(doc);
+        return 0;
+    }
+
+    if (strcmp(sub, "read-resource") == 0) {
+        if (argc < 3) {
+            fprintf(stderr, "Usage: pico-agent mcp read-resource <server> <uri> [-C <dir>]\n");
+            return 1;
+        }
+        const char* srv_name = argv[1];
+        const char* uri = argv[2];
+        const char* cwd = ".";
+        for (int i = 3; i < argc; i++) {
+            if ((strcmp(argv[i], "--cwd") == 0 || strcmp(argv[i], "-C") == 0) && i + 1 < argc) {
+                cwd = argv[++i];
+            }
+        }
+        char ws_real[PATH_MAX];
+        if (!realpath(cwd, ws_real)) snprintf(ws_real, sizeof(ws_real), "%s", cwd);
+        char  err_buf[256] = {0};
+        char* body = coding_local_mcp_read_resource(ws_real, srv_name, uri, err_buf, sizeof(err_buf));
+        if (!body) {
+            fprintf(stderr, "Error: %s\n", err_buf[0] ? err_buf : "failed to read MCP resource");
+            return 1;
+        }
+        printf("%s\n", body);
+        free(body);
         return 0;
     }
 
@@ -3880,10 +4180,23 @@ pico_cli_run_completion(int argc, char** argv)
     if (strcmp(sh, "bash") == 0) {
         printf("_pico_agent_completions() {\n"
                "  local cur=\"${COMP_WORDS[COMP_CWORD]}\"\n"
+               "  local sub=\"${COMP_WORDS[1]}\"\n"
                "  if [[ ${COMP_CWORD} -eq 1 ]]; then\n"
                "    COMPREPLY=( $(compgen -W \"serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor app-server runner\" -- \"${cur}\") )\n"
+               "  elif [[ ${COMP_CWORD} -eq 2 ]]; then\n"
+               "    case \"${sub}\" in\n"
+               "      sessions) COMPREPLY=( $(compgen -W \"list search show rename delete export prune\" -- \"${cur}\") ) ;;\n"
+               "      mcp) COMPREPLY=( $(compgen -W \"list add get enable disable remove test tools resources read-resource\" -- \"${cur}\") ) ;;\n"
+               "      config) COMPREPLY=( $(compgen -W \"show get set unset trust untrust rules profiles\" -- \"${cur}\") ) ;;\n"
+               "      execpolicy) COMPREPLY=( $(compgen -W \"check validate test\" -- \"${cur}\") ) ;;\n"
+               "      features) COMPREPLY=( $(compgen -W \"list enable disable\" -- \"${cur}\") ) ;;\n"
+               "      auth) COMPREPLY=( $(compgen -W \"status\" -- \"${cur}\") ) ;;\n"
+               "      exec) COMPREPLY=( $(compgen -W \"resume --full-auto --auto --search --experimental-json --output-schema -o -C -m\" -- \"${cur}\") ) ;;\n"
+               "      completion) COMPREPLY=( $(compgen -W \"bash zsh fish\" -- \"${cur}\") ) ;;\n"
+               "      *) COMPREPLY=( $(compgen -W \"-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --env --header --bearer-env --with-api-key --base-url --rule --rules --rules-file --allow-network --ephemeral --json --experimental-json --codex-events --thinking --plain --version --help\" -- \"${cur}\") ) ;;\n"
+               "    esac\n"
                "  else\n"
-               "    COMPREPLY=( $(compgen -W \"-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --env --header --bearer-env --with-api-key --base-url --rule --rules --rules-file --allow-network --ephemeral --json --experimental-json --codex-events --thinking --plain --version --help\" -- \"${cur}\") )\n"
+               "    COMPREPLY=( $(compgen -W \"-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --days --keep --all --env --header --bearer-env --with-api-key --base-url --rule --rules --rules-file --allow-network --ephemeral --json --experimental-json --codex-events --thinking --plain --version --help\" -- \"${cur}\") )\n"
                "  fi\n"
                "}\n"
                "complete -F _pico_agent_completions pico-agent\n");
@@ -3893,9 +4206,21 @@ pico_cli_run_completion(int argc, char** argv)
         printf("#compdef pico-agent\n"
                "_pico_agent() {\n"
                "  local -a cmds=(serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor app-server runner)\n"
-               "  local -a flags=(-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --env --header --bearer-env --with-api-key --base-url --rule --rules --rules-file --allow-network --ephemeral --json --experimental-json --codex-events --thinking --plain --version --help)\n"
+               "  local -a flags=(-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --days --keep --all --env --header --bearer-env --with-api-key --base-url --rule --rules --rules-file --allow-network --ephemeral --json --experimental-json --codex-events --thinking --plain --version --help)\n"
                "  if (( CURRENT == 2 )); then\n"
                "    _describe 'command' cmds\n"
+               "  elif (( CURRENT == 3 )); then\n"
+               "    case \"${words[2]}\" in\n"
+               "      sessions) local -a sub=(list search show rename delete export prune); _describe 'subcommand' sub ;;\n"
+               "      mcp) local -a sub=(list add get enable disable remove test tools resources read-resource); _describe 'subcommand' sub ;;\n"
+               "      config) local -a sub=(show get set unset trust untrust rules profiles); _describe 'subcommand' sub ;;\n"
+               "      execpolicy) local -a sub=(check validate test); _describe 'subcommand' sub ;;\n"
+               "      features) local -a sub=(list enable disable); _describe 'subcommand' sub ;;\n"
+               "      auth) local -a sub=(status); _describe 'subcommand' sub ;;\n"
+               "      completion) local -a sub=(bash zsh fish); _describe 'shell' sub ;;\n"
+               "      exec) local -a sub=(resume); _describe 'subcommand' sub; _describe 'option' flags ;;\n"
+               "      *) _describe 'option' flags ;;\n"
+               "    esac\n"
                "  else\n"
                "    _describe 'option' flags\n"
                "  fi\n"
@@ -3906,6 +4231,13 @@ pico_cli_run_completion(int argc, char** argv)
     if (strcmp(sh, "fish") == 0) {
         printf("set -l cmds serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor app-server runner\n"
                "complete -c pico-agent -n \"not __fish_seen_subcommand_from $cmds\" -a \"$cmds\"\n"
+               "complete -c pico-agent -n \"__fish_seen_subcommand_from sessions\" -a \"list search show rename delete export prune\"\n"
+               "complete -c pico-agent -n \"__fish_seen_subcommand_from mcp\" -a \"list add get enable disable remove test tools resources read-resource\"\n"
+               "complete -c pico-agent -n \"__fish_seen_subcommand_from config\" -a \"show get set unset trust untrust rules profiles\"\n"
+               "complete -c pico-agent -n \"__fish_seen_subcommand_from execpolicy\" -a \"check validate test\"\n"
+               "complete -c pico-agent -n \"__fish_seen_subcommand_from features\" -a \"list enable disable\"\n"
+               "complete -c pico-agent -n \"__fish_seen_subcommand_from auth\" -a \"status\"\n"
+               "complete -c pico-agent -n \"__fish_seen_subcommand_from exec\" -a \"resume\"\n"
                "complete -c pico-agent -l cwd -s C -d 'Workspace directory'\n"
                "complete -c pico-agent -l sandbox -s s -a 'read-only workspace-write danger-full-access'\n"
                "complete -c pico-agent -l approval -s a -a 'untrusted on-request on-failure never'\n"
@@ -4052,12 +4384,111 @@ int
 pico_cli_run_execpolicy(int argc, char** argv)
 {
     if (argc < 1 || strcmp(argv[0], "--help") == 0 || strcmp(argv[0], "-h") == 0) {
-        printf("Usage: pico-agent execpolicy check [-C <dir>] [-s <sandbox>] [-a <approval>] "
-               "[--allow-network] [--rules <file>]... [--rule <allow|prompt|forbid>:<prefix>]... [--json] -- <command...>\n");
+        printf("Usage:\n"
+               "  pico-agent execpolicy check [-C <dir>] [-s <sandbox>] [-a <approval>] "
+               "[--allow-network] [--rules <file>]... [--rule <allow|prompt|forbid>:<prefix>]... [--json] -- <command...>\n"
+               "  pico-agent execpolicy validate [-C <dir>] [--rules <file>]... [--json]\n");
         return argc < 1 ? 1 : 0;
     }
+    if (strcmp(argv[0], "validate") == 0 || strcmp(argv[0], "test") == 0) {
+        const char* cwd = ".";
+        bool        json_out = false;
+        const char* files[64];
+        size_t      file_cnt = 0;
+        for (int i = 1; i < argc; i++) {
+            const char* a = argv[i];
+            if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
+                printf("Usage: pico-agent execpolicy validate [-C <dir>] [--rules <file>]... [--json]\n");
+                return 0;
+            } else if ((strcmp(a, "-C") == 0 || strcmp(a, "--cwd") == 0) && i + 1 < argc) {
+                cwd = argv[++i];
+            } else if (strcmp(a, "--json") == 0) {
+                json_out = true;
+            } else if ((strcmp(a, "--rules") == 0 || strcmp(a, "--rules-file") == 0) && i + 1 < argc) {
+                if (file_cnt < 64) files[file_cnt++] = argv[++i];
+                else i++;
+            }
+        }
+        char discovered[64][PATH_MAX];
+        if (file_cnt == 0) {
+            char ws_real[PATH_MAX];
+            if (!realpath(cwd, ws_real)) snprintf(ws_real, sizeof(ws_real), "%s", cwd);
+            char dirs[3][PATH_MAX + 32];
+            size_t dcnt = 0;
+            char ph[PATH_MAX];
+            if (get_pico_home_cli(ph, sizeof(ph))) {
+                if (snprintf(dirs[dcnt], sizeof(dirs[0]), "%s/rules", ph) < (int)sizeof(dirs[0])) {
+                    dcnt++;
+                }
+            }
+            if (snprintf(dirs[dcnt], sizeof(dirs[0]), "%s/.codex/rules", ws_real) < (int)sizeof(dirs[0])) {
+                dcnt++;
+            }
+            if (snprintf(dirs[dcnt], sizeof(dirs[0]), "%s/.pico-agent/rules", ws_real) < (int)sizeof(dirs[0])) {
+                dcnt++;
+            }
+            for (size_t di = 0; di < dcnt && file_cnt < 64; di++) {
+                DIR* dp = opendir(dirs[di]);
+                if (!dp) continue;
+                struct dirent* ent;
+                while ((ent = readdir(dp)) != NULL && file_cnt < 64) {
+                    size_t ln = strlen(ent->d_name);
+                    if (ln > 6 && strcmp(ent->d_name + ln - 6, ".rules") == 0) {
+                        if (snprintf(discovered[file_cnt], PATH_MAX, "%.3800s/%.255s", dirs[di], ent->d_name) < PATH_MAX) {
+                            files[file_cnt] = discovered[file_cnt];
+                            file_cnt++;
+                        }
+                    }
+                }
+                closedir(dp);
+            }
+        }
+        size_t total_rules = 0, total_passed = 0, total_failed = 0;
+        char   first_err[512] = {0};
+        for (size_t fi = 0; fi < file_cnt; fi++) {
+            size_t r = 0, p = 0, f = 0;
+            char   eb[256] = {0};
+            int    rc = coding_exec_policy_validate_rules_file(files[fi], &r, &p, &f, eb, sizeof(eb));
+            total_rules += r;
+            total_passed += p;
+            if (rc != 0 && f == 0) {
+                total_failed++;
+            } else {
+                total_failed += f;
+            }
+            if (rc != 0 && !first_err[0]) {
+                snprintf(first_err, sizeof(first_err), "%s", eb[0] ? eb : "validation failed");
+            }
+        }
+        bool ok = (total_failed == 0);
+        if (json_out) {
+            csilk_json_t* o = csilk_json_object();
+            csilk_json_add_bool(o, "ok", ok);
+            csilk_json_add_int(o, "files", (int64_t)file_cnt);
+            csilk_json_add_int(o, "rules", (int64_t)total_rules);
+            csilk_json_add_int(o, "passed", (int64_t)total_passed);
+            csilk_json_add_int(o, "failed", (int64_t)total_failed);
+            csilk_json_add_string(o, "error", first_err);
+            char* s = csilk_json_serialize_pretty(o, NULL);
+            csilk_json_free(o);
+            if (s) {
+                printf("%s\n", s);
+                free(s);
+            }
+        } else if (ok) {
+            printf("OK: validated %zu rule(s), %zu check(s) passed across %zu file(s)\n",
+                   total_rules,
+                   total_passed,
+                   file_cnt);
+        } else {
+            fprintf(stderr, "FAILED: %zu check(s) failed (%s)\n",
+                    total_failed,
+                    first_err[0] ? first_err : "rules validation error");
+        }
+        return ok ? 0 : 1;
+    }
     if (strcmp(argv[0], "check") != 0) {
-        fprintf(stderr, "Error: unknown execpolicy subcommand '%s' (expected 'check')\n", argv[0]);
+        fprintf(stderr, "Error: unknown execpolicy subcommand '%s' (expected 'check' or 'validate')\n", argv[0]);
         return 1;
     }
 

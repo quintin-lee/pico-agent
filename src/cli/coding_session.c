@@ -1211,6 +1211,116 @@ is_mention_char(unsigned char c)
     return c > 0x20 && c != '@' && c != '"' && c != '\'' && c != '<' && c != '>' && c != '|';
 }
 
+/* Parse optional :L10-L30 / :10-30 / :L25 / :25 suffix and truncate cand in-place. */
+static bool
+parse_line_range_suffix(char* cand, size_t* out_start, size_t* out_end)
+{
+    if (out_start) {
+        *out_start = 0;
+    }
+    if (out_end) {
+        *out_end = 0;
+    }
+    if (!cand || !cand[0]) {
+        return false;
+    }
+    char* colon = strrchr(cand, ':');
+    if (!colon || colon == cand || !colon[1]) {
+        return false;
+    }
+    const char* p = colon + 1;
+    if (*p == 'L' || *p == 'l') {
+        p++;
+    }
+    if (!isdigit((unsigned char)*p)) {
+        return false;
+    }
+    char*  endp = NULL;
+    unsigned long start = strtoul(p, &endp, 10);
+    if (start == 0 || !endp) {
+        return false;
+    }
+    unsigned long end = start;
+    if (*endp == '-') {
+        p = endp + 1;
+        if (*p == 'L' || *p == 'l') {
+            p++;
+        }
+        if (!isdigit((unsigned char)*p)) {
+            return false;
+        }
+        end = strtoul(p, &endp, 10);
+        if (end < start || !endp) {
+            return false;
+        }
+    }
+    if (*endp != '\0') {
+        return false;
+    }
+    *colon = '\0';
+    if (out_start) {
+        *out_start = (size_t)start;
+    }
+    if (out_end) {
+        *out_end = (size_t)end;
+    }
+    return true;
+}
+
+static char*
+extract_line_range(const char* src,
+                   size_t      src_len,
+                   size_t      line_start,
+                   size_t      line_end,
+                   size_t      max_bytes,
+                   size_t*     out_len,
+                   bool*       out_truncated)
+{
+    if (out_len) {
+        *out_len = 0;
+    }
+    if (out_truncated) {
+        *out_truncated = false;
+    }
+    cs_buf_t sb = {0};
+    size_t   lineno = 1;
+    size_t   i = 0;
+    while (i < src_len && lineno <= line_end) {
+        size_t lstart = i;
+        while (i < src_len && src[i] != '\n') {
+            i++;
+        }
+        size_t lend = i;
+        if (i < src_len && src[i] == '\n') {
+            i++;
+        }
+        if (lineno >= line_start) {
+            char prefix[32];
+            int  plen = snprintf(prefix, sizeof(prefix), "%4zu: ", lineno);
+            size_t body_len = lend - lstart;
+            if (body_len > 0 && src[lend - 1] == '\r') {
+                body_len--;
+            }
+            if (sb.len + (size_t)plen + body_len + 1 > max_bytes) {
+                if (out_truncated) {
+                    *out_truncated = true;
+                }
+                break;
+            }
+            cs_buf_append_n(&sb, prefix, (size_t)plen);
+            if (body_len > 0) {
+                cs_buf_append_n(&sb, src + lstart, body_len);
+            }
+            cs_buf_append_n(&sb, "\n", 1);
+        }
+        lineno++;
+    }
+    if (out_len) {
+        *out_len = sb.len;
+    }
+    return sb.data ? sb.data : strdup("");
+}
+
 char*
 pico_cli_expand_at_mentions(const char* workspace_root,
                             const char* prompt,
@@ -1234,7 +1344,7 @@ pico_cli_expand_at_mentions(const char* workspace_root,
 
     cs_buf_t attached = {0};
     cs_buf_t summary = {0};
-    char*    seen_paths[16];
+    char*    seen_keys[16];
     size_t   seen_cnt = 0;
     size_t   total_attached = 0;
 
@@ -1254,14 +1364,31 @@ pico_cli_expand_at_mentions(const char* workspace_root,
                 memcpy(cand, start, tlen);
                 cand[tlen] = '\0';
 
+                /* Strip sentence-ending punctuation before checking :L10-L30 suffix */
+                size_t trim_len = tlen;
+                while (trim_len > 0) {
+                    char last = cand[trim_len - 1];
+                    if (last == ',' || last == '.' || last == ';' || last == ')' || last == ']') {
+                        cand[--trim_len] = '\0';
+                    } else {
+                        break;
+                    }
+                }
+
                 char   resolved[PATH_MAX];
                 char   err[128];
                 bool   found = false;
-                size_t clen = tlen;
-                while (clen > 0) {
-                    cand[clen] = '\0';
+                bool   has_range = false;
+                size_t line_start = 0;
+                size_t line_end = 0;
+
+                /* Try parsing optional :L10-L30 / :10-30 / :25 suffix first */
+                char   cand_no_range[512];
+                snprintf(cand_no_range, sizeof(cand_no_range), "%s", cand);
+                size_t rs = 0, re = 0;
+                if (parse_line_range_suffix(cand_no_range, &rs, &re)) {
                     if (coding_resolve_path(root_real,
-                                            cand,
+                                            cand_no_range,
                                             false,
                                             false,
                                             false,
@@ -1272,22 +1399,58 @@ pico_cli_expand_at_mentions(const char* workspace_root,
                         struct stat st;
                         if (stat(resolved, &st) == 0 && S_ISREG(st.st_mode)) {
                             found = true;
-                            break;
+                            has_range = true;
+                            line_start = rs;
+                            line_end = re;
                         }
                     }
-                    char last = cand[clen - 1];
-                    if (last == ',' || last == '.' || last == ';' || last == ':' ||
-                        last == ')' || last == ']') {
-                        clen--;
-                        continue;
+                }
+
+                /* Fall back to full token / trailing punctuation stripping */
+                if (!found) {
+                    size_t clen = tlen;
+                    while (clen > 0) {
+                        cand[clen] = '\0';
+                        if (coding_resolve_path(root_real,
+                                                cand,
+                                                false,
+                                                false,
+                                                false,
+                                                resolved,
+                                                sizeof(resolved),
+                                                err,
+                                                sizeof(err)) == 0) {
+                            struct stat st;
+                            if (stat(resolved, &st) == 0 && S_ISREG(st.st_mode)) {
+                                found = true;
+                                break;
+                            }
+                        }
+                        char last = cand[clen - 1];
+                        if (last == ',' || last == '.' || last == ';' || last == ':' ||
+                            last == ')' || last == ']') {
+                            clen--;
+                            continue;
+                        }
+                        break;
                     }
-                    break;
                 }
 
                 if (found && seen_cnt < 16 && total_attached < PICO_AT_TOTAL_MAX_BYTES) {
+                    char dedup_key[PATH_MAX + 64];
+                    if (has_range) {
+                        snprintf(dedup_key,
+                                 sizeof(dedup_key),
+                                 "%s:%zu-%zu",
+                                 resolved,
+                                 line_start,
+                                 line_end);
+                    } else {
+                        snprintf(dedup_key, sizeof(dedup_key), "%s", resolved);
+                    }
                     bool dup = false;
                     for (size_t k = 0; k < seen_cnt; k++) {
-                        if (strcmp(seen_paths[k], resolved) == 0) {
+                        if (strcmp(seen_keys[k], dedup_key) == 0) {
                             dup = true;
                             break;
                         }
@@ -1299,34 +1462,66 @@ pico_cli_expand_at_mentions(const char* workspace_root,
                                            : PICO_AT_FILE_MAX_BYTES;
                         size_t flen = 0;
                         bool   trunc = false;
-                        char*  bytes = read_file_limited(resolved, limit, &flen, &trunc);
-                        if (bytes) {
-                            size_t probe = flen < 4096 ? flen : 4096;
-                            bool   is_bin = (probe > 0 && memchr(bytes, '\0', probe) != NULL);
-                            if (!is_bin) {
-                                seen_paths[seen_cnt++] = strdup(resolved);
-                                const char* disp = rel_from_root(root_real, resolved);
-                                if (attached.len == 0) {
-                                    cs_buf_append(&attached, "\n\n[REFERENCED FILES]\n");
+                        char*  bytes = NULL;
+                        bool   is_bin = false;
+                        if (has_range) {
+                            size_t full_len = 0;
+                            bool   full_trunc = false;
+                            char*  full_bytes = read_file_limited(resolved, 2 * 1024 * 1024, &full_len, &full_trunc);
+                            if (full_bytes) {
+                                size_t probe = full_len < 4096 ? full_len : 4096;
+                                is_bin = (probe > 0 && memchr(full_bytes, '\0', probe) != NULL);
+                                if (!is_bin) {
+                                    bytes = extract_line_range(full_bytes,
+                                                               full_len,
+                                                               line_start,
+                                                               line_end,
+                                                               limit,
+                                                               &flen,
+                                                               &trunc);
                                 }
-                                cs_buf_append(&attached, "--- ");
-                                cs_buf_append(&attached, disp);
-                                cs_buf_append(&attached, " ---\n");
-                                cs_buf_append_n(&attached, bytes, flen);
-                                if (flen == 0 || bytes[flen - 1] != '\n') {
-                                    cs_buf_append(&attached, "\n");
-                                }
-                                if (trunc) {
-                                    cs_buf_append(&attached, "... (truncated)\n");
-                                }
-                                total_attached += flen;
-                                if (summary.len > 0) {
-                                    cs_buf_append(&summary, ", ");
-                                }
-                                cs_buf_append(&summary, disp);
+                                free(full_bytes);
                             }
-                            free(bytes);
+                        } else {
+                            bytes = read_file_limited(resolved, limit, &flen, &trunc);
+                            if (bytes) {
+                                size_t probe = flen < 4096 ? flen : 4096;
+                                is_bin = (probe > 0 && memchr(bytes, '\0', probe) != NULL);
+                            }
                         }
+                        if (bytes && !is_bin) {
+                            seen_keys[seen_cnt++] = strdup(dedup_key);
+                            const char* disp = rel_from_root(root_real, resolved);
+                            char        label[PATH_MAX + 64];
+                            if (has_range) {
+                                if (line_start == line_end) {
+                                    snprintf(label, sizeof(label), "%s:L%zu", disp, line_start);
+                                } else {
+                                    snprintf(label, sizeof(label), "%s:L%zu-L%zu", disp, line_start, line_end);
+                                }
+                            } else {
+                                snprintf(label, sizeof(label), "%s", disp);
+                            }
+                            if (attached.len == 0) {
+                                cs_buf_append(&attached, "\n\n[REFERENCED FILES]\n");
+                            }
+                            cs_buf_append(&attached, "--- ");
+                            cs_buf_append(&attached, label);
+                            cs_buf_append(&attached, " ---\n");
+                            cs_buf_append_n(&attached, bytes, flen);
+                            if (flen == 0 || bytes[flen - 1] != '\n') {
+                                cs_buf_append(&attached, "\n");
+                            }
+                            if (trunc) {
+                                cs_buf_append(&attached, "... (truncated)\n");
+                            }
+                            total_attached += flen;
+                            if (summary.len > 0) {
+                                cs_buf_append(&summary, ", ");
+                            }
+                            cs_buf_append(&summary, label);
+                        }
+                        free(bytes);
                     }
                 }
             }
@@ -1337,7 +1532,7 @@ pico_cli_expand_at_mentions(const char* workspace_root,
     }
 
     for (size_t k = 0; k < seen_cnt; k++) {
-        free(seen_paths[k]);
+        free(seen_keys[k]);
     }
     if (out_attached_summary && summary_cap > 0 && summary.data) {
         snprintf(out_attached_summary, summary_cap, "%s", summary.data);
