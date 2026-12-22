@@ -1,10 +1,12 @@
 #include "cli/coding_config.h"
 #include "services/ai/coding/coding_local_mcp.h"
 #include "services/ai/tools/mcp/mcp_client.h"
+#include "services/ai/tools/mcp/mcp_stdio_pool.h"
 
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +31,44 @@ typedef struct {
 
 static pthread_mutex_t   s_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static local_mcp_cache_t s_cache;
+static atomic_bool       s_mcp_pool_enabled = true;
+
+void
+coding_local_mcp_set_pool_enabled(bool enabled)
+{
+    atomic_store(&s_mcp_pool_enabled, enabled);
+    if (!enabled) {
+        (void)mf_mcp_stdio_pool_shutdown();
+    }
+}
+
+bool
+coding_local_mcp_is_pool_enabled(void)
+{
+    return atomic_load(&s_mcp_pool_enabled);
+}
+
+static int64_t
+local_mcp_pool_server_id(const mf_mcp_server_t* srv)
+{
+    uint64_t    h = 1469598103934665603ULL;
+    const char* parts[4] = {
+        srv ? srv->name : "",
+        srv ? srv->command : "",
+        srv ? srv->args_json : "",
+        srv ? srv->env_json : "",
+    };
+    for (int i = 0; i < 4; i++) {
+        const unsigned char* p = (const unsigned char*)(parts[i] ? parts[i] : "");
+        while (*p) {
+            h ^= *p++;
+            h *= 1099511628211ULL;
+        }
+        h ^= 0x1f;
+        h *= 1099511628211ULL;
+    }
+    return (int64_t)((h & 0x7FFFFFFFFFFFFFFFULL) | 1ULL);
+}
 
 static bool
 get_pico_home(char* out, size_t cap)
@@ -870,6 +910,36 @@ coding_local_mcp_invalidate_cache(void)
     coding_local_mcp_free_tools(s_cache.tools, s_cache.count);
     memset(&s_cache, 0, sizeof(s_cache));
     pthread_mutex_unlock(&s_cache_lock);
+    (void)mf_mcp_stdio_pool_shutdown();
+}
+
+size_t
+coding_local_mcp_list_server_tools(const char* workspace_root,
+                                   const char* server_name,
+                                   char        out_names[][128],
+                                   size_t      max_items)
+{
+    if (!server_name || !server_name[0] || !out_names || max_items == 0) {
+        return 0;
+    }
+    size_t           tcnt = 0;
+    csilk_ai_tool_t* tools = coding_local_mcp_build_tools(workspace_root, &tcnt);
+    if (!tools || tcnt == 0) {
+        coding_local_mcp_free_tools(tools, tcnt);
+        return 0;
+    }
+    char prefix[160];
+    snprintf(prefix, sizeof(prefix), "mcp_local:%s:", server_name);
+    size_t plen = strlen(prefix);
+    size_t matched = 0;
+    for (size_t i = 0; i < tcnt && matched < max_items; i++) {
+        const char* nm = tools[i].function.name;
+        if (nm && strncmp(nm, prefix, plen) == 0 && nm[plen]) {
+            snprintf(out_names[matched++], 128, "%s", nm + plen);
+        }
+    }
+    coding_local_mcp_free_tools(tools, tcnt);
+    return matched;
 }
 
 csilk_ai_tool_t*
@@ -905,19 +975,34 @@ coding_local_mcp_build_tools(const char* workspace_root, size_t* out_count)
         if (!srv->enabled) {
             continue;
         }
-        mf_mcp_client_t* client = mf_mcp_client_new(srv);
-        if (!client) {
-            continue;
-        }
-        char ierr[256] = {0};
-        if (mf_mcp_client_initialize(client, ierr, sizeof(ierr)) != 0) {
-            mf_mcp_client_free(client);
-            continue;
+        bool             use_pool =
+            (srv->transport == MCP_TRANSPORT_STDIO && coding_local_mcp_is_pool_enabled());
+        mf_mcp_client_t* client = NULL;
+        char             ierr[256] = {0};
+        if (use_pool) {
+            int64_t sid = local_mcp_pool_server_id(srv);
+            client = mf_mcp_stdio_pool_acquire(1, sid, srv, ierr, sizeof(ierr));
+            if (!client) {
+                continue;
+            }
+        } else {
+            client = mf_mcp_client_new(srv);
+            if (!client) {
+                continue;
+            }
+            if (mf_mcp_client_initialize(client, ierr, sizeof(ierr)) != 0) {
+                mf_mcp_client_free(client);
+                continue;
+            }
         }
         mf_mcp_server_tool_t* tools = NULL;
         size_t                tcnt = 0;
         if (mf_mcp_client_list_tools(client, srv->id, 1, &tools, &tcnt) != 0 || !tools) {
-            mf_mcp_client_free(client);
+            if (use_pool) {
+                mf_mcp_stdio_pool_discard(client);
+            } else {
+                mf_mcp_client_free(client);
+            }
             continue;
         }
         csilk_ai_tool_t* nb =
@@ -951,7 +1036,11 @@ coding_local_mcp_build_tools(const char* workspace_root, size_t* out_count)
             }
         }
         free(tools);
-        mf_mcp_client_free(client);
+        if (use_pool) {
+            mf_mcp_stdio_pool_release(client);
+        } else {
+            mf_mcp_client_free(client);
+        }
     }
 
     pthread_mutex_lock(&s_cache_lock);
@@ -998,24 +1087,49 @@ coding_local_mcp_dispatch(const char*         workspace_root,
         return strdup("{\"error\":\"local MCP server not found or disabled\"}");
     }
 
-    mf_mcp_client_t* client = mf_mcp_client_new(srv);
-    if (!client) {
-        return strdup("{\"error\":\"failed to allocate local MCP client\"}");
-    }
-    char err_buf[512] = {0};
-    if (mf_mcp_client_initialize(client, err_buf, sizeof(err_buf)) != 0) {
-        csilk_json_t* eo = csilk_json_object();
-        csilk_json_add_string(eo, "error", err_buf[0] ? err_buf : "MCP initialize failed");
-        char* out = csilk_json_serialize(eo, NULL);
-        csilk_json_free(eo);
-        mf_mcp_client_free(client);
-        return out ? out : strdup("{\"error\":\"MCP initialize failed\"}");
-    }
     char* args_json = args ? csilk_json_serialize(args, NULL) : strdup("{}");
-    char* res = mf_mcp_client_call_tool(
-        client, tool_name, args_json ? args_json : "{}", err_buf, sizeof(err_buf));
-    free(args_json);
-    mf_mcp_client_free(client);
+    char  err_buf[512] = {0};
+    char* res = NULL;
+    bool  use_pool =
+        (srv->transport == MCP_TRANSPORT_STDIO && coding_local_mcp_is_pool_enabled());
+
+    if (use_pool) {
+        int64_t sid = local_mcp_pool_server_id(srv);
+        for (int attempt = 0; attempt < 2 && !res; attempt++) {
+            err_buf[0] = '\0';
+            mf_mcp_client_t* client = mf_mcp_stdio_pool_acquire(1, sid, srv, err_buf, sizeof(err_buf));
+            if (!client) {
+                break;
+            }
+            res = mf_mcp_client_call_tool(
+                client, tool_name, args_json ? args_json : "{}", err_buf, sizeof(err_buf));
+            if (res) {
+                mf_mcp_stdio_pool_release(client);
+            } else {
+                mf_mcp_stdio_pool_discard(client);
+            }
+        }
+        free(args_json);
+    } else {
+        mf_mcp_client_t* client = mf_mcp_client_new(srv);
+        if (!client) {
+            free(args_json);
+            return strdup("{\"error\":\"failed to allocate local MCP client\"}");
+        }
+        if (mf_mcp_client_initialize(client, err_buf, sizeof(err_buf)) != 0) {
+            csilk_json_t* eo = csilk_json_object();
+            csilk_json_add_string(eo, "error", err_buf[0] ? err_buf : "MCP initialize failed");
+            char* out = csilk_json_serialize(eo, NULL);
+            csilk_json_free(eo);
+            mf_mcp_client_free(client);
+            free(args_json);
+            return out ? out : strdup("{\"error\":\"MCP initialize failed\"}");
+        }
+        res = mf_mcp_client_call_tool(
+            client, tool_name, args_json ? args_json : "{}", err_buf, sizeof(err_buf));
+        free(args_json);
+        mf_mcp_client_free(client);
+    }
     if (!res) {
         csilk_json_t* eo = csilk_json_object();
         csilk_json_add_string(eo, "error", err_buf[0] ? err_buf : "MCP tool call failed");

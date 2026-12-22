@@ -52,26 +52,165 @@ coding_path_is_within(const char* canonical_root, const char* candidate)
 }
 
 static bool
-is_protected_git_path(const char* canonical_root, const char* resolved)
+resolve_git_dir_for_root(const char* root_real,
+                         char*       out_gitdir,
+                         size_t      gitdir_cap,
+                         char*       out_commondir,
+                         size_t      common_cap)
 {
-    if (!coding_path_is_within(canonical_root, resolved)) {
+    if (out_gitdir && gitdir_cap > 0) {
+        out_gitdir[0] = '\0';
+    }
+    if (out_commondir && common_cap > 0) {
+        out_commondir[0] = '\0';
+    }
+    if (!root_real || !root_real[0] || !out_gitdir || gitdir_cap == 0) {
         return false;
     }
-    size_t      rlen = strlen(canonical_root);
-    const char* rel = resolved + rlen;
+
+    char dotgit[PATH_MAX + 16];
+    if (snprintf(dotgit, sizeof(dotgit), "%s/.git", root_real) >= (int)sizeof(dotgit)) {
+        return false;
+    }
+    struct stat st;
+    if (stat(dotgit, &st) != 0) {
+        return false;
+    }
+    if (S_ISDIR(st.st_mode)) {
+        if (strlen(dotgit) >= gitdir_cap) {
+            return false;
+        }
+        snprintf(out_gitdir, gitdir_cap, "%s", dotgit);
+        return true;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        return false;
+    }
+
+    FILE* fp = fopen(dotgit, "rb");
+    if (!fp) {
+        return false;
+    }
+    char line[PATH_MAX + 32];
+    bool found = false;
+    if (fgets(line, sizeof(line), fp) && strncmp(line, "gitdir:", 7) == 0) {
+        char* p = line + 7;
+        while (*p == ' ' || *p == '\t') {
+            p++;
+        }
+        size_t len = strlen(p);
+        while (len > 0 && (p[len - 1] == '\n' || p[len - 1] == '\r' || p[len - 1] == ' ' ||
+                           p[len - 1] == '\t')) {
+            p[--len] = '\0';
+        }
+        if (p[0]) {
+            char joined[PATH_MAX];
+            if (p[0] == '/') {
+                snprintf(joined, sizeof(joined), "%s", p);
+            } else {
+                snprintf(joined, sizeof(joined), "%s/%s", root_real, p);
+            }
+            char real_gd[PATH_MAX];
+            if (realpath(joined, real_gd)) {
+                snprintf(out_gitdir, gitdir_cap, "%s", real_gd);
+            } else {
+                snprintf(out_gitdir, gitdir_cap, "%s", joined);
+            }
+            found = true;
+        }
+    }
+    fclose(fp);
+
+    if (found && out_commondir && common_cap > 0) {
+        char cm_file[PATH_MAX + 32];
+        if (snprintf(cm_file, sizeof(cm_file), "%s/commondir", out_gitdir) < (int)sizeof(cm_file)) {
+            FILE* cfp = fopen(cm_file, "rb");
+            if (cfp) {
+                char cline[PATH_MAX];
+                if (fgets(cline, sizeof(cline), cfp)) {
+                    size_t clen = strlen(cline);
+                    while (clen > 0 &&
+                           (cline[clen - 1] == '\n' || cline[clen - 1] == '\r' ||
+                            cline[clen - 1] == ' ' || cline[clen - 1] == '\t')) {
+                        cline[--clen] = '\0';
+                    }
+                    if (cline[0]) {
+                        char joined_c[PATH_MAX];
+                        if (cline[0] == '/') {
+                            snprintf(joined_c, sizeof(joined_c), "%s", cline);
+                        } else {
+                            snprintf(joined_c, sizeof(joined_c), "%s/%s", out_gitdir, cline);
+                        }
+                        char real_c[PATH_MAX];
+                        if (realpath(joined_c, real_c)) {
+                            snprintf(out_commondir, common_cap, "%s", real_c);
+                        } else {
+                            snprintf(out_commondir, common_cap, "%s", joined_c);
+                        }
+                    }
+                }
+                fclose(cfp);
+            }
+        }
+    }
+    return found;
+}
+
+static bool
+is_protected_within_gitdir(const char* gitdir, const char* resolved)
+{
+    if (!gitdir || !gitdir[0] || !coding_path_is_within(gitdir, resolved)) {
+        return false;
+    }
+    size_t      glen = strlen(gitdir);
+    const char* rel = resolved + glen;
     if (rel[0] == '/') {
         rel++;
     }
-    static const char* const k_protected[] = {
-        ".git/hooks",
-        ".git/config",
-        ".git/objects",
-        ".git/HEAD",
-    };
-    for (size_t i = 0; i < sizeof(k_protected) / sizeof(k_protected[0]); i++) {
-        size_t plen = strlen(k_protected[i]);
-        if (strncmp(rel, k_protected[i], plen) == 0 &&
-            (rel[plen] == '\0' || rel[plen] == '/')) {
+    static const char* const k_sub[] = {"hooks", "config", "objects", "HEAD"};
+    for (size_t i = 0; i < sizeof(k_sub) / sizeof(k_sub[0]); i++) {
+        size_t plen = strlen(k_sub[i]);
+        if (strncmp(rel, k_sub[i], plen) == 0 && (rel[plen] == '\0' || rel[plen] == '/')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool
+is_protected_git_path(const char* canonical_root, const char* resolved)
+{
+    if (coding_path_is_within(canonical_root, resolved)) {
+        size_t      rlen = strlen(canonical_root);
+        const char* rel = resolved + rlen;
+        if (rel[0] == '/') {
+            rel++;
+        }
+        /* Protect .git worktree pointer file itself */
+        if (strcmp(rel, ".git") == 0) {
+            return true;
+        }
+        static const char* const k_protected[] = {
+            ".git/hooks",
+            ".git/config",
+            ".git/objects",
+            ".git/HEAD",
+        };
+        for (size_t i = 0; i < sizeof(k_protected) / sizeof(k_protected[0]); i++) {
+            size_t plen = strlen(k_protected[i]);
+            if (strncmp(rel, k_protected[i], plen) == 0 &&
+                (rel[plen] == '\0' || rel[plen] == '/')) {
+                return true;
+            }
+        }
+    }
+    /* Also protect resolved worktree gitdir and commondir metadata */
+    char gitdir[PATH_MAX];
+    char commondir[PATH_MAX];
+    if (resolve_git_dir_for_root(
+            canonical_root, gitdir, sizeof(gitdir), commondir, sizeof(commondir))) {
+        if (is_protected_within_gitdir(gitdir, resolved) ||
+            (commondir[0] && is_protected_within_gitdir(commondir, resolved))) {
             return true;
         }
     }
@@ -832,20 +971,41 @@ coding_shell_run_ex(const char*            workspace_root,
         snprintf(eff_cwd, sizeof(eff_cwd), "%s", root_real);
     }
 
+    char git_dir_root[PATH_MAX];
+    char git_common_root[PATH_MAX];
     char git_hooks_path[PATH_MAX + 32];
     char git_config_path[PATH_MAX + 32];
+    char git_common_hooks[PATH_MAX + 32];
+    char git_common_config[PATH_MAX + 32];
     bool has_git_hooks = false;
     bool has_git_config = false;
+    bool has_common_hooks = false;
+    bool has_common_config = false;
     struct stat gst;
-    if (snprintf(git_hooks_path, sizeof(git_hooks_path), "%s/.git/hooks", root_real) <
-            (int)sizeof(git_hooks_path) &&
-        stat(git_hooks_path, &gst) == 0 && S_ISDIR(gst.st_mode)) {
-        has_git_hooks = true;
-    }
-    if (snprintf(git_config_path, sizeof(git_config_path), "%s/.git/config", root_real) <
-            (int)sizeof(git_config_path) &&
-        stat(git_config_path, &gst) == 0 && S_ISREG(gst.st_mode)) {
-        has_git_config = true;
+    if (resolve_git_dir_for_root(
+            root_real, git_dir_root, sizeof(git_dir_root), git_common_root, sizeof(git_common_root))) {
+        if (snprintf(git_hooks_path, sizeof(git_hooks_path), "%s/hooks", git_dir_root) <
+                (int)sizeof(git_hooks_path) &&
+            stat(git_hooks_path, &gst) == 0 && S_ISDIR(gst.st_mode)) {
+            has_git_hooks = true;
+        }
+        if (snprintf(git_config_path, sizeof(git_config_path), "%s/config", git_dir_root) <
+                (int)sizeof(git_config_path) &&
+            stat(git_config_path, &gst) == 0 && S_ISREG(gst.st_mode)) {
+            has_git_config = true;
+        }
+        if (git_common_root[0]) {
+            if (snprintf(git_common_hooks, sizeof(git_common_hooks), "%s/hooks", git_common_root) <
+                    (int)sizeof(git_common_hooks) &&
+                stat(git_common_hooks, &gst) == 0 && S_ISDIR(gst.st_mode)) {
+                has_common_hooks = true;
+            }
+            if (snprintf(git_common_config, sizeof(git_common_config), "%s/config", git_common_root) <
+                    (int)sizeof(git_common_config) &&
+                stat(git_common_config, &gst) == 0 && S_ISREG(gst.st_mode)) {
+                has_common_config = true;
+            }
+        }
     }
 
     if (timeout_ms <= 0) {
@@ -967,6 +1127,16 @@ coding_shell_run_ex(const char*            workspace_root,
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = git_config_path;
                     argv[idx++] = git_config_path;
+                }
+                if (has_common_hooks && idx + 3 < 120) {
+                    argv[idx++] = "--ro-bind";
+                    argv[idx++] = git_common_hooks;
+                    argv[idx++] = git_common_hooks;
+                }
+                if (has_common_config && idx + 3 < 120) {
+                    argv[idx++] = "--ro-bind";
+                    argv[idx++] = git_common_config;
+                    argv[idx++] = git_common_config;
                 }
                 for (size_t i = 0; i < extra_n && idx + 6 < 120; i++) {
                     if (extra_has_hooks[i]) {
@@ -1528,6 +1698,123 @@ coding_exec_policy_match_rule(const char* command)
     return AI_EXEC_RULE_NONE;
 }
 
+static bool
+has_redirection_or_subshell(const char* command)
+{
+    if (!command || !command[0]) {
+        return false;
+    }
+    return strpbrk(command, "><`\n") != NULL || strstr(command, "$(") != NULL;
+}
+
+void
+coding_exec_policy_evaluate(const char*                  tool_name,
+                            const csilk_json_t*          args,
+                            ai_sandbox_mode_t            sandbox_mode,
+                            ai_approval_policy_t         policy,
+                            ai_approval_session_cache_t* cache,
+                            coding_exec_policy_eval_t*   out)
+{
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!tool_name || !tool_name[0]) {
+        return;
+    }
+
+    if (strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "list_dir") == 0 ||
+        strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "find_files") == 0 ||
+        strcmp(tool_name, "update_plan") == 0 || strcmp(tool_name, "shell_poll") == 0 ||
+        strcmp(tool_name, "shell_stop") == 0 || strcmp(tool_name, "view_image") == 0 ||
+        strcmp(tool_name, "delegate_task") == 0) {
+        out->is_safe_readonly = true;
+        return;
+    }
+
+    if (strcmp(tool_name, "apply_patch") == 0) {
+        snprintf(out->prefix_key, sizeof(out->prefix_key), "apply_patch");
+        if (sandbox_mode == AI_SANDBOX_READ_ONLY) {
+            return; /* tool itself returns explicit read-only sandbox error */
+        }
+        if (policy == AI_APPROVAL_NEVER || policy == AI_APPROVAL_ON_FAILURE) {
+            return;
+        }
+        if (cache && ai_approval_session_cache_contains(cache, "apply_patch")) {
+            return;
+        }
+        out->needs_approval = true;
+        snprintf(out->reason, sizeof(out->reason), "Modify workspace file via apply_patch");
+        return;
+    }
+
+    if (strcmp(tool_name, "shell_exec") == 0 || strcmp(tool_name, "shell_start") == 0) {
+        const char* cmd = args ? csilk_json_get_string(args, "command") : NULL;
+        bool        allow_net = args ? (csilk_json_get_bool(args, "allow_network") != 0) : false;
+        bool        chained = command_has_shell_chaining(cmd);
+        bool        has_redir = has_redirection_or_subshell(cmd);
+        char        prefix[96] = {0};
+        out->is_chained = chained;
+        if (!chained) {
+            extract_command_prefix(cmd, prefix, sizeof(prefix));
+            snprintf(out->prefix_key, sizeof(out->prefix_key), "shell:%s", prefix[0] ? prefix : "cmd");
+        }
+
+        ai_exec_rule_action_t ract = coding_exec_policy_match_rule(cmd);
+        out->matched_rule = ract;
+        out->is_dangerous = allow_net || is_dangerous_command(cmd);
+        out->is_safe_readonly = is_safe_readonly_command(cmd);
+
+        if (ract == AI_EXEC_RULE_FORBID) {
+            out->needs_approval = true;
+            snprintf(out->reason, sizeof(out->reason), "Command forbidden by exec_policy rule");
+            return;
+        }
+
+        if (policy == AI_APPROVAL_NEVER) {
+            return;
+        }
+
+        if (ract == AI_EXEC_RULE_PROMPT) {
+            out->needs_approval = true;
+            snprintf(out->reason, sizeof(out->reason), "Approval required by exec_policy rule");
+            return;
+        }
+
+        if (out->is_dangerous) {
+            out->needs_approval = true;
+            snprintf(out->reason,
+                     sizeof(out->reason),
+                     allow_net ? "Shell command requests network access"
+                               : "Potentially destructive or networked shell command");
+            return;
+        }
+
+        if (ract == AI_EXEC_RULE_ALLOW && !has_redir && !chained) {
+            return;
+        }
+
+        if (out->is_safe_readonly && policy != AI_APPROVAL_UNTRUSTED) {
+            return;
+        }
+
+        if (policy == AI_APPROVAL_ON_FAILURE) {
+            return;
+        }
+
+        if (!chained && cache && out->prefix_key[0] &&
+            ai_approval_session_cache_contains(cache, out->prefix_key)) {
+            return;
+        }
+
+        out->needs_approval = true;
+        snprintf(out->reason,
+                 sizeof(out->reason),
+                 out->is_safe_readonly ? "Untrusted approval policy requires confirmation"
+                                       : "Execute mutating shell command");
+    }
+}
+
 bool
 coding_exec_policy_needs_approval(const char*                  tool_name,
                                   const csilk_json_t*          args,
@@ -1539,114 +1826,13 @@ coding_exec_policy_needs_approval(const char*                  tool_name,
                                   char*                        out_reason,
                                   size_t                       reason_cap)
 {
+    coding_exec_policy_eval_t ev;
+    coding_exec_policy_evaluate(tool_name, args, sandbox_mode, policy, cache, &ev);
     if (out_prefix_key && key_cap > 0) {
-        out_prefix_key[0] = '\0';
+        snprintf(out_prefix_key, key_cap, "%s", ev.prefix_key);
     }
     if (out_reason && reason_cap > 0) {
-        out_reason[0] = '\0';
+        snprintf(out_reason, reason_cap, "%s", ev.reason);
     }
-    if (!tool_name || !tool_name[0]) {
-        return false;
-    }
-
-    if (strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "list_dir") == 0 ||
-        strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "find_files") == 0 ||
-        strcmp(tool_name, "update_plan") == 0 || strcmp(tool_name, "shell_poll") == 0 ||
-        strcmp(tool_name, "shell_stop") == 0 || strcmp(tool_name, "view_image") == 0 ||
-        strcmp(tool_name, "delegate_task") == 0) {
-        return false;
-    }
-
-    if (strcmp(tool_name, "apply_patch") == 0) {
-        if (out_prefix_key && key_cap > 0) {
-            snprintf(out_prefix_key, key_cap, "apply_patch");
-        }
-        if (sandbox_mode == AI_SANDBOX_READ_ONLY) {
-            return false; /* tool itself returns explicit read-only sandbox error */
-        }
-        if (policy == AI_APPROVAL_NEVER || policy == AI_APPROVAL_ON_FAILURE) {
-            return false;
-        }
-        if (cache && ai_approval_session_cache_contains(cache, "apply_patch")) {
-            return false;
-        }
-        if (out_reason && reason_cap > 0) {
-            snprintf(out_reason, reason_cap, "Modify workspace file via apply_patch");
-        }
-        return true;
-    }
-
-    if (strcmp(tool_name, "shell_exec") == 0 || strcmp(tool_name, "shell_start") == 0) {
-        const char* cmd = args ? csilk_json_get_string(args, "command") : NULL;
-        bool        allow_net = args ? (csilk_json_get_bool(args, "allow_network") != 0) : false;
-        bool        chained = command_has_shell_chaining(cmd);
-        char        prefix[96] = {0};
-        if (!chained) {
-            extract_command_prefix(cmd, prefix, sizeof(prefix));
-            if (out_prefix_key && key_cap > 0) {
-                snprintf(out_prefix_key, key_cap, "shell:%s", prefix[0] ? prefix : "cmd");
-            }
-        } else if (out_prefix_key && key_cap > 0) {
-            /* Never cache or match a 2-token session prefix for chained/redirected commands */
-            out_prefix_key[0] = '\0';
-        }
-
-        ai_exec_rule_action_t ract = coding_exec_policy_match_rule(cmd);
-        if (ract == AI_EXEC_RULE_FORBID) {
-            if (out_reason && reason_cap > 0) {
-                snprintf(out_reason, reason_cap, "Command forbidden by exec_policy rule");
-            }
-            return true;
-        }
-
-        if (policy == AI_APPROVAL_NEVER) {
-            return false;
-        }
-
-        if (ract == AI_EXEC_RULE_PROMPT) {
-            if (out_reason && reason_cap > 0) {
-                snprintf(out_reason, reason_cap, "Approval required by exec_policy rule");
-            }
-            return true;
-        }
-
-        bool dangerous = allow_net || is_dangerous_command(cmd);
-        if (dangerous) {
-            if (out_reason && reason_cap > 0) {
-                snprintf(out_reason,
-                         reason_cap,
-                         allow_net ? "Shell command requests network access"
-                                   : "Potentially destructive or networked shell command");
-            }
-            return true;
-        }
-
-        if (ract == AI_EXEC_RULE_ALLOW && !chained) {
-            return false;
-        }
-
-        bool safe_ro = is_safe_readonly_command(cmd);
-        if (safe_ro && policy != AI_APPROVAL_UNTRUSTED) {
-            return false;
-        }
-
-        if (policy == AI_APPROVAL_ON_FAILURE) {
-            return false;
-        }
-
-        if (!chained && cache && out_prefix_key && out_prefix_key[0] &&
-            ai_approval_session_cache_contains(cache, out_prefix_key)) {
-            return false;
-        }
-
-        if (out_reason && reason_cap > 0) {
-            snprintf(out_reason,
-                     reason_cap,
-                     safe_ro ? "Untrusted approval policy requires confirmation"
-                             : "Execute mutating shell command");
-        }
-        return true;
-    }
-
-    return false;
+    return ev.needs_approval;
 }

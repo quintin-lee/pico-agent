@@ -30,6 +30,14 @@ typedef struct {
     char                  notify_cmd[512];
     bool                  has_env_policy;
     ai_shell_env_policy_t env_policy;
+    char                  personality[24];
+    char                  developer_instructions[2048];
+    char                  model_instructions_file[PATH_MAX];
+    ai_coding_hooks_t     hooks;
+    bool                  has_hooks_enabled;
+    bool                  hooks_enabled;
+    bool                  has_mcp_pool;
+    bool                  mcp_pool;
     char                  profile[64];
     char                  workspace_trust_level[16]; /* "trusted", "untrusted", or "unset" */
     bool                  workspace_trust_restricted;
@@ -70,6 +78,18 @@ int         pico_coding_config_remove_exec_rule(const char* prefix,
                                                 const char* workspace_root,
                                                 char*       err_buf,
                                                 size_t      err_cap);
+int         pico_coding_config_set_feature(const char* name,
+                                           bool        enabled,
+                                           bool        workspace,
+                                           const char* workspace_root,
+                                           char*       err_buf,
+                                           size_t      err_cap);
+int         pico_coding_config_set_key(const char* key,
+                                       const char* value,
+                                       bool        workspace,
+                                       const char* workspace_root,
+                                       char*       err_buf,
+                                       size_t      err_cap);
 
 #ifdef __cplusplus
 }

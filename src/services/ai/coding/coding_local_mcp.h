@@ -82,9 +82,27 @@ csilk_ai_tool_t* coding_local_mcp_build_tools(const char* workspace_root, size_t
 void coding_local_mcp_free_tools(csilk_ai_tool_t* tools, size_t count);
 
 /**
- * @brief Invalidate cached local MCP tool discovery results.
+ * @brief Invalidate cached local MCP tool discovery results and shut down pooled stdio clients.
  */
 void coding_local_mcp_invalidate_cache(void);
+
+/**
+ * @brief Enable or disable persistent stdio MCP session pooling.
+ */
+void coding_local_mcp_set_pool_enabled(bool enabled);
+
+/**
+ * @brief Returns true if persistent stdio MCP session pooling is enabled.
+ */
+bool coding_local_mcp_is_pool_enabled(void);
+
+/**
+ * @brief List discovered tool names (unqualified) for a given local MCP server.
+ */
+size_t coding_local_mcp_list_server_tools(const char* workspace_root,
+                                          const char* server_name,
+                                          char        out_names[][128],
+                                          size_t      max_items);
 
 /**
  * @brief Route a `mcp_local:<server>:<tool>` call to the corresponding local MCP server.

@@ -2153,10 +2153,20 @@ exec_delegate_task(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
     if (!task || !task[0]) {
         return ai_tool_json_error("task is required", 0);
     }
+    const char*       req_role = csilk_json_get_string(args, "role");
+    const char*       role_name = (req_role && req_role[0]) ? req_role : "default";
     const char*       req_mode = csilk_json_get_string(args, "mode");
     ai_sandbox_mode_t sub_sb = AI_SANDBOX_READ_ONLY;
     bool              downgraded = false;
-    if (req_mode && strcasecmp(req_mode, "workspace-write") == 0) {
+    bool              wants_write = false;
+    if (strcasecmp(role_name, "explorer") == 0 || strcasecmp(role_name, "reviewer") == 0) {
+        wants_write = false;
+    } else if (req_mode && strcasecmp(req_mode, "workspace-write") == 0) {
+        wants_write = true;
+    } else if (!req_mode && strcasecmp(role_name, "worker") == 0) {
+        wants_write = true;
+    }
+    if (wants_write) {
         if (ctx->sandbox_mode != AI_SANDBOX_READ_ONLY &&
             ctx->approval_policy == AI_APPROVAL_NEVER) {
             sub_sb = AI_SANDBOX_WORKSPACE_WRITE;
@@ -2209,16 +2219,25 @@ exec_delegate_task(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
         snprintf(sub.reasoning_effort, sizeof(sub.reasoning_effort), "%s", req_effort);
     }
 
-    size_t plen = strlen(task) + 160;
+    const char* role_framing =
+        "Focused delegated sub-task (return a concise, factual report with concrete file paths and line numbers):";
+    if (strcasecmp(role_name, "explorer") == 0) {
+        role_framing =
+            "Explorer subagent (read-only): quickly map relevant files, symbols, call paths, and concrete line numbers. Do not edit files.";
+    } else if (strcasecmp(role_name, "reviewer") == 0) {
+        role_framing =
+            "Reviewer subagent (read-only): inspect code and diff for bugs, security risks, edge cases, and regressions. Report findings ordered by severity with file:line references.";
+    } else if (strcasecmp(role_name, "worker") == 0) {
+        role_framing =
+            "Worker subagent: complete the bounded implementation task cleanly, verify relevant checks, and report exact changed files and results.";
+    }
+    size_t plen = strlen(task) + strlen(role_framing) + 32;
     char*  prompt = (char*)malloc(plen);
     if (!prompt) {
         ai_runtime_context_free(&sub);
         return ai_tool_json_error("out of memory", 0);
     }
-    snprintf(prompt,
-             plen,
-             "Focused delegated sub-task (return a concise, factual report with concrete file paths and line numbers):\n\n%s",
-             task);
+    snprintf(prompt, plen, "%s\n\n%s", role_framing, task);
     csilk_json_t* umsg = csilk_json_object();
     csilk_json_add_string(umsg, "role", "user");
     csilk_json_add_string(umsg, "content", prompt);
@@ -2233,6 +2252,7 @@ exec_delegate_task(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
         ai_runtime_execute_with_callbacks(NULL, &sub, &extra_cbs, &bridge, NULL);
     csilk_json_t*       res = csilk_json_object();
     csilk_json_add_bool(res, "ok", sres.status.code == AI_RUNTIME_ERR_OK);
+    csilk_json_add_string(res, "role", role_name);
     csilk_json_add_string(res, "mode", ai_sandbox_mode_to_string(sub_sb));
     if (downgraded) {
         csilk_json_add_string(res, "note", "downgraded to read-only because parent session is not auto-approved workspace-write");
@@ -2505,6 +2525,8 @@ ai_tool_coding_register_all(void)
         ai_schema_add_prop_enum(s, "mode", "Sandbox mode (default read-only)", k_modes, 2);
         ai_schema_add_prop(s, "max_turns", "integer", "Maximum iterations for the subagent (default 10, max 15)");
         ai_schema_add_prop(s, "model", "string", "Optional model override for the subagent");
+        static const char* const k_roles[] = {"default", "explorer", "reviewer", "worker"};
+        ai_schema_add_prop_enum(s, "role", "Optional subagent role preset", k_roles, 4);
         static const char* const k_efforts[] = {"auto", "low", "medium", "high"};
         ai_schema_add_prop_enum(s, "reasoning_effort", "Optional reasoning effort override", k_efforts, 4);
         ai_schema_add_required(s, "task");

@@ -6,6 +6,7 @@
 #include "application/ai/config_provider.h"
 #include "services/ai/coding/coding_bg_proc.h"
 #include "services/ai/coding/coding_context.h"
+#include "services/ai/coding/coding_hooks.h"
 #include "services/ai/coding/coding_image.h"
 #include "services/ai/coding/coding_local_mcp.h"
 #include "services/ai/coding/coding_prompts.h"
@@ -159,6 +160,8 @@ void
 pico_local_runtime_shutdown(void)
 {
     coding_bg_proc_stop_all();
+    coding_local_mcp_invalidate_cache();
+    coding_hooks_clear();
     coding_exec_policy_clear_rules();
     coding_shell_env_policy_reset();
     ai_config_provider_shutdown();
@@ -402,6 +405,16 @@ apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_coding_config_t
     }
     coding_exec_policy_set_rules(out_cfg->exec_rules, out_cfg->exec_rule_count);
     coding_shell_env_policy_set(&out_cfg->env_policy);
+    coding_hooks_set(&out_cfg->hooks);
+    if (out_cfg->has_hooks_enabled) {
+        coding_hooks_set_enabled(out_cfg->hooks_enabled);
+    }
+    if (out_cfg->has_mcp_pool) {
+        coding_local_mcp_set_pool_enabled(out_cfg->mcp_pool);
+    }
+    coding_context_set_overrides(out_cfg->personality,
+                                 out_cfg->developer_instructions,
+                                 out_cfg->model_instructions_file);
 
     if (!opts->provider && out_cfg->provider[0]) {
         opts->provider = out_cfg->provider;
@@ -1657,6 +1670,11 @@ pico_cli_run_exec(int argc, char** argv)
                                &stats,
                                &last_msg);
 
+    coding_hooks_run_stop(ws_real,
+                          session_id,
+                          rc == 0 ? "ok" : "error",
+                          stats.total_tokens,
+                          last_msg ? last_msg : "");
     if (cfg.notify_cmd[0]) {
         pico_cli_fire_notify(cfg.notify_cmd,
                              session_id,
@@ -2342,6 +2360,7 @@ run_interactive_with_opts(cli_opts_t* opts)
             total_tokens += st.total_tokens;
             total_tool_calls += st.tool_calls_count;
             total_cost += st.total_cost;
+            coding_hooks_run_stop(ws_real, session_id, "ok", st.total_tokens, "");
             if (cfg.notify_cmd[0]) {
                 pico_cli_fire_notify(cfg.notify_cmd, session_id, ws_real, "ok", st.total_tokens, "", false);
             }
@@ -2862,6 +2881,11 @@ pico_cli_run_review(int argc, char** argv)
             rc = 1;
         }
     }
+    coding_hooks_run_stop(ws_real,
+                          "",
+                          rc == 0 ? "ok" : "error",
+                          0,
+                          last_msg ? last_msg : "");
     if (cfg.notify_cmd[0]) {
         pico_cli_fire_notify(cfg.notify_cmd,
                              "",

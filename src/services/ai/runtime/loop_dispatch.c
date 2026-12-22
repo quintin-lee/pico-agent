@@ -9,6 +9,7 @@
 #include "services/ai/policy/risk.h"
 #include "services/ai/tools/dispatcher.h"
 #include "services/ai/tools/registry.h"
+#include "services/ai/coding/coding_hooks.h"
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai_tools.h"
 #include <stdio.h>
@@ -401,6 +402,24 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
             if (decision) {
                 ai_policy_decision_free(decision);
             }
+            if (!tasks[t].result_str && ctx->enable_coding_tools) {
+                char block_reason[512] = {0};
+                if (!coding_hooks_run_pre_tool(ctx->workspace_root,
+                                               tasks[t].tool_name,
+                                               tasks[t].raw_arguments,
+                                               block_reason,
+                                               sizeof(block_reason))) {
+                    csilk_json_t* err_obj = csilk_json_object();
+                    csilk_json_add_string(err_obj, "error", "blocked_by_hook");
+                    csilk_json_add_string(err_obj,
+                                          "reason",
+                                          block_reason[0] ? block_reason : "Blocked by PreToolUse hook");
+                    size_t elen = 0;
+                    tasks[t].result_str = csilk_json_serialize(err_obj, &elen);
+                    csilk_json_free(err_obj);
+                    tasks[t].executed = false;
+                }
+            }
         }
 
         /* 2. 并行 Worker 执行（堆分配线程句柄，避免 8×8MB 栈帧虚占） */
@@ -441,6 +460,14 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
         for (size_t t = 0; t < chunk_calls; t++) {
             if (tasks[t].executed) {
                 ai_runtime_limits_record_tool_call(&ctx->stats, 1);
+                if (ctx->enable_coding_tools) {
+                    coding_hooks_run_post_tool(ctx->workspace_root,
+                                               tasks[t].tool_name,
+                                               tasks[t].raw_arguments,
+                                               tasks[t].result_str,
+                                               !tasks[t].success,
+                                               tasks[t].span_ms);
+                }
             }
             if (trace) {
                 ai_trace_add_tool_span(trace,
@@ -605,6 +632,22 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                                              : NULL;
                     if (sh_cmd && coding_exec_policy_match_rule(sh_cmd) == AI_EXEC_RULE_FORBID) {
                         result_str = strdup("{\"error\":\"exec_policy_forbidden\",\"reason\":\"Command blocked by configured exec_policy rule\"}");
+                        executed = 0;
+                    } else {
+                    char hook_block[512] = {0};
+                    if (!coding_hooks_run_pre_tool(ctx->workspace_root,
+                                                   tc->name,
+                                                   tc->arguments,
+                                                   hook_block,
+                                                   sizeof(hook_block))) {
+                        csilk_json_t* err_obj = csilk_json_object();
+                        csilk_json_add_string(err_obj, "error", "blocked_by_hook");
+                        csilk_json_add_string(err_obj,
+                                              "reason",
+                                              hook_block[0] ? hook_block : "Blocked by PreToolUse hook");
+                        size_t elen = 0;
+                        result_str = csilk_json_serialize(err_obj, &elen);
+                        csilk_json_free(err_obj);
                         executed = 0;
                     } else {
                     char prefix_key[AI_APPROVAL_KEY_LEN] = {0};
@@ -859,6 +902,7 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                         }
                     }
                     }
+                    }
                 }
             } else if (loop_call_seen(seen_hashes, *seen_count, call_hash)) {
                 result_str = strdup("{\"error\":\"duplicate_call\",\"note\":\"identical tool call "
@@ -900,6 +944,14 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
 
         if (executed) {
             ai_runtime_limits_record_tool_call(&ctx->stats, 1);
+            if (ctx->enable_coding_tools) {
+                coding_hooks_run_post_tool(ctx->workspace_root,
+                                           tc->name,
+                                           tc->arguments,
+                                           result_str,
+                                           !tool_success,
+                                           span_ms);
+            }
         }
         if (trace) {
             ai_trace_add_tool_span(trace,

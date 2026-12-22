@@ -139,17 +139,32 @@ is_timeout_error_msg(const char* emsg)
 }
 
 static bool
+is_context_overflow_error_msg(const char* emsg)
+{
+    if (!emsg || !emsg[0]) {
+        return false;
+    }
+    return strcasestr(emsg, "context_length_exceeded") != NULL ||
+           strcasestr(emsg, "maximum context length") != NULL ||
+           strcasestr(emsg, "too many tokens") != NULL ||
+           strcasestr(emsg, "context window") != NULL ||
+           strcasestr(emsg, "prompt is too long") != NULL ||
+           strcasestr(emsg, "input is too long") != NULL;
+}
+
+static bool
 is_non_retryable_runtime_error(const char* emsg)
 {
     if (!emsg || !emsg[0]) {
         return false;
     }
+    if (is_context_overflow_error_msg(emsg)) {
+        return true;
+    }
     static const char* const k_tokens[] = {
-        "400",          "401",      "403",       "404",       "408",
-        "429",          "502",      "503",       "504",       "524",
-        "CURL error",   "Timeout",  "timed out", "Network",   "TLS",
-        "Auth",         "RateLimit","Quota",     "Cancelled", "InvalidArgument",
-        "Unsupported",  "Protocol", "SSRF",
+        "400", "401", "403", "404", "422",
+        "Auth", "Quota", "Cancelled", "InvalidArgument",
+        "Unsupported", "Protocol", "SSRF",
     };
     for (size_t i = 0; i < sizeof(k_tokens) / sizeof(k_tokens[0]); i++) {
         if (strstr(emsg, k_tokens[i]) != NULL) {
@@ -157,6 +172,112 @@ is_non_retryable_runtime_error(const char* emsg)
         }
     }
     return false;
+}
+
+static void
+loop_sleep_cancelable_ms(long delay_ms, const volatile bool* cancel_token)
+{
+    long remaining = delay_ms;
+    while (remaining > 0) {
+        if (cancel_token && *cancel_token) {
+            break;
+        }
+        long chunk = remaining > 50L ? 50L : remaining;
+        struct timespec backoff = {.tv_sec = 0, .tv_nsec = chunk * 1000000L};
+        nanosleep(&backoff, NULL);
+        remaining -= chunk;
+    }
+}
+
+static void
+loop_compact_messages_emergency(csilk_ai_message_t* msgs, size_t* mc_ptr, size_t initial_mc)
+{
+    if (!msgs || !mc_ptr || *mc_ptr == 0) {
+        return;
+    }
+    size_t mc = *mc_ptr;
+    size_t keep_recent = (mc > 6) ? (mc - 6) : initial_mc;
+    if (keep_recent < initial_mc) {
+        keep_recent = initial_mc;
+    }
+
+    /* 1. Shrink all older tool outputs (>256 bytes) to compact summaries */
+    for (size_t i = 0; i < keep_recent; i++) {
+        if (!msgs[i].role || strcmp(msgs[i].role, "tool") != 0 || !msgs[i].content) {
+            continue;
+        }
+        size_t len = strlen(msgs[i].content);
+        if (len <= 256) {
+            continue;
+        }
+        char preview[120];
+        size_t plen = len > 96 ? 96 : len;
+        while (plen > 0 && ((unsigned char)msgs[i].content[plen] & 0xC0) == 0x80) {
+            plen--;
+        }
+        memcpy(preview, msgs[i].content, plen);
+        preview[plen] = '\0';
+        char* stub = (char*)malloc(256);
+        if (stub) {
+            snprintf(stub,
+                     256,
+                     "[emergency compacted tool output: %zu bytes; preview: %s...]",
+                     len,
+                     preview);
+            free((void*)msgs[i].content);
+            msgs[i].content = stub;
+        }
+    }
+
+    /* 2. Collapse oldest half of middle non-system messages into one assistant summary note */
+    size_t sys_end = 0;
+    while (sys_end < mc && msgs[sys_end].role && strcmp(msgs[sys_end].role, "system") == 0) {
+        sys_end++;
+    }
+    if (mc > sys_end + 8) {
+        size_t middle_start = sys_end;
+        size_t keep_tail = 6;
+        size_t drop_end = middle_start + (mc - keep_tail - middle_start) / 2;
+        /* Avoid splitting right before a tool message whose parent tool_call is dropped */
+        while (drop_end < mc - keep_tail && msgs[drop_end].role &&
+               strcmp(msgs[drop_end].role, "tool") == 0) {
+            drop_end++;
+        }
+        if (drop_end > middle_start + 1 && drop_end < mc) {
+            size_t dropped = drop_end - middle_start;
+            for (size_t i = middle_start; i < drop_end; i++) {
+                free((void*)msgs[i].content);
+                free((void*)msgs[i].tool_call_id);
+                if (msgs[i].tool_calls) {
+                    for (size_t j = 0; j < msgs[i].tool_call_count; j++) {
+                        free(msgs[i].tool_calls[j].id);
+                        free(msgs[i].tool_calls[j].name);
+                        free(msgs[i].tool_calls[j].arguments);
+                    }
+                    free(msgs[i].tool_calls);
+                }
+            }
+            char* note = (char*)malloc(160);
+            if (note) {
+                snprintf(note,
+                         160,
+                         "[emergency compacted %zu earlier messages due to context limit]",
+                         dropped);
+                msgs[middle_start] = (csilk_ai_message_t){
+                    .role = "assistant",
+                    .content = note,
+                    .tool_call_id = NULL,
+                    .tool_calls = NULL,
+                    .tool_call_count = 0,
+                };
+                size_t tail_count = mc - drop_end;
+                memmove(&msgs[middle_start + 1],
+                        &msgs[drop_end],
+                        tail_count * sizeof(csilk_ai_message_t));
+                *mc_ptr = middle_start + 1 + tail_count;
+            }
+        }
+    }
 }
 
 static void
@@ -318,20 +439,39 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
         csilk_ai_chat_response_t ai_res = {0};
         int                      rc = csilk_ai_chat(env.ai_inst, &req, &ai_res);
 
-        /* Runtime 层兜底重试：仅当本轮尚未向客户端流出正文且错误非 cmodel/HTTP 不可重试类时生效 */
-        for (int attempt = 0; rc != 0 && attempt < 2; attempt++) {
+        /* Runtime 层兜底重试：对瞬态 HTTP/超时错误做可取消指数退避重试，
+         * 对上下文超限错误做一次紧急压缩后重试。 */
+        static const long k_retry_delays_ms[3] = {500L, 1200L, 2500L};
+        bool              overflow_retried = false;
+        for (int attempt = 0; rc != 0 && attempt < 3; attempt++) {
             const char* emsg =
                 (ai_res.error_message && ai_res.error_message[0]) ? ai_res.error_message : "";
-            if (bridge.accumulated_len > 0 || is_non_retryable_runtime_error(emsg) ||
-                (ctx->cancel_token && *(ctx->cancel_token))) {
+            if (bridge.accumulated_len > 0 || (ctx->cancel_token && *(ctx->cancel_token))) {
+                break;
+            }
+            if (!overflow_retried && is_context_overflow_error_msg(emsg)) {
+                overflow_retried = true;
+                size_t old_mc = env.mc;
+                loop_compact_messages_emergency(env.msgs, &env.mc, env.initial_mc);
+                if (env.mc == old_mc) {
+                    break;
+                }
+                req.messages = env.msgs;
+                req.message_count = env.mc;
+                csilk_ai_chat_response_free(&ai_res);
+                memset(&ai_res, 0, sizeof(ai_res));
+                rc = csilk_ai_chat(env.ai_inst, &req, &ai_res);
+                continue;
+            }
+            if (is_non_retryable_runtime_error(emsg)) {
                 break;
             }
             csilk_ai_chat_response_free(&ai_res);
             memset(&ai_res, 0, sizeof(ai_res));
-            long            delay_ms = (attempt == 0) ? 500L : 1500L;
-            struct timespec backoff = {.tv_sec = delay_ms / 1000L,
-                                       .tv_nsec = (delay_ms % 1000L) * 1000000L};
-            nanosleep(&backoff, NULL);
+            loop_sleep_cancelable_ms(k_retry_delays_ms[attempt], ctx->cancel_token);
+            if (ctx->cancel_token && *(ctx->cancel_token)) {
+                break;
+            }
             rc = csilk_ai_chat(env.ai_inst, &req, &ai_res);
         }
 

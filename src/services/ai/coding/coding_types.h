@@ -66,6 +66,16 @@ typedef enum {
 } ai_env_policy_mode_t;
 
 #define AI_MAX_ENV_RULES 16
+#define AI_MAX_HOOK_CMDS 8
+
+typedef struct {
+    char   pre_tool_use[AI_MAX_HOOK_CMDS][512];
+    size_t pre_tool_use_count;
+    char   post_tool_use[AI_MAX_HOOK_CMDS][512];
+    size_t post_tool_use_count;
+    char   stop[AI_MAX_HOOK_CMDS][512];
+    size_t stop_count;
+} ai_coding_hooks_t;
 
 typedef struct {
     ai_env_policy_mode_t mode;

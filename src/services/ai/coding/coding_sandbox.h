@@ -83,6 +83,26 @@ int coding_shell_run(const char*          workspace_root,
                      void*                chunk_udata,
                      coding_shell_result_t* out_res);
 
+typedef struct {
+    bool                  needs_approval;
+    ai_exec_rule_action_t matched_rule;
+    bool                  is_safe_readonly;
+    bool                  is_dangerous;
+    bool                  is_chained;
+    char                  prefix_key[128];
+    char                  reason[256];
+} coding_exec_policy_eval_t;
+
+/**
+ * @brief Structured evaluation of whether a coding tool call requires approval.
+ */
+void coding_exec_policy_evaluate(const char*                  tool_name,
+                                 const csilk_json_t*          args,
+                                 ai_sandbox_mode_t            sandbox_mode,
+                                 ai_approval_policy_t         policy,
+                                 ai_approval_session_cache_t* cache,
+                                 coding_exec_policy_eval_t*   out);
+
 /**
  * @brief Evaluate whether a coding tool call requires interactive user approval.
  * @return true if approval is required before executing.

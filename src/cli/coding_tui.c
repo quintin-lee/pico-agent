@@ -5,6 +5,7 @@
 #include "application/ai/config_provider.h"
 #include "services/ai/coding/coding_bg_proc.h"
 #include "services/ai/coding/coding_context.h"
+#include "services/ai/coding/coding_hooks.h"
 #include "services/ai/coding/coding_image.h"
 #include "services/ai/coding/coding_local_mcp.h"
 #include "services/ai/coding/coding_prompts.h"
@@ -1801,6 +1802,11 @@ tui_turn_worker(void* arg)
         ssize_t ignored_b = write(STDOUT_FILENO, "\x07", 1);
         (void)ignored_b;
     }
+    coding_hooks_run_stop(ws_copy,
+                          sid_copy,
+                          was_cancelled ? "cancelled" : (status.code == AI_RUNTIME_ERR_OK ? "ok" : "error"),
+                          last_tok_copy,
+                          last_msg_copy);
     if (notify_copy[0]) {
         pico_cli_fire_notify(notify_copy,
                              sid_copy,

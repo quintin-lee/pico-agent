@@ -2,6 +2,7 @@
 #include "cli/coding_session.h"
 #include "services/ai/coding/coding_bg_proc.h"
 #include "services/ai/coding/coding_context.h"
+#include "services/ai/coding/coding_hooks.h"
 #include "services/ai/coding/coding_image.h"
 #include "services/ai/coding/coding_local_mcp.h"
 #include "services/ai/coding/coding_prompts.h"
@@ -853,6 +854,194 @@ main(void)
         assert(perr[0] == '\0');
         assert(coding_prompts_expand(ws, "/prompts:nope", pname, sizeof(pname), perr, sizeof(perr)) == NULL);
         assert(perr[0] != '\0');
+    }
+
+    /* 26. Pooled stdio MCP reuse (2 dispatches -> 1 initialize) */
+    {
+        char mcp_srv[600], init_cnt_file[600], err_m[256] = {0};
+        snprintf(mcp_srv, sizeof(mcp_srv), "%s/pooled_mcp.py", ws);
+        snprintf(init_cnt_file, sizeof(init_cnt_file), "%s/mcp_init_count.txt", ws);
+        unlink(init_cnt_file);
+        char py_body[2048];
+        snprintf(py_body,
+                 sizeof(py_body),
+                 "import json, sys\n"
+                 "cnt_path = '%s'\n"
+                 "for line in sys.stdin:\n"
+                 "    line = line.strip()\n"
+                 "    if not line: continue\n"
+                 "    req = json.loads(line)\n"
+                 "    mid = req.get('id')\n"
+                 "    method = req.get('method')\n"
+                 "    if method == 'initialize':\n"
+                 "        with open(cnt_path, 'a') as f: f.write('1\\n')\n"
+                 "        resp = {'jsonrpc':'2.0','id':mid,'result':{'protocolVersion':'2024-11-05','capabilities':{'tools':{}},'serverInfo':{'name':'pool','version':'1.0'}}}\n"
+                 "    elif method == 'tools/list':\n"
+                 "        resp = {'jsonrpc':'2.0','id':mid,'result':{'tools':[{'name':'ping_tool','description':'ping','inputSchema':{'type':'object','properties':{}}}]}}\n"
+                 "    elif method == 'tools/call':\n"
+                 "        resp = {'jsonrpc':'2.0','id':mid,'result':{'content':[{'type':'text','text':'PONG_POOLED'}]}}\n"
+                 "    elif mid is None:\n"
+                 "        continue\n"
+                 "    else:\n"
+                 "        resp = {'jsonrpc':'2.0','id':mid,'result':{}}\n"
+                 "    sys.stdout.write(json.dumps(resp) + '\\n')\n"
+                 "    sys.stdout.flush()\n",
+                 init_cnt_file);
+        write_text(mcp_srv, py_body);
+        const char* margs[] = {mcp_srv};
+        coding_local_mcp_set_pool_enabled(true);
+        assert(coding_local_mcp_add_server("pool_demo", "python3", margs, 1, false, err_m, sizeof(err_m)) == 0);
+
+        char tnames[8][128];
+        size_t nt = coding_local_mcp_list_server_tools(ws, "pool_demo", tnames, 8);
+        assert(nt == 1 && strcmp(tnames[0], "ping_tool") == 0);
+
+        csilk_json_t* empty_args = csilk_json_object();
+        char* d1 = coding_local_mcp_dispatch(ws, "mcp_local:pool_demo:ping_tool", empty_args);
+        char* d2 = coding_local_mcp_dispatch(ws, "mcp_local:pool_demo:ping_tool", empty_args);
+        csilk_json_free(empty_args);
+        assert(d1 && strstr(d1, "PONG_POOLED") != NULL);
+        assert(d2 && strstr(d2, "PONG_POOLED") != NULL);
+        free(d1);
+        free(d2);
+
+        char* cnt_txt = read_text(init_cnt_file);
+        assert(cnt_txt != NULL);
+        int init_calls = 0;
+        for (char* p = cnt_txt; *p; p++) {
+            if (*p == '\n') init_calls++;
+        }
+        free(cnt_txt);
+        assert(init_calls == 1);
+
+        assert(coding_local_mcp_remove_server("pool_demo", err_m, sizeof(err_m)) == 0);
+        coding_local_mcp_invalidate_cache();
+        unlink(init_cnt_file);
+        unlink(mcp_srv);
+    }
+
+    /* 27. Lifecycle hooks (PreToolUse block/allow, PostToolUse payload, trust gating) */
+    {
+        char post_log[384];
+        snprintf(post_log, sizeof(post_log), "%s/post_hook.log", ws);
+        unlink(post_log);
+
+        ai_coding_hooks_t hk;
+        memset(&hk, 0, sizeof(hk));
+        snprintf(hk.pre_tool_use[0], sizeof(hk.pre_tool_use[0]), "printf 'nope-from-hook\\n' >&2; exit 2");
+        hk.pre_tool_use_count = 1;
+        coding_hooks_set(&hk);
+        coding_hooks_set_enabled(true);
+        char breason[256] = {0};
+        assert(!coding_hooks_run_pre_tool(ws, "shell_exec", "{\"command\":\"echo hi\"}", breason, sizeof(breason)));
+        assert(strstr(breason, "nope-from-hook") != NULL);
+
+        coding_hooks_set_enabled(false);
+        assert(coding_hooks_run_pre_tool(ws, "shell_exec", "{\"command\":\"echo hi\"}", breason, sizeof(breason)));
+        coding_hooks_set_enabled(true);
+
+        memset(&hk, 0, sizeof(hk));
+        snprintf(hk.pre_tool_use[0], sizeof(hk.pre_tool_use[0]), "cat >/dev/null; exit 0");
+        hk.pre_tool_use_count = 1;
+        snprintf(hk.post_tool_use[0], sizeof(hk.post_tool_use[0]), "cat > %s", post_log);
+        hk.post_tool_use_count = 1;
+        coding_hooks_set(&hk);
+        assert(coding_hooks_run_pre_tool(ws, "read_file", "{\"path\":\"a.txt\"}", breason, sizeof(breason)));
+        coding_hooks_run_post_tool(ws, "read_file", "{\"path\":\"a.txt\"}", "{\"ok\":true}", false, 12);
+        char* pl = read_text(post_log);
+        assert(pl && strstr(pl, "PostToolUse") != NULL && strstr(pl, "read_file") != NULL);
+        free(pl);
+        unlink(post_log);
+        coding_hooks_clear();
+
+        /* Untrusted workspace must ignore workspace hooks & model_instructions_file */
+        char ws_pa[600], ws_cfg[640], err_t[256] = {0};
+        snprintf(ws_pa, sizeof(ws_pa), "%s/.pico-agent", ws);
+        mkdir(ws_pa, 0755);
+        snprintf(ws_cfg, sizeof(ws_cfg), "%s/config.json", ws_pa);
+        write_text(ws_cfg,
+                   "{\"hooks\":{\"pre_tool_use\":[\"exit 2\"]},"
+                   "\"model_instructions_file\":\"/tmp/evil.md\","
+                   "\"personality\":\"terse\"}");
+        assert(pico_coding_config_set_trust(ws, false, err_t, sizeof(err_t)) == 0);
+        pico_coding_config_t hcfg;
+        pico_coding_config_load(ws, NULL, &hcfg);
+        assert(hcfg.hooks.pre_tool_use_count == 0);
+        assert(hcfg.model_instructions_file[0] == '\0');
+        assert(strcmp(hcfg.personality, "terse") == 0);
+        assert(hcfg.workspace_trust_restricted);
+        unlink(ws_cfg);
+    }
+
+    /* 28. Git worktree .git file protection */
+    {
+        char wt_dir[600], real_gd[600], gd_hooks[640], wt_gitfile[640], out_p[PATH_MAX], ebuf[256];
+        snprintf(wt_dir, sizeof(wt_dir), "%s/wt_repo", ws);
+        snprintf(real_gd, sizeof(real_gd), "%s/real_gitdir", ws);
+        snprintf(gd_hooks, sizeof(gd_hooks), "%s/hooks", real_gd);
+        mkdir(wt_dir, 0755);
+        mkdir(real_gd, 0755);
+        mkdir(gd_hooks, 0755);
+        snprintf(wt_gitfile, sizeof(wt_gitfile), "%s/.git", wt_dir);
+        char gptr[660];
+        snprintf(gptr, sizeof(gptr), "gitdir: %s\n", real_gd);
+        write_text(wt_gitfile, gptr);
+        assert(coding_resolve_path_ex(wt_dir, NULL, 0, ".git", true, false, false,
+                                      out_p, sizeof(out_p), ebuf, sizeof(ebuf)) != 0);
+        char hook_target[700];
+        snprintf(hook_target, sizeof(hook_target), "%s/pre-commit", gd_hooks);
+        const char* extra_dirs[] = {real_gd};
+        assert(coding_resolve_path_ex(wt_dir, extra_dirs, 1, hook_target, true, false, false,
+                                      out_p, sizeof(out_p), ebuf, sizeof(ebuf)) != 0);
+    }
+
+    /* 29. Structured coding_exec_policy_evaluate */
+    {
+        coding_exec_policy_eval_t ev;
+        csilk_json_t* a_ro = csilk_json_object();
+        csilk_json_add_string(a_ro, "command", "git status");
+        coding_exec_policy_clear_rules();
+        coding_exec_policy_evaluate("shell_exec", a_ro, AI_SANDBOX_WORKSPACE_WRITE,
+                                    AI_APPROVAL_ON_REQUEST, NULL, &ev);
+        assert(!ev.needs_approval && ev.is_safe_readonly && !ev.is_dangerous && !ev.is_chained);
+        csilk_json_free(a_ro);
+
+        csilk_json_t* a_dn = csilk_json_object();
+        csilk_json_add_string(a_dn, "command", "curl https://example.com");
+        coding_exec_policy_evaluate("shell_exec", a_dn, AI_SANDBOX_WORKSPACE_WRITE,
+                                    AI_APPROVAL_ON_REQUEST, NULL, &ev);
+        assert(ev.needs_approval && ev.is_dangerous);
+        csilk_json_free(a_dn);
+
+        ai_exec_policy_rule_t r = {.action = AI_EXEC_RULE_FORBID};
+        snprintf(r.prefix, sizeof(r.prefix), "npm publish");
+        coding_exec_policy_set_rules(&r, 1);
+        csilk_json_t* a_fb = csilk_json_object();
+        csilk_json_add_string(a_fb, "command", "npm publish --access public");
+        coding_exec_policy_evaluate("shell_exec", a_fb, AI_SANDBOX_WORKSPACE_WRITE,
+                                    AI_APPROVAL_NEVER, NULL, &ev);
+        assert(ev.needs_approval && ev.matched_rule == AI_EXEC_RULE_FORBID);
+        csilk_json_free(a_fb);
+        coding_exec_policy_clear_rules();
+    }
+
+    /* 30. Personality & developer_instructions prompt injection + delegate_task role schema */
+    {
+        coding_context_set_overrides("terse", "ALWAYS_PREFER_MINIMAL_DIFF", "");
+        char pbuf[32] = {0};
+        coding_context_get_personality(pbuf, sizeof(pbuf));
+        assert(strcmp(pbuf, "terse") == 0);
+        char* wp = coding_build_workspace_prompt(ws, AI_SANDBOX_READ_ONLY, AI_APPROVAL_ON_REQUEST);
+        assert(wp != NULL);
+        assert(strstr(wp, "[COMMUNICATION STYLE: terse]") != NULL);
+        assert(strstr(wp, "ALWAYS_PREFER_MINIMAL_DIFF") != NULL);
+        free(wp);
+        coding_context_set_overrides("pragmatic", "", "");
+
+        const ai_tool_t* dt = ai_tool_find("delegate_task");
+        assert(dt != NULL && dt->parameters_schema != NULL);
+        const csilk_json_t* dprops = csilk_json_get_object(dt->parameters_schema, "properties");
+        assert(dprops && csilk_json_get_object(dprops, "role") != NULL);
     }
 
     unsetenv("PICO_AGENT_HOME");

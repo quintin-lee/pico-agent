@@ -2,11 +2,53 @@
 #include "services/ai/coding/coding_sandbox.h"
 
 #include <dirent.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
+
+static pthread_mutex_t s_ctx_ovr_lock = PTHREAD_MUTEX_INITIALIZER;
+static char            s_personality[24] = "pragmatic";
+static char            s_developer_instructions[2048];
+static char            s_model_instructions_file[PATH_MAX];
+
+void
+coding_context_set_overrides(const char* personality,
+                             const char* developer_instructions,
+                             const char* model_instructions_file)
+{
+    pthread_mutex_lock(&s_ctx_ovr_lock);
+    if (personality && personality[0]) {
+        if (strcasecmp(personality, "friendly") == 0) {
+            snprintf(s_personality, sizeof(s_personality), "friendly");
+        } else if (strcasecmp(personality, "terse") == 0) {
+            snprintf(s_personality, sizeof(s_personality), "terse");
+        } else {
+            snprintf(s_personality, sizeof(s_personality), "pragmatic");
+        }
+    }
+    if (developer_instructions) {
+        snprintf(s_developer_instructions, sizeof(s_developer_instructions), "%s", developer_instructions);
+    }
+    if (model_instructions_file) {
+        snprintf(s_model_instructions_file, sizeof(s_model_instructions_file), "%s", model_instructions_file);
+    }
+    pthread_mutex_unlock(&s_ctx_ovr_lock);
+}
+
+void
+coding_context_get_personality(char* out, size_t cap)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    pthread_mutex_lock(&s_ctx_ovr_lock);
+    snprintf(out, cap, "%s", s_personality[0] ? s_personality : "pragmatic");
+    pthread_mutex_unlock(&s_ctx_ovr_lock);
+}
 
 #define CODING_AGENTS_MD_DEFAULT_MAX_BYTES 32768
 #define CODING_AGENTS_MD_MIN_BYTES         4096
@@ -414,6 +456,44 @@ coding_build_workspace_prompt(const char*          workspace_root,
     }
 
     sb_append(&sb, k_coding_instructions);
+
+    char pers[24];
+    char dev_inst[2048];
+    char mod_inst_path[PATH_MAX];
+    pthread_mutex_lock(&s_ctx_ovr_lock);
+    snprintf(pers, sizeof(pers), "%s", s_personality);
+    snprintf(dev_inst, sizeof(dev_inst), "%s", s_developer_instructions);
+    snprintf(mod_inst_path, sizeof(mod_inst_path), "%s", s_model_instructions_file);
+    pthread_mutex_unlock(&s_ctx_ovr_lock);
+
+    if (strcmp(pers, "friendly") == 0) {
+        sb_append(&sb,
+                  "\n[COMMUNICATION STYLE: friendly]\n"
+                  "Be warm, collaborative, and clear. Briefly explain intent and reasoning while keeping code changes sharp.\n");
+    } else if (strcmp(pers, "terse") == 0) {
+        sb_append(&sb,
+                  "\n[COMMUNICATION STYLE: terse]\n"
+                  "Be extremely concise and code-first. Avoid filler; report only essential findings, diffs, and verification results.\n");
+    } else if (strcmp(pers, "pragmatic") == 0) {
+        sb_append(&sb,
+                  "\n[COMMUNICATION STYLE: pragmatic]\n"
+                  "Be direct, pragmatic, and technically precise. Prioritize verified results and actionable summaries.\n");
+    }
+
+    if (mod_inst_path[0]) {
+        char* extra_inst = read_file_capped(mod_inst_path, 16384);
+        if (extra_inst && extra_inst[0]) {
+            sb_append(&sb, "\n[MODEL INSTRUCTIONS]\n");
+            sb_append(&sb, extra_inst);
+            sb_append(&sb, "\n");
+        }
+        free(extra_inst);
+    }
+    if (dev_inst[0]) {
+        sb_append(&sb, "\n[DEVELOPER INSTRUCTIONS]\n");
+        sb_append(&sb, dev_inst);
+        sb_append(&sb, "\n");
+    }
     return sb.data;
 }
 

@@ -17,6 +17,19 @@ size_t coding_discover_instruction_files(const char* workspace_root,
                                          size_t      max_paths);
 
 /**
+ * @brief Set optional personality ("pragmatic"|"friendly"|"terse"), developer instructions,
+ *        and model_instructions_file path injected into workspace system prompts.
+ */
+void coding_context_set_overrides(const char* personality,
+                                  const char* developer_instructions,
+                                  const char* model_instructions_file);
+
+/**
+ * @brief Copy active personality label into out.
+ */
+void coding_context_get_personality(char* out, size_t cap);
+
+/**
  * @brief Build Codex-style workspace system prompt block (OS, git branch/status,
  *        top-level tree, AGENTS.md / CLAUDE.md auto-load, instructions).
  * @return Heap-allocated string (caller frees).
