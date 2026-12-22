@@ -31,6 +31,8 @@ typedef struct {
     bool                  has_env_policy;
     ai_shell_env_policy_t env_policy;
     char                  profile[64];
+    char                  workspace_trust_level[16]; /* "trusted", "untrusted", or "unset" */
+    bool                  workspace_trust_restricted;
     char                  extra_writable_dirs[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX];
     size_t                extra_writable_dir_count;
     ai_exec_policy_rule_t exec_rules[AI_MAX_EXEC_POLICY_RULES];
@@ -50,6 +52,24 @@ void pico_coding_config_load(const char*           workspace_root,
  * @return 0 on success, -1 on unknown key or invalid value.
  */
 int pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv);
+
+const char* pico_coding_config_get_trust(const char* workspace_root, char* out_buf, size_t cap);
+bool        pico_coding_config_is_workspace_restricted(const char* workspace_root);
+int         pico_coding_config_set_trust(const char* workspace_root,
+                                         bool        trusted,
+                                         char*       err_buf,
+                                         size_t      err_cap);
+int         pico_coding_config_persist_exec_rule(const char*           prefix,
+                                                 ai_exec_rule_action_t action,
+                                                 bool                  workspace,
+                                                 const char*           workspace_root,
+                                                 char*                 err_buf,
+                                                 size_t                err_cap);
+int         pico_coding_config_remove_exec_rule(const char* prefix,
+                                                bool        workspace,
+                                                const char* workspace_root,
+                                                char*       err_buf,
+                                                size_t      err_cap);
 
 #ifdef __cplusplus
 }

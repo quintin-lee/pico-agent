@@ -35,6 +35,7 @@ typedef struct {
     char                 runner_id[64];
     char                 provider_id[64];
     char                 model_name[128];
+    bool                 enable_web_search;
     int                  subagent_depth;
     void (*on_output_chunk)(const char* call_id, const char* stream, const char* chunk, void* udata);
     void (*on_file_diff)(const char* call_id, const char* path, const char* diff_text, void* udata);

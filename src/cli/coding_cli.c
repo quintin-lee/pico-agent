@@ -515,14 +515,7 @@ cli_on_tool_call(const char* id, const char* name, const char* args_json, void* 
     cli_stream_state_t* st = (cli_stream_state_t*)udata;
     if (st->undo_stack && st->workspace_root && name && strcmp(name, "apply_patch") == 0 &&
         args_json && args_json[0]) {
-        csilk_json_t* a = csilk_json_parse(args_json);
-        if (a && csilk_json_is_object(a)) {
-            const char* path = csilk_json_get_string(a, "path");
-            if (path && path[0]) {
-                pico_undo_snapshot_file(st->undo_stack, st->workspace_root, path);
-            }
-        }
-        csilk_json_free(a);
+        pico_undo_snapshot_apply_patch_args(st->undo_stack, st->workspace_root, args_json);
     }
 
     if (st->json_output) {

@@ -3,11 +3,13 @@
 #include "csilk/csilk.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static bool
 get_pico_home(char* out, size_t cap)
@@ -109,8 +111,96 @@ add_or_replace_rule(pico_coding_config_t* cfg, const char* prefix, ai_exec_rule_
     }
 }
 
+static int
+ensure_dir_recursive_cfg(const char* path)
+{
+    char tmp[PATH_MAX];
+    if (snprintf(tmp, sizeof(tmp), "%s", path) >= (int)sizeof(tmp)) {
+        return -1;
+    }
+    size_t len = strlen(tmp);
+    while (len > 1 && tmp[len - 1] == '/') {
+        tmp[--len] = '\0';
+    }
+    for (char* p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, 0700) != 0 && errno != EEXIST) {
+                return -1;
+            }
+            *p = '/';
+        }
+    }
+    return (mkdir(tmp, 0700) == 0 || errno == EEXIST) ? 0 : -1;
+}
+
+static int
+write_json_file_atomic(const char* path, const csilk_json_t* obj)
+{
+    size_t len = 0;
+    char*  s = csilk_json_serialize_pretty(obj, &len);
+    if (!s) {
+        return -1;
+    }
+    char tmp[PATH_MAX + 32];
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid()) >= (int)sizeof(tmp)) {
+        free(s);
+        return -1;
+    }
+    FILE* fp = fopen(tmp, "wb");
+    if (!fp) {
+        free(s);
+        return -1;
+    }
+    size_t w = fwrite(s, 1, len, fp);
+    int    cr = fclose(fp);
+    free(s);
+    if (w != len || cr != 0) {
+        (void)unlink(tmp);
+        return -1;
+    }
+    if (chmod(tmp, 0600) != 0 || rename(tmp, path) != 0) {
+        (void)unlink(tmp);
+        return -1;
+    }
+    return 0;
+}
+
 static void
-apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg)
+canonicalize_ws(const char* workspace_root, char* out, size_t cap)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (!workspace_root || !workspace_root[0]) {
+        return;
+    }
+    char resolved[PATH_MAX];
+    if (realpath(workspace_root, resolved)) {
+        snprintf(out, cap, "%s", resolved);
+    } else {
+        snprintf(out, cap, "%s", workspace_root);
+    }
+}
+
+static const char*
+action_to_str(ai_exec_rule_action_t action)
+{
+    switch (action) {
+    case AI_EXEC_RULE_ALLOW:
+        return "allow";
+    case AI_EXEC_RULE_PROMPT:
+        return "prompt";
+    case AI_EXEC_RULE_FORBID:
+        return "forbid";
+    default:
+        return "prompt";
+    }
+}
+
+static void
+apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restricted)
 {
     if (!obj || !csilk_json_is_object(obj) || !cfg) {
         return;
@@ -135,16 +225,26 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg)
         s = csilk_json_get_string(obj, "sandbox");
     }
     if (s && s[0]) {
-        cfg->has_sandbox = true;
-        cfg->sandbox = ai_sandbox_mode_from_string(s);
+        ai_sandbox_mode_t next_sb = ai_sandbox_mode_from_string(s);
+        if (restricted && next_sb == AI_SANDBOX_DANGER_FULL_ACCESS) {
+            cfg->workspace_trust_restricted = true;
+        } else {
+            cfg->has_sandbox = true;
+            cfg->sandbox = next_sb;
+        }
     }
     s = csilk_json_get_string(obj, "approval_policy");
     if (!s || !s[0]) {
         s = csilk_json_get_string(obj, "approval");
     }
     if (s && s[0]) {
-        cfg->has_approval = true;
-        cfg->approval = ai_approval_policy_from_string(s);
+        ai_approval_policy_t next_ap = ai_approval_policy_from_string(s);
+        if (restricted && next_ap == AI_APPROVAL_NEVER) {
+            cfg->workspace_trust_restricted = true;
+        } else {
+            cfg->has_approval = true;
+            cfg->approval = next_ap;
+        }
     }
     const csilk_json_t* mt = csilk_json_get(obj, "max_turns");
     if (mt && csilk_json_is_number(mt)) {
@@ -188,7 +288,9 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg)
         cfg->bell = csilk_json_bool_value(bell_n);
     }
     const csilk_json_t* notify_n = csilk_json_get(obj, "notify");
-    if (notify_n) {
+    if (notify_n && restricted) {
+        cfg->workspace_trust_restricted = true;
+    } else if (notify_n) {
         if (csilk_json_is_string(notify_n)) {
             const char* ns = csilk_json_string_value(notify_n);
             if (ns) {
@@ -305,9 +407,321 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg)
             }
             const char* pfx = csilk_json_get_string(it, "prefix");
             const char* act = csilk_json_get_string(it, "action");
-            add_or_replace_rule(cfg, pfx, parse_rule_action(act));
+            ai_exec_rule_action_t parsed_act = parse_rule_action(act);
+            if (restricted && parsed_act == AI_EXEC_RULE_ALLOW) {
+                cfg->workspace_trust_restricted = true;
+                continue;
+            }
+            add_or_replace_rule(cfg, pfx, parsed_act);
         }
     }
+}
+
+const char*
+pico_coding_config_get_trust(const char* workspace_root, char* out_buf, size_t cap)
+{
+    const char* level = "unset";
+    if (!workspace_root || !workspace_root[0]) {
+        if (out_buf && cap > 0) {
+            snprintf(out_buf, cap, "%s", level);
+        }
+        return level;
+    }
+    char ws_canon[PATH_MAX];
+    canonicalize_ws(workspace_root, ws_canon, sizeof(ws_canon));
+    char pico_home[PATH_MAX];
+    if (get_pico_home(pico_home, sizeof(pico_home))) {
+        char path[PATH_MAX];
+        if (snprintf(path, sizeof(path), "%s/config.json", pico_home) < (int)sizeof(path)) {
+            csilk_json_t* doc = read_json_file(path);
+            const csilk_json_t* projects = doc ? csilk_json_get_object(doc, "projects") : NULL;
+            const csilk_json_t* entry = projects ? csilk_json_get_object(projects, ws_canon) : NULL;
+            const char* tl = entry ? csilk_json_get_string(entry, "trust_level") : NULL;
+            if (tl && (strcasecmp(tl, "trusted") == 0 || strcasecmp(tl, "untrusted") == 0)) {
+                level = (strcasecmp(tl, "trusted") == 0) ? "trusted" : "untrusted";
+            }
+            csilk_json_free(doc);
+        }
+    }
+    if (out_buf && cap > 0) {
+        snprintf(out_buf, cap, "%s", level);
+    }
+    return level;
+}
+
+bool
+pico_coding_config_is_workspace_restricted(const char* workspace_root)
+{
+    char tl[16] = {0};
+    pico_coding_config_get_trust(workspace_root, tl, sizeof(tl));
+    if (strcmp(tl, "untrusted") == 0) {
+        return true;
+    }
+    const char* strict = getenv("PICO_AGENT_STRICT_TRUST");
+    if (strict && strcmp(strict, "1") == 0 && strcmp(tl, "trusted") != 0) {
+        return true;
+    }
+    return false;
+}
+
+static int
+resolve_config_target_path(bool        workspace,
+                           const char* workspace_root,
+                           char*       out_dir,
+                           size_t      dir_cap,
+                           char*       out_path,
+                           size_t      path_cap,
+                           char*       err_buf,
+                           size_t      err_cap)
+{
+    if (workspace) {
+        if (!workspace_root || !workspace_root[0]) {
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, err_cap, "workspace_root is required");
+            }
+            return -1;
+        }
+        char ws_canon[PATH_MAX];
+        canonicalize_ws(workspace_root, ws_canon, sizeof(ws_canon));
+        if (snprintf(out_dir, dir_cap, "%s/.pico-agent", ws_canon) >= (int)dir_cap) {
+            return -1;
+        }
+    } else {
+        if (!get_pico_home(out_dir, dir_cap)) {
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, err_cap, "cannot resolve PICO_AGENT_HOME");
+            }
+            return -1;
+        }
+    }
+    if (ensure_dir_recursive_cfg(out_dir) != 0) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "failed to create config directory: %s", out_dir);
+        }
+        return -1;
+    }
+    if (snprintf(out_path, path_cap, "%s/config.json", out_dir) >= (int)path_cap) {
+        return -1;
+    }
+    return 0;
+}
+
+int
+pico_coding_config_set_trust(const char* workspace_root,
+                             bool        trusted,
+                             char*       err_buf,
+                             size_t      err_cap)
+{
+    if (!workspace_root || !workspace_root[0]) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "workspace_root is required");
+        }
+        return -1;
+    }
+    char dir[PATH_MAX];
+    char cfg_path[PATH_MAX];
+    if (resolve_config_target_path(false, NULL, dir, sizeof(dir), cfg_path, sizeof(cfg_path),
+                                   err_buf, err_cap) != 0) {
+        return -1;
+    }
+    char ws_canon[PATH_MAX];
+    canonicalize_ws(workspace_root, ws_canon, sizeof(ws_canon));
+
+    csilk_json_t* doc = read_json_file(cfg_path);
+    if (!doc || !csilk_json_is_object(doc)) {
+        csilk_json_free(doc);
+        doc = csilk_json_object();
+    }
+    csilk_json_t* next = csilk_json_object();
+    csilk_json_t* next_projects = csilk_json_object();
+    size_t        n = csilk_json_object_size(doc);
+    for (size_t i = 0; i < n; i++) {
+        const char*         k = csilk_json_object_key(doc, i);
+        const csilk_json_t* v = csilk_json_object_val(doc, i);
+        if (!k || !v) {
+            continue;
+        }
+        if (strcmp(k, "projects") == 0 && csilk_json_is_object(v)) {
+            size_t pn = csilk_json_object_size(v);
+            for (size_t j = 0; j < pn; j++) {
+                const char*         pk = csilk_json_object_key(v, j);
+                const csilk_json_t* pv = csilk_json_object_val(v, j);
+                if (!pk || !pv || strcmp(pk, ws_canon) == 0) {
+                    continue;
+                }
+                csilk_json_t* cp = csilk_json_copy(pv);
+                if (cp) {
+                    csilk_json_add_object(next_projects, pk, cp);
+                }
+            }
+            continue;
+        }
+        csilk_json_t* cp = csilk_json_copy(v);
+        if (cp) {
+            csilk_json_add_object(next, k, cp);
+        }
+    }
+    csilk_json_free(doc);
+
+    csilk_json_t* pentry = csilk_json_object();
+    csilk_json_add_string(pentry, "trust_level", trusted ? "trusted" : "untrusted");
+    csilk_json_add_object(next_projects, ws_canon, pentry);
+    csilk_json_add_object(next, "projects", next_projects);
+
+    int rc = write_json_file_atomic(cfg_path, next);
+    csilk_json_free(next);
+    if (rc != 0 && err_buf && err_cap > 0) {
+        snprintf(err_buf, err_cap, "failed to write %s", cfg_path);
+    }
+    return rc;
+}
+
+int
+pico_coding_config_persist_exec_rule(const char*           prefix,
+                                     ai_exec_rule_action_t action,
+                                     bool                  workspace,
+                                     const char*           workspace_root,
+                                     char*                 err_buf,
+                                     size_t                err_cap)
+{
+    if (!prefix || !prefix[0] || action == AI_EXEC_RULE_NONE) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "invalid exec_policy rule prefix or action");
+        }
+        return -1;
+    }
+    char dir[PATH_MAX];
+    char cfg_path[PATH_MAX];
+    if (resolve_config_target_path(workspace, workspace_root, dir, sizeof(dir),
+                                   cfg_path, sizeof(cfg_path), err_buf, err_cap) != 0) {
+        return -1;
+    }
+
+    csilk_json_t* doc = read_json_file(cfg_path);
+    if (!doc || !csilk_json_is_object(doc)) {
+        csilk_json_free(doc);
+        doc = csilk_json_object();
+    }
+    csilk_json_t* next = csilk_json_object();
+    csilk_json_t* next_rules = csilk_json_array();
+    size_t        n = csilk_json_object_size(doc);
+    for (size_t i = 0; i < n; i++) {
+        const char*         k = csilk_json_object_key(doc, i);
+        const csilk_json_t* v = csilk_json_object_val(doc, i);
+        if (!k || !v) {
+            continue;
+        }
+        if (strcmp(k, "exec_policy") == 0 && csilk_json_is_array(v)) {
+            size_t rn = csilk_json_array_size(v);
+            for (size_t j = 0; j < rn; j++) {
+                const csilk_json_t* it = csilk_json_array_get(v, j);
+                const char*         ep = it ? csilk_json_get_string(it, "prefix") : NULL;
+                if (ep && strcmp(ep, prefix) == 0) {
+                    continue;
+                }
+                csilk_json_t* cp = csilk_json_copy(it);
+                if (cp) {
+                    csilk_json_array_append(next_rules, cp);
+                }
+            }
+            continue;
+        }
+        csilk_json_t* cp = csilk_json_copy(v);
+        if (cp) {
+            csilk_json_add_object(next, k, cp);
+        }
+    }
+    csilk_json_free(doc);
+
+    csilk_json_t* rule = csilk_json_object();
+    csilk_json_add_string(rule, "prefix", prefix);
+    csilk_json_add_string(rule, "action", action_to_str(action));
+    csilk_json_array_append(next_rules, rule);
+    csilk_json_add_array(next, "exec_policy", next_rules);
+
+    int rc = write_json_file_atomic(cfg_path, next);
+    csilk_json_free(next);
+    if (rc != 0 && err_buf && err_cap > 0) {
+        snprintf(err_buf, err_cap, "failed to write %s", cfg_path);
+    }
+    return rc;
+}
+
+int
+pico_coding_config_remove_exec_rule(const char* prefix,
+                                    bool        workspace,
+                                    const char* workspace_root,
+                                    char*       err_buf,
+                                    size_t      err_cap)
+{
+    if (!prefix || !prefix[0]) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "prefix is required");
+        }
+        return -1;
+    }
+    char dir[PATH_MAX];
+    char cfg_path[PATH_MAX];
+    if (resolve_config_target_path(workspace, workspace_root, dir, sizeof(dir),
+                                   cfg_path, sizeof(cfg_path), err_buf, err_cap) != 0) {
+        return -1;
+    }
+
+    csilk_json_t* doc = read_json_file(cfg_path);
+    if (!doc || !csilk_json_is_object(doc)) {
+        csilk_json_free(doc);
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "rule not found: %s", prefix);
+        }
+        return -1;
+    }
+    bool          removed = false;
+    csilk_json_t* next = csilk_json_object();
+    csilk_json_t* next_rules = csilk_json_array();
+    size_t        n = csilk_json_object_size(doc);
+    for (size_t i = 0; i < n; i++) {
+        const char*         k = csilk_json_object_key(doc, i);
+        const csilk_json_t* v = csilk_json_object_val(doc, i);
+        if (!k || !v) {
+            continue;
+        }
+        if (strcmp(k, "exec_policy") == 0 && csilk_json_is_array(v)) {
+            size_t rn = csilk_json_array_size(v);
+            for (size_t j = 0; j < rn; j++) {
+                const csilk_json_t* it = csilk_json_array_get(v, j);
+                const char*         ep = it ? csilk_json_get_string(it, "prefix") : NULL;
+                if (ep && strcmp(ep, prefix) == 0) {
+                    removed = true;
+                    continue;
+                }
+                csilk_json_t* cp = csilk_json_copy(it);
+                if (cp) {
+                    csilk_json_array_append(next_rules, cp);
+                }
+            }
+            continue;
+        }
+        csilk_json_t* cp = csilk_json_copy(v);
+        if (cp) {
+            csilk_json_add_object(next, k, cp);
+        }
+    }
+    csilk_json_free(doc);
+    csilk_json_add_array(next, "exec_policy", next_rules);
+
+    if (!removed) {
+        csilk_json_free(next);
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "rule not found: %s", prefix);
+        }
+        return -1;
+    }
+    int rc = write_json_file_atomic(cfg_path, next);
+    csilk_json_free(next);
+    if (rc != 0 && err_buf && err_cap > 0) {
+        snprintf(err_buf, err_cap, "failed to write %s", cfg_path);
+    }
+    return rc;
 }
 
 void
@@ -319,6 +733,7 @@ pico_coding_config_load(const char*           workspace_root,
         return;
     }
     memset(out, 0, sizeof(*out));
+    snprintf(out->workspace_trust_level, sizeof(out->workspace_trust_level), "unset");
 
     csilk_json_t* user_doc = NULL;
     csilk_json_t* ws_doc = NULL;
@@ -339,10 +754,33 @@ pico_coding_config_load(const char*           workspace_root,
     }
 
     if (user_doc) {
-        apply_json_layer(user_doc, out);
+        apply_json_layer(user_doc, out, false);
     }
+
+    bool ws_restricted = false;
+    if (workspace_root && workspace_root[0]) {
+        char ws_canon[PATH_MAX];
+        canonicalize_ws(workspace_root, ws_canon, sizeof(ws_canon));
+        const csilk_json_t* projects =
+            user_doc ? csilk_json_get_object(user_doc, "projects") : NULL;
+        const csilk_json_t* pentry =
+            projects ? csilk_json_get_object(projects, ws_canon) : NULL;
+        const char* tl = pentry ? csilk_json_get_string(pentry, "trust_level") : NULL;
+        if (tl && strcasecmp(tl, "trusted") == 0) {
+            snprintf(out->workspace_trust_level, sizeof(out->workspace_trust_level), "trusted");
+        } else if (tl && strcasecmp(tl, "untrusted") == 0) {
+            snprintf(out->workspace_trust_level, sizeof(out->workspace_trust_level), "untrusted");
+            ws_restricted = true;
+        }
+        const char* strict = getenv("PICO_AGENT_STRICT_TRUST");
+        if (strict && strcmp(strict, "1") == 0 &&
+            strcmp(out->workspace_trust_level, "trusted") != 0) {
+            ws_restricted = true;
+        }
+    }
+
     if (ws_doc) {
-        apply_json_layer(ws_doc, out);
+        apply_json_layer(ws_doc, out, ws_restricted);
     }
 
     const char* active_profile =
@@ -354,7 +792,7 @@ pico_coding_config_load(const char*           workspace_root,
             const csilk_json_t* prof =
                 profiles ? csilk_json_get_object(profiles, active_profile) : NULL;
             if (prof) {
-                apply_json_layer(prof, out);
+                apply_json_layer(prof, out, false);
             }
         }
         if (ws_doc) {
@@ -362,7 +800,7 @@ pico_coding_config_load(const char*           workspace_root,
             const csilk_json_t* prof =
                 profiles ? csilk_json_get_object(profiles, active_profile) : NULL;
             if (prof) {
-                apply_json_layer(prof, out);
+                apply_json_layer(prof, out, ws_restricted);
             }
         }
     }

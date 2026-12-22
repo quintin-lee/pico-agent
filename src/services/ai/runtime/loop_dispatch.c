@@ -103,6 +103,7 @@ ai_parallel_tool_worker(void* arg)
         .runner_id = task->runner_id,
         .provider_id = task->provider_id,
         .model_name = task->model_name,
+        .enable_web_search = task->enable_web_search,
         .subagent_depth = task->subagent_depth,
         .on_output_chunk = task->cbs ? task->cbs->on_tool_output_chunk : NULL,
         .on_file_diff = task->cbs ? task->cbs->on_file_diff : NULL,
@@ -317,6 +318,7 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
             snprintf(tasks[t].runner_id, sizeof(tasks[t].runner_id), "%s", ctx->runner_id);
             snprintf(tasks[t].provider_id, sizeof(tasks[t].provider_id), "%s", ctx->provider_id);
             snprintf(tasks[t].model_name, sizeof(tasks[t].model_name), "%s", ctx->model_name);
+            tasks[t].enable_web_search = ctx->enable_web_search;
             tasks[t].subagent_depth = ctx->subagent_depth;
             tasks[t].cbs = cbs;
             tasks[t].cb_udata = user_data;
@@ -745,6 +747,7 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                             .runner_id = ctx->runner_id,
                             .provider_id = ctx->provider_id,
                             .model_name = ctx->model_name,
+                            .enable_web_search = ctx->enable_web_search,
                             .subagent_depth = ctx->subagent_depth,
                             .on_output_chunk = cbs ? cbs->on_tool_output_chunk : NULL,
                             .on_file_diff = cbs ? cbs->on_file_diff : NULL,

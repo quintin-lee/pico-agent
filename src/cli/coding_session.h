@@ -71,6 +71,7 @@ typedef struct {
     size_t            count;
     size_t            cap;
     size_t            history_len_before;
+    char              label[96];
 } pico_undo_turn_t;
 
 typedef struct {
@@ -84,15 +85,26 @@ void pico_undo_stack_init(pico_undo_stack_t* st);
 void pico_undo_stack_free(pico_undo_stack_t* st);
 void pico_undo_stack_clear(pico_undo_stack_t* st);
 void pico_undo_begin_turn(pico_undo_stack_t* st, size_t history_len_before);
+void pico_undo_begin_turn_labeled(pico_undo_stack_t* st,
+                                  size_t             history_len_before,
+                                  const char*        label);
 void pico_undo_snapshot_file(pico_undo_stack_t* st,
                              const char*        workspace_root,
                              const char*        rel_path);
+void pico_undo_snapshot_apply_patch_args(pico_undo_stack_t* st,
+                                         const char*        workspace_root,
+                                         const char*        args_json);
 void pico_undo_commit_turn(pico_undo_stack_t* st);
 void pico_undo_discard_turn(pico_undo_stack_t* st);
 int  pico_undo_pop_and_restore(pico_undo_stack_t* st,
                                char*              summary_buf,
                                size_t             summary_cap,
                                size_t*            out_history_len_before);
+int  pico_undo_rewind_to(pico_undo_stack_t* st,
+                         size_t             target_count,
+                         char*              summary_buf,
+                         size_t             summary_cap,
+                         size_t*            out_history_len_before);
 
 /* -------------------------------------------------------------------------- */
 /* @file mentions & workspace file discovery                                  */

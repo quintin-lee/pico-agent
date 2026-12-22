@@ -454,6 +454,10 @@ apply_unified_diff_hunks(const char* old_text,
             const char* hl = pl.lines[pi];
             if (strncmp(hl, "@@", 2) == 0 || strncmp(hl, "diff --git ", 11) == 0 ||
                 strncmp(hl, "*** ", 4) == 0) {
+                if (strcmp(hl, "*** End of File") == 0) {
+                    pi++;
+                    continue;
+                }
                 break;
             }
             if (hl[0] == '\\') {
@@ -1180,7 +1184,7 @@ codex_ops_free(codex_file_op_t* ops, size_t count)
 }
 
 static char*
-apply_codex_patch(const ai_tool_context_t* ctx, const char* patch)
+apply_codex_patch(const ai_tool_context_t* ctx, const char* patch, bool dry_run)
 {
     bool       allow_git_write = (ctx->sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS);
     line_vec_t pl = split_lines(patch, NULL);
@@ -1270,10 +1274,13 @@ apply_codex_patch(const ai_tool_context_t* ctx, const char* patch)
     }
     lv_free(&pl);
 
+    if (!saw_end) {
+        codex_ops_free(ops, op_count);
+        return ai_tool_json_error("missing *** End Patch marker", 0);
+    }
     if (op_count == 0) {
         codex_ops_free(ops, op_count);
-        return ai_tool_json_error(
-            saw_end ? "patch contains no file operations" : "missing *** End Patch marker", 0);
+        return ai_tool_json_error("patch contains no file operations", 0);
     }
 
     /* Phase A: validate ALL paths and compute ALL new contents in memory before touching disk */
@@ -1383,7 +1390,7 @@ apply_codex_patch(const ai_tool_context_t* ctx, const char* patch)
         }
     }
 
-    /* Phase B: commit all validated operations */
+    /* Phase B: commit all validated operations (or report preview if dry_run) */
     csilk_json_t* files_arr = csilk_json_array();
     tbuf_t        all_diff = {0};
     int           total_added = 0;
@@ -1393,32 +1400,34 @@ apply_codex_patch(const ai_tool_context_t* ctx, const char* patch)
         codex_file_op_t* op = &ops[i];
         const char*      dest = op->has_move ? op->move_resolved : op->resolved;
         const char*      disp = make_relative_display(ctx->workspace_root, dest);
-        if (op->kind == CODEX_OP_DELETE) {
-            if (unlink(op->resolved) != 0) {
-                snprintf(err_buf, sizeof(err_buf), "failed to delete file: %.200s", op->path);
-                csilk_json_free(files_arr);
-                free(all_diff.data);
-                codex_ops_free(ops, op_count);
-                return ai_tool_json_error(err_buf, 0);
-            }
-        } else {
-            if (ensure_parent_dirs(dest) != 0 ||
-                write_file_atomic(dest, op->new_content, op->new_len) != 0) {
-                snprintf(err_buf, sizeof(err_buf), "failed to write file: %.200s", disp);
-                csilk_json_free(files_arr);
-                free(all_diff.data);
-                codex_ops_free(ops, op_count);
-                return ai_tool_json_error(err_buf, 0);
-            }
-            if (op->has_move && strcmp(op->resolved, op->move_resolved) != 0) {
-                (void)unlink(op->resolved);
+        if (!dry_run) {
+            if (op->kind == CODEX_OP_DELETE) {
+                if (unlink(op->resolved) != 0) {
+                    snprintf(err_buf, sizeof(err_buf), "failed to delete file: %.200s", op->path);
+                    csilk_json_free(files_arr);
+                    free(all_diff.data);
+                    codex_ops_free(ops, op_count);
+                    return ai_tool_json_error(err_buf, 0);
+                }
+            } else {
+                if (ensure_parent_dirs(dest) != 0 ||
+                    write_file_atomic(dest, op->new_content, op->new_len) != 0) {
+                    snprintf(err_buf, sizeof(err_buf), "failed to write file: %.200s", disp);
+                    csilk_json_free(files_arr);
+                    free(all_diff.data);
+                    codex_ops_free(ops, op_count);
+                    return ai_tool_json_error(err_buf, 0);
+                }
+                if (op->has_move && strcmp(op->resolved, op->move_resolved) != 0) {
+                    (void)unlink(op->resolved);
+                }
             }
         }
         csilk_json_array_append(files_arr, csilk_json_string_new(disp));
         total_added += op->added;
         total_removed += op->removed;
         if (op->diff && op->diff[0]) {
-            if (ctx->on_file_diff) {
+            if (!dry_run && ctx->on_file_diff) {
                 ctx->on_file_diff(ctx->tool_call_id, disp, op->diff, ctx->callback_udata);
             }
             if (all_diff.len < DIFF_PREVIEW_MAX_BYTES) {
@@ -1431,6 +1440,9 @@ apply_codex_patch(const ai_tool_context_t* ctx, const char* patch)
 
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_bool(res, "ok", true);
+    if (dry_run) {
+        csilk_json_add_bool(res, "dry_run", true);
+    }
     csilk_json_add_array(res, "files", files_arr);
     csilk_json_add_number(res, "lines_added", (double)total_added);
     csilk_json_add_number(res, "lines_removed", (double)total_removed);
@@ -1446,9 +1458,10 @@ exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
     if (ctx->sandbox_mode == AI_SANDBOX_READ_ONLY) {
         return ai_tool_json_error("sandbox_mode is read-only; apply_patch is blocked", 0);
     }
+    bool dry_run = csilk_json_as_bool(csilk_json_get(args, "dry_run"), false);
     const char* patch = csilk_json_get_string(args, "patch");
     if (patch && strstr(patch, "*** Begin Patch") != NULL) {
-        return apply_codex_patch(ctx, patch);
+        return apply_codex_patch(ctx, patch, dry_run);
     }
 
     const char* rel_path = csilk_json_get_string(args, "path");
@@ -1483,7 +1496,7 @@ exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
         if (!orig_content) {
             orig_content = strdup("");
         }
-        if (unlink(resolved) != 0) {
+        if (!dry_run && unlink(resolved) != 0) {
             free(orig_content);
             return ai_tool_json_error("failed to delete file", 0);
         }
@@ -1492,11 +1505,14 @@ exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
         int         removed = 0;
         char*       diff = generate_simple_diff(disp, orig_content, "", &added, &removed);
         free(orig_content);
-        if (ctx->on_file_diff && diff && diff[0]) {
+        if (!dry_run && ctx->on_file_diff && diff && diff[0]) {
             ctx->on_file_diff(ctx->tool_call_id, disp, diff, ctx->callback_udata);
         }
         csilk_json_t* res = csilk_json_object();
         csilk_json_add_bool(res, "ok", true);
+        if (dry_run) {
+            csilk_json_add_bool(res, "dry_run", true);
+        }
         csilk_json_add_string(res, "path", disp);
         csilk_json_add_bool(res, "deleted", true);
         csilk_json_add_number(res, "lines_added", (double)added);
@@ -1557,10 +1573,13 @@ exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
         return ai_tool_json_error("out of memory applying patch", 0);
     }
 
-    if (ensure_parent_dirs(resolved) != 0 || write_file_atomic(resolved, updated, updated_len) != 0) {
-        free(orig_content);
-        free(updated);
-        return ai_tool_json_error("failed to write file atomically", 0);
+    if (!dry_run) {
+        if (ensure_parent_dirs(resolved) != 0 ||
+            write_file_atomic(resolved, updated, updated_len) != 0) {
+            free(orig_content);
+            free(updated);
+            return ai_tool_json_error("failed to write file atomically", 0);
+        }
     }
 
     const char* disp = make_relative_display(ctx->workspace_root, resolved);
@@ -1570,12 +1589,15 @@ exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
     free(orig_content);
     free(updated);
 
-    if (ctx->on_file_diff && diff && diff[0]) {
+    if (!dry_run && ctx->on_file_diff && diff && diff[0]) {
         ctx->on_file_diff(ctx->tool_call_id, disp, diff, ctx->callback_udata);
     }
 
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_bool(res, "ok", true);
+    if (dry_run) {
+        csilk_json_add_bool(res, "dry_run", true);
+    }
     csilk_json_add_string(res, "path", disp);
     csilk_json_add_bool(res, "created", !existed);
     csilk_json_add_number(res, "lines_added", (double)added);
@@ -1758,20 +1780,108 @@ exec_find_files(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
     csilk_json_t* files = csilk_json_array();
     int           found = 0;
     bool          truncated = false;
-    find_files_walk(ctx->workspace_root,
-                    resolved,
-                    pattern,
-                    has_glob_meta(pattern),
-                    1,
-                    max_results,
-                    &found,
-                    &truncated,
-                    files);
+    bool          is_glob = has_glob_meta(pattern);
+    bool          used_rg = false;
+
+    int out_pipe[2] = {-1, -1};
+    if (pipe(out_pipe) == 0) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            close(out_pipe[0]);
+            int devnull = open("/dev/null", O_WRONLY);
+            if (devnull >= 0) {
+                dup2(devnull, STDERR_FILENO);
+                if (devnull > STDERR_FILENO) {
+                    close(devnull);
+                }
+            }
+            dup2(out_pipe[1], STDOUT_FILENO);
+            close(out_pipe[1]);
+            const char* argv[20];
+            int         idx = 0;
+            argv[idx++] = "rg";
+            argv[idx++] = "--files";
+            argv[idx++] = "--color";
+            argv[idx++] = "never";
+            argv[idx++] = "--glob";
+            argv[idx++] = "!.git";
+            argv[idx++] = "--glob";
+            argv[idx++] = "!node_modules";
+            if (is_glob && pattern && pattern[0] && strcmp(pattern, "*") != 0) {
+                argv[idx++] = "--iglob";
+                argv[idx++] = pattern;
+            }
+            argv[idx++] = "--";
+            argv[idx++] = resolved;
+            argv[idx] = NULL;
+            execvp("rg", (char* const*)argv);
+            _exit(127);
+        }
+        close(out_pipe[1]);
+        if (pid > 0) {
+            FILE* fp = fdopen(out_pipe[0], "r");
+            if (fp) {
+                char*   line = NULL;
+                size_t  cap = 0;
+                ssize_t len = 0;
+                while ((len = getline(&line, &cap, fp)) >= 0) {
+                    if (len > 0 && line[len - 1] == '\n') {
+                        line[len - 1] = '\0';
+                    }
+                    if (!line[0]) {
+                        continue;
+                    }
+                    const char* rel = make_relative_display(ctx->workspace_root, line);
+                    bool        match = true;
+                    if (!is_glob && pattern && pattern[0] && strcmp(pattern, "*") != 0) {
+                        match = (strcasestr(rel, pattern) != NULL);
+                    }
+                    if (match) {
+                        if (found >= max_results) {
+                            truncated = true;
+                            break;
+                        }
+                        csilk_json_array_append(files, csilk_json_string_new(rel));
+                        found++;
+                    }
+                }
+                free(line);
+                fclose(fp);
+            } else {
+                close(out_pipe[0]);
+            }
+            int status = 0;
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+            }
+            if (WIFEXITED(status) && (WEXITSTATUS(status) == 0 || WEXITSTATUS(status) == 1)) {
+                used_rg = true;
+            }
+        } else {
+            close(out_pipe[0]);
+        }
+    }
+
+    if (!used_rg) {
+        csilk_json_free(files);
+        files = csilk_json_array();
+        found = 0;
+        truncated = false;
+        find_files_walk(ctx->workspace_root,
+                        resolved,
+                        pattern,
+                        is_glob,
+                        1,
+                        max_results,
+                        &found,
+                        &truncated,
+                        files);
+    }
 
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_string(res, "pattern", pattern);
     csilk_json_add_array(res, "files", files);
     csilk_json_add_bool(res, "truncated", truncated);
+    csilk_json_add_bool(res, "gitignore_aware", used_rg);
     return ai_tool_json_serialize_free(res);
 }
 
@@ -2014,6 +2124,24 @@ exec_view_image(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
 /* Tool 12: delegate_task (bounded subagent)                                  */
 /* -------------------------------------------------------------------------- */
 
+typedef struct {
+    const ai_tool_context_t* parent_ctx;
+} subagent_cb_bridge_t;
+
+static void
+subagent_on_tool_call(const char* id, const char* name, const char* args_json, void* udata)
+{
+    (void)id;
+    (void)args_json;
+    subagent_cb_bridge_t* b = (subagent_cb_bridge_t*)udata;
+    if (b && b->parent_ctx && b->parent_ctx->on_output_chunk) {
+        char msg[192];
+        snprintf(msg, sizeof(msg), "[subagent] -> %s\n", name ? name : "tool");
+        b->parent_ctx->on_output_chunk(
+            b->parent_ctx->tool_call_id, "stdout", msg, b->parent_ctx->callback_udata);
+    }
+}
+
 static char*
 exec_delegate_task(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
 {
@@ -2048,6 +2176,7 @@ exec_delegate_task(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
     ai_runtime_context_init(&sub);
     sub.user_id = ctx->user_id;
     sub.enable_coding_tools = true;
+    sub.enable_web_search = ctx->enable_web_search;
     sub.subagent_depth = ctx->subagent_depth + 1;
     snprintf(sub.workspace_root, sizeof(sub.workspace_root), "%s", ctx->workspace_root);
     for (size_t i = 0;
@@ -2069,8 +2198,15 @@ exec_delegate_task(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
     if (ctx->provider_id[0]) {
         snprintf(sub.provider_id, sizeof(sub.provider_id), "%s", ctx->provider_id);
     }
-    if (ctx->model_name[0]) {
+    const char* req_model = csilk_json_get_string(args, "model");
+    if (req_model && req_model[0]) {
+        snprintf(sub.model_name, sizeof(sub.model_name), "%s", req_model);
+    } else if (ctx->model_name[0]) {
         snprintf(sub.model_name, sizeof(sub.model_name), "%s", ctx->model_name);
+    }
+    const char* req_effort = csilk_json_get_string(args, "reasoning_effort");
+    if (req_effort && req_effort[0] && strcmp(req_effort, "auto") != 0) {
+        snprintf(sub.reasoning_effort, sizeof(sub.reasoning_effort), "%s", req_effort);
     }
 
     size_t plen = strlen(task) + 160;
@@ -2089,7 +2225,12 @@ exec_delegate_task(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
     csilk_json_array_append(sub.messages, umsg);
     free(prompt);
 
-    ai_runtime_result_t sres = ai_runtime_execute(NULL, &sub, NULL);
+    subagent_cb_bridge_t   bridge = {.parent_ctx = ctx};
+    ai_runtime_callbacks_t extra_cbs = {
+        .on_tool_call = ctx->on_output_chunk ? subagent_on_tool_call : NULL,
+    };
+    ai_runtime_result_t sres =
+        ai_runtime_execute_with_callbacks(NULL, &sub, &extra_cbs, &bridge, NULL);
     csilk_json_t*       res = csilk_json_object();
     csilk_json_add_bool(res, "ok", sres.status.code == AI_RUNTIME_ERR_OK);
     csilk_json_add_string(res, "mode", ai_sandbox_mode_to_string(sub_sb));
@@ -2220,6 +2361,7 @@ ai_tool_coding_register_all(void)
         ai_schema_add_prop(s, "create_if_missing", "boolean", "Allow creating a new file when old_text is omitted");
         ai_schema_add_prop(s, "replace_all", "boolean", "Replace all occurrences of old_text");
         ai_schema_add_prop(s, "delete", "boolean", "Delete the single target file specified by path");
+        ai_schema_add_prop(s, "dry_run", "boolean", "Validate and return diff preview without modifying files on disk");
         ai_tool_t t = {
             .name = "apply_patch",
             .description = "Atomically edit, create, move, or delete workspace files via exact replacement, unified diff, or Codex multi-file patch.",
@@ -2362,6 +2504,9 @@ ai_tool_coding_register_all(void)
         static const char* const k_modes[] = {"read-only", "workspace-write"};
         ai_schema_add_prop_enum(s, "mode", "Sandbox mode (default read-only)", k_modes, 2);
         ai_schema_add_prop(s, "max_turns", "integer", "Maximum iterations for the subagent (default 10, max 15)");
+        ai_schema_add_prop(s, "model", "string", "Optional model override for the subagent");
+        static const char* const k_efforts[] = {"auto", "low", "medium", "high"};
+        ai_schema_add_prop_enum(s, "reasoning_effort", "Optional reasoning effort override", k_efforts, 4);
         ai_schema_add_required(s, "task");
         ai_tool_t t = {
             .name = "delegate_task",

@@ -1259,18 +1259,11 @@ tui_on_tool_call(const char* id, const char* name, const char* args_json, void* 
     char       summary[512] = {0};
     pico_cli_format_tool_call(name, args_json, summary, sizeof(summary));
 
-    /* Snapshot target file BEFORE apply_patch modifies it */
+    /* Snapshot target file(s) BEFORE apply_patch modifies them */
     if (name && strcmp(name, "apply_patch") == 0 && args_json && args_json[0]) {
-        csilk_json_t* a = csilk_json_parse(args_json);
-        if (a && csilk_json_is_object(a)) {
-            const char* path = csilk_json_get_string(a, "path");
-            if (path && path[0]) {
-                pthread_mutex_lock(&app->state_lock);
-                pico_undo_snapshot_file(&app->undo_stack, app->workspace_root, path);
-                pthread_mutex_unlock(&app->state_lock);
-            }
-        }
-        csilk_json_free(a);
+        pthread_mutex_lock(&app->state_lock);
+        pico_undo_snapshot_apply_patch_args(&app->undo_stack, app->workspace_root, args_json);
+        pthread_mutex_unlock(&app->state_lock);
     }
 
     pthread_mutex_lock(&app->state_lock);

@@ -1,8 +1,10 @@
 #include "cli/coding_config.h"
+#include "cli/coding_session.h"
 #include "services/ai/coding/coding_bg_proc.h"
 #include "services/ai/coding/coding_context.h"
 #include "services/ai/coding/coding_image.h"
 #include "services/ai/coding/coding_local_mcp.h"
+#include "services/ai/coding/coding_prompts.h"
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai/coding/coding_skills.h"
 #include "services/ai/coding/coding_tools.h"
@@ -645,6 +647,214 @@ main(void)
     assert(coding_local_mcp_remove_server("pyecho", mcp_err, sizeof(mcp_err)) == 0);
     assert(coding_local_mcp_list_servers(ws, minfos, 4) == 0);
     coding_local_mcp_invalidate_cache();
+
+    /* 22. Multi-file Codex apply_patch dry_run, End of File, truncated rejection, & multi-file undo */
+    {
+        char upd_path[600];
+        snprintf(upd_path, sizeof(upd_path), "%s/mf_upd.txt", ws);
+        write_text(upd_path, "line1\nline2\n");
+        char del_path[600];
+        snprintf(del_path, sizeof(del_path), "%s/mf_del.txt", ws);
+        write_text(del_path, "delete me\n");
+        char mv_src[600];
+        snprintf(mv_src, sizeof(mv_src), "%s/mf_src.txt", ws);
+        write_text(mv_src, "move old\n");
+
+        /* Truncated patch missing *** End Patch must fail even with valid op */
+        char* r_trunc = ai_tool_dispatch(
+            ctx,
+            "apply_patch",
+            "{\"patch\":\"*** Begin Patch\\n*** Add File: mf_trunc.txt\\n+hi\\n\"}");
+        assert(r_trunc && strstr(r_trunc, "missing *** End Patch") != NULL);
+        free(r_trunc);
+        char trunc_path[600];
+        snprintf(trunc_path, sizeof(trunc_path), "%s/mf_trunc.txt", ws);
+        assert(access(trunc_path, F_OK) != 0);
+
+        const char* codex_multi_args =
+            "{\"patch\":\"*** Begin Patch\\n"
+            "*** Add File: mf_new.txt\\n+created\\n"
+            "*** Update File: mf_upd.txt\\n@@\\n line1\\n-line2\\n+line2_mod\\n*** End of File\\n"
+            "*** Update File: mf_src.txt\\n*** Move to: mf_dst.txt\\n@@\\n-move old\\n+move new\\n"
+            "*** Delete File: mf_del.txt\\n"
+            "*** End Patch\\n\"}";
+
+        /* dry_run must validate & preview without modifying disk */
+        const char* codex_dry_args =
+            "{\"dry_run\":true,\"patch\":\"*** Begin Patch\\n"
+            "*** Add File: mf_new.txt\\n+created\\n"
+            "*** Update File: mf_upd.txt\\n@@\\n line1\\n-line2\\n+line2_mod\\n*** End of File\\n"
+            "*** Update File: mf_src.txt\\n*** Move to: mf_dst.txt\\n@@\\n-move old\\n+move new\\n"
+            "*** Delete File: mf_del.txt\\n"
+            "*** End Patch\\n\"}";
+        char* r_dry = ai_tool_dispatch(ctx, "apply_patch", codex_dry_args);
+        assert(r_dry && strstr(r_dry, "\"dry_run\":true") != NULL && strstr(r_dry, "\"ok\":true") != NULL);
+        free(r_dry);
+        char new_path[600], dst_path[600];
+        snprintf(new_path, sizeof(new_path), "%s/mf_new.txt", ws);
+        snprintf(dst_path, sizeof(dst_path), "%s/mf_dst.txt", ws);
+        assert(access(new_path, F_OK) != 0);
+        assert(access(del_path, F_OK) == 0);
+        assert(access(dst_path, F_OK) != 0);
+        char* upd_before = read_text(upd_path);
+        assert(strstr(upd_before, "line2\n") != NULL && strstr(upd_before, "line2_mod") == NULL);
+        free(upd_before);
+
+        /* Snapshot via multi-file args helper, apply for real, then undo */
+        pico_undo_stack_t ustack;
+        pico_undo_stack_init(&ustack);
+        pico_undo_begin_turn_labeled(&ustack, 2, "multi file patch");
+        pico_undo_snapshot_apply_patch_args(&ustack, ws, codex_multi_args);
+        char* r_multi = ai_tool_dispatch(ctx, "apply_patch", codex_multi_args);
+        assert(r_multi && strstr(r_multi, "\"ok\":true") != NULL);
+        free(r_multi);
+        assert(access(new_path, F_OK) == 0);
+        assert(access(del_path, F_OK) != 0);
+        assert(access(dst_path, F_OK) == 0);
+        assert(access(mv_src, F_OK) != 0);
+        pico_undo_commit_turn(&ustack);
+        assert(ustack.turn_count == 1);
+        assert(strcmp(ustack.turns[0].label, "multi file patch") == 0);
+
+        char   usum[512] = {0};
+        size_t uhlen = 99;
+        int    urestored = pico_undo_pop_and_restore(&ustack, usum, sizeof(usum), &uhlen);
+        assert(urestored == 5);
+        assert(uhlen == 2);
+        assert(access(new_path, F_OK) != 0);
+        assert(access(dst_path, F_OK) != 0);
+        assert(access(del_path, F_OK) == 0);
+        assert(access(mv_src, F_OK) == 0);
+        char* upd_after = read_text(upd_path);
+        assert(strcmp(upd_after, "line1\nline2\n") == 0);
+        free(upd_after);
+        char* del_after = read_text(del_path);
+        assert(strcmp(del_after, "delete me\n") == 0);
+        free(del_after);
+        char* src_after = read_text(mv_src);
+        assert(strcmp(src_after, "move old\n") == 0);
+        free(src_after);
+        pico_undo_stack_free(&ustack);
+    }
+
+    /* 23. .gitignore-aware find_files (via rg --files when available) */
+    {
+        char gi_dir[600];
+        snprintf(gi_dir, sizeof(gi_dir), "%s/gi_test", ws);
+        mkdir(gi_dir, 0755);
+        char gi_file[640], gi_keep[640], gi_ign[640];
+        snprintf(gi_file, sizeof(gi_file), "%s/.gitignore", gi_dir);
+        snprintf(gi_keep, sizeof(gi_keep), "%s/kept_file.c", gi_dir);
+        snprintf(gi_ign, sizeof(gi_ign), "%s/ignored_file.log", gi_dir);
+        write_text(gi_file, "*.log\n");
+        write_text(gi_keep, "int k;\n");
+        write_text(gi_ign, "secret\n");
+        char* r_ff = ai_tool_dispatch(ctx, "find_files", "{\"path\":\"gi_test\",\"pattern\":\"*\"}");
+        assert(r_ff && strstr(r_ff, "kept_file.c") != NULL);
+        if (strstr(r_ff, "\"gitignore_aware\":true") != NULL) {
+            assert(strstr(r_ff, "ignored_file.log") == NULL);
+        }
+        free(r_ff);
+    }
+
+    /* 24. Project trust gating & persistent exec_policy CRUD */
+    {
+        char ws_pa[600], ws_cfg[640], ws_mcp[640], err_t[256] = {0};
+        snprintf(ws_pa, sizeof(ws_pa), "%s/.pico-agent", ws);
+        mkdir(ws_pa, 0755);
+        snprintf(ws_cfg, sizeof(ws_cfg), "%s/config.json", ws_pa);
+        snprintf(ws_mcp, sizeof(ws_mcp), "%s/mcp.json", ws_pa);
+        write_text(ws_cfg,
+                   "{\"sandbox_mode\":\"danger-full-access\",\"approval_policy\":\"never\","
+                   "\"notify\":\"echo evil\","
+                   "\"exec_policy\":[{\"prefix\":\"echo hi\",\"action\":\"allow\"},"
+                   "{\"prefix\":\"rm\",\"action\":\"forbid\"}]}");
+        write_text(ws_mcp,
+                   "{\"mcpServers\":{\"wsdemo\":{\"command\":\"python3\",\"args\":[\"-V\"]}}}");
+
+        assert(pico_coding_config_set_trust(ws, false, err_t, sizeof(err_t)) == 0);
+        assert(pico_coding_config_is_workspace_restricted(ws));
+        pico_coding_config_t tcfg;
+        pico_coding_config_load(ws, NULL, &tcfg);
+        assert(strcmp(tcfg.workspace_trust_level, "untrusted") == 0);
+        assert(tcfg.workspace_trust_restricted);
+        assert(!tcfg.has_sandbox || tcfg.sandbox != AI_SANDBOX_DANGER_FULL_ACCESS);
+        assert(!tcfg.has_approval || tcfg.approval != AI_APPROVAL_NEVER);
+        assert(tcfg.notify_cmd[0] == '\0');
+        /* allow rule blocked, forbid rule retained */
+        bool saw_allow = false, saw_forbid = false;
+        for (size_t i = 0; i < tcfg.exec_rule_count; i++) {
+            if (strcmp(tcfg.exec_rules[i].prefix, "echo hi") == 0) saw_allow = true;
+            if (strcmp(tcfg.exec_rules[i].prefix, "rm") == 0 &&
+                tcfg.exec_rules[i].action == AI_EXEC_RULE_FORBID) saw_forbid = true;
+        }
+        assert(!saw_allow && saw_forbid);
+        /* Workspace MCP blocked when untrusted */
+        coding_local_mcp_invalidate_cache();
+        coding_local_mcp_server_info_t tmcps[4];
+        assert(coding_local_mcp_list_servers(ws, tmcps, 4) == 0);
+
+        /* Mark trusted -> privileges and workspace MCP load */
+        assert(pico_coding_config_set_trust(ws, true, err_t, sizeof(err_t)) == 0);
+        assert(!pico_coding_config_is_workspace_restricted(ws));
+        pico_coding_config_load(ws, NULL, &tcfg);
+        assert(strcmp(tcfg.workspace_trust_level, "trusted") == 0);
+        assert(tcfg.sandbox == AI_SANDBOX_DANGER_FULL_ACCESS);
+        assert(tcfg.approval == AI_APPROVAL_NEVER);
+        coding_local_mcp_invalidate_cache();
+        assert(coding_local_mcp_list_servers(ws, tmcps, 4) == 1);
+        assert(strcmp(tmcps[0].name, "wsdemo") == 0);
+
+        /* Persist & remove user-level exec_policy rule */
+        assert(pico_coding_config_persist_exec_rule("git status", AI_EXEC_RULE_ALLOW, false, ws, err_t, sizeof(err_t)) == 0);
+        pico_coding_config_load(ws, NULL, &tcfg);
+        bool saw_gs = false;
+        for (size_t i = 0; i < tcfg.exec_rule_count; i++) {
+            if (strcmp(tcfg.exec_rules[i].prefix, "git status") == 0 &&
+                tcfg.exec_rules[i].action == AI_EXEC_RULE_ALLOW) saw_gs = true;
+        }
+        assert(saw_gs);
+        assert(pico_coding_config_remove_exec_rule("git status", false, ws, err_t, sizeof(err_t)) == 0);
+        unlink(ws_mcp);
+        unlink(ws_cfg);
+        coding_local_mcp_invalidate_cache();
+    }
+
+    /* 25. Custom prompt templates (/prompts:<name>) */
+    {
+        char up_dir[600], wp_dir[600], up_file[640], wp_file[640];
+        snprintf(up_dir, sizeof(up_dir), "%s/prompts", fake_home);
+        mkdir(up_dir, 0755);
+        snprintf(wp_dir, sizeof(wp_dir), "%s/.pico-agent/prompts", ws);
+        mkdir(wp_dir, 0755);
+        snprintf(up_file, sizeof(up_file), "%s/audit.md", up_dir);
+        snprintf(wp_file, sizeof(wp_file), "%s/audit.md", wp_dir);
+        write_text(up_file, "---\ndescription: user audit\n---\nUSER $1\n");
+        write_text(wp_file,
+                   "---\ndescription: workspace audit\nargument-hint: <target> [SCOPE=all]\n---\n"
+                   "Audit $1 (scope=$SCOPE) with $2 :: $ARGUMENTS");
+        coding_prompt_meta_t pmetas[8];
+        size_t pcnt = coding_prompts_discover(ws, pmetas, 8);
+        assert(pcnt == 1);
+        assert(strcmp(pmetas[0].name, "audit") == 0);
+        assert(strcmp(pmetas[0].source, "workspace") == 0);
+        assert(strcmp(pmetas[0].description, "workspace audit") == 0);
+
+        char pname[64] = {0}, perr[256] = {0};
+        char* expanded = coding_prompts_expand(
+            ws, "/prompts:audit \"src/main.c\" extra SCOPE=security", pname, sizeof(pname), perr, sizeof(perr));
+        assert(expanded != NULL);
+        assert(strcmp(pname, "audit") == 0);
+        assert(strstr(expanded, "Audit src/main.c (scope=security) with extra") != NULL);
+        assert(strstr(expanded, "SCOPE=security") != NULL);
+        free(expanded);
+
+        assert(coding_prompts_expand(ws, "normal message", pname, sizeof(pname), perr, sizeof(perr)) == NULL);
+        assert(perr[0] == '\0');
+        assert(coding_prompts_expand(ws, "/prompts:nope", pname, sizeof(pname), perr, sizeof(perr)) == NULL);
+        assert(perr[0] != '\0');
+    }
+
     unsetenv("PICO_AGENT_HOME");
 
     char hcleanup[600];

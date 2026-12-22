@@ -100,6 +100,7 @@ typedef struct {
     char                 runner_id[64];
     char                 provider_id[64];
     char                 model_name[128];
+    bool                 enable_web_search;
     int                  subagent_depth;
     const ai_runtime_callbacks_t* cbs;
     void*                cb_udata;

@@ -102,6 +102,7 @@ ai_tools_execute_with_coding(csilk_db_pool_t*                  pool,
             if (coding_opts->model_name && coding_opts->model_name[0]) {
                 snprintf(ctx->model_name, sizeof(ctx->model_name), "%s", coding_opts->model_name);
             }
+            ctx->enable_web_search = coding_opts->enable_web_search;
             ctx->subagent_depth = coding_opts->subagent_depth;
             ctx->on_output_chunk = coding_opts->on_output_chunk;
             ctx->on_file_diff = coding_opts->on_file_diff;

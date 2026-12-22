@@ -862,12 +862,104 @@ pico_undo_stack_clear(pico_undo_stack_t* st)
 void
 pico_undo_begin_turn(pico_undo_stack_t* st, size_t history_len_before)
 {
+    pico_undo_begin_turn_labeled(st, history_len_before, "");
+}
+
+void
+pico_undo_begin_turn_labeled(pico_undo_stack_t* st,
+                             size_t             history_len_before,
+                             const char*        label)
+{
     if (!st) {
         return;
     }
     undo_turn_free(&st->pending);
     st->pending.history_len_before = history_len_before;
+    st->pending.label[0] = '\0';
+    if (label && label[0]) {
+        size_t pos = 0;
+        for (const char* p = label; *p && pos + 1 < sizeof(st->pending.label); p++) {
+            if (*p == '\n' || *p == '\r' || *p == '\t') {
+                if (pos > 0 && st->pending.label[pos - 1] != ' ') {
+                    st->pending.label[pos++] = ' ';
+                }
+            } else {
+                st->pending.label[pos++] = *p;
+            }
+        }
+        st->pending.label[pos] = '\0';
+    }
     st->in_turn = true;
+}
+
+static void
+snapshot_codex_patch_paths(pico_undo_stack_t* st, const char* workspace_root, const char* patch)
+{
+    if (!st || !workspace_root || !patch || !strstr(patch, "*** Begin Patch")) {
+        return;
+    }
+    const char* p = patch;
+    while (*p) {
+        const char* nl = strchr(p, '\n');
+        size_t      len = nl ? (size_t)(nl - p) : strlen(p);
+        while (len > 0 && p[len - 1] == '\r') {
+            len--;
+        }
+        const char* path_start = NULL;
+        size_t      plen = 0;
+        if (len > 14 && strncmp(p, "*** Add File: ", 14) == 0) {
+            path_start = p + 14;
+            plen = len - 14;
+        } else if (len > 17 && strncmp(p, "*** Update File: ", 17) == 0) {
+            path_start = p + 17;
+            plen = len - 17;
+        } else if (len > 17 && strncmp(p, "*** Delete File: ", 17) == 0) {
+            path_start = p + 17;
+            plen = len - 17;
+        } else if (len > 13 && strncmp(p, "*** Move to: ", 13) == 0) {
+            path_start = p + 13;
+            plen = len - 13;
+        }
+        if (path_start && plen > 0 && plen < PATH_MAX) {
+            char rel[PATH_MAX];
+            memcpy(rel, path_start, plen);
+            rel[plen] = '\0';
+            while (plen > 0 && (rel[plen - 1] == ' ' || rel[plen - 1] == '\t')) {
+                rel[--plen] = '\0';
+            }
+            if (rel[0]) {
+                pico_undo_snapshot_file(st, workspace_root, rel);
+            }
+        }
+        if (!nl) {
+            break;
+        }
+        p = nl + 1;
+    }
+}
+
+void
+pico_undo_snapshot_apply_patch_args(pico_undo_stack_t* st,
+                                    const char*        workspace_root,
+                                    const char*        args_json)
+{
+    if (!st || !st->in_turn || !workspace_root || !args_json || !args_json[0]) {
+        return;
+    }
+    csilk_json_t* a = csilk_json_parse(args_json);
+    if (!a || !csilk_json_is_object(a)) {
+        csilk_json_free(a);
+        return;
+    }
+    const char* path = csilk_json_get_string(a, "path");
+    if (path && path[0]) {
+        pico_undo_snapshot_file(st, workspace_root, path);
+    }
+    const char* patch = csilk_json_get_string(a, "patch");
+    if (patch && patch[0]) {
+        snapshot_codex_patch_paths(st, workspace_root, patch);
+    }
+    csilk_json_free(a);
 }
 
 void
@@ -1039,6 +1131,45 @@ pico_undo_pop_and_restore(pico_undo_stack_t* st,
     }
     free(sb.data);
     return restored;
+}
+
+int
+pico_undo_rewind_to(pico_undo_stack_t* st,
+                    size_t             target_count,
+                    char*              summary_buf,
+                    size_t             summary_cap,
+                    size_t*            out_history_len_before)
+{
+    if (summary_buf && summary_cap > 0) {
+        summary_buf[0] = '\0';
+    }
+    if (!st || target_count >= st->turn_count) {
+        return 0;
+    }
+    int      total_restored = 0;
+    cs_buf_t sb = {0};
+    while (st->turn_count > target_count) {
+        char   step_sum[512] = {0};
+        size_t hlen = 0;
+        int    n = pico_undo_pop_and_restore(st, step_sum, sizeof(step_sum), &hlen);
+        if (n > 0) {
+            total_restored += n;
+            if (step_sum[0]) {
+                if (sb.len > 0) {
+                    cs_buf_append(&sb, ", ");
+                }
+                cs_buf_append(&sb, step_sum);
+            }
+        }
+        if (out_history_len_before) {
+            *out_history_len_before = hlen;
+        }
+    }
+    if (summary_buf && summary_cap > 0) {
+        snprintf(summary_buf, summary_cap, "%s", sb.data ? sb.data : "");
+    }
+    free(sb.data);
+    return total_restored;
 }
 
 /* -------------------------------------------------------------------------- */

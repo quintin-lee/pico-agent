@@ -208,14 +208,9 @@ srv_on_tool_call(const char* id, const char* name, const char* args_json, void* 
 {
     turn_job_t* job = (turn_job_t*)udata;
     if (name && strcmp(name, "apply_patch") == 0 && args_json && args_json[0]) {
-        csilk_json_t* args = csilk_json_parse(args_json);
-        const char*   rel = args ? csilk_json_get_string(args, "path") : NULL;
-        if (rel && rel[0]) {
-            pthread_mutex_lock(&job->srv->state_lock);
-            pico_undo_snapshot_file(&job->srv->undo_stack, job->workspace_root, rel);
-            pthread_mutex_unlock(&job->srv->state_lock);
-        }
-        csilk_json_free(args);
+        pthread_mutex_lock(&job->srv->state_lock);
+        pico_undo_snapshot_apply_patch_args(&job->srv->undo_stack, job->workspace_root, args_json);
+        pthread_mutex_unlock(&job->srv->state_lock);
     }
     csilk_json_t* p = csilk_json_object();
     csilk_json_add_string(p, "session_id", job->session_id);

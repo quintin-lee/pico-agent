@@ -1,3 +1,4 @@
+#include "cli/coding_config.h"
 #include "services/ai/coding/coding_local_mcp.h"
 #include "services/ai/tools/mcp/mcp_client.h"
 
@@ -267,7 +268,8 @@ load_all_servers(const char* workspace_root, local_mcp_cfg_t* cfg)
             load_mcp_from_file(path, true, cfg);
         }
     }
-    if (workspace_root && workspace_root[0]) {
+    if (workspace_root && workspace_root[0] &&
+        !pico_coding_config_is_workspace_restricted(workspace_root)) {
         if (snprintf(path, sizeof(path), "%s/.pico-agent/mcp.json", workspace_root) <
             (int)sizeof(path)) {
             load_mcp_from_file(path, false, cfg);
