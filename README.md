@@ -139,10 +139,11 @@ cd desktop/src-tauri && cargo tauri dev
 
 `pico-agent` 内置 5 个正交 Coding 工具（`read_file` / `list_dir` / `search_files` / `apply_patch` / `shell_exec`），支持路径逃逸与 `.git` 保护、Linux `bwrap` 沙箱（不可用时自动降级并保留进程组超时/取消）、`AGENTS.md` 上下文自动注入、ExecPolicy 与循环内阻塞式审批、以及长程消息压缩。默认远程 HTTP 对话**不暴露**宿主机 Coding 工具，仅在以下三种显式模式下启用：
 
-1. **终端 CLI / 无头执行（`cli` / `exec`）**：无需 `JWT_SECRET` 或 SQLite，读取 `config/ai.json` 或 `~/.pico-agent/ai.json`。
+1. **终端 CLI / 全屏 TUI / 无头执行（`cli` / `exec`）**：无需 `JWT_SECRET` 或 SQLite，读取 `config/ai.json` 或 `~/.pico-agent/ai.json`。在交互式终端下 `pico-agent cli` 默认进入全屏 ANSI/termios TUI（支持流式渲染、滚轮/`PgUp`/`PgDn` 滚动、彩色 Diff、内联键盘审批弹窗与 `/` 命令补全）；非 TTY 或加 `--plain` 自动回退为行模式 REPL。
    ```bash
    ./build/pico-agent exec --cwd /path/to/repo --sandbox workspace-write --approval on-request "排查并修复构建错误"
    ./build/pico-agent cli --cwd /path/to/repo
+   ./build/pico-agent cli --cwd /path/to/repo --plain
    ```
 2. **Tauri 桌面本地代码工作台（`app-server` JSON-RPC sidecar）**：
    ```bash

@@ -1,4 +1,5 @@
 #include "cli/coding_cli.h"
+#include "cli/coding_tui.h"
 
 #include "application/ai/config_provider.h"
 #include "services/ai/coding/coding_context.h"
@@ -98,6 +99,7 @@ typedef struct {
     int                  max_turns;
     bool                 json_output;
     bool                 enable_thinking;
+    bool                 plain;
     bool                 help;
     const char*          prompt;
 } cli_opts_t;
@@ -132,8 +134,9 @@ print_cli_usage(void)
            "  --max-turns <n>     Max agent iterations (default: 40)\n"
            "  --config <path>     Path to ai.json config file\n"
            "  --thinking          Enable reasoning/thinking output\n"
+           "  --plain             Use line-oriented REPL instead of full-screen TUI\n"
            "  --help              Show this help message\n"
-           "REPL commands: /help /cwd /sandbox /approval /model /diff /clear /exit\n");
+           "REPL commands: /help /cwd /sandbox /approval /model /diff /thinking /clear /exit\n");
 }
 
 static int
@@ -171,6 +174,8 @@ parse_cli_opts(int argc, char** argv, cli_opts_t* opts, bool allow_positional)
             opts->json_output = true;
         } else if (strcmp(a, "--thinking") == 0) {
             opts->enable_thinking = true;
+        } else if (strcmp(a, "--plain") == 0) {
+            opts->plain = true;
         } else if (allow_positional && !opts->prompt) {
             opts->prompt = a;
         } else {
@@ -576,6 +581,21 @@ pico_cli_run_exec(int argc, char** argv)
         return 1;
     }
 
+    if (!opts.plain && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
+        pico_tui_options_t tui_opts = {
+            .workspace_root = ws_real,
+            .sandbox = opts.sandbox,
+            .approval = opts.approval,
+            .provider = opts.provider,
+            .model = opts.model,
+            .max_turns = opts.max_turns,
+            .enable_thinking = opts.enable_thinking,
+        };
+        int trc = pico_tui_run(&tui_opts);
+        pico_local_runtime_shutdown();
+        return trc;
+    }
+
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = cli_sigint_handler;
@@ -630,6 +650,21 @@ pico_cli_run_interactive(int argc, char** argv)
     if (pico_local_runtime_init(opts.config_path, err_buf, sizeof(err_buf)) != 0) {
         fprintf(stderr, "FATAL: %s\n", err_buf[0] ? err_buf : "local runtime init failed");
         return 1;
+    }
+
+    if (!opts.plain && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
+        pico_tui_options_t tui_opts = {
+            .workspace_root = ws_real,
+            .sandbox = opts.sandbox,
+            .approval = opts.approval,
+            .provider = opts.provider,
+            .model = opts.model,
+            .max_turns = opts.max_turns,
+            .enable_thinking = opts.enable_thinking,
+        };
+        int trc = pico_tui_run(&tui_opts);
+        pico_local_runtime_shutdown();
+        return trc;
     }
 
     struct sigaction sa;

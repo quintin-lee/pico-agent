@@ -1,0 +1,28 @@
+#pragma once
+
+#include "services/ai/coding/coding_types.h"
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    const char*          workspace_root;
+    ai_sandbox_mode_t    sandbox;
+    ai_approval_policy_t approval;
+    const char*          provider;
+    const char*          model;
+    int                  max_turns;
+    bool                 enable_thinking;
+} pico_tui_options_t;
+
+/**
+ * @brief Run the full-screen interactive ANSI/termios TUI for `pico-agent cli`.
+ * @return 0 on clean exit, non-zero on error.
+ */
+int pico_tui_run(const pico_tui_options_t* opts);
+
+#ifdef __cplusplus
+}
+#endif
