@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+echo "[1/3] Checking app-server JSON-RPC over stdio..."
+python3 - "$ROOT" <<'PY'
+import json
+import subprocess
+import sys
+
+root = sys.argv[1]
+proc = subprocess.Popen(
+    [f"{root}/build/pico-agent", "app-server", "--cwd", root, "--sandbox", "read-only"],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+)
+
+def rpc(req_id, method, params=None):
+    payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
+    proc.stdin.write(json.dumps(payload) + "\n")
+    proc.stdin.flush()
+    line = proc.stdout.readline()
+    assert line, f"EOF waiting for response to {method}"
+    msg = json.loads(line)
+    assert msg.get("id") == req_id, f"unexpected id: {msg}"
+    assert "result" in msg, f"RPC error for {method}: {msg}"
+    return msg["result"]
+
+init_res = rpc(1, "initialize")
+assert init_res["server"] == "pico-agent-app-server"
+assert init_res["workspace_root"] == root
+assert init_res["sandbox_mode"] == "read-only"
+assert isinstance(init_res["providers"], list)
+
+ws_res = rpc(2, "workspace/set", {"path": root, "sandbox_mode": "workspace-write", "approval_policy": "on-request"})
+assert ws_res["sandbox_mode"] == "workspace-write"
+assert ws_res["approval_policy"] == "on-request"
+
+diff_res = rpc(3, "workspace/git_diff")
+assert "branch" in diff_res and "status" in diff_res and "diff" in diff_res
+
+reset_res = rpc(4, "session/reset")
+assert reset_res["ok"] is True
+
+shut_res = rpc(5, "shutdown")
+assert shut_res["ok"] is True
+
+rc = proc.wait(timeout=5)
+assert rc == 0, f"app-server exited with {rc}"
+print("app-server JSON-RPC check PASSED:", init_res["git_branch"])
+PY
+
+echo "[2/3] Running Tauri Rust unit tests (offline)..."
+cargo test --manifest-path desktop/src-tauri/Cargo.toml --offline
+
+echo "[3/3] Building Web/Tauri frontend..."
+npm --prefix web run build
+
+echo "Commit 2 verification PASSED."

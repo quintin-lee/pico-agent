@@ -1,0 +1,793 @@
+#include "cli/app_server.h"
+#include "cli/coding_cli.h"
+
+#include "application/ai/config_provider.h"
+#include "services/ai/coding/coding_context.h"
+#include "services/ai/coding/coding_sandbox.h"
+#include "services/ai/coding/coding_types.h"
+#include "services/ai/runtime/loop.h"
+
+#include <errno.h>
+#include <limits.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define APP_MAX_PENDING_APPROVALS 16
+
+typedef struct {
+    bool                   active;
+    bool                   resolved;
+    char                   request_id[64];
+    ai_approval_decision_t decision;
+    char                   feedback[512];
+} pending_approval_t;
+
+typedef struct app_server_s app_server_t;
+
+typedef struct {
+    app_server_t* srv;
+    char          session_id[64];
+    char          prompt[16384];
+    char          provider[64];
+    char          model[128];
+    bool          enable_thinking;
+    char          workspace_root[PATH_MAX];
+    ai_sandbox_mode_t    sandbox;
+    ai_approval_policy_t approval;
+    char*         accumulated;
+    size_t        acc_len;
+    size_t        acc_cap;
+} turn_job_t;
+
+struct app_server_s {
+    pthread_mutex_t stdout_lock;
+    pthread_mutex_t state_lock;
+    pthread_cond_t  approval_cond;
+
+    char                 workspace_root[PATH_MAX];
+    ai_sandbox_mode_t    sandbox;
+    ai_approval_policy_t approval;
+    bool                 shutdown_requested;
+
+    bool                 turn_running;
+    pthread_t            turn_thread;
+    volatile bool        turn_cancel;
+    csilk_json_t*        history;
+    ai_approval_session_cache_t approval_cache;
+    pending_approval_t   approvals[APP_MAX_PENDING_APPROVALS];
+};
+
+static void
+write_json_line(app_server_t* srv, csilk_json_t* obj)
+{
+    size_t len = 0;
+    char*  s = csilk_json_serialize(obj, &len);
+    if (!s) {
+        return;
+    }
+    pthread_mutex_lock(&srv->stdout_lock);
+    fputs(s, stdout);
+    fputc('\n', stdout);
+    fflush(stdout);
+    pthread_mutex_unlock(&srv->stdout_lock);
+    free(s);
+}
+
+static void
+send_notification(app_server_t* srv, const char* method, csilk_json_t* params)
+{
+    csilk_json_t* msg = csilk_json_object();
+    csilk_json_add_string(msg, "jsonrpc", "2.0");
+    csilk_json_add_string(msg, "method", method);
+    if (params) {
+        csilk_json_add_object(msg, "params", params);
+    }
+    write_json_line(srv, msg);
+    csilk_json_free(msg);
+}
+
+static void
+send_result_with_id(app_server_t* srv, const csilk_json_t* id_node, csilk_json_t* result)
+{
+    csilk_json_t* msg = csilk_json_object();
+    csilk_json_add_string(msg, "jsonrpc", "2.0");
+    if (id_node) {
+        if (csilk_json_is_number(id_node)) {
+            csilk_json_add_number(msg, "id", csilk_json_number_value(id_node));
+        } else if (csilk_json_is_string(id_node)) {
+            csilk_json_add_string(msg, "id", csilk_json_string_value(id_node));
+        } else {
+            csilk_json_add_null(msg, "id");
+        }
+    } else {
+        csilk_json_add_null(msg, "id");
+    }
+    if (result) {
+        csilk_json_add_object(msg, "result", result);
+    } else {
+        csilk_json_add_object(msg, "result", csilk_json_object());
+    }
+    write_json_line(srv, msg);
+    csilk_json_free(msg);
+}
+
+static void
+send_error_with_id(app_server_t* srv, const csilk_json_t* id_node, int code, const char* message)
+{
+    csilk_json_t* msg = csilk_json_object();
+    csilk_json_add_string(msg, "jsonrpc", "2.0");
+    if (id_node) {
+        if (csilk_json_is_number(id_node)) {
+            csilk_json_add_number(msg, "id", csilk_json_number_value(id_node));
+        } else if (csilk_json_is_string(id_node)) {
+            csilk_json_add_string(msg, "id", csilk_json_string_value(id_node));
+        } else {
+            csilk_json_add_null(msg, "id");
+        }
+    } else {
+        csilk_json_add_null(msg, "id");
+    }
+    csilk_json_t* err = csilk_json_object();
+    csilk_json_add_number(err, "code", (double)code);
+    csilk_json_add_string(err, "message", message ? message : "error");
+    csilk_json_add_object(msg, "error", err);
+    write_json_line(srv, msg);
+    csilk_json_free(msg);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Turn worker callbacks                                                      */
+/* -------------------------------------------------------------------------- */
+
+static void
+job_acc_append(turn_job_t* job, const char* chunk)
+{
+    if (!job || !chunk) {
+        return;
+    }
+    size_t clen = strlen(chunk);
+    if (job->acc_len + clen + 1 > job->acc_cap) {
+        size_t ncap = job->acc_cap == 0 ? (clen + 1024) : (job->acc_cap * 2 + clen);
+        char*  nb = (char*)realloc(job->accumulated, ncap);
+        if (!nb) {
+            return;
+        }
+        job->accumulated = nb;
+        job->acc_cap = ncap;
+    }
+    memcpy(job->accumulated + job->acc_len, chunk, clen);
+    job->acc_len += clen;
+    job->accumulated[job->acc_len] = '\0';
+}
+
+static void
+srv_on_text_chunk(const char* chunk, void* udata)
+{
+    turn_job_t* job = (turn_job_t*)udata;
+    job_acc_append(job, chunk);
+    csilk_json_t* p = csilk_json_object();
+    csilk_json_add_string(p, "session_id", job->session_id);
+    csilk_json_add_string(p, "content", chunk ? chunk : "");
+    send_notification(job->srv, "turn/delta", p);
+}
+
+static void
+srv_on_thinking_chunk(const char* chunk, void* udata)
+{
+    turn_job_t* job = (turn_job_t*)udata;
+    csilk_json_t* p = csilk_json_object();
+    csilk_json_add_string(p, "session_id", job->session_id);
+    csilk_json_add_string(p, "content", chunk ? chunk : "");
+    send_notification(job->srv, "turn/thinking", p);
+}
+
+static void
+srv_on_tool_call(const char* id, const char* name, const char* args_json, void* udata)
+{
+    turn_job_t* job = (turn_job_t*)udata;
+    csilk_json_t* p = csilk_json_object();
+    csilk_json_add_string(p, "session_id", job->session_id);
+    csilk_json_add_string(p, "id", id ? id : "");
+    csilk_json_add_string(p, "name", name ? name : "");
+    csilk_json_add_string(p, "arguments", args_json ? args_json : "{}");
+    send_notification(job->srv, "tool/call", p);
+}
+
+static void
+srv_on_tool_output_chunk(const char* call_id, const char* stream, const char* chunk, void* udata)
+{
+    turn_job_t* job = (turn_job_t*)udata;
+    csilk_json_t* p = csilk_json_object();
+    csilk_json_add_string(p, "session_id", job->session_id);
+    csilk_json_add_string(p, "tool_call_id", call_id ? call_id : "");
+    csilk_json_add_string(p, "stream", stream ? stream : "stdout");
+    csilk_json_add_string(p, "chunk", chunk ? chunk : "");
+    send_notification(job->srv, "tool/output", p);
+}
+
+static void
+srv_on_file_diff(const char* call_id, const char* path, const char* diff_text, void* udata)
+{
+    turn_job_t* job = (turn_job_t*)udata;
+    csilk_json_t* p = csilk_json_object();
+    csilk_json_add_string(p, "session_id", job->session_id);
+    csilk_json_add_string(p, "tool_call_id", call_id ? call_id : "");
+    csilk_json_add_string(p, "path", path ? path : "");
+    csilk_json_add_string(p, "diff", diff_text ? diff_text : "");
+    send_notification(job->srv, "tool/diff", p);
+}
+
+static void
+srv_on_tool_result(const char* id, const char* name, const char* result_json, void* udata)
+{
+    turn_job_t* job = (turn_job_t*)udata;
+    csilk_json_t* p = csilk_json_object();
+    csilk_json_add_string(p, "session_id", job->session_id);
+    csilk_json_add_string(p, "tool_call_id", id ? id : "");
+    csilk_json_add_string(p, "name", name ? name : "");
+    csilk_json_add_string(p, "result", result_json ? result_json : "{}");
+    send_notification(job->srv, "tool/result", p);
+}
+
+static int
+srv_on_approval_request(const ai_approval_request_t* req,
+                        ai_approval_decision_t*      out_decision,
+                        char*                        out_feedback,
+                        size_t                       feedback_cap,
+                        void*                        udata)
+{
+    turn_job_t*   job = (turn_job_t*)udata;
+    app_server_t* srv = job->srv;
+
+    pthread_mutex_lock(&srv->state_lock);
+    int slot = -1;
+    for (int i = 0; i < APP_MAX_PENDING_APPROVALS; i++) {
+        if (!srv->approvals[i].active) {
+            slot = i;
+            memset(&srv->approvals[i], 0, sizeof(srv->approvals[i]));
+            srv->approvals[i].active = true;
+            snprintf(srv->approvals[i].request_id,
+                     sizeof(srv->approvals[i].request_id),
+                     "%s",
+                     req->request_id);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&srv->state_lock);
+
+    if (slot < 0) {
+        *out_decision = AI_APPROVAL_DENY;
+        return 0;
+    }
+
+    csilk_json_t* p = csilk_json_object();
+    csilk_json_add_string(p, "session_id", job->session_id);
+    csilk_json_add_string(p, "request_id", req->request_id);
+    csilk_json_add_string(p, "tool_name", req->tool_name);
+    csilk_json_add_string(p, "summary", req->summary);
+    csilk_json_add_string(p, "command", req->command);
+    csilk_json_add_string(p, "path", req->path);
+    csilk_json_add_string(p, "reason", req->reason);
+    csilk_json_add_string(p, "diff_preview", req->diff_preview);
+    send_notification(srv, "approval/request", p);
+
+    *out_decision = AI_APPROVAL_DENY;
+    pthread_mutex_lock(&srv->state_lock);
+    for (;;) {
+        if (srv->approvals[slot].resolved) {
+            *out_decision = srv->approvals[slot].decision;
+            if (out_feedback && feedback_cap > 0) {
+                snprintf(out_feedback, feedback_cap, "%s", srv->approvals[slot].feedback);
+            }
+            break;
+        }
+        if (srv->turn_cancel || srv->shutdown_requested) {
+            *out_decision = AI_APPROVAL_DENY;
+            if (out_feedback && feedback_cap > 0) {
+                snprintf(out_feedback, feedback_cap, "Cancelled");
+            }
+            break;
+        }
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 200000000L;
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec += 1;
+            ts.tv_nsec -= 1000000000L;
+        }
+        pthread_cond_timedwait(&srv->approval_cond, &srv->state_lock, &ts);
+    }
+    srv->approvals[slot].active = false;
+    srv->approvals[slot].resolved = false;
+    pthread_mutex_unlock(&srv->state_lock);
+    return 0;
+}
+
+static void
+srv_on_error(const ai_runtime_status_t* status, void* udata)
+{
+    turn_job_t* job = (turn_job_t*)udata;
+    const char* msg = (status && status->detail[0])
+                          ? status->detail
+                          : ((status && status->message[0]) ? status->message : "error");
+    csilk_json_t* p = csilk_json_object();
+    csilk_json_add_string(p, "session_id", job->session_id);
+    csilk_json_add_number(p, "code", status ? (double)status->code : -1);
+    csilk_json_add_string(p, "message", msg);
+    send_notification(job->srv, "turn/error", p);
+}
+
+static void
+srv_on_done(const ai_runtime_stats_t* stats, void* udata)
+{
+    turn_job_t* job = (turn_job_t*)udata;
+    csilk_json_t* p = csilk_json_object();
+    csilk_json_add_string(p, "session_id", job->session_id);
+    csilk_json_add_string(p, "finish_reason", stats ? stats->finish_reason : "stop");
+    csilk_json_add_number(p, "iterations", stats ? (double)stats->iterations_done : 0);
+    csilk_json_add_number(p, "tool_calls", stats ? (double)stats->tool_calls_count : 0);
+    csilk_json_add_number(p, "total_tokens", stats ? (double)stats->total_tokens : 0);
+    csilk_json_add_number(p, "elapsed_ms", stats ? (double)stats->elapsed_ms : 0);
+    send_notification(job->srv, "turn/done", p);
+}
+
+static void*
+turn_worker_thread(void* arg)
+{
+    turn_job_t*   job = (turn_job_t*)arg;
+    app_server_t* srv = job->srv;
+
+    csilk_json_t* started = csilk_json_object();
+    csilk_json_add_string(started, "session_id", job->session_id);
+    csilk_json_add_string(started, "workspace_root", job->workspace_root);
+    send_notification(srv, "turn/started", started);
+
+    ai_runtime_context_t rctx;
+    ai_runtime_context_init(&rctx);
+    rctx.user_id = 1;
+    rctx.session_id = 0;
+    rctx.enable_coding_tools = true;
+    snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", job->workspace_root);
+    rctx.sandbox_mode = job->sandbox;
+    rctx.approval_policy = job->approval;
+    rctx.approval_cache = &srv->approval_cache;
+    rctx.limits.max_iterations = 40;
+    rctx.cancel_token = &srv->turn_cancel;
+    if (job->provider[0]) {
+        snprintf(rctx.provider_id, sizeof(rctx.provider_id), "%s", job->provider);
+    }
+    if (job->model[0]) {
+        snprintf(rctx.model_name, sizeof(rctx.model_name), "%s", job->model);
+    }
+    if (job->enable_thinking) {
+        rctx.has_enable_thinking = true;
+        rctx.enable_thinking = true;
+    }
+
+    pthread_mutex_lock(&srv->state_lock);
+    csilk_json_t* umsg = csilk_json_object();
+    csilk_json_add_string(umsg, "role", "user");
+    csilk_json_add_string(umsg, "content", job->prompt);
+    csilk_json_array_append(srv->history, umsg);
+    csilk_json_t* hist_copy = csilk_json_copy(srv->history);
+    pthread_mutex_unlock(&srv->state_lock);
+
+    csilk_json_free(rctx.messages);
+    rctx.messages = hist_copy;
+
+    ai_runtime_callbacks_t cbs = {
+        .on_text_chunk = srv_on_text_chunk,
+        .on_thinking_chunk = srv_on_thinking_chunk,
+        .on_tool_call = srv_on_tool_call,
+        .on_tool_result = srv_on_tool_result,
+        .on_error = srv_on_error,
+        .on_done = srv_on_done,
+        .on_tool_output_chunk = srv_on_tool_output_chunk,
+        .on_approval_request = srv_on_approval_request,
+        .on_file_diff = srv_on_file_diff,
+    };
+
+    ai_runtime_execute_stream(NULL, &rctx, &cbs, job);
+
+    pthread_mutex_lock(&srv->state_lock);
+    if (job->accumulated && job->accumulated[0]) {
+        csilk_json_t* amsg = csilk_json_object();
+        csilk_json_add_string(amsg, "role", "assistant");
+        csilk_json_add_string(amsg, "content", job->accumulated);
+        csilk_json_array_append(srv->history, amsg);
+    }
+    srv->turn_running = false;
+    pthread_mutex_unlock(&srv->state_lock);
+
+    ai_runtime_context_free(&rctx);
+    free(job->accumulated);
+    free(job);
+    return NULL;
+}
+
+/* -------------------------------------------------------------------------- */
+/* RPC handlers                                                               */
+/* -------------------------------------------------------------------------- */
+
+static csilk_json_t*
+build_providers_json(ai_config_t* cfg)
+{
+    csilk_json_t* arr = csilk_json_array();
+    if (!cfg || !cfg->providers) {
+        return arr;
+    }
+    for (int i = 0; i < cfg->provider_count; i++) {
+        const ai_provider_t* p = &cfg->providers[i];
+        csilk_json_t*        obj = csilk_json_object();
+        csilk_json_add_string(obj, "provider_id", p->id);
+        csilk_json_add_string(obj, "provider_name", p->name[0] ? p->name : p->id);
+        csilk_json_t* models = csilk_json_array();
+        for (int j = 0; j < p->model_count; j++) {
+            if (p->models[j] && p->models[j][0]) {
+                csilk_json_array_append(models, csilk_json_string_new(p->models[j]));
+            }
+        }
+        csilk_json_add_array(obj, "models", models);
+        csilk_json_array_append(arr, obj);
+    }
+    return arr;
+}
+
+static void
+handle_initialize(app_server_t* srv, const csilk_json_t* id_node)
+{
+    ai_config_t*  cfg = ai_config_acquire();
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_string(res, "server", "pico-agent-app-server");
+    csilk_json_add_string(res, "version", "1.0.0");
+
+    pthread_mutex_lock(&srv->state_lock);
+    char* branch = NULL;
+    char* status = NULL;
+    coding_get_git_diff(srv->workspace_root, &branch, &status, NULL);
+    csilk_json_add_string(res, "workspace_root", srv->workspace_root);
+    csilk_json_add_string(res, "sandbox_mode", ai_sandbox_mode_to_string(srv->sandbox));
+    csilk_json_add_string(res, "approval_policy", ai_approval_policy_to_string(srv->approval));
+    csilk_json_add_bool(res, "bwrap_available", coding_bwrap_available());
+    csilk_json_add_string(res, "git_branch", branch ? branch : "");
+    csilk_json_add_string(res, "git_status", status ? status : "");
+    free(branch);
+    free(status);
+    pthread_mutex_unlock(&srv->state_lock);
+
+    csilk_json_add_string(res, "default_provider", cfg ? cfg->default_provider : "");
+    csilk_json_add_string(res, "default_model", cfg ? cfg->default_model : "");
+    csilk_json_add_array(res, "providers", build_providers_json(cfg));
+    if (cfg) {
+        ai_config_release(cfg);
+    }
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_workspace_set(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* path = params ? csilk_json_get_string(params, "path") : NULL;
+    const char* sandbox_s = params ? csilk_json_get_string(params, "sandbox_mode") : NULL;
+    const char* approval_s = params ? csilk_json_get_string(params, "approval_policy") : NULL;
+    bool        reset_session = params ? (csilk_json_get_bool(params, "reset_session") != 0) : false;
+
+    char next_real[PATH_MAX] = {0};
+    if (path && path[0]) {
+        if (!realpath(path, next_real)) {
+            send_error_with_id(srv, id_node, -32602, "workspace path does not exist");
+            return;
+        }
+    }
+
+    pthread_mutex_lock(&srv->state_lock);
+    if (next_real[0]) {
+        snprintf(srv->workspace_root, sizeof(srv->workspace_root), "%s", next_real);
+    }
+    if (sandbox_s && sandbox_s[0]) {
+        srv->sandbox = ai_sandbox_mode_from_string(sandbox_s);
+    }
+    if (approval_s && approval_s[0]) {
+        srv->approval = ai_approval_policy_from_string(approval_s);
+    }
+    if (reset_session) {
+        csilk_json_free(srv->history);
+        srv->history = csilk_json_array();
+        ai_approval_session_cache_clear(&srv->approval_cache);
+    }
+    char ws_copy[PATH_MAX];
+    snprintf(ws_copy, sizeof(ws_copy), "%s", srv->workspace_root);
+    ai_sandbox_mode_t    sb = srv->sandbox;
+    ai_approval_policy_t ap = srv->approval;
+    pthread_mutex_unlock(&srv->state_lock);
+
+    char* branch = NULL;
+    char* status = NULL;
+    coding_get_git_diff(ws_copy, &branch, &status, NULL);
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_string(res, "workspace_root", ws_copy);
+    csilk_json_add_string(res, "sandbox_mode", ai_sandbox_mode_to_string(sb));
+    csilk_json_add_string(res, "approval_policy", ai_approval_policy_to_string(ap));
+    csilk_json_add_string(res, "git_branch", branch ? branch : "");
+    csilk_json_add_string(res, "git_status", status ? status : "");
+    free(branch);
+    free(status);
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_git_diff(app_server_t* srv, const csilk_json_t* id_node)
+{
+    pthread_mutex_lock(&srv->state_lock);
+    char ws_copy[PATH_MAX];
+    snprintf(ws_copy, sizeof(ws_copy), "%s", srv->workspace_root);
+    pthread_mutex_unlock(&srv->state_lock);
+
+    char* branch = NULL;
+    char* status = NULL;
+    char* diff = NULL;
+    coding_get_git_diff(ws_copy, &branch, &status, &diff);
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_string(res, "branch", branch ? branch : "");
+    csilk_json_add_string(res, "status", status ? status : "");
+    csilk_json_add_string(res, "diff", diff ? diff : "");
+    free(branch);
+    free(status);
+    free(diff);
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_turn_start(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* prompt = params ? csilk_json_get_string(params, "prompt") : NULL;
+    if (!prompt || !prompt[0]) {
+        send_error_with_id(srv, id_node, -32602, "prompt is required");
+        return;
+    }
+
+    pthread_mutex_lock(&srv->state_lock);
+    if (srv->turn_running) {
+        pthread_mutex_unlock(&srv->state_lock);
+        send_error_with_id(srv, id_node, -32001, "a turn is already running");
+        return;
+    }
+
+    turn_job_t* job = (turn_job_t*)calloc(1, sizeof(*job));
+    if (!job) {
+        pthread_mutex_unlock(&srv->state_lock);
+        send_error_with_id(srv, id_node, -32000, "out of memory");
+        return;
+    }
+    job->srv = srv;
+    const char* sid = csilk_json_get_string(params, "session_id");
+    snprintf(job->session_id, sizeof(job->session_id), "%s", (sid && sid[0]) ? sid : "default");
+    snprintf(job->prompt, sizeof(job->prompt), "%s", prompt);
+    const char* prov = csilk_json_get_string(params, "provider");
+    const char* model = csilk_json_get_string(params, "model");
+    if (prov && prov[0]) {
+        snprintf(job->provider, sizeof(job->provider), "%s", prov);
+    }
+    if (model && model[0]) {
+        snprintf(job->model, sizeof(job->model), "%s", model);
+    }
+    job->enable_thinking = (csilk_json_get_bool(params, "enable_thinking") != 0);
+    snprintf(job->workspace_root, sizeof(job->workspace_root), "%s", srv->workspace_root);
+    job->sandbox = srv->sandbox;
+    job->approval = srv->approval;
+
+    srv->turn_cancel = false;
+    srv->turn_running = true;
+    if (pthread_create(&srv->turn_thread, NULL, turn_worker_thread, job) != 0) {
+        srv->turn_running = false;
+        pthread_mutex_unlock(&srv->state_lock);
+        free(job);
+        send_error_with_id(srv, id_node, -32000, "failed to start worker thread");
+        return;
+    }
+    pthread_detach(srv->turn_thread);
+    pthread_mutex_unlock(&srv->state_lock);
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "accepted", true);
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_turn_cancel(app_server_t* srv, const csilk_json_t* id_node)
+{
+    pthread_mutex_lock(&srv->state_lock);
+    srv->turn_cancel = true;
+    pthread_cond_broadcast(&srv->approval_cond);
+    pthread_mutex_unlock(&srv->state_lock);
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "cancelled", true);
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_approval_respond(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* req_id = params ? csilk_json_get_string(params, "request_id") : NULL;
+    const char* dec_s = params ? csilk_json_get_string(params, "decision") : NULL;
+    const char* feedback = params ? csilk_json_get_string(params, "feedback") : NULL;
+    if (!req_id || !req_id[0]) {
+        send_error_with_id(srv, id_node, -32602, "request_id is required");
+        return;
+    }
+
+    bool matched = false;
+    pthread_mutex_lock(&srv->state_lock);
+    for (int i = 0; i < APP_MAX_PENDING_APPROVALS; i++) {
+        if (srv->approvals[i].active && strcmp(srv->approvals[i].request_id, req_id) == 0) {
+            srv->approvals[i].decision = ai_approval_decision_from_string(dec_s);
+            if (feedback && feedback[0]) {
+                snprintf(srv->approvals[i].feedback,
+                         sizeof(srv->approvals[i].feedback),
+                         "%s",
+                         feedback);
+            }
+            srv->approvals[i].resolved = true;
+            matched = true;
+            pthread_cond_broadcast(&srv->approval_cond);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&srv->state_lock);
+
+    if (!matched) {
+        send_error_with_id(srv, id_node, -32004, "approval request not found");
+        return;
+    }
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", true);
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_session_reset(app_server_t* srv, const csilk_json_t* id_node)
+{
+    pthread_mutex_lock(&srv->state_lock);
+    csilk_json_free(srv->history);
+    srv->history = csilk_json_array();
+    ai_approval_session_cache_clear(&srv->approval_cache);
+    pthread_mutex_unlock(&srv->state_lock);
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", true);
+    send_result_with_id(srv, id_node, res);
+}
+
+int
+pico_app_server_run(int argc, char** argv)
+{
+    const char*          cwd = ".";
+    ai_sandbox_mode_t    sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+    ai_approval_policy_t approval = AI_APPROVAL_ON_REQUEST;
+    const char*          config_path = NULL;
+
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            printf("Usage: pico-agent app-server [--cwd <dir>] [--sandbox <mode>] [--approval <policy>] [--config <path>]\n");
+            return 0;
+        } else if (strcmp(argv[i], "--cwd") == 0 && i + 1 < argc) {
+            cwd = argv[++i];
+        } else if (strcmp(argv[i], "--sandbox") == 0 && i + 1 < argc) {
+            sandbox = ai_sandbox_mode_from_string(argv[++i]);
+        } else if (strcmp(argv[i], "--approval") == 0 && i + 1 < argc) {
+            approval = ai_approval_policy_from_string(argv[++i]);
+        } else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
+            config_path = argv[++i];
+        }
+    }
+
+    char ws_real[PATH_MAX];
+    if (!realpath(cwd, ws_real)) {
+        fprintf(stderr, "app-server: invalid workspace directory: %s\n", cwd);
+        return 1;
+    }
+
+    char err_buf[256] = {0};
+    if (pico_local_runtime_init(config_path, err_buf, sizeof(err_buf)) != 0) {
+        fprintf(stderr, "app-server: runtime init failed: %s\n", err_buf);
+        return 1;
+    }
+
+    app_server_t srv;
+    memset(&srv, 0, sizeof(srv));
+    pthread_mutex_init(&srv.stdout_lock, NULL);
+    pthread_mutex_init(&srv.state_lock, NULL);
+    pthread_cond_init(&srv.approval_cond, NULL);
+    snprintf(srv.workspace_root, sizeof(srv.workspace_root), "%s", ws_real);
+    srv.sandbox = sandbox;
+    srv.approval = approval;
+    srv.history = csilk_json_array();
+    ai_approval_session_cache_init(&srv.approval_cache);
+
+    char*  line = NULL;
+    size_t cap = 0;
+    while (getline(&line, &cap, stdin) >= 0) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+            line[--len] = '\0';
+        }
+        if (len == 0) {
+            continue;
+        }
+        csilk_json_t* req = csilk_json_parse(line);
+        if (!req || !csilk_json_is_object(req)) {
+            send_error_with_id(&srv, NULL, -32700, "parse error");
+            csilk_json_free(req);
+            continue;
+        }
+        const csilk_json_t* id_node = csilk_json_get(req, "id");
+        const char*         method = csilk_json_get_string(req, "method");
+        const csilk_json_t* params = csilk_json_get(req, "params");
+
+        if (!method || !method[0]) {
+            send_error_with_id(&srv, id_node, -32600, "missing method");
+        } else if (strcmp(method, "initialize") == 0) {
+            handle_initialize(&srv, id_node);
+        } else if (strcmp(method, "workspace/set") == 0) {
+            handle_workspace_set(&srv, id_node, params);
+        } else if (strcmp(method, "workspace/git_diff") == 0) {
+            handle_git_diff(&srv, id_node);
+        } else if (strcmp(method, "turn/start") == 0) {
+            handle_turn_start(&srv, id_node, params);
+        } else if (strcmp(method, "turn/cancel") == 0) {
+            handle_turn_cancel(&srv, id_node);
+        } else if (strcmp(method, "approval/respond") == 0) {
+            handle_approval_respond(&srv, id_node, params);
+        } else if (strcmp(method, "session/reset") == 0) {
+            handle_session_reset(&srv, id_node);
+        } else if (strcmp(method, "shutdown") == 0) {
+            pthread_mutex_lock(&srv.state_lock);
+            srv.shutdown_requested = true;
+            srv.turn_cancel = true;
+            pthread_cond_broadcast(&srv.approval_cond);
+            pthread_mutex_unlock(&srv.state_lock);
+            csilk_json_t* res = csilk_json_object();
+            csilk_json_add_bool(res, "ok", true);
+            send_result_with_id(&srv, id_node, res);
+            csilk_json_free(req);
+            break;
+        } else {
+            send_error_with_id(&srv, id_node, -32601, "method not found");
+        }
+        csilk_json_free(req);
+    }
+
+    free(line);
+    pthread_mutex_lock(&srv.state_lock);
+    srv.shutdown_requested = true;
+    srv.turn_cancel = true;
+    pthread_cond_broadcast(&srv.approval_cond);
+    pthread_mutex_unlock(&srv.state_lock);
+
+    for (int i = 0; i < 40; i++) {
+        pthread_mutex_lock(&srv.state_lock);
+        bool running = srv.turn_running;
+        pthread_mutex_unlock(&srv.state_lock);
+        if (!running) {
+            break;
+        }
+        struct timespec ts = {.tv_sec = 0, .tv_nsec = 50000000L};
+        nanosleep(&ts, NULL);
+    }
+
+    csilk_json_free(srv.history);
+    ai_approval_session_cache_free(&srv.approval_cache);
+    pthread_cond_destroy(&srv.approval_cond);
+    pthread_mutex_destroy(&srv.state_lock);
+    pthread_mutex_destroy(&srv.stdout_lock);
+    pico_local_runtime_shutdown();
+    return 0;
+}

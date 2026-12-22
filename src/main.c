@@ -8,6 +8,7 @@
  *             JWT_SECRET (必需), PICO_AGENT_READ_TIMEOUT_MS (默认 0/禁用)
  */
 
+#include "cli/app_server.h"
 #include "cli/coding_cli.h"
 #include "config/secret.h"
 #include "interfaces/http/server_bootstrap.h"
@@ -144,6 +145,9 @@ main(int argc, char** argv)
         if (strcmp(argv[1], "cli") == 0) {
             return pico_cli_run_interactive(argc - 2, argv + 2);
         }
+        if (strcmp(argv[1], "app-server") == 0) {
+            return pico_app_server_run(argc - 2, argv + 2);
+        }
         if (strcmp(argv[1], "serve") == 0) {
             arg_start = 2;
         }
@@ -179,7 +183,8 @@ main(int argc, char** argv)
             printf("Usage:\n"
                    "  pico-agent [serve] [--port N] [--workers N] [--loopback-only]\n"
                    "  pico-agent exec [options] <prompt>\n"
-                   "  pico-agent cli [options]\n");
+                   "  pico-agent cli [options]\n"
+                   "  pico-agent app-server [options]\n");
             return 0;
         }
     }

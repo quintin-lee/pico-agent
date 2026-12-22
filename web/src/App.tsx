@@ -20,6 +20,7 @@ import { Login } from './auth/Login';
 import { getDeviceId } from './auth/store';
 import { Chat } from './chat/Chat';
 import { SessionList } from './chat/SessionList';
+import { CodingWorkbench } from './coding/CodingWorkbench';
 import { SettingsModal } from './components/SettingsModal';
 import { ToastStack, type ToastItem, type ToastType } from './components/Toast';
 import {
@@ -60,6 +61,7 @@ export default function App() {
 
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 768);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [localMode, setLocalMode] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const selectedRef = useRef<number | null>(null);
@@ -278,9 +280,36 @@ export default function App() {
     );
   }
 
+  if (localMode && isTauri()) {
+    return (
+      <>
+        <CodingWorkbench
+          onBackToCloud={() => setLocalMode(false)}
+          onToast={pushToast}
+        />
+        <ToastStack
+          items={toasts}
+          onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        />
+      </>
+    );
+  }
+
   if (!authed) {
     return (
       <>
+        {isTauri() && (
+          <div className="local-entry-banner">
+            <span>桌面端可直接打开本地代码工作台（无需登录云端）</span>
+            <button
+              type="button"
+              className="btn-primary btn-sm"
+              onClick={() => setLocalMode(true)}
+            >
+              打开本地工作台
+            </button>
+          </div>
+        )}
         <Login
           notice={loginNotice}
           onLogin={() => {
@@ -341,6 +370,16 @@ export default function App() {
         onCloseSidebar={() => setSidebarOpen(false)}
         onToast={pushToast}
       />
+
+      {isTauri() && (
+        <button
+          type="button"
+          className="floating-wb-switch btn-secondary btn-sm"
+          onClick={() => setLocalMode(true)}
+        >
+          本地工作台
+        </button>
+      )}
 
       <Chat
         session={selectedSession}
