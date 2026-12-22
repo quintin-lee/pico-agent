@@ -1925,10 +1925,7 @@ tui_turn_worker(void* arg)
     rctx.session_id = 0;
     rctx.enable_coding_tools = true;
     rctx.enable_web_search = ws_enabled;
-    pthread_mutex_lock(&app->state_lock);
-    bool sa_enabled = app->enable_subagents;
-    pthread_mutex_unlock(&app->state_lock);
-    if (!sa_enabled) {
+    if (!app->enable_subagents) {
         snprintf(rctx.disallowed_tools,
                  sizeof(rctx.disallowed_tools),
                  "delegate_task,spawn_agent,send_to_agent,wait_agent,list_agents,close_agent");
