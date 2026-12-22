@@ -16,6 +16,7 @@
 #include "services/ai/coding/coding_context.h"
 #include "services/ai/coding/coding_local_mcp.h"
 #include "services/ai/coding/coding_skills.h"
+#include "services/ai/coding/coding_subagent.h"
 #include "services/ai_tools.h"
 #include "common/http_safety.h"
 #include "domain/ai/rules.h"
@@ -26,6 +27,103 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+static bool
+csv_contains_tool_name(const char* csv, const char* name)
+{
+    if (!csv || !csv[0] || !name || !name[0]) {
+        return false;
+    }
+    const char* p = csv;
+    size_t      nlen = strlen(name);
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',') {
+            p++;
+        }
+        if (!*p) {
+            break;
+        }
+        const char* start = p;
+        while (*p && *p != ',') {
+            p++;
+        }
+        const char* end = p;
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t')) {
+            end--;
+        }
+        if ((size_t)(end - start) == nlen && strncmp(start, name, nlen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool
+is_subagent_mgmt_tool(const char* name)
+{
+    if (!name) {
+        return false;
+    }
+    return strcmp(name, "delegate_task") == 0 || strcmp(name, "spawn_agent") == 0 ||
+           strcmp(name, "send_to_agent") == 0 || strcmp(name, "wait_agent") == 0 ||
+           strcmp(name, "list_agents") == 0 || strcmp(name, "close_agent") == 0;
+}
+
+static void
+loop_filter_coding_tools(const ai_runtime_context_t* ctx, loop_exec_env_t* env)
+{
+    if (!ctx || !env || !ctx->enable_coding_tools || !env->tools || env->tool_count == 0) {
+        return;
+    }
+    int cur_max_conc = 0, cur_max_depth = CODING_SUBAGENT_DEFAULT_MAX_DEPTH, cur_turns = 0;
+    coding_subagent_get_limits(&cur_max_conc, &cur_max_depth, &cur_turns);
+    int eff_max_depth = (ctx->subagent_max_depth > 0) ? ctx->subagent_max_depth : cur_max_depth;
+    if (eff_max_depth < 1) {
+        eff_max_depth = 1;
+    }
+
+    bool need_filter = (ctx->subagent_depth > 0) || (ctx->allowed_tools[0] != '\0') ||
+                       (ctx->disallowed_tools[0] != '\0');
+    if (!need_filter) {
+        return;
+    }
+
+    csilk_ai_tool_t* filtered =
+        (csilk_ai_tool_t*)calloc(env->tool_count, sizeof(csilk_ai_tool_t));
+    if (!filtered) {
+        return;
+    }
+    size_t kept = 0;
+    for (size_t i = 0; i < env->tool_count; i++) {
+        const char* nm = env->tools[i].function.name;
+        if (!nm || !nm[0]) {
+            continue;
+        }
+        if (ctx->subagent_depth > 0 && strcmp(nm, "request_user_input") == 0) {
+            continue;
+        }
+        if (ctx->subagent_depth >= eff_max_depth && is_subagent_mgmt_tool(nm)) {
+            continue;
+        }
+        if (ctx->subagent_depth > 0 && ctx->sandbox_mode == AI_SANDBOX_READ_ONLY &&
+            strcmp(nm, "apply_patch") == 0) {
+            continue;
+        }
+        if (ctx->allowed_tools[0] != '\0' && !csv_contains_tool_name(ctx->allowed_tools, nm)) {
+            continue;
+        }
+        if (ctx->disallowed_tools[0] != '\0' && csv_contains_tool_name(ctx->disallowed_tools, nm)) {
+            continue;
+        }
+        filtered[kept++] = env->tools[i];
+    }
+    if (env->coding_merged_tools && env->coding_merged_tools != filtered) {
+        free(env->coding_merged_tools);
+    }
+    env->coding_merged_tools = filtered;
+    env->tools = filtered;
+    env->tool_count = kept;
+}
 
 /* -------------------------------------------------------------------------- */
 /* 流式桥接回调                                                                 */
@@ -439,6 +537,9 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
             }
         }
     }
+    if (!ctx->disable_tools && ctx->enable_coding_tools) {
+        loop_filter_coding_tools(ctx, env);
+    }
 
     /* 5. 组装初始消息结构数组 */
     char* skills_l1 = NULL;
@@ -450,6 +551,7 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
         }
     }
     char* ws_prompt = NULL;
+    char* subagents_l1 = NULL;
     if (ctx->enable_coding_tools) {
         if (ctx->runner_id[0]) {
             ws_prompt = coding_build_remote_workspace_prompt(
@@ -460,6 +562,9 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
         } else if (ctx->workspace_root[0]) {
             ws_prompt = coding_build_workspace_prompt(
                 ctx->workspace_root, ctx->sandbox_mode, ctx->approval_policy);
+        }
+        if (!ctx->disable_tools && ctx->subagent_depth == 0) {
+            subagents_l1 = coding_subagent_build_l1_prompt(ctx->workspace_root);
         }
     }
     size_t json_msg_count = ctx->messages ? csilk_json_array_size(ctx->messages) : 0;
@@ -505,12 +610,25 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
                      strstr(env->msgs[0].content, "[REMOTE RUNNER WORKSPACE]") == NULL)
                         ? ws_prompt
                         : "";
-                if (guard[0] != '\0' || sk_block[0] != '\0' || ws_block[0] != '\0') {
+                const char* sa_block =
+                    (subagents_l1 &&
+                     strstr(env->msgs[0].content, "[AVAILABLE SUBAGENT ROLES]") == NULL)
+                        ? subagents_l1
+                        : "";
+                if (guard[0] != '\0' || sk_block[0] != '\0' || ws_block[0] != '\0' ||
+                    sa_block[0] != '\0') {
                     size_t nlen = strlen(env->msgs[0].content) + strlen(guard) + strlen(sk_block) +
-                                  strlen(ws_block) + 1;
+                                  strlen(ws_block) + strlen(sa_block) + 1;
                     char*  combined = (char*)malloc(nlen);
                     if (combined) {
-                        snprintf(combined, nlen, "%s%s%s%s", env->msgs[0].content, guard, sk_block, ws_block);
+                        snprintf(combined,
+                                 nlen,
+                                 "%s%s%s%s%s",
+                                 env->msgs[0].content,
+                                 guard,
+                                 sk_block,
+                                 ws_block,
+                                 sa_block);
                         env->msgs[0].content = combined;
                         env->owner_sys_prompt = combined;
                     }
@@ -539,11 +657,20 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
             const char* guard = ai_get_security_guardrail_prompt();
             const char* sk_block = skills_l1 ? skills_l1 : "";
             const char* ws_block = ws_prompt ? ws_prompt : "";
+            const char* sa_block = subagents_l1 ? subagents_l1 : "";
             size_t      total_sys_len =
-                strlen(base_prompt) + strlen(guard) + strlen(sk_block) + strlen(ws_block) + 1;
+                strlen(base_prompt) + strlen(guard) + strlen(sk_block) + strlen(ws_block) +
+                strlen(sa_block) + 1;
             char* sys_full = (char*)malloc(total_sys_len);
             if (sys_full) {
-                snprintf(sys_full, total_sys_len, "%s%s%s%s", base_prompt, guard, sk_block, ws_block);
+                snprintf(sys_full,
+                         total_sys_len,
+                         "%s%s%s%s%s",
+                         base_prompt,
+                         guard,
+                         sk_block,
+                         ws_block,
+                         sa_block);
                 env->msgs[0] = (csilk_ai_message_t){
                     .role = "system",
                     .content = sys_full,
@@ -570,6 +697,7 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
             env->mc = 0;
             free(skills_l1);
             free(ws_prompt);
+            free(subagents_l1);
             loop_cleanup_env(env);
             ai_runtime_status_set(&status,
                                   AI_RUNTIME_ERR_MODEL,
@@ -586,11 +714,20 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
         const char* guard = ai_get_security_guardrail_prompt();
         const char* sk_block = skills_l1 ? skills_l1 : "";
         const char* ws_block = ws_prompt ? ws_prompt : "";
+        const char* sa_block = subagents_l1 ? subagents_l1 : "";
         size_t      total_sys_len =
-            strlen(base_prompt) + strlen(guard) + strlen(sk_block) + strlen(ws_block) + 1;
+            strlen(base_prompt) + strlen(guard) + strlen(sk_block) + strlen(ws_block) +
+            strlen(sa_block) + 1;
         char*       sys_full = (char*)malloc(total_sys_len);
         if (sys_full) {
-            snprintf(sys_full, total_sys_len, "%s%s%s%s", base_prompt, guard, sk_block, ws_block);
+            snprintf(sys_full,
+                     total_sys_len,
+                     "%s%s%s%s%s",
+                     base_prompt,
+                     guard,
+                     sk_block,
+                     ws_block,
+                     sa_block);
             env->msgs[0] = (csilk_ai_message_t){
                 .role = "system",
                 .content = sys_full,
@@ -605,6 +742,7 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
     }
     free(skills_l1);
     free(ws_prompt);
+    free(subagents_l1);
     env->initial_mc = env->mc;
 
     /* 6. 链路追踪初始化 */

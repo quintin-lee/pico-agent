@@ -63,6 +63,10 @@ typedef struct {
     size_t                       extra_writable_dir_count;
     bool                         enable_web_search;
     int                          subagent_depth;
+    int                          subagent_max_depth;
+    char                         subagent_id[32];
+    char                         allowed_tools[512];
+    char                         disallowed_tools[512];
 } ai_runtime_context_t;
 
 void ai_runtime_context_init(ai_runtime_context_t* ctx);

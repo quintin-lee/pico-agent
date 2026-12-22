@@ -106,6 +106,9 @@ ai_parallel_tool_worker(void* arg)
         .model_name = task->model_name,
         .enable_web_search = task->enable_web_search,
         .subagent_depth = task->subagent_depth,
+        .subagent_max_depth = task->subagent_max_depth,
+        .subagent_id = task->subagent_id,
+        .parent_messages = task->parent_messages,
         .on_output_chunk = task->cbs ? task->cbs->on_tool_output_chunk : NULL,
         .on_file_diff = task->cbs ? task->cbs->on_file_diff : NULL,
         .on_plan_update = task->cbs ? task->cbs->on_plan_update : NULL,
@@ -322,6 +325,9 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
             snprintf(tasks[t].model_name, sizeof(tasks[t].model_name), "%s", ctx->model_name);
             tasks[t].enable_web_search = ctx->enable_web_search;
             tasks[t].subagent_depth = ctx->subagent_depth;
+            tasks[t].subagent_max_depth = ctx->subagent_max_depth;
+            snprintf(tasks[t].subagent_id, sizeof(tasks[t].subagent_id), "%s", ctx->subagent_id);
+            tasks[t].parent_messages = ctx->messages;
             tasks[t].cbs = cbs;
             tasks[t].cb_udata = user_data;
             strncpy(
@@ -579,6 +585,9 @@ loop_build_coding_exec_opts(const ai_runtime_context_t*   ctx,
         .model_name = ctx->model_name,
         .enable_web_search = ctx->enable_web_search,
         .subagent_depth = ctx->subagent_depth,
+        .subagent_max_depth = ctx->subagent_max_depth,
+        .subagent_id = ctx->subagent_id,
+        .parent_messages = ctx->messages,
         .on_output_chunk = cbs ? cbs->on_tool_output_chunk : NULL,
         .on_file_diff = cbs ? cbs->on_file_diff : NULL,
         .on_plan_update = cbs ? cbs->on_plan_update : NULL,

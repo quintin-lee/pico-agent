@@ -1,0 +1,182 @@
+#pragma once
+
+#include "csilk/csilk.h"
+#include "services/ai/coding/coding_types.h"
+
+#include <limits.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define CODING_SUBAGENT_MAX_SLOTS              16
+#define CODING_SUBAGENT_DEFAULT_MAX_CONCURRENT 4
+#define CODING_SUBAGENT_DEFAULT_MAX_DEPTH      1
+#define CODING_SUBAGENT_DEFAULT_MAX_TURNS      10
+
+typedef enum {
+    CODING_SUBAGENT_RUNNING = 0,
+    CODING_SUBAGENT_COMPLETED = 1,
+    CODING_SUBAGENT_FAILED = 2,
+    CODING_SUBAGENT_CANCELLED = 3
+} coding_subagent_status_t;
+
+const char* coding_subagent_status_to_string(coding_subagent_status_t st);
+
+typedef struct {
+    char              name[64];
+    char              description[512];
+    ai_sandbox_mode_t mode;
+    bool              has_mode;
+    char              model[128];
+    char              reasoning_effort[16];
+    int               max_turns;
+    char              tools[512];
+    char              disallowed_tools[512];
+    char              system_prompt[4096];
+    char              source[32]; /* "builtin" | "workspace" | "user" */
+    char              path[PATH_MAX];
+} coding_subagent_def_t;
+
+typedef struct {
+    char                     agent_id[32];
+    char                     role[64];
+    char                     parent_agent_id[32];
+    char                     task_preview[256];
+    char                     workspace_root[PATH_MAX];
+    ai_sandbox_mode_t        sandbox_mode;
+    char                     provider_id[64];
+    char                     model_name[128];
+    char                     reasoning_effort[16];
+    coding_subagent_status_t status;
+    int                      depth;
+    int                      max_turns;
+    int                      turns_completed;
+    int                      iterations_done;
+    int                      tool_calls_count;
+    int                      prompt_tokens;
+    int                      completion_tokens;
+    int                      total_tokens;
+    double                   total_cost;
+    char                     current_tool[64];
+    char                     error[256];
+    bool                     downgraded;
+    int64_t                  started_at;
+    int64_t                  updated_at;
+    int64_t                  finished_at;
+} coding_subagent_info_t;
+
+typedef struct {
+    int                  user_id;
+    const char*          task;
+    const char*          role;
+    const char*          mode;
+    const char*          workspace_root;
+    const char*          cwd;
+    const char* const*   extra_writable_dirs;
+    size_t               extra_writable_dir_count;
+    ai_sandbox_mode_t    parent_sandbox;
+    ai_approval_policy_t parent_approval;
+    const char*          parent_agent_id;
+    int                  parent_depth;
+    int                  max_depth_override;
+    int                  max_turns;
+    const char*          provider_id;
+    const char*          model_name;
+    const char*          reasoning_effort;
+    const char*          tools_override;
+    bool                 enable_web_search;
+    bool                 background;
+    bool                 fork_context;
+    const csilk_json_t*  parent_messages;
+    /* Sync-only fields: NEVER used when background == true */
+    const volatile bool* sync_cancel_token;
+    const char*          sync_tool_call_id;
+    void (*sync_on_output_chunk)(const char* call_id,
+                                 const char* stream,
+                                 const char* chunk,
+                                 void*       udata);
+    void (*sync_on_file_diff)(const char* call_id,
+                              const char* path,
+                              const char* diff_text,
+                              void*       udata);
+    void* sync_cb_udata;
+} coding_subagent_spawn_opts_t;
+
+typedef void (*coding_subagent_event_cb)(const char*                   event_type,
+                                         const coding_subagent_info_t* info,
+                                         const char*                   detail,
+                                         void*                         udata);
+
+void coding_subagent_set_event_callback(coding_subagent_event_cb cb, void* udata);
+
+void coding_subagent_set_limits(int max_concurrent, int max_depth, int default_max_turns);
+void coding_subagent_get_limits(int* out_max_concurrent,
+                                int* out_max_depth,
+                                int* out_default_max_turns);
+
+size_t coding_subagent_discover_defs(const char*            workspace_root,
+                                     coding_subagent_def_t* out,
+                                     size_t                 max_items);
+
+bool coding_subagent_find_def(const char*            workspace_root,
+                              const char*            name,
+                              coding_subagent_def_t* out);
+
+char* coding_subagent_build_l1_prompt(const char* workspace_root);
+
+int coding_subagent_create_def_file(const char*       workspace_root,
+                                    bool              workspace_scope,
+                                    const char*       name,
+                                    const char*       description,
+                                    ai_sandbox_mode_t mode,
+                                    char*             out_path,
+                                    size_t            path_cap,
+                                    char*             err_buf,
+                                    size_t            err_cap);
+
+int coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
+                          coding_subagent_info_t*             out_info,
+                          char**                              out_summary,
+                          char*                               err_buf,
+                          size_t                              err_cap);
+
+int coding_subagent_send(const char*             agent_id,
+                         const char*             message,
+                         bool                    wait,
+                         int                     timeout_ms,
+                         coding_subagent_info_t* out_info,
+                         char**                  out_summary,
+                         bool*                   out_steered,
+                         char*                   err_buf,
+                         size_t                  err_cap);
+
+int coding_subagent_wait(const char* const*      agent_ids,
+                         size_t                  id_count,
+                         bool                    wait_all,
+                         int                     timeout_ms,
+                         coding_subagent_info_t* out_infos,
+                         char**                  out_summaries,
+                         size_t                  max_items,
+                         size_t*                 out_count,
+                         bool*                   out_timed_out,
+                         char*                   err_buf,
+                         size_t                  err_cap);
+
+size_t coding_subagent_list(coding_subagent_info_t* out_infos, size_t max_items);
+
+int coding_subagent_get(const char*             agent_id,
+                        coding_subagent_info_t* out_info,
+                        char**                  out_summary,
+                        char**                  out_log);
+
+int coding_subagent_cancel(const char* agent_id_or_all, char* err_buf, size_t err_cap);
+int coding_subagent_close(const char* agent_id_or_all, char* err_buf, size_t err_cap);
+void coding_subagent_shutdown_all(void);
+
+#ifdef __cplusplus
+}
+#endif

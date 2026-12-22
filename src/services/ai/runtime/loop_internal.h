@@ -102,6 +102,9 @@ typedef struct {
     char                 model_name[128];
     bool                 enable_web_search;
     int                  subagent_depth;
+    int                  subagent_max_depth;
+    char                 subagent_id[32];
+    const csilk_json_t*  parent_messages;
     const ai_runtime_callbacks_t* cbs;
     void*                cb_udata;
     char*                result_str;

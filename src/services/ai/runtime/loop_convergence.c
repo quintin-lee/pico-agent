@@ -987,6 +987,76 @@ exec_extra_persisted(const char* role, int64_t message_id, void* udata)
     }
 }
 
+static void
+exec_extra_tool_output_chunk(const char* call_id,
+                             const char* stream,
+                             const char* chunk,
+                             void*       udata)
+{
+    exec_extra_ctx_t* e = (exec_extra_ctx_t*)udata;
+    if (e->extra && e->extra->on_tool_output_chunk) {
+        e->extra->on_tool_output_chunk(call_id, stream, chunk, e->extra_udata);
+    }
+}
+
+static int
+exec_extra_approval_request(const ai_approval_request_t* req,
+                            ai_approval_decision_t*      out_decision,
+                            char*                        out_feedback,
+                            size_t                       feedback_cap,
+                            void*                        udata)
+{
+    exec_extra_ctx_t* e = (exec_extra_ctx_t*)udata;
+    if (e->extra && e->extra->on_approval_request) {
+        return e->extra->on_approval_request(
+            req, out_decision, out_feedback, feedback_cap, e->extra_udata);
+    }
+    return -1;
+}
+
+static void
+exec_extra_file_diff(const char* call_id, const char* path, const char* diff_text, void* udata)
+{
+    exec_extra_ctx_t* e = (exec_extra_ctx_t*)udata;
+    if (e->extra && e->extra->on_file_diff) {
+        e->extra->on_file_diff(call_id, path, diff_text, e->extra_udata);
+    }
+}
+
+static void
+exec_extra_plan_update(const char* call_id, const char* plan_json, void* udata)
+{
+    exec_extra_ctx_t* e = (exec_extra_ctx_t*)udata;
+    if (e->extra && e->extra->on_plan_update) {
+        e->extra->on_plan_update(call_id, plan_json, e->extra_udata);
+    }
+}
+
+static int
+exec_extra_user_input_request(const char* call_id,
+                              const char* questions_json,
+                              char*       out_answers_json,
+                              size_t      answers_cap,
+                              void*       udata)
+{
+    exec_extra_ctx_t* e = (exec_extra_ctx_t*)udata;
+    if (e->extra && e->extra->on_user_input_request) {
+        return e->extra->on_user_input_request(
+            call_id, questions_json, out_answers_json, answers_cap, e->extra_udata);
+    }
+    return -1;
+}
+
+static bool
+exec_extra_steer_poll(char* out_msg, size_t cap, void* udata)
+{
+    exec_extra_ctx_t* e = (exec_extra_ctx_t*)udata;
+    if (e->extra && e->extra->on_steer_poll) {
+        return e->extra->on_steer_poll(out_msg, cap, e->extra_udata);
+    }
+    return false;
+}
+
 ai_runtime_result_t
 ai_runtime_execute_with_callbacks(csilk_db_pool_t*              pool,
                                   ai_runtime_context_t*         ctx,
@@ -1007,6 +1077,18 @@ ai_runtime_execute_with_callbacks(csilk_db_pool_t*              pool,
         .on_retry = exec_extra_retry,
         .on_done = exec_extra_done,
         .on_message_persisted = exec_extra_persisted,
+        .on_tool_output_chunk = (extra_cbs && extra_cbs->on_tool_output_chunk)
+                                    ? exec_extra_tool_output_chunk
+                                    : NULL,
+        .on_approval_request = (extra_cbs && extra_cbs->on_approval_request)
+                                   ? exec_extra_approval_request
+                                   : NULL,
+        .on_file_diff = (extra_cbs && extra_cbs->on_file_diff) ? exec_extra_file_diff : NULL,
+        .on_plan_update = (extra_cbs && extra_cbs->on_plan_update) ? exec_extra_plan_update : NULL,
+        .on_user_input_request = (extra_cbs && extra_cbs->on_user_input_request)
+                                     ? exec_extra_user_input_request
+                                     : NULL,
+        .on_steer_poll = (extra_cbs && extra_cbs->on_steer_poll) ? exec_extra_steer_poll : NULL,
     };
 
     ai_trace_t* pre_created = NULL;

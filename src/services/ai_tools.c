@@ -104,6 +104,11 @@ ai_tools_execute_with_coding(csilk_db_pool_t*                  pool,
             }
             ctx->enable_web_search = coding_opts->enable_web_search;
             ctx->subagent_depth = coding_opts->subagent_depth;
+            ctx->subagent_max_depth = coding_opts->subagent_max_depth;
+            if (coding_opts->subagent_id && coding_opts->subagent_id[0]) {
+                snprintf(ctx->subagent_id, sizeof(ctx->subagent_id), "%s", coding_opts->subagent_id);
+            }
+            ctx->parent_messages = coding_opts->parent_messages;
             ctx->on_output_chunk = coding_opts->on_output_chunk;
             ctx->on_file_diff = coding_opts->on_file_diff;
             ctx->on_plan_update = coding_opts->on_plan_update;

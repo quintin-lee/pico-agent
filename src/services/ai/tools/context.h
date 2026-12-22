@@ -37,6 +37,9 @@ typedef struct {
     char                 model_name[128];
     bool                 enable_web_search;
     int                  subagent_depth;
+    int                  subagent_max_depth;
+    char                 subagent_id[32];
+    const csilk_json_t*  parent_messages;
     void (*on_output_chunk)(const char* call_id, const char* stream, const char* chunk, void* udata);
     void (*on_file_diff)(const char* call_id, const char* path, const char* diff_text, void* udata);
     void (*on_plan_update)(const char* call_id, const char* plan_json, void* udata);
