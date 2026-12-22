@@ -16,6 +16,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,12 +49,17 @@
 #define ANSI_HOME        "\x1b[H"
 #define ANSI_HIDE_CURSOR "\x1b[?25l"
 #define ANSI_SHOW_CURSOR "\x1b[?25h"
+#define ANSI_SYNC_BEGIN  "\x1b[?2026h"
+#define ANSI_SYNC_END    "\x1b[?2026l"
 
 #define TUI_MAX_INPUT_HIST   128
 #define TUI_MAX_ENTRIES      512
 #define TUI_TOOL_OUT_LIMIT   32768
 #define TUI_MAX_POPUP_ITEMS  6
 #define TUI_MAX_COMPOSER_ROW 6
+#define TUI_IN_BUF_CAP       512
+#define TUI_ESC_TIMEOUT_MS   30
+#define TUI_MAX_SEQ_LEN      48
 
 /* -------------------------------------------------------------------------- */
 /* Dynamic string buffer                                                      */
@@ -237,6 +243,22 @@ sb_append_clipped(sbuf_t* dst, const char* plain, int max_cols)
         if (plain[pos] == '\n' || plain[pos] == '\r') {
             break;
         }
+        if (plain[pos] == '\t') {
+            int take = (max_cols - col < 4) ? (max_cols - col) : 4;
+            if (take <= 0) {
+                break;
+            }
+            for (int k = 0; k < take; k++) {
+                sb_append_n(dst, " ", 1);
+            }
+            col += take;
+            pos++;
+            continue;
+        }
+        if ((unsigned char)plain[pos] < 0x20 || (unsigned char)plain[pos] == 0x7f) {
+            pos++;
+            continue;
+        }
         int    cw = 0;
         size_t next = utf8_next_char(plain, len, pos, &cw);
         if (next <= pos) {
@@ -250,6 +272,82 @@ sb_append_clipped(sbuf_t* dst, const char* plain, int max_cols)
         pos = next;
     }
     return col;
+}
+
+/* Strip ANSI CSI/OSC/escape sequences and control bytes from untrusted plain text;
+ * expand tabs to 4 spaces and normalize CRLF/CR to LF. */
+static void
+tui_sanitize_plain(const char* src, size_t len, sbuf_t* out, bool keep_newlines)
+{
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '\x1b') {
+            if (i + 1 < len) {
+                unsigned char n1 = (unsigned char)src[i + 1];
+                if (n1 == '[') {
+                    size_t j = i + 2;
+                    while (j < len && ((unsigned char)src[j] < 0x40 || (unsigned char)src[j] > 0x7e)) {
+                        j++;
+                    }
+                    i = (j < len) ? (j + 1) : len;
+                    continue;
+                }
+                if (n1 == ']') {
+                    size_t j = i + 2;
+                    while (j < len) {
+                        if (src[j] == '\x07') {
+                            j++;
+                            break;
+                        }
+                        if (src[j] == '\x1b' && j + 1 < len && src[j + 1] == '\\') {
+                            j += 2;
+                            break;
+                        }
+                        j++;
+                    }
+                    i = j;
+                    continue;
+                }
+                if (n1 == '(' || n1 == ')' || n1 == '*' || n1 == '+' || n1 == 'O') {
+                    i = (i + 2 < len) ? (i + 3) : len;
+                    continue;
+                }
+                i += 2;
+                continue;
+            }
+            i++;
+            continue;
+        }
+        if (c == '\t') {
+            sb_append_n(out, "    ", 4);
+            i++;
+            continue;
+        }
+        if (c == '\r') {
+            if (keep_newlines) {
+                sb_append_n(out, "\n", 1);
+            }
+            if (i + 1 < len && src[i + 1] == '\n') {
+                i++;
+            }
+            i++;
+            continue;
+        }
+        if (c == '\n') {
+            if (keep_newlines) {
+                sb_append_n(out, "\n", 1);
+            }
+            i++;
+            continue;
+        }
+        if (c < 0x20 || c == 0x7f) {
+            i++;
+            continue;
+        }
+        sb_append_n(out, src + i, 1);
+        i++;
+    }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -306,9 +404,15 @@ vl_push_wrapped(vlines_t*   vl,
     }
     const char* pfx = prefix ? prefix : "";
     const char* sty = style ? style : "";
-    const char* src = text ? text : "";
-    int         pfx_w = utf8_display_width(pfx, strlen(pfx));
-    int         avail = max_cols - pfx_w;
+    const char* raw = text ? text : "";
+    sbuf_t      san = {0};
+    const char* src = raw;
+    if (raw[0] != '\0') {
+        tui_sanitize_plain(raw, strlen(raw), &san, true);
+        src = san.data ? san.data : "";
+    }
+    int pfx_w = utf8_display_width(pfx, strlen(pfx));
+    int avail = max_cols - pfx_w;
     if (avail < 4) {
         avail = 4;
     }
@@ -317,6 +421,7 @@ vl_push_wrapped(vlines_t*   vl,
         sbuf_t b = {0};
         sb_printf(&b, "%s%s%s", sty, pfx, ANSI_RESET);
         vl_push_owned(vl, b.data ? b.data : strdup(""));
+        sb_free(&san);
         return;
     }
 
@@ -365,6 +470,7 @@ vl_push_wrapped(vlines_t*   vl,
         }
         p = nl + 1;
     }
+    sb_free(&san);
 }
 
 /* ANSI-aware wrapper for inline-styled markdown lines (preserves bold/code spans) */
@@ -511,6 +617,7 @@ static volatile sig_atomic_t g_term_raw_active = 0;
 static volatile sig_atomic_t g_resize_flag = 0;
 static volatile sig_atomic_t g_fatal_sig = 0;
 static int                   g_wake_write_fd = -1;
+static int                   g_orig_stderr_fd = -1;
 
 static void
 tui_wake_from_signal(void)
@@ -530,9 +637,14 @@ tui_restore_terminal(void)
         return;
     }
     g_term_raw_active = 0;
-    const char* seq = "\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l";
+    const char* seq = "\x1b[?2026l\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l";
     ssize_t     r = write(STDOUT_FILENO, seq, strlen(seq));
     (void)r;
+    if (g_orig_stderr_fd >= 0) {
+        (void)dup2(g_orig_stderr_fd, STDERR_FILENO);
+        close(g_orig_stderr_fd);
+        g_orig_stderr_fd = -1;
+    }
     tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_orig_termios);
 }
 
@@ -565,17 +677,19 @@ typedef struct {
     pthread_mutex_t state_lock;
     pthread_cond_t  approval_cond;
 
-    int  wake_pipe[2];
-    int  rows;
-    int  cols;
-    bool dirty;
-    bool quit_requested;
-    int  scroll_offset;
-    int  last_max_scroll;
-    bool show_thinking;
-    bool expand_outputs;
-    bool ctrl_c_warned;
-    bool popup_dismissed;
+    int          wake_pipe[2];
+    int          rows;
+    int          cols;
+    atomic_bool  dirty;
+    atomic_bool  quit_requested;
+    int          scroll_offset;
+    int          last_max_scroll;
+    int          last_total_lines;
+    bool         show_thinking;
+    bool         expand_outputs;
+    bool         ctrl_c_warned;
+    bool         popup_dismissed;
+    bool         last_sessions_all;
 
     /* Workspace & runtime settings */
     char                 session_id[64];
@@ -597,6 +711,7 @@ typedef struct {
     /* Active worker (agent turn or !shell command) */
     bool          turn_running;
     bool          shell_mode;
+    bool          turn_had_patch_success;
     pthread_t     turn_thread;
     bool          turn_thread_valid;
     volatile bool turn_cancel;
@@ -639,14 +754,18 @@ typedef struct {
     size_t       entry_count;
     size_t       entry_cap;
 
-    /* Input editor */
-    sbuf_t input;
-    size_t cursor;
-    bool   in_paste;
-    char*  input_hist[TUI_MAX_INPUT_HIST];
-    int    hist_count;
-    int    hist_pos;
-    sbuf_t hist_draft;
+    /* Input editor & stateful byte decoder */
+    sbuf_t          input;
+    size_t          cursor;
+    bool            in_paste;
+    char            in_buf[TUI_IN_BUF_CAP];
+    size_t          in_len;
+    bool            esc_pending;
+    struct timespec esc_since;
+    char*           input_hist[TUI_MAX_INPUT_HIST];
+    int             hist_count;
+    int             hist_pos;
+    sbuf_t          hist_draft;
 
     /* Popup autocomplete state */
     int   popup_sel;
@@ -951,12 +1070,15 @@ tui_on_text_chunk(const char* chunk, void* udata)
         return;
     }
     pthread_mutex_lock(&app->state_lock);
-    sb_append(&app->active_asst_acc, chunk);
     if (!app->has_active_asst || app->active_asst_idx >= app->entry_count ||
         app->entries[app->active_asst_idx].kind != ENTRY_ASSISTANT) {
+        if (app->active_asst_acc.len > 0) {
+            sb_append(&app->active_asst_acc, "\n\n");
+        }
         app->active_asst_idx = tui_add_entry_locked(app, ENTRY_ASSISTANT, "Agent", "");
         app->has_active_asst = true;
     }
+    sb_append(&app->active_asst_acc, chunk);
     sb_append(&app->entries[app->active_asst_idx].text, chunk);
     app->dirty = true;
     pthread_mutex_unlock(&app->state_lock);
@@ -1015,6 +1137,34 @@ tui_on_tool_call(const char* id, const char* name, const char* args_json, void* 
     tui_wake(app);
 }
 
+static tui_entry_t*
+tui_find_tool_entry_locked(tui_app_t* app, const char* call_id, const char* name)
+{
+    if (call_id && call_id[0]) {
+        for (size_t i = app->entry_count; i > 0; i--) {
+            tui_entry_t* e = &app->entries[i - 1];
+            if (e->kind == ENTRY_TOOL && strcmp(e->tool_id, call_id) == 0) {
+                return e;
+            }
+        }
+    }
+    if (name && name[0]) {
+        for (size_t i = app->entry_count; i > 0; i--) {
+            tui_entry_t* e = &app->entries[i - 1];
+            if (e->kind == ENTRY_TOOL && !e->done && strcmp(e->title, name) == 0) {
+                return e;
+            }
+        }
+    }
+    for (size_t i = app->entry_count; i > 0; i--) {
+        tui_entry_t* e = &app->entries[i - 1];
+        if (e->kind == ENTRY_TOOL && !e->done) {
+            return e;
+        }
+    }
+    return NULL;
+}
+
 static void
 tui_on_tool_output_chunk(const char* call_id, const char* stream, const char* chunk, void* udata)
 {
@@ -1024,17 +1174,14 @@ tui_on_tool_output_chunk(const char* call_id, const char* stream, const char* ch
         return;
     }
     pthread_mutex_lock(&app->state_lock);
-    for (size_t i = app->entry_count; i > 0; i--) {
-        tui_entry_t* e = &app->entries[i - 1];
-        if (e->kind == ENTRY_TOOL && call_id && strcmp(e->tool_id, call_id) == 0) {
-            if (e->output.len < TUI_TOOL_OUT_LIMIT) {
-                size_t rem = TUI_TOOL_OUT_LIMIT - e->output.len;
-                size_t clen = strlen(chunk);
-                sb_append_n(&e->output, chunk, clen < rem ? clen : rem);
-            }
-            app->dirty = true;
-            break;
+    tui_entry_t* e = tui_find_tool_entry_locked(app, call_id, NULL);
+    if (e) {
+        if (e->output.len < TUI_TOOL_OUT_LIMIT) {
+            size_t rem = TUI_TOOL_OUT_LIMIT - e->output.len;
+            size_t clen = strlen(chunk);
+            sb_append_n(&e->output, chunk, clen < rem ? clen : rem);
         }
+        app->dirty = true;
     }
     pthread_mutex_unlock(&app->state_lock);
     tui_wake(app);
@@ -1064,16 +1211,16 @@ tui_on_tool_result(const char* id, const char* name, const char* result_json, vo
     pico_cli_format_tool_result(name, result_json, summary, sizeof(summary), &is_err);
 
     pthread_mutex_lock(&app->state_lock);
-    for (size_t i = app->entry_count; i > 0; i--) {
-        tui_entry_t* e = &app->entries[i - 1];
-        if (e->kind == ENTRY_TOOL && id && strcmp(e->tool_id, id) == 0) {
-            e->done = true;
-            e->is_err = is_err;
-            sb_clear(&e->text);
-            sb_append(&e->text, summary);
-            app->dirty = true;
-            break;
-        }
+    if (name && strcmp(name, "apply_patch") == 0 && !is_err) {
+        app->turn_had_patch_success = true;
+    }
+    tui_entry_t* e = tui_find_tool_entry_locked(app, id, name);
+    if (e) {
+        e->done = true;
+        e->is_err = is_err;
+        sb_clear(&e->text);
+        sb_append(&e->text, summary);
+        app->dirty = true;
     }
     pthread_mutex_unlock(&app->state_lock);
     tui_wake(app);
@@ -2172,7 +2319,7 @@ render_assistant_markdown(vlines_t* vl, const char* text, int max_cols)
             if (!in_code) {
                 in_code = true;
                 char hdr[96];
-                snprintf(hdr, sizeof(hdr), "┌─ %s", line[3] ? line + 3 : "code");
+                snprintf(hdr, sizeof(hdr), "┌─ %.64s", line[3] ? line + 3 : "code");
                 vl_push_wrapped(vl, "  ", ANSI_DIM ANSI_CYAN, hdr, max_cols);
             } else {
                 in_code = false;
@@ -2182,6 +2329,15 @@ render_assistant_markdown(vlines_t* vl, const char* text, int max_cols)
             vl_push_wrapped(vl, "  │ ", ANSI_WHITE, line, max_cols);
         } else if (line[0] == '#') {
             vl_push_wrapped(vl, "  ", ANSI_BOLD ANSI_CYAN, line, max_cols);
+        } else if ((strcmp(line, "---") == 0 || strcmp(line, "***") == 0 ||
+                    strcmp(line, "___") == 0)) {
+            int    rw = max_cols > 8 ? max_cols - 4 : 4;
+            sbuf_t rule = {0};
+            for (int r = 0; r < rw; r++) {
+                sb_append(&rule, "─");
+            }
+            vl_push_wrapped(vl, "  ", ANSI_DIM, rule.data ? rule.data : "────", max_cols);
+            sb_free(&rule);
         } else if (line[0] == '>' && (line[1] == ' ' || line[1] == '\0')) {
             sbuf_t styled = {0};
             format_inline_md(line[1] ? line + 2 : "", &styled);
@@ -2192,6 +2348,24 @@ render_assistant_markdown(vlines_t* vl, const char* text, int max_cols)
             format_inline_md(line + 2, &styled);
             vl_push_wrapped_styled(vl, "  • ", ANSI_CYAN, styled.data ? styled.data : "", max_cols);
             sb_free(&styled);
+        } else if (isdigit((unsigned char)line[0])) {
+            size_t di = 0;
+            while (isdigit((unsigned char)line[di]) && di < 6) {
+                di++;
+            }
+            if (di > 0 && line[di] == '.' && line[di + 1] == ' ') {
+                char pfx[16];
+                snprintf(pfx, sizeof(pfx), "  %.*s. ", (int)di, line);
+                sbuf_t styled = {0};
+                format_inline_md(line + di + 2, &styled);
+                vl_push_wrapped_styled(vl, pfx, ANSI_CYAN, styled.data ? styled.data : "", max_cols);
+                sb_free(&styled);
+            } else {
+                sbuf_t styled = {0};
+                format_inline_md(line, &styled);
+                vl_push_wrapped_styled(vl, "  ", "", styled.data ? styled.data : "", max_cols);
+                sb_free(&styled);
+            }
         } else {
             sbuf_t styled = {0};
             format_inline_md(line, &styled);
@@ -2286,6 +2460,12 @@ build_composer_lines(const char*  buf,
         lines[0] = (comp_line_t){0, 0};
         count = 1;
     }
+    if (cur_line >= count) {
+        cur_line = count - 1;
+    }
+    if (cur_col > avail) {
+        cur_col = avail;
+    }
     if (out_cur_line) {
         *out_cur_line = cur_line;
     }
@@ -2358,10 +2538,18 @@ tui_render_frame(tui_app_t* app)
     int          hint_count = 0;
     popup_kind_t pkind = tui_update_popup(app, hint_indices, &hint_count);
 
-    /* Build approval overlay lines */
+    /* Build approval overlay lines (strictly bounded to cols) */
     vlines_t ap_lines = {0};
+    int      ap_fb_cursor_col = 1;
     if (ap_pending) {
-        vl_push_wrapped(&ap_lines, "", ANSI_BOLD ANSI_YELLOW, "┌─ Approval Required ────────────────────────────────", cols);
+        sbuf_t top_hdr = {0};
+        sb_append(&top_hdr, "┌─ Approval Required ");
+        int hw = utf8_display_width(top_hdr.data, top_hdr.len);
+        for (int k = hw; k < cols; k++) {
+            sb_append(&top_hdr, "─");
+        }
+        vl_push_wrapped(&ap_lines, "", ANSI_BOLD ANSI_YELLOW, top_hdr.data ? top_hdr.data : "┌─ Approval", cols);
+        sb_free(&top_hdr);
         char s1[384];
         snprintf(s1, sizeof(s1), "Tool: %s  Reason: %s", ap_req.tool_name, ap_req.reason);
         vl_push_wrapped(&ap_lines, "│ ", ANSI_YELLOW, s1, cols);
@@ -2398,22 +2586,45 @@ tui_render_frame(tui_app_t* app)
             }
         }
         if (ap_fb_mode) {
-            sbuf_t fb = {0};
-            sb_printf(&fb, "Deny feedback (Enter send, Esc cancel): %s", app->feedback_input.data ? app->feedback_input.data : "");
-            vl_push_wrapped(&ap_lines, "│ ", ANSI_BOLD ANSI_RED, fb.data ? fb.data : "", cols);
-            sb_free(&fb);
+            const char* fbpfx = "│ Feedback (Enter send, Esc back): ";
+            const char* fbtxt = app->feedback_input.data ? app->feedback_input.data : "";
+            sbuf_t      fb_line = {0};
+            sb_append(&fb_line, ANSI_BOLD ANSI_RED);
+            int pcols = sb_append_clipped(&fb_line, fbpfx, cols);
+            int tcols = sb_append_clipped(&fb_line, fbtxt, cols - pcols > 0 ? cols - pcols : 0);
+            sb_append(&fb_line, ANSI_RESET);
+            ap_fb_cursor_col = pcols + tcols + 1;
+            if (ap_fb_cursor_col > cols) {
+                ap_fb_cursor_col = cols;
+            }
+            vl_push_owned(&ap_lines, fb_line.data ? fb_line.data : strdup(""));
         } else {
+            static const char* const k_btns[4] = {
+                " [a] Allow once ",
+                " [s] Session ",
+                " [d] Deny ",
+                " [f] Feedback ",
+            };
             sbuf_t bar = {0};
-            sb_printf(&bar,
-                      "%s [a] Allow once %s  %s [s] Session %s  %s [d] Deny %s  %s[f] Feedback%s",
-                      ap_btn == 0 ? ANSI_BG_SELECTED ANSI_BOLD : ANSI_DIM,
-                      ANSI_RESET,
-                      ap_btn == 1 ? ANSI_BG_SELECTED ANSI_BOLD : ANSI_DIM,
-                      ANSI_RESET,
-                      ap_btn == 2 ? ANSI_BG_SELECTED ANSI_BOLD : ANSI_DIM,
-                      ANSI_RESET,
-                      ANSI_DIM,
-                      ANSI_RESET);
+            int    used = 0;
+            for (int b = 0; b < 4; b++) {
+                int bw = (int)strlen(k_btns[b]);
+                if (b > 0 && used + 1 + bw > cols) {
+                    break;
+                }
+                if (b > 0) {
+                    sb_append_n(&bar, " ", 1);
+                    used += 1;
+                }
+                if (b < 3 && ap_btn == b) {
+                    sb_append(&bar, ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE);
+                } else {
+                    sb_append(&bar, ANSI_DIM);
+                }
+                int w = sb_append_clipped(&bar, k_btns[b], cols - used);
+                sb_append(&bar, ANSI_RESET);
+                used += w;
+            }
             vl_push_owned(&ap_lines, bar.data ? bar.data : strdup(""));
         }
     }
@@ -2425,10 +2636,13 @@ tui_render_frame(tui_app_t* app)
     } else {
         snprintf(prompt_pfx, sizeof(prompt_pfx), "[%s] pico> ", mode_name);
     }
-    int         pfx_w = (int)strlen(prompt_pfx);
-    int         comp_avail = cols - pfx_w - 1;
-    if (comp_avail < 8) {
-        comp_avail = 8;
+    int pfx_w = (int)strlen(prompt_pfx);
+    if (pfx_w > cols - 4) {
+        pfx_w = cols > 4 ? cols - 4 : 0;
+    }
+    int comp_avail = cols - pfx_w - 1;
+    if (comp_avail < 4) {
+        comp_avail = 4;
     }
     comp_line_t clines[128];
     int         cur_cline = 0;
@@ -2442,24 +2656,56 @@ tui_render_frame(tui_app_t* app)
         128,
         &cur_cline,
         &cur_ccol);
+
+    /* Strict exact row budget:
+     * header_rows(2) + view_rows + ap_vis + hint_vis + comp_sep(1) + vis_clines + footer(1) == rows */
+    int header_rows = rows >= 2 ? 2 : rows;
+    int footer_rows = rows >= 3 ? 1 : 0;
+    int comp_sep_rows = rows >= 4 ? 1 : 0;
+    int avail_body = rows - header_rows - footer_rows - comp_sep_rows;
+    if (avail_body < 0) {
+        avail_body = 0;
+    }
+
     int vis_clines = total_clines > TUI_MAX_COMPOSER_ROW ? TUI_MAX_COMPOSER_ROW : total_clines;
     if (vis_clines < 1) {
         vis_clines = 1;
     }
-    int comp_scroll = 0;
-    if (cur_cline >= vis_clines) {
-        comp_scroll = cur_cline - vis_clines + 1;
+    if (avail_body <= 1) {
+        vis_clines = avail_body;
+    } else if (vis_clines > avail_body - 1) {
+        vis_clines = avail_body - 1;
     }
-    if (comp_scroll + vis_clines > total_clines) {
-        comp_scroll = total_clines - vis_clines;
+    int comp_scroll = 0;
+    if (vis_clines > 0) {
+        if (cur_cline >= vis_clines) {
+            comp_scroll = cur_cline - vis_clines + 1;
+        }
+        if (comp_scroll + vis_clines > total_clines) {
+            comp_scroll = total_clines - vis_clines;
+        }
+        if (comp_scroll < 0) {
+            comp_scroll = 0;
+        }
     }
 
-    int header_rows = 2;
-    int composer_rows = 1 + vis_clines + 1; /* sep + prompt lines + footer */
-    int extra_rows = (int)ap_lines.count + hint_count;
-    int view_rows = rows - header_rows - composer_rows - extra_rows;
-    if (view_rows < 2) {
-        view_rows = 2;
+    int rem_for_view_and_overlays = avail_body - vis_clines;
+    int min_view = rem_for_view_and_overlays >= 1 ? 1 : 0;
+    int max_overlay = rem_for_view_and_overlays - min_view;
+    int ap_vis = (int)ap_lines.count;
+    if (ap_vis > max_overlay) {
+        ap_vis = max_overlay;
+    }
+    int hint_vis = hint_count;
+    if (ap_vis + hint_vis > max_overlay) {
+        hint_vis = max_overlay - ap_vis;
+        if (hint_vis < 0) {
+            hint_vis = 0;
+        }
+    }
+    int view_rows = rem_for_view_and_overlays - ap_vis - hint_vis;
+    if (view_rows < 0) {
+        view_rows = 0;
     }
 
     /* Build transcript virtual lines */
@@ -2540,6 +2786,11 @@ tui_render_frame(tui_app_t* app)
 
     int total_lines = (int)vl.count;
     int max_scroll = total_lines > view_rows ? (total_lines - view_rows) : 0;
+    /* Anchor viewport when user is scrolled up and new output streams in below */
+    if (app->scroll_offset > 0 && app->last_total_lines > 0 && total_lines > app->last_total_lines) {
+        app->scroll_offset += (total_lines - app->last_total_lines);
+    }
+    app->last_total_lines = total_lines;
     if (app->scroll_offset > max_scroll) {
         app->scroll_offset = max_scroll;
     }
@@ -2550,39 +2801,48 @@ tui_render_frame(tui_app_t* app)
     int start_line = max_scroll - app->scroll_offset;
 
     sbuf_t frame = {0};
-    sb_append(&frame, ANSI_HIDE_CURSOR ANSI_HOME);
+    sb_append(&frame, ANSI_SYNC_BEGIN ANSI_HIDE_CURSOR ANSI_HOME);
 
-    /* Row 1: Header bar */
-    sb_append(&frame, ANSI_BG_HEADER ANSI_BOLD ANSI_WHITE);
-    int right_w = utf8_display_width(status_right, strlen(status_right));
-    int max_left = cols - right_w;
-    if (max_left < 4) {
-        max_left = cols;
+    /* Row 1: Header bar (strictly bounded to cols) */
+    if (header_rows >= 1) {
+        sb_append(&frame, ANSI_BG_HEADER ANSI_BOLD ANSI_WHITE);
+        int right_w = utf8_display_width(status_right, strlen(status_right));
+        if (right_w > cols) {
+            right_w = cols;
+        }
+        int max_left = cols - right_w;
+        int printed_w = (max_left > 0) ? sb_append_clipped(&frame, header_left, max_left) : 0;
+        for (int pad = printed_w; pad < cols - right_w; pad++) {
+            sb_append_n(&frame, " ", 1);
+        }
+        if (ap_pending) {
+            sb_append(&frame, ANSI_YELLOW);
+        } else if (running) {
+            sb_append(&frame, ANSI_CYAN);
+        } else if (app->sandbox == AI_SANDBOX_READ_ONLY) {
+            sb_append(&frame, ANSI_BLUE);
+        } else if (app->approval == AI_APPROVAL_NEVER) {
+            sb_append(&frame, ANSI_MAGENTA);
+        } else {
+            sb_append(&frame, ANSI_GREEN);
+        }
+        if (right_w > 0) {
+            sb_append_clipped(&frame, status_right, right_w);
+        }
+        sb_append(&frame, ANSI_RESET ANSI_CLEAR_EOL);
+        if (rows > 1) {
+            sb_append(&frame, "\r\n");
+        }
     }
-    int printed_w = sb_append_clipped(&frame, header_left, max_left);
-    for (int pad = printed_w; pad < cols - right_w; pad++) {
-        sb_append_n(&frame, " ", 1);
-    }
-    if (ap_pending) {
-        sb_append(&frame, ANSI_YELLOW);
-    } else if (running) {
-        sb_append(&frame, ANSI_CYAN);
-    } else if (app->sandbox == AI_SANDBOX_READ_ONLY) {
-        sb_append(&frame, ANSI_BLUE);
-    } else if (app->approval == AI_APPROVAL_NEVER) {
-        sb_append(&frame, ANSI_MAGENTA);
-    } else {
-        sb_append(&frame, ANSI_GREEN);
-    }
-    sb_append(&frame, status_right);
-    sb_append(&frame, ANSI_RESET ANSI_CLEAR_EOL "\r\n");
 
     /* Row 2: Separator */
-    sb_append(&frame, ANSI_DIM);
-    for (int i = 0; i < cols; i++) {
-        sb_append(&frame, "─");
+    if (header_rows >= 2) {
+        sb_append(&frame, ANSI_DIM);
+        for (int i = 0; i < cols; i++) {
+            sb_append(&frame, "─");
+        }
+        sb_append(&frame, ANSI_RESET ANSI_CLEAR_EOL "\r\n");
     }
-    sb_append(&frame, ANSI_RESET ANSI_CLEAR_EOL "\r\n");
 
     /* Transcript viewport rows */
     for (int r = 0; r < view_rows; r++) {
@@ -2591,8 +2851,9 @@ tui_render_frame(tui_app_t* app)
             char scmsg[128];
             snprintf(scmsg,
                      sizeof(scmsg),
-                     "  [scrolled ↑ %d lines — PgDn/End to follow]",
-                     app->scroll_offset);
+                     "  [scrolled ↑ %d/%d lines — PgDn/End to follow]",
+                     app->scroll_offset,
+                     max_scroll);
             sb_append(&frame, ANSI_YELLOW);
             sb_append_clipped(&frame, scmsg, cols);
             sb_append(&frame, ANSI_RESET ANSI_CLEAR_EOL "\r\n");
@@ -2604,14 +2865,22 @@ tui_render_frame(tui_app_t* app)
         }
     }
 
-    /* Approval overlay rows */
-    for (size_t i = 0; i < ap_lines.count; i++) {
-        sb_append(&frame, ap_lines.items[i].text ? ap_lines.items[i].text : "");
+    /* Approval overlay rows (keep top header & bottom action/feedback bar visible when tight) */
+    int ap_fb_row = -1;
+    for (int i = 0; i < ap_vis; i++) {
+        size_t src_idx = (size_t)i;
+        if (ap_vis < (int)ap_lines.count && i == ap_vis - 1) {
+            src_idx = ap_lines.count - 1;
+        }
+        if (ap_fb_mode && src_idx == ap_lines.count - 1) {
+            ap_fb_row = header_rows + view_rows + i + 1;
+        }
+        sb_append(&frame, ap_lines.items[src_idx].text ? ap_lines.items[src_idx].text : "");
         sb_append(&frame, ANSI_CLEAR_EOL "\r\n");
     }
 
     /* Autocomplete popup rows */
-    for (int i = 0; i < hint_count; i++) {
+    for (int i = 0; i < hint_vis; i++) {
         bool selected = (i == app->popup_sel);
         if (pkind == POPUP_SLASH) {
             const slash_cmd_t* sc = &k_slash_cmds[hint_indices[i]];
@@ -2630,13 +2899,15 @@ tui_render_frame(tui_app_t* app)
     }
 
     /* Composer separator */
-    sb_append(&frame, ANSI_DIM);
-    for (int i = 0; i < cols; i++) {
-        sb_append(&frame, "─");
+    if (comp_sep_rows) {
+        sb_append(&frame, ANSI_DIM);
+        for (int i = 0; i < cols; i++) {
+            sb_append(&frame, "─");
+        }
+        sb_append(&frame, ANSI_RESET ANSI_CLEAR_EOL "\r\n");
     }
-    sb_append(&frame, ANSI_RESET ANSI_CLEAR_EOL "\r\n");
 
-    /* Composer prompt lines */
+    /* Composer prompt lines (tabs expanded identically to build_composer_lines) */
     const char* inp_buf = app->input.data ? app->input.data : "";
     for (int r = 0; r < vis_clines; r++) {
         int         li = comp_scroll + r;
@@ -2646,61 +2917,77 @@ tui_render_frame(tui_app_t* app)
                                         ? ANSI_BLUE
                                         : (app->approval == AI_APPROVAL_NEVER ? ANSI_MAGENTA : ANSI_CYAN));
         if (r == 0) {
-            sb_printf(&frame, ANSI_BOLD "%s%s" ANSI_RESET, pcolor, prompt_pfx);
+            sb_printf(&frame, ANSI_BOLD "%s", pcolor);
+            sb_append_clipped(&frame, prompt_pfx, pfx_w);
+            sb_append(&frame, ANSI_RESET);
         } else {
             for (int sp = 0; sp < pfx_w; sp++) {
                 sb_append_n(&frame, " ", 1);
             }
         }
         if (li >= 0 && li < total_clines) {
-            sb_append_n(&frame, inp_buf + clines[li].start, clines[li].end - clines[li].start);
+            sbuf_t seg = {0};
+            tui_sanitize_plain(inp_buf + clines[li].start,
+                               clines[li].end - clines[li].start,
+                               &seg,
+                               false);
+            if (seg.data) {
+                sb_append_clipped(&frame, seg.data, comp_avail);
+            }
+            sb_free(&seg);
         }
-        sb_append(&frame, ANSI_CLEAR_EOL "\r\n");
+        sb_append(&frame, ANSI_CLEAR_EOL);
+        if (footer_rows || r + 1 < vis_clines) {
+            sb_append(&frame, "\r\n");
+        }
     }
 
-    /* Footer (strictly clipped to cols) */
-    char footer[256];
-    if (app->ctrl_c_warned) {
-        snprintf(footer, sizeof(footer), " Press Ctrl+C again or Ctrl+D to exit");
-    } else if (ap_pending) {
-        snprintf(footer, sizeof(footer), " a: allow once  s: session  d: deny  f: feedback  Tab/←/→: select");
-    } else if (app->session_total_tokens > 0 || app->session_tool_calls > 0) {
-        snprintf(footer,
-                 sizeof(footer),
-                 " Shift+Tab mode  Ctrl+O %s  Ctrl+J nl  Ctrl+C %s  | %d tools · %d tok · $%.4f",
-                 expand ? "collapse" : "expand",
-                 running ? "cancel" : "quit",
-                 app->session_tool_calls,
-                 app->session_total_tokens,
-                 app->session_cost);
-    } else {
-        snprintf(footer,
-                 sizeof(footer),
-                 " /help  Shift+Tab mode  @file  !cmd  Ctrl+O %s  Ctrl+J nl  Ctrl+D exit",
-                 expand ? "collapse" : "expand");
+    /* Footer (strictly clipped to cols - 1 with NO trailing newline) */
+    if (footer_rows) {
+        char footer[256];
+        if (app->ctrl_c_warned) {
+            snprintf(footer, sizeof(footer), " Press Ctrl+C again or Ctrl+D to exit");
+        } else if (ap_pending) {
+            snprintf(footer, sizeof(footer), " a: allow once  s: session  d: deny  f: feedback  PgUp/PgDn: scroll");
+        } else if (app->session_total_tokens > 0 || app->session_tool_calls > 0) {
+            snprintf(footer,
+                     sizeof(footer),
+                     " Shift+Tab mode  Ctrl+O %s  Ctrl+J nl  Ctrl+C %s  | %d tools · %d tok · $%.4f",
+                     expand ? "collapse" : "expand",
+                     running ? "cancel" : "quit",
+                     app->session_tool_calls,
+                     app->session_total_tokens,
+                     app->session_cost);
+        } else {
+            snprintf(footer,
+                     sizeof(footer),
+                     " /help  Shift+Tab mode  @file  !cmd  Ctrl+O %s  Ctrl+J nl  Ctrl+D exit",
+                     expand ? "collapse" : "expand");
+        }
+        sb_append(&frame, ANSI_DIM);
+        sb_append_clipped(&frame, footer, cols > 1 ? cols - 1 : 1);
+        sb_append(&frame, ANSI_RESET ANSI_CLEAR_EOL);
     }
-    sb_append(&frame, ANSI_DIM);
-    sb_append_clipped(&frame, footer, cols);
-    sb_append(&frame, ANSI_RESET ANSI_CLEAR_EOL);
 
-    /* Position cursor inside composer */
-    int first_comp_row = rows - vis_clines;
+    /* Position cursor inside composer or approval feedback box */
+    int first_comp_row = header_rows + view_rows + ap_vis + hint_vis + comp_sep_rows + 1;
     int cursor_row = first_comp_row + (cur_cline - comp_scroll);
     int cursor_col = pfx_w + cur_ccol + 1;
     if (cursor_row < 1) {
         cursor_row = 1;
     }
-    if (cursor_row >= rows) {
-        cursor_row = rows - 1;
+    if (cursor_row > rows) {
+        cursor_row = rows;
     }
     if (cursor_col > cols) {
         cursor_col = cols;
     }
-    if (!ap_pending) {
+    if (!ap_pending && vis_clines > 0) {
         sb_printf(&frame, "\x1b[%d;%dH%s", cursor_row, cursor_col, ANSI_SHOW_CURSOR);
-    } else if (ap_fb_mode) {
-        sb_printf(&frame, "\x1b[%d;%dH%s", first_comp_row - 2, cols, ANSI_SHOW_CURSOR);
+    } else if (ap_fb_mode && ap_fb_row >= 1 && ap_fb_row <= rows) {
+        sb_printf(&frame, "\x1b[%d;%dH%s", ap_fb_row, ap_fb_cursor_col, ANSI_SHOW_CURSOR);
     }
+    sb_append(&frame, ANSI_SYNC_END);
 
     app->dirty = false;
     pthread_mutex_unlock(&app->state_lock);
@@ -2859,38 +3146,47 @@ tui_move_cursor_vertical(tui_app_t* app, int dir)
     }
     const char* s = app->input.data;
     size_t      len = app->input.len;
-    size_t      cur = app->cursor;
+    size_t      cur = app->cursor <= len ? app->cursor : len;
 
-    /* Find current line start/end and column offset */
     size_t lstart = cur;
     while (lstart > 0 && s[lstart - 1] != '\n') {
         lstart--;
     }
-    size_t col_off = cur - lstart;
+    int target_col = utf8_display_width(s + lstart, cur - lstart);
 
+    size_t tgt_start = 0;
+    size_t tgt_end = 0;
     if (dir < 0) {
         if (lstart == 0) {
             return false;
         }
-        size_t prev_end = lstart - 1;
-        size_t prev_start = prev_end;
-        while (prev_start > 0 && s[prev_start - 1] != '\n') {
-            prev_start--;
+        tgt_end = lstart - 1;
+        tgt_start = tgt_end;
+        while (tgt_start > 0 && s[tgt_start - 1] != '\n') {
+            tgt_start--;
         }
-        size_t plen = prev_end - prev_start;
-        app->cursor = prev_start + (col_off < plen ? col_off : plen);
-        app->dirty = true;
-        return true;
+    } else {
+        const char* nl = strchr(s + cur, '\n');
+        if (!nl) {
+            return false;
+        }
+        tgt_start = (size_t)(nl - s) + 1;
+        const char* next_nl = strchr(s + tgt_start, '\n');
+        tgt_end = next_nl ? (size_t)(next_nl - s) : len;
     }
-    const char* nl = strchr(s + cur, '\n');
-    if (!nl) {
-        return false;
+
+    size_t pos = tgt_start;
+    int    col = 0;
+    while (pos < tgt_end) {
+        int    cw = 0;
+        size_t next = utf8_next_char(s, tgt_end, pos, &cw);
+        if (next <= pos || col + cw > target_col) {
+            break;
+        }
+        col += cw;
+        pos = next;
     }
-    size_t next_start = (size_t)(nl - s) + 1;
-    const char* next_nl = strchr(s + next_start, '\n');
-    size_t next_end = next_nl ? (size_t)(next_nl - s) : len;
-    size_t nlen = next_end - next_start;
-    app->cursor = next_start + (col_off < nlen ? col_off : nlen);
+    app->cursor = pos;
     app->dirty = true;
     return true;
 }
@@ -2931,30 +3227,453 @@ tui_accept_popup(tui_app_t* app)
     }
 }
 
-static void
-tui_handle_input_buf(tui_app_t* app, const char* buf, size_t n)
+typedef enum {
+    EV_NONE = 0,
+    EV_CHAR,
+    EV_ENTER,
+    EV_NEWLINE,
+    EV_TAB,
+    EV_SHIFT_TAB,
+    EV_BACKSPACE,
+    EV_DELETE,
+    EV_ESC,
+    EV_UP,
+    EV_DOWN,
+    EV_LEFT,
+    EV_RIGHT,
+    EV_ALT_UP,
+    EV_ALT_DOWN,
+    EV_HOME,
+    EV_END,
+    EV_PGUP,
+    EV_PGDN,
+    EV_CTRL_A,
+    EV_CTRL_C,
+    EV_CTRL_D,
+    EV_CTRL_E,
+    EV_CTRL_K,
+    EV_CTRL_L,
+    EV_CTRL_O,
+    EV_CTRL_T,
+    EV_CTRL_U,
+    EV_CTRL_W,
+    EV_MOUSE_WHEEL_UP,
+    EV_MOUSE_WHEEL_DOWN,
+    EV_MOUSE_OTHER,
+    EV_PASTE_START,
+    EV_PASTE_END,
+    EV_UNKNOWN_SEQ
+} tui_ev_kind_t;
+
+typedef struct {
+    tui_ev_kind_t kind;
+    char          utf8[8];
+    size_t        utf8_len;
+} tui_event_t;
+
+static int
+utf8_expected_len(unsigned char lead)
 {
-    size_t i = 0;
-    while (i < n && !app->quit_requested) {
-        unsigned char c = (unsigned char)buf[i];
+    if (lead < 0x80) {
+        return 1;
+    }
+    if ((lead & 0xE0) == 0xC0) {
+        return 2;
+    }
+    if ((lead & 0xF0) == 0xE0) {
+        return 3;
+    }
+    if ((lead & 0xF8) == 0xF0) {
+        return 4;
+    }
+    return 1;
+}
 
-        pthread_mutex_lock(&app->state_lock);
-        bool ap_pending = app->approval_pending;
-        bool ap_fb = app->approval_feedback_mode;
-        int  ap_btn = app->approval_btn_idx;
-        pthread_mutex_unlock(&app->state_lock);
+static bool
+is_prefix_of(const char* buf, size_t len, const char* target)
+{
+    size_t tlen = strlen(target);
+    return len > 0 && len < tlen && memcmp(buf, target, len) == 0;
+}
 
-        /* Approval feedback text entry */
-        if (ap_pending && ap_fb) {
-            if (c == '\x1b') {
+static int64_t
+elapsed_ms_since(const struct timespec* since)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)(now.tv_sec - since->tv_sec) * 1000 +
+           (int64_t)(now.tv_nsec - since->tv_nsec) / 1000000;
+}
+
+/* Decode one event from buf[0..len).
+ * Returns bytes consumed (>0), or 0 if more bytes are needed. */
+static size_t
+tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* ev, bool flush_esc)
+{
+    memset(ev, 0, sizeof(*ev));
+    if (len == 0) {
+        return 0;
+    }
+
+    /* Bracketed paste mode: only recognize \x1b[201~ as exit marker */
+    if (app->in_paste) {
+        static const char k_end_paste[] = "\x1b[201~";
+        unsigned char     c = (unsigned char)buf[0];
+        if (c == '\x1b') {
+            if (len >= 6 && memcmp(buf, k_end_paste, 6) == 0) {
+                ev->kind = EV_PASTE_END;
+                return 6;
+            }
+            if (is_prefix_of(buf, len, k_end_paste) && !flush_esc) {
+                return 0;
+            }
+            /* Not end-of-paste; consume stray escape byte */
+            ev->kind = EV_UNKNOWN_SEQ;
+            return 1;
+        }
+        if (c == '\r') {
+            ev->kind = EV_NEWLINE;
+            return (len >= 2 && buf[1] == '\n') ? 2 : 1;
+        }
+        if (c == '\n') {
+            ev->kind = EV_NEWLINE;
+            return 1;
+        }
+        if (c == '\t') {
+            ev->kind = EV_CHAR;
+            memcpy(ev->utf8, "    ", 4);
+            ev->utf8_len = 4;
+            return 1;
+        }
+        if (c < 0x20 || c == 0x7f) {
+            ev->kind = EV_UNKNOWN_SEQ;
+            return 1;
+        }
+        if (c < 0x80) {
+            ev->kind = EV_CHAR;
+            ev->utf8[0] = (char)c;
+            ev->utf8_len = 1;
+            return 1;
+        }
+        int need = utf8_expected_len(c);
+        if (len < (size_t)need) {
+            for (size_t k = 1; k < len; k++) {
+                if (((unsigned char)buf[k] & 0xC0) != 0x80) {
+                    ev->kind = EV_UNKNOWN_SEQ;
+                    return 1;
+                }
+            }
+            if (!flush_esc) {
+                return 0;
+            }
+            ev->kind = EV_UNKNOWN_SEQ;
+            return 1;
+        }
+        ev->kind = EV_CHAR;
+        ev->utf8_len = (size_t)need <= sizeof(ev->utf8) - 1 ? (size_t)need : 1;
+        memcpy(ev->utf8, buf, ev->utf8_len);
+        return ev->utf8_len;
+    }
+
+    unsigned char c = (unsigned char)buf[0];
+
+    /* Escape sequences */
+    if (c == '\x1b') {
+        if (len == 1) {
+            if (flush_esc) {
+                ev->kind = EV_ESC;
+                return 1;
+            }
+            return 0;
+        }
+        if (buf[1] == '\x1b') {
+            ev->kind = EV_ESC;
+            return 1;
+        }
+        if (buf[1] == '\r' || buf[1] == '\n') {
+            ev->kind = EV_NEWLINE;
+            return 2;
+        }
+        if (buf[1] == '[') {
+            /* Check bracketed paste markers first */
+            if (len >= 6 && memcmp(buf, "\x1b[200~", 6) == 0) {
+                ev->kind = EV_PASTE_START;
+                return 6;
+            }
+            if (len >= 6 && memcmp(buf, "\x1b[201~", 6) == 0) {
+                ev->kind = EV_PASTE_END;
+                return 6;
+            }
+            if (!flush_esc &&
+                (is_prefix_of(buf, len, "\x1b[200~") || is_prefix_of(buf, len, "\x1b[201~"))) {
+                return 0;
+            }
+            /* SGR mouse: \x1b[<btn;x;y(M|m) */
+            if (len >= 3 && buf[2] == '<') {
+                size_t j = 3;
+                while (j < len && buf[j] != 'M' && buf[j] != 'm' && j < TUI_MAX_SEQ_LEN) {
+                    j++;
+                }
+                if (j >= len && len < TUI_MAX_SEQ_LEN && !flush_esc) {
+                    return 0;
+                }
+                if (j < len && (buf[j] == 'M' || buf[j] == 'm')) {
+                    int    btn = 0;
+                    size_t k = 3;
+                    while (k < j && isdigit((unsigned char)buf[k])) {
+                        btn = btn * 10 + (buf[k] - '0');
+                        k++;
+                    }
+                    if (btn == 64) {
+                        ev->kind = EV_MOUSE_WHEEL_UP;
+                    } else if (btn == 65) {
+                        ev->kind = EV_MOUSE_WHEEL_DOWN;
+                    } else {
+                        ev->kind = EV_MOUSE_OTHER;
+                    }
+                    return j + 1;
+                }
+                ev->kind = EV_UNKNOWN_SEQ;
+                return j < len ? j + 1 : len;
+            }
+            /* General CSI sequence: \x1b[ params final(0x40..0x7e) */
+            size_t j = 2;
+            while (j < len && ((unsigned char)buf[j] < 0x40 || (unsigned char)buf[j] > 0x7e) &&
+                   j < TUI_MAX_SEQ_LEN) {
+                j++;
+            }
+            if (j >= len && len < TUI_MAX_SEQ_LEN && !flush_esc) {
+                return 0;
+            }
+            if (j < len && (unsigned char)buf[j] >= 0x40 && (unsigned char)buf[j] <= 0x7e) {
+                char   seq[32];
+                size_t slen = j - 2;
+                if (slen >= sizeof(seq)) {
+                    slen = sizeof(seq) - 1;
+                }
+                memcpy(seq, buf + 2, slen);
+                seq[slen] = '\0';
+                char final = buf[j];
+
+                if (final == 'Z' && slen == 0) {
+                    ev->kind = EV_SHIFT_TAB;
+                } else if ((final == 'u' && strcmp(seq, "13;2") == 0) ||
+                           (final == '~' && strcmp(seq, "27;2;13") == 0)) {
+                    ev->kind = EV_NEWLINE;
+                } else if (final == 'A' && slen == 0) {
+                    ev->kind = EV_UP;
+                } else if (final == 'B' && slen == 0) {
+                    ev->kind = EV_DOWN;
+                } else if (final == 'C' && slen == 0) {
+                    ev->kind = EV_RIGHT;
+                } else if (final == 'D' && slen == 0) {
+                    ev->kind = EV_LEFT;
+                } else if (final == 'A' && strstr(seq, ";3") != NULL) {
+                    ev->kind = EV_ALT_UP;
+                } else if (final == 'B' && strstr(seq, ";3") != NULL) {
+                    ev->kind = EV_ALT_DOWN;
+                } else if (final == 'H') {
+                    ev->kind = EV_HOME;
+                } else if (final == 'F') {
+                    ev->kind = EV_END;
+                } else if (final == '~') {
+                    int num = atoi(seq);
+                    if (num == 3) {
+                        ev->kind = EV_DELETE;
+                    } else if (num == 5) {
+                        ev->kind = EV_PGUP;
+                    } else if (num == 6) {
+                        ev->kind = EV_PGDN;
+                    } else if (num == 1 || num == 7) {
+                        ev->kind = EV_HOME;
+                    } else if (num == 4 || num == 8) {
+                        ev->kind = EV_END;
+                    } else {
+                        ev->kind = EV_UNKNOWN_SEQ;
+                    }
+                } else {
+                    ev->kind = EV_UNKNOWN_SEQ;
+                }
+                return j + 1;
+            }
+            ev->kind = EV_UNKNOWN_SEQ;
+            return j < len ? j + 1 : len;
+        }
+        if (buf[1] == 'O') {
+            if (len < 3) {
+                return flush_esc ? len : 0;
+            }
+            if (buf[2] == 'H') {
+                ev->kind = EV_HOME;
+            } else if (buf[2] == 'F') {
+                ev->kind = EV_END;
+            } else {
+                ev->kind = EV_UNKNOWN_SEQ;
+            }
+            return 3;
+        }
+        ev->kind = EV_UNKNOWN_SEQ;
+        return 2;
+    }
+
+    if (c == '\n') {
+        ev->kind = EV_NEWLINE;
+        return 1;
+    }
+    if (c == '\r') {
+        ev->kind = EV_ENTER;
+        return 1;
+    }
+    if (c == '\t') {
+        ev->kind = EV_TAB;
+        return 1;
+    }
+    if (c == 0x7f || c == 0x08) {
+        ev->kind = EV_BACKSPACE;
+        return 1;
+    }
+    if (c == 0x01) {
+        ev->kind = EV_CTRL_A;
+        return 1;
+    }
+    if (c == 0x03) {
+        ev->kind = EV_CTRL_C;
+        return 1;
+    }
+    if (c == 0x04) {
+        ev->kind = EV_CTRL_D;
+        return 1;
+    }
+    if (c == 0x05) {
+        ev->kind = EV_CTRL_E;
+        return 1;
+    }
+    if (c == 0x0b) {
+        ev->kind = EV_CTRL_K;
+        return 1;
+    }
+    if (c == 0x0c) {
+        ev->kind = EV_CTRL_L;
+        return 1;
+    }
+    if (c == 0x0f) {
+        ev->kind = EV_CTRL_O;
+        return 1;
+    }
+    if (c == 0x14) {
+        ev->kind = EV_CTRL_T;
+        return 1;
+    }
+    if (c == 0x15) {
+        ev->kind = EV_CTRL_U;
+        return 1;
+    }
+    if (c == 0x17) {
+        ev->kind = EV_CTRL_W;
+        return 1;
+    }
+    if (c < 0x20) {
+        ev->kind = EV_UNKNOWN_SEQ;
+        return 1;
+    }
+    if (c < 0x80) {
+        ev->kind = EV_CHAR;
+        ev->utf8[0] = (char)c;
+        ev->utf8_len = 1;
+        return 1;
+    }
+
+    /* Multi-byte UTF-8 */
+    int need = utf8_expected_len(c);
+    if (len < (size_t)need) {
+        for (size_t k = 1; k < len; k++) {
+            if (((unsigned char)buf[k] & 0xC0) != 0x80) {
+                ev->kind = EV_UNKNOWN_SEQ;
+                return 1;
+            }
+        }
+        if (!flush_esc) {
+            return 0;
+        }
+        ev->kind = EV_UNKNOWN_SEQ;
+        return 1;
+    }
+    for (int k = 1; k < need; k++) {
+        if (((unsigned char)buf[k] & 0xC0) != 0x80) {
+            ev->kind = EV_UNKNOWN_SEQ;
+            return 1;
+        }
+    }
+    ev->kind = EV_CHAR;
+    ev->utf8_len = (size_t)need;
+    memcpy(ev->utf8, buf, ev->utf8_len);
+    return ev->utf8_len;
+}
+
+static void
+tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
+{
+    if (ev->kind == EV_PASTE_START) {
+        app->in_paste = true;
+        return;
+    }
+    if (ev->kind == EV_PASTE_END) {
+        app->in_paste = false;
+        return;
+    }
+    if (app->in_paste) {
+        if (ev->kind == EV_NEWLINE) {
+            tui_insert_bytes(app, "\n", 1);
+        } else if (ev->kind == EV_CHAR && ev->utf8_len > 0) {
+            tui_insert_bytes(app, ev->utf8, ev->utf8_len);
+        }
+        return;
+    }
+
+    pthread_mutex_lock(&app->state_lock);
+    bool ap_pending = app->approval_pending;
+    bool ap_fb = app->approval_feedback_mode;
+    int  ap_btn = app->approval_btn_idx;
+    pthread_mutex_unlock(&app->state_lock);
+
+    /* Approval overlay: allow scrolling transcript in both normal & feedback modes */
+    if (ap_pending) {
+        int page = app->rows > 10 ? app->rows - 8 : 5;
+        if (ev->kind == EV_PGUP) {
+            tui_scroll_by(app, page);
+            return;
+        }
+        if (ev->kind == EV_PGDN) {
+            tui_scroll_by(app, -page);
+            return;
+        }
+        if (ev->kind == EV_MOUSE_WHEEL_UP || ev->kind == EV_ALT_UP) {
+            tui_scroll_by(app, 3);
+            return;
+        }
+        if (ev->kind == EV_MOUSE_WHEEL_DOWN || ev->kind == EV_ALT_DOWN) {
+            tui_scroll_by(app, -3);
+            return;
+        }
+        if (ev->kind == EV_CTRL_C) {
+            pthread_mutex_lock(&app->state_lock);
+            app->turn_cancel = true;
+            pthread_cond_broadcast(&app->approval_cond);
+            pthread_mutex_unlock(&app->state_lock);
+            return;
+        }
+        if (ev->kind == EV_CTRL_L) {
+            app->dirty = true;
+            return;
+        }
+
+        if (ap_fb) {
+            if (ev->kind == EV_ESC) {
                 pthread_mutex_lock(&app->state_lock);
                 app->approval_feedback_mode = false;
                 app->dirty = true;
                 pthread_mutex_unlock(&app->state_lock);
-                i++;
-                continue;
-            }
-            if (c == '\r' || c == '\n') {
+            } else if (ev->kind == EV_ENTER || ev->kind == EV_NEWLINE) {
                 char fb[512] = {0};
                 pthread_mutex_lock(&app->state_lock);
                 if (app->feedback_input.data) {
@@ -2962,10 +3681,7 @@ tui_handle_input_buf(tui_app_t* app, const char* buf, size_t n)
                 }
                 pthread_mutex_unlock(&app->state_lock);
                 tui_resolve_approval(app, AI_APPROVAL_DENY, fb);
-                i++;
-                continue;
-            }
-            if (c == 0x7f || c == 0x08) {
+            } else if (ev->kind == EV_BACKSPACE) {
                 pthread_mutex_lock(&app->state_lock);
                 if (app->feedback_input.len > 0 && app->feedback_input.data) {
                     size_t p = utf8_prev_char(app->feedback_input.data, app->feedback_input.len);
@@ -2974,384 +3690,309 @@ tui_handle_input_buf(tui_app_t* app, const char* buf, size_t n)
                     app->dirty = true;
                 }
                 pthread_mutex_unlock(&app->state_lock);
-                i++;
-                continue;
-            }
-            if (c >= 0x20) {
-                size_t next = utf8_next_char(buf, n, i, NULL);
+            } else if (ev->kind == EV_CHAR && ev->utf8_len > 0) {
                 pthread_mutex_lock(&app->state_lock);
-                sb_append_n(&app->feedback_input, buf + i, next - i);
+                sb_append_n(&app->feedback_input, ev->utf8, ev->utf8_len);
                 app->dirty = true;
                 pthread_mutex_unlock(&app->state_lock);
-                i = next;
-                continue;
             }
-            i++;
-            continue;
+            return;
         }
 
-        /* Approval overlay shortcuts */
-        if (ap_pending) {
-            if (c == 'a' || c == 'A' || c == 'y' || c == 'Y') {
+        if (ev->kind == EV_CHAR && ev->utf8_len == 1) {
+            char ch = ev->utf8[0];
+            if (ch == 'a' || ch == 'A' || ch == 'y' || ch == 'Y') {
                 tui_resolve_approval(app, AI_APPROVAL_ALLOW_ONCE, "");
-                i++;
-                continue;
-            }
-            if (c == 's' || c == 'S') {
+            } else if (ch == 's' || ch == 'S') {
                 tui_resolve_approval(app, AI_APPROVAL_ALLOW_SESSION, "");
-                i++;
-                continue;
-            }
-            if (c == 'd' || c == 'D' || c == 'n' || c == 'N') {
+            } else if (ch == 'd' || ch == 'D' || ch == 'n' || ch == 'N') {
                 tui_resolve_approval(app, AI_APPROVAL_DENY, "Denied by user");
-                i++;
-                continue;
-            }
-            if (c == 'f' || c == 'F') {
+            } else if (ch == 'f' || ch == 'F') {
                 pthread_mutex_lock(&app->state_lock);
                 app->approval_feedback_mode = true;
                 sb_clear(&app->feedback_input);
                 app->dirty = true;
                 pthread_mutex_unlock(&app->state_lock);
-                i++;
-                continue;
             }
-            if (c == '\t') {
-                pthread_mutex_lock(&app->state_lock);
-                app->approval_btn_idx = (ap_btn + 1) % 3;
-                app->dirty = true;
-                pthread_mutex_unlock(&app->state_lock);
-                i++;
-                continue;
-            }
-            if (c == '\r' || c == '\n') {
-                ai_approval_decision_t dec =
-                    ap_btn == 0 ? AI_APPROVAL_ALLOW_ONCE
-                                : (ap_btn == 1 ? AI_APPROVAL_ALLOW_SESSION : AI_APPROVAL_DENY);
-                tui_resolve_approval(app, dec, dec == AI_APPROVAL_DENY ? "Denied by user" : "");
-                i++;
-                continue;
-            }
-            if (c == 0x03) {
-                pthread_mutex_lock(&app->state_lock);
-                app->turn_cancel = true;
-                pthread_cond_broadcast(&app->approval_cond);
-                pthread_mutex_unlock(&app->state_lock);
-                i++;
-                continue;
-            }
-            if (c == '\x1b' && i + 2 < n && buf[i + 1] == '[') {
-                char code = buf[i + 2];
-                if (code == 'C') {
-                    pthread_mutex_lock(&app->state_lock);
-                    app->approval_btn_idx = (ap_btn + 1) % 3;
-                    app->dirty = true;
-                    pthread_mutex_unlock(&app->state_lock);
-                } else if (code == 'D') {
-                    pthread_mutex_lock(&app->state_lock);
-                    app->approval_btn_idx = (ap_btn + 2) % 3;
-                    app->dirty = true;
-                    pthread_mutex_unlock(&app->state_lock);
-                }
-                i += 3;
-                continue;
-            }
-            i++;
-            continue;
+        } else if (ev->kind == EV_TAB || ev->kind == EV_RIGHT) {
+            pthread_mutex_lock(&app->state_lock);
+            app->approval_btn_idx = (ap_btn + 1) % 3;
+            app->dirty = true;
+            pthread_mutex_unlock(&app->state_lock);
+        } else if (ev->kind == EV_LEFT) {
+            pthread_mutex_lock(&app->state_lock);
+            app->approval_btn_idx = (ap_btn + 2) % 3;
+            app->dirty = true;
+            pthread_mutex_unlock(&app->state_lock);
+        } else if (ev->kind == EV_ENTER) {
+            ai_approval_decision_t dec =
+                ap_btn == 0 ? AI_APPROVAL_ALLOW_ONCE
+                            : (ap_btn == 1 ? AI_APPROVAL_ALLOW_SESSION : AI_APPROVAL_DENY);
+            tui_resolve_approval(app, dec, dec == AI_APPROVAL_DENY ? "Denied by user" : "");
         }
+        /* EV_UP, EV_DOWN, EV_SHIFT_TAB, EV_MOUSE_OTHER, EV_UNKNOWN_SEQ safely ignored */
+        return;
+    }
 
-        /* Escape sequences */
-        if (c == '\x1b') {
-            if (i + 1 >= n) {
-                /* Bare Esc: dismiss popup or clear input */
-                int          dummy_idx[TUI_MAX_POPUP_ITEMS];
-                int          pcnt = 0;
-                popup_kind_t pk = tui_update_popup(app, dummy_idx, &pcnt);
-                if (pk != POPUP_NONE) {
-                    app->popup_dismissed = true;
-                } else if (app->input.len > 0) {
-                    sb_clear(&app->input);
-                    app->cursor = 0;
-                }
-                app->dirty = true;
-                i++;
-                continue;
-            }
-            if (buf[i + 1] == '\r' || buf[i + 1] == '\n') {
-                /* Alt+Enter inserts newline */
-                tui_insert_bytes(app, "\n", 1);
-                i += 2;
-                continue;
-            }
-            if (buf[i + 1] == '[') {
-                /* Bracketed paste start/end */
-                if (i + 6 <= n && memcmp(buf + i, "\x1b[200~", 6) == 0) {
-                    app->in_paste = true;
-                    i += 6;
-                    continue;
-                }
-                if (i + 6 <= n && memcmp(buf + i, "\x1b[201~", 6) == 0) {
-                    app->in_paste = false;
-                    i += 6;
-                    continue;
-                }
-                /* SGR mouse wheel: \x1b[<btn;x;yM */
-                if (i + 2 < n && buf[i + 2] == '<') {
-                    int    btn = 0;
-                    size_t j = i + 3;
-                    while (j < n && isdigit((unsigned char)buf[j])) {
-                        btn = btn * 10 + (buf[j] - '0');
-                        j++;
-                    }
-                    while (j < n && buf[j] != 'M' && buf[j] != 'm') {
-                        j++;
-                    }
-                    if (j < n) {
-                        if (btn == 64) {
-                            tui_scroll_by(app, 3);
-                        } else if (btn == 65) {
-                            tui_scroll_by(app, -3);
-                        }
-                        i = j + 1;
-                        continue;
-                    }
-                }
-                /* Bounded CSI parser */
-                size_t j = i + 2;
-                while (j < n && ((unsigned char)buf[j] < 0x40 || (unsigned char)buf[j] > 0x7e)) {
-                    j++;
-                }
-                if (j < n) {
-                    char   seq[32];
-                    size_t slen = j - (i + 2);
-                    if (slen >= sizeof(seq)) {
-                        slen = sizeof(seq) - 1;
-                    }
-                    memcpy(seq, buf + i + 2, slen);
-                    seq[slen] = '\0';
-                    char final = buf[j];
-
-                    if (final == 'Z' && slen == 0) {
-                        /* Shift+Tab: cycle PLAN -> EDIT -> AUTO */
-                        tui_cycle_mode(app);
-                    } else if ((final == 'u' && strcmp(seq, "13;2") == 0) ||
-                               (final == '~' && strcmp(seq, "27;2;13") == 0)) {
-                        /* Shift+Enter inserts newline */
-                        tui_insert_bytes(app, "\n", 1);
-                    } else if (final == 'A' && slen == 0) {
-                        int          dummy_idx[TUI_MAX_POPUP_ITEMS];
-                        int          pcnt = 0;
-                        popup_kind_t pk = tui_update_popup(app, dummy_idx, &pcnt);
-                        if (pk != POPUP_NONE && pcnt > 1) {
-                            app->popup_sel = (app->popup_sel + pcnt - 1) % pcnt;
-                            app->dirty = true;
-                        } else if (!tui_move_cursor_vertical(app, -1)) {
-                            tui_history_move(app, -1);
-                        }
-                    } else if (final == 'B' && slen == 0) {
-                        int          dummy_idx[TUI_MAX_POPUP_ITEMS];
-                        int          pcnt = 0;
-                        popup_kind_t pk = tui_update_popup(app, dummy_idx, &pcnt);
-                        if (pk != POPUP_NONE && pcnt > 1) {
-                            app->popup_sel = (app->popup_sel + 1) % pcnt;
-                            app->dirty = true;
-                        } else if (!tui_move_cursor_vertical(app, 1)) {
-                            tui_history_move(app, 1);
-                        }
-                    } else if (final == 'A' && strstr(seq, ";3") != NULL) {
-                        tui_scroll_by(app, 3);
-                    } else if (final == 'B' && strstr(seq, ";3") != NULL) {
-                        tui_scroll_by(app, -3);
-                    } else if (final == 'C' && slen == 0) {
-                        if (app->input.data && app->cursor < app->input.len) {
-                            app->cursor = utf8_next_char(app->input.data, app->input.len, app->cursor, NULL);
-                            app->dirty = true;
-                        }
-                    } else if (final == 'D' && slen == 0) {
-                        if (app->input.data && app->cursor > 0) {
-                            app->cursor = utf8_prev_char(app->input.data, app->cursor);
-                            app->dirty = true;
-                        }
-                    } else if (final == 'H') {
-                        app->cursor = 0;
-                        app->dirty = true;
-                    } else if (final == 'F') {
-                        app->cursor = app->input.len;
-                        app->dirty = true;
-                    } else if (final == '~') {
-                        int num = atoi(seq);
-                        if (num == 3) {
-                            tui_delete_curr_char(app);
-                        } else if (num == 5) {
-                            tui_scroll_by(app, app->rows > 10 ? app->rows - 8 : 5);
-                        } else if (num == 6) {
-                            tui_scroll_by(app, -(app->rows > 10 ? app->rows - 8 : 5));
-                        } else if (num == 1 || num == 7) {
-                            if (app->input.len == 0) {
-                                tui_scroll_by(app, app->last_max_scroll);
-                            } else {
-                                app->cursor = 0;
-                            }
-                            app->dirty = true;
-                        } else if (num == 4 || num == 8) {
-                            if (app->input.len == 0) {
-                                pthread_mutex_lock(&app->state_lock);
-                                app->scroll_offset = 0;
-                                app->dirty = true;
-                                pthread_mutex_unlock(&app->state_lock);
-                            } else {
-                                app->cursor = app->input.len;
-                            }
-                            app->dirty = true;
-                        }
-                    }
-                    i = j + 1;
-                    continue;
-                }
-            } else if (buf[i + 1] == 'O' && i + 2 < n) {
-                char code = buf[i + 2];
-                if (code == 'H') {
-                    app->cursor = 0;
-                    app->dirty = true;
-                } else if (code == 'F') {
-                    app->cursor = app->input.len;
-                    app->dirty = true;
-                }
-                i += 3;
-                continue;
-            }
-            i += 2;
-            continue;
+    switch (ev->kind) {
+    case EV_ESC: {
+        int          dummy_idx[TUI_MAX_POPUP_ITEMS];
+        int          pcnt = 0;
+        popup_kind_t pk = tui_update_popup(app, dummy_idx, &pcnt);
+        if (pk != POPUP_NONE) {
+            app->popup_dismissed = true;
+        } else if (app->input.len > 0) {
+            sb_clear(&app->input);
+            app->cursor = 0;
         }
-
-        if (app->in_paste) {
-            if (c == '\r') {
-                tui_insert_bytes(app, "\n", 1);
-                if (i + 1 < n && buf[i + 1] == '\n') {
-                    i++;
-                }
-            } else if (c == '\n') {
-                tui_insert_bytes(app, "\n", 1);
-            } else {
-                size_t next = utf8_next_char(buf, n, i, NULL);
-                tui_insert_bytes(app, buf + i, next - i);
-                i = next;
-                continue;
-            }
-            i++;
-            continue;
-        }
-
-        if (c == '\n') { /* Ctrl+J inserts newline */
+        app->dirty = true;
+        break;
+    }
+    case EV_SHIFT_TAB:
+        tui_cycle_mode(app);
+        break;
+    case EV_NEWLINE:
+        tui_insert_bytes(app, "\n", 1);
+        break;
+    case EV_ENTER:
+        if (app->cursor > 0 && app->input.data && app->input.data[app->cursor - 1] == '\\') {
+            tui_delete_prev_char(app);
             tui_insert_bytes(app, "\n", 1);
-            i++;
-        } else if (c == '\r') {
-            if (app->cursor > 0 && app->input.data && app->input.data[app->cursor - 1] == '\\') {
-                tui_delete_prev_char(app);
-                tui_insert_bytes(app, "\n", 1);
-            } else {
-                tui_submit_input(app);
-            }
-            i++;
-        } else if (c == 0x03) { /* Ctrl+C */
-            pthread_mutex_lock(&app->state_lock);
-            bool running = app->turn_running;
-            if (running) {
-                app->turn_cancel = true;
-                pthread_cond_broadcast(&app->approval_cond);
-                tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Cancelling active task...");
-            }
-            pthread_mutex_unlock(&app->state_lock);
-            if (!running) {
-                if (app->input.len > 0) {
-                    sb_clear(&app->input);
-                    app->cursor = 0;
-                    app->ctrl_c_warned = false;
-                } else if (app->ctrl_c_warned) {
-                    app->quit_requested = true;
-                } else {
-                    app->ctrl_c_warned = true;
-                }
-            }
+        } else {
+            tui_submit_input(app);
+        }
+        break;
+    case EV_TAB:
+        tui_accept_popup(app);
+        break;
+    case EV_BACKSPACE:
+        tui_delete_prev_char(app);
+        break;
+    case EV_DELETE:
+        tui_delete_curr_char(app);
+        break;
+    case EV_UP: {
+        int          dummy_idx[TUI_MAX_POPUP_ITEMS];
+        int          pcnt = 0;
+        popup_kind_t pk = tui_update_popup(app, dummy_idx, &pcnt);
+        if (pk != POPUP_NONE && pcnt > 1) {
+            app->popup_sel = (app->popup_sel + pcnt - 1) % pcnt;
             app->dirty = true;
-            i++;
-        } else if (c == 0x04) { /* Ctrl+D */
-            if (app->input.len == 0) {
-                app->quit_requested = true;
-                pthread_mutex_lock(&app->state_lock);
-                app->turn_cancel = true;
-                pthread_cond_broadcast(&app->approval_cond);
-                pthread_mutex_unlock(&app->state_lock);
-            } else {
-                tui_delete_curr_char(app);
-            }
-            i++;
-        } else if (c == 0x0c) { /* Ctrl+L */
+        } else if (!tui_move_cursor_vertical(app, -1)) {
+            tui_history_move(app, -1);
+        }
+        break;
+    }
+    case EV_DOWN: {
+        int          dummy_idx[TUI_MAX_POPUP_ITEMS];
+        int          pcnt = 0;
+        popup_kind_t pk = tui_update_popup(app, dummy_idx, &pcnt);
+        if (pk != POPUP_NONE && pcnt > 1) {
+            app->popup_sel = (app->popup_sel + 1) % pcnt;
             app->dirty = true;
-            i++;
-        } else if (c == 0x0f) { /* Ctrl+O: toggle expand/collapse outputs & diffs */
-            pthread_mutex_lock(&app->state_lock);
-            app->expand_outputs = !app->expand_outputs;
+        } else if (!tui_move_cursor_vertical(app, 1)) {
+            tui_history_move(app, 1);
+        }
+        break;
+    }
+    case EV_LEFT:
+        if (app->input.data && app->cursor > 0) {
+            app->cursor = utf8_prev_char(app->input.data, app->cursor);
             app->dirty = true;
-            pthread_mutex_unlock(&app->state_lock);
-            i++;
-        } else if (c == 0x14) { /* Ctrl+T */
-            pthread_mutex_lock(&app->state_lock);
-            app->show_thinking = !app->show_thinking;
+        }
+        break;
+    case EV_RIGHT:
+        if (app->input.data && app->cursor < app->input.len) {
+            app->cursor = utf8_next_char(app->input.data, app->input.len, app->cursor, NULL);
             app->dirty = true;
-            pthread_mutex_unlock(&app->state_lock);
-            i++;
-        } else if (c == 0x01) { /* Ctrl+A */
+        }
+        break;
+    case EV_HOME:
+        if (app->input.len == 0) {
+            tui_scroll_by(app, app->last_max_scroll);
+        } else {
             app->cursor = 0;
             app->dirty = true;
-            i++;
-        } else if (c == 0x05) { /* Ctrl+E */
+        }
+        break;
+    case EV_END:
+        if (app->input.len == 0) {
+            pthread_mutex_lock(&app->state_lock);
+            app->scroll_offset = 0;
+            app->dirty = true;
+            pthread_mutex_unlock(&app->state_lock);
+        } else {
             app->cursor = app->input.len;
             app->dirty = true;
-            i++;
-        } else if (c == 0x15) { /* Ctrl+U */
-            if (app->input.data && app->cursor > 0) {
-                memmove(app->input.data, app->input.data + app->cursor, app->input.len - app->cursor + 1);
-                app->input.len -= app->cursor;
-                app->cursor = 0;
-                app->dirty = true;
-            }
-            i++;
-        } else if (c == 0x0b) { /* Ctrl+K */
-            if (app->input.data) {
-                app->input.data[app->cursor] = '\0';
-                app->input.len = app->cursor;
-                app->dirty = true;
-            }
-            i++;
-        } else if (c == 0x17) { /* Ctrl+W */
-            if (app->input.data && app->cursor > 0) {
-                size_t p = app->cursor;
-                while (p > 0 && app->input.data[p - 1] == ' ') {
-                    p--;
-                }
-                while (p > 0 && app->input.data[p - 1] != ' ') {
-                    p = utf8_prev_char(app->input.data, p);
-                }
-                memmove(app->input.data + p, app->input.data + app->cursor, app->input.len - app->cursor + 1);
-                app->input.len -= (app->cursor - p);
-                app->cursor = p;
-                app->dirty = true;
-            }
-            i++;
-        } else if (c == '\t') {
-            tui_accept_popup(app);
-            i++;
-        } else if (c == 0x7f || c == 0x08) {
-            tui_delete_prev_char(app);
-            i++;
-        } else if (c >= 0x20) {
-            size_t next = utf8_next_char(buf, n, i, NULL);
-            tui_insert_bytes(app, buf + i, next - i);
-            i = next;
-        } else {
-            i++;
         }
+        break;
+    case EV_PGUP:
+        tui_scroll_by(app, app->rows > 10 ? app->rows - 8 : 5);
+        break;
+    case EV_PGDN:
+        tui_scroll_by(app, -(app->rows > 10 ? app->rows - 8 : 5));
+        break;
+    case EV_MOUSE_WHEEL_UP:
+    case EV_ALT_UP:
+        tui_scroll_by(app, 3);
+        break;
+    case EV_MOUSE_WHEEL_DOWN:
+    case EV_ALT_DOWN:
+        tui_scroll_by(app, -3);
+        break;
+    case EV_CTRL_C: {
+        pthread_mutex_lock(&app->state_lock);
+        bool running = app->turn_running;
+        if (running) {
+            app->turn_cancel = true;
+            pthread_cond_broadcast(&app->approval_cond);
+            tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Cancelling active task...");
+        }
+        pthread_mutex_unlock(&app->state_lock);
+        if (!running) {
+            if (app->input.len > 0) {
+                sb_clear(&app->input);
+                app->cursor = 0;
+                app->ctrl_c_warned = false;
+            } else if (app->ctrl_c_warned) {
+                app->quit_requested = true;
+            } else {
+                app->ctrl_c_warned = true;
+            }
+        }
+        app->dirty = true;
+        break;
+    }
+    case EV_CTRL_D:
+        if (app->input.len == 0) {
+            app->quit_requested = true;
+            pthread_mutex_lock(&app->state_lock);
+            app->turn_cancel = true;
+            pthread_cond_broadcast(&app->approval_cond);
+            pthread_mutex_unlock(&app->state_lock);
+        } else {
+            tui_delete_curr_char(app);
+        }
+        break;
+    case EV_CTRL_L:
+        app->dirty = true;
+        break;
+    case EV_CTRL_O:
+        pthread_mutex_lock(&app->state_lock);
+        app->expand_outputs = !app->expand_outputs;
+        app->dirty = true;
+        pthread_mutex_unlock(&app->state_lock);
+        break;
+    case EV_CTRL_T:
+        pthread_mutex_lock(&app->state_lock);
+        app->show_thinking = !app->show_thinking;
+        app->dirty = true;
+        pthread_mutex_unlock(&app->state_lock);
+        break;
+    case EV_CTRL_A:
+        app->cursor = 0;
+        app->dirty = true;
+        break;
+    case EV_CTRL_E:
+        app->cursor = app->input.len;
+        app->dirty = true;
+        break;
+    case EV_CTRL_U:
+        if (app->input.data && app->cursor > 0) {
+            memmove(app->input.data, app->input.data + app->cursor, app->input.len - app->cursor + 1);
+            app->input.len -= app->cursor;
+            app->cursor = 0;
+            app->dirty = true;
+        }
+        break;
+    case EV_CTRL_K:
+        if (app->input.data) {
+            app->input.data[app->cursor] = '\0';
+            app->input.len = app->cursor;
+            app->dirty = true;
+        }
+        break;
+    case EV_CTRL_W:
+        if (app->input.data && app->cursor > 0) {
+            size_t p = app->cursor;
+            while (p > 0 && (app->input.data[p - 1] == ' ' || app->input.data[p - 1] == '\t' ||
+                             app->input.data[p - 1] == '\n')) {
+                p--;
+            }
+            while (p > 0 && app->input.data[p - 1] != ' ' && app->input.data[p - 1] != '\t' &&
+                   app->input.data[p - 1] != '\n') {
+                p = utf8_prev_char(app->input.data, p);
+            }
+            memmove(app->input.data + p, app->input.data + app->cursor, app->input.len - app->cursor + 1);
+            app->input.len -= (app->cursor - p);
+            app->cursor = p;
+            app->dirty = true;
+        }
+        break;
+    case EV_CHAR:
+        if (ev->utf8_len > 0) {
+            tui_insert_bytes(app, ev->utf8, ev->utf8_len);
+        }
+        break;
+    case EV_MOUSE_OTHER:
+    case EV_UNKNOWN_SEQ:
+    case EV_NONE:
+    default:
+        break;
+    }
+}
+
+static void
+tui_process_in_buf(tui_app_t* app, bool flush_esc)
+{
+    size_t consumed_total = 0;
+    while (consumed_total < app->in_len && !app->quit_requested) {
+        tui_event_t ev;
+        size_t      c = tui_decode_one_event(
+            app, app->in_buf + consumed_total, app->in_len - consumed_total, &ev, flush_esc);
+        if (c == 0) {
+            break;
+        }
+        consumed_total += c;
+        app->esc_pending = false;
+        tui_dispatch_event(app, &ev);
+    }
+    if (consumed_total > 0) {
+        size_t rem = app->in_len - consumed_total;
+        if (rem > 0) {
+            memmove(app->in_buf, app->in_buf + consumed_total, rem);
+        }
+        app->in_len = rem;
+    }
+    if (app->in_len > 0 && !flush_esc) {
+        if (!app->esc_pending) {
+            app->esc_pending = true;
+            clock_gettime(CLOCK_MONOTONIC, &app->esc_since);
+        }
+    } else {
+        app->esc_pending = false;
+    }
+}
+
+static void
+tui_handle_input_buf(tui_app_t* app, const char* buf, size_t n)
+{
+    size_t off = 0;
+    while (off < n && !app->quit_requested) {
+        size_t space = TUI_IN_BUF_CAP - app->in_len;
+        if (space == 0) {
+            tui_process_in_buf(app, true);
+            space = TUI_IN_BUF_CAP - app->in_len;
+            if (space == 0) {
+                app->in_len = 0;
+                space = TUI_IN_BUF_CAP;
+            }
+        }
+        size_t take = (n - off < space) ? (n - off) : space;
+        memcpy(app->in_buf + app->in_len, buf + off, take);
+        app->in_len += take;
+        off += take;
+        tui_process_in_buf(app, false);
     }
 }
 
@@ -3446,6 +4087,25 @@ pico_tui_run(const pico_tui_options_t* opts)
     atexit(tui_restore_terminal);
     if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) == 0) {
         g_term_raw_active = 1;
+        /* Isolate stderr while in alternate screen so stray logs never corrupt layout */
+        int saved_err = dup(STDERR_FILENO);
+        if (saved_err >= 0) {
+            int ffl = fcntl(saved_err, F_GETFD, 0);
+            if (ffl >= 0) {
+                (void)fcntl(saved_err, F_SETFD, ffl | FD_CLOEXEC);
+            }
+            int devnull = open("/dev/null", O_WRONLY | O_CLOEXEC);
+            if (devnull >= 0) {
+                if (dup2(devnull, STDERR_FILENO) == 0) {
+                    g_orig_stderr_fd = saved_err;
+                } else {
+                    close(saved_err);
+                }
+                close(devnull);
+            } else {
+                close(saved_err);
+            }
+        }
         const char* enter = "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h";
         ssize_t     r = write(STDOUT_FILENO, enter, strlen(enter));
         (void)r;
@@ -3545,7 +4205,21 @@ pico_tui_run(const pico_tui_options_t* opts)
             nfds++;
         }
 
-        int prc = poll(pfds, nfds, 100);
+        int timeout_ms = 100;
+        if (app.esc_pending) {
+            int64_t el = elapsed_ms_since(&app.esc_since);
+            if (el >= TUI_ESC_TIMEOUT_MS) {
+                tui_process_in_buf(&app, true);
+                if (app.dirty) {
+                    tui_render_frame(&app);
+                }
+                continue;
+            }
+            int rem = (int)(TUI_ESC_TIMEOUT_MS - el);
+            timeout_ms = rem < 1 ? 1 : rem;
+        }
+
+        int prc = poll(pfds, nfds, timeout_ms);
         if (g_fatal_sig) {
             break;
         }
@@ -3564,8 +4238,20 @@ pico_tui_run(const pico_tui_options_t* opts)
             if (n > 0) {
                 ibuf[n] = '\0';
                 tui_handle_input_buf(&app, ibuf, (size_t)n);
+            } else if (n == 0) {
+                app.quit_requested = true;
+                break;
+            } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                app.quit_requested = true;
+                break;
             }
+        } else if (prc > 0 && (pfds[0].revents & (POLLHUP | POLLERR | POLLNVAL))) {
+            app.quit_requested = true;
+            break;
         } else if (prc == 0) {
+            if (app.esc_pending && elapsed_ms_since(&app.esc_since) >= TUI_ESC_TIMEOUT_MS) {
+                tui_process_in_buf(&app, true);
+            }
             pthread_mutex_lock(&app.state_lock);
             if (app.turn_running) {
                 app.spinner_idx = (app.spinner_idx + 1) % 10;
