@@ -30,7 +30,7 @@ if nm -u "$CSILK_BUILD_DIR/libcsilk-db.a" 2>/dev/null | grep -q 'PQconnectdb'; t
   EXTRA_DB_LIBS+=(-lpq)
 fi
 
-echo "[1/5] Compiling & running tests/test_cli_vibe.c..."
+echo "[1/6] Compiling & running tests/test_cli_vibe.c..."
 TEST_BIN="/tmp/pico-test-cli-vibe"
 gcc -std=c23 -Wall -Wextra -D_GNU_SOURCE \
   -I"$ROOT/src" \
@@ -63,7 +63,7 @@ gcc -std=c23 -Wall -Wextra -D_GNU_SOURCE \
 "$TEST_BIN"
 rm -f "$TEST_BIN"
 
-echo "[2/5] Testing full-screen TUI inside a real PTY..."
+echo "[2/6] Testing full-screen TUI inside a real PTY..."
 python3 - "$ROOT" <<'PY'
 import fcntl
 import os
@@ -255,7 +255,7 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     print("PTY exec non-TUI regression test PASSED.")
 PY
 
-echo "[3/5] Testing non-TTY plain REPL fallback & vibe commands..."
+echo "[3/6] Testing non-TTY plain REPL fallback & vibe commands..."
 OUT_PLAIN="$(printf '/help\n/mode auto\n/status\n!echo plain_vibe_ok\n/sessions\n/exit\n' | ./build/pico-agent cli --cwd "$ROOT")"
 echo "$OUT_PLAIN" | grep -q "pico-agent cli"
 echo "$OUT_PLAIN" | grep -q -- "--plain"
@@ -263,12 +263,15 @@ echo "$OUT_PLAIN" | grep -q "Mode: auto"
 echo "$OUT_PLAIN" | grep -q "Session:"
 echo "$OUT_PLAIN" | grep -q "plain_vibe_ok"
 
-echo "[4/5] Testing explicit --plain flag..."
+echo "[4/6] Testing explicit --plain flag..."
 OUT_FLAG="$(printf '/help\n/exit\n' | ./build/pico-agent cli --cwd "$ROOT" --plain)"
 echo "$OUT_FLAG" | grep -q "pico-agent cli"
 
-echo "[5/5] Testing exec/cli --help flags..."
+echo "[5/6] Testing exec/cli --help flags..."
 ./build/pico-agent cli --help | grep -q -- "--continue"
 ./build/pico-agent exec --help | grep -q -- "--auto"
+
+echo "[6/6] Running E2E real-PTY + mock-LLM TUI suite..."
+python3 "$ROOT/tests/verify_tui_e2e.py" "$ROOT"
 
 echo "TUI & vibe-coding CLI verification PASSED."

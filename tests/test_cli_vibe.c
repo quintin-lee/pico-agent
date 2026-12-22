@@ -238,6 +238,9 @@ main(void)
     assert(env.msgs[0].content && strstr(env.msgs[0].content, "[CODING AGENT INSTRUCTIONS]") != NULL);
     assert(env.msgs[1].role && strcmp(env.msgs[1].role, "user") == 0);
     assert(env.msgs[1].content && strcmp(env.msgs[1].content, "hello world") == 0);
+    if (env.auto_created_trace && env.trace) {
+        ai_trace_destroy(env.trace);
+    }
     loop_cleanup_env(&env);
     ai_runtime_context_free(&rctx);
     ai_config_provider_shutdown();

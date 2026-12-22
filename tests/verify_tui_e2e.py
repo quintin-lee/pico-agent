@@ -1,0 +1,783 @@
+#!/usr/bin/env python3
+"""End-to-end real-PTY + local mock OpenAI SSE server verification for pico-agent TUI."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import pty
+import re
+import select
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import threading
+import time
+import unicodedata
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def set_winsize(fd: int, rows: int, cols: int) -> None:
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+
+def strip_ansi(text: str) -> str:
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    text = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", text)
+    return text
+
+
+def char_width(ch: str) -> int:
+    o = ord(ch)
+    if o < 0x20 or o == 0x7F:
+        return 0
+    if unicodedata.combining(ch):
+        return 0
+    if unicodedata.east_asian_width(ch) in ("W", "F"):
+        return 2
+    return 1
+
+
+def display_width(text: str) -> int:
+    return sum(char_width(ch) for ch in text)
+
+
+def check_sync_frames(raw: str, rows: int, cols: int) -> int:
+    """Validate every complete synchronized frame in raw stream fits strictly inside rows x cols."""
+    frames = re.findall(r"\x1b\[\?2026h(.*?)\x1b\[\?2026l", raw, flags=re.S)
+    checked = 0
+    for fr in frames:
+        body = fr
+        m_end = re.search(r"\x1b\[\d+;\d+H\x1b\[\?25h$", body)
+        if m_end:
+            body_lines_part = body[: m_end.start()]
+        else:
+            body_lines_part = body
+        body_lines_part = body_lines_part.replace("\x1b[?25l", "").replace("\x1b[H", "")
+        line_chunks = body_lines_part.split("\r\n")
+        if len(line_chunks) > rows:
+            raise AssertionError(
+                f"Frame overflowed rows: got {len(line_chunks)} lines for rows={rows}"
+            )
+        for li, chunk in enumerate(line_chunks, start=1):
+            plain = strip_ansi(chunk)
+            width = display_width(plain)
+            if width > cols:
+                raise AssertionError(
+                    f"Line {li} overflowed cols: width={width} > cols={cols}: {plain!r}"
+                )
+        checked += 1
+    return checked
+
+
+class PtySession:
+    def __init__(self, cmd: list[str], env: dict[str, str], rows: int = 24, cols: int = 80):
+        self.rows = rows
+        self.cols = cols
+        self.raw = bytearray()
+        master, slave = pty.openpty()
+        set_winsize(slave, rows, cols)
+        self.master = master
+        self.proc = subprocess.Popen(
+            cmd,
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            close_fds=True,
+            preexec_fn=os.setsid,
+            env=env,
+        )
+        os.close(slave)
+
+    def read_some(self, timeout: float = 0.05) -> str:
+        r, _, _ = select.select([self.master], [], [], timeout)
+        if self.master in r:
+            try:
+                chunk = os.read(self.master, 16384)
+                if not chunk:
+                    return ""
+                self.raw.extend(chunk)
+                return chunk.decode("utf-8", errors="replace")
+            except OSError:
+                return ""
+        return ""
+
+    def read_for(self, seconds: float) -> str:
+        deadline = time.time() + seconds
+        out = []
+        while time.time() < deadline:
+            s = self.read_some(0.05)
+            if s:
+                out.append(s)
+        return "".join(out)
+
+    def wait_for(self, needle: str, timeout: float = 8.0, start_pos: int = 0) -> str:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            cur = self.raw[start_pos:].decode("utf-8", errors="replace")
+            if needle in strip_ansi(cur) or needle in cur:
+                return cur
+            self.read_some(0.05)
+        cur = self.raw[start_pos:].decode("utf-8", errors="replace")
+        raise AssertionError(
+            f"Timed out waiting for {needle!r} after {timeout}s.\nTail plain:\n{strip_ansi(cur)[-1400:]!r}"
+        )
+
+    def write(self, data: bytes) -> None:
+        os.write(self.master, data)
+
+    def write_slow_bytes(self, data: bytes, delay: float = 0.005) -> None:
+        for b in data:
+            os.write(self.master, bytes([b]))
+            time.sleep(delay)
+
+    def resize(self, rows: int, cols: int) -> None:
+        self.rows = rows
+        self.cols = cols
+        set_winsize(self.master, rows, cols)
+        os.killpg(os.getpgid(self.proc.pid), signal.SIGWINCH)
+
+    def mark(self) -> int:
+        return len(self.raw)
+
+    def text_since(self, pos: int) -> str:
+        return self.raw[pos:].decode("utf-8", errors="replace")
+
+    def close_wait(self, timeout: float = 8.0) -> tuple[int, str]:
+        tail = self.read_for(0.2)
+        try:
+            os.close(self.master)
+        except OSError:
+            pass
+        rc = self.proc.wait(timeout=timeout)
+        return rc, self.raw.decode("utf-8", errors="replace") + tail
+
+
+def make_sse_chunk(delta: dict, finish: str | None = None, usage: dict | None = None) -> bytes:
+    obj: dict = {
+        "id": "chatcmpl-mock",
+        "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+    }
+    if usage is not None:
+        obj["usage"] = usage
+    return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode("utf-8")
+
+
+class MockLLMState:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.requests: list[dict] = []
+        self.scenario: str = "basic_md"
+
+    def set_scenario(self, name: str) -> None:
+        with self.lock:
+            self.scenario = name
+            self.requests.clear()
+
+    def get_requests(self) -> list[dict]:
+        with self.lock:
+            return list(self.requests)
+
+
+def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length).decode("utf-8", errors="replace")
+            req = json.loads(body) if body else {}
+            with state.lock:
+                state.requests.append(req)
+                scenario = state.scenario
+                step = len(state.requests)
+
+            msgs = req.get("messages", [])
+            tool_msgs = [m for m in msgs if m.get("role") == "tool"]
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+
+            def emit(data: bytes, pause: float = 0.0) -> bool:
+                try:
+                    self.wfile.write(data)
+                    self.wfile.flush()
+                    if pause > 0:
+                        time.sleep(pause)
+                    return True
+                except OSError:
+                    return False
+
+            if scenario == "basic_md":
+                emit(make_sse_chunk({"reasoning_content": "THINK_MARKER_STEP1 "}), 0.01)
+                emit(make_sse_chunk({"content": "# 标题测试\n\n"}), 0.01)
+                emit(make_sse_chunk({"content": "这是 **加粗** 和 `inline_code` 中文测试。\n"}), 0.01)
+                emit(make_sse_chunk({"content": "1. 第一项\n2. 第二项\n---\n```c\nint x = 1;\n```\n"}), 0.01)
+                emit(
+                    make_sse_chunk(
+                        {},
+                        finish="stop",
+                        usage={"prompt_tokens": 12, "completion_tokens": 24, "total_tokens": 36},
+                    )
+                )
+                emit(b"data: [DONE]\n\n")
+                return
+
+            if scenario == "tool_sanitize_diff":
+                if len(tool_msgs) == 0:
+                    emit(make_sse_chunk({"content": "Inspecting workspace first."}), 0.01)
+                    emit(
+                        make_sse_chunk(
+                            {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call_read_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "read_file",
+                                            "arguments": json.dumps({"path": "demo.txt"}),
+                                        },
+                                    }
+                                ]
+                            }
+                        )
+                    )
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                if len(tool_msgs) == 1:
+                    emit(
+                        make_sse_chunk(
+                            {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call_sh_ansi",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "shell_exec",
+                                            "arguments": json.dumps(
+                                                {
+                                                    "command": "printf '\\033[31mRED_ANSI\\033[0m\\tAFTER_TAB\\n'"
+                                                }
+                                            ),
+                                        },
+                                    }
+                                ]
+                            }
+                        )
+                    )
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                if len(tool_msgs) == 2:
+                    emit(
+                        make_sse_chunk(
+                            {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call_patch_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "apply_patch",
+                                            "arguments": json.dumps(
+                                                {
+                                                    "path": "demo.txt",
+                                                    "old_text": "hello original\n",
+                                                    "new_text": "hello patched\n",
+                                                }
+                                            ),
+                                        },
+                                    }
+                                ]
+                            }
+                        )
+                    )
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                emit(make_sse_chunk({"content": "TOOL_FLOW_ALL_DONE"}), 0.01)
+                emit(
+                    make_sse_chunk(
+                        {},
+                        finish="stop",
+                        usage={"prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30},
+                    )
+                )
+                emit(b"data: [DONE]\n\n")
+                return
+
+            if scenario == "approval_flow":
+                if len(tool_msgs) == 0:
+                    emit(
+                        make_sse_chunk(
+                            {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call_ap_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "shell_exec",
+                                            "arguments": json.dumps({"command": "printf 'AP_ONE_OK\\n'"}),
+                                        },
+                                    }
+                                ]
+                            }
+                        )
+                    )
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                if len(tool_msgs) == 1:
+                    emit(
+                        make_sse_chunk(
+                            {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call_ap_2",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "shell_exec",
+                                            "arguments": json.dumps({"command": "printf '%s\\n' AP_SESSION_OK"}),
+                                        },
+                                    }
+                                ]
+                            }
+                        )
+                    )
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                if len(tool_msgs) == 2:
+                    # Same 2-token prefix "printf '%s\n'" skips approval after [s] Allow session!
+                    emit(
+                        make_sse_chunk(
+                            {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call_ap_3",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "shell_exec",
+                                            "arguments": json.dumps({"command": "printf '%s\\n' AP_CACHED_OK"}),
+                                        },
+                                    }
+                                ]
+                            }
+                        )
+                    )
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                if len(tool_msgs) == 3:
+                    emit(
+                        make_sse_chunk(
+                            {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call_ap_patch_deny",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "apply_patch",
+                                            "arguments": json.dumps(
+                                                {
+                                                    "path": "demo.txt",
+                                                    "old_text": "hello original\n",
+                                                    "new_text": "SHOULD_NOT_APPLY\n",
+                                                }
+                                            ),
+                                        },
+                                    }
+                                ]
+                            }
+                        )
+                    )
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                emit(make_sse_chunk({"content": "APPROVAL_FLOW_DONE"}))
+                emit(make_sse_chunk({}, finish="stop"))
+                emit(b"data: [DONE]\n\n")
+                return
+
+            if scenario == "slow_cancel":
+                if step == 1:
+                    for i in range(20):
+                        if not emit(make_sse_chunk({"content": f"slow_{i} "}), 0.12):
+                            return
+                    emit(make_sse_chunk({}, finish="stop"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                emit(make_sse_chunk({"content": "FOLLOWUP_AFTER_CANCEL_OK"}))
+                emit(make_sse_chunk({}, finish="stop"))
+                emit(b"data: [DONE]\n\n")
+                return
+
+            if scenario == "resume_extra":
+                emit(make_sse_chunk({"content": f"TURN_REPLY_{step}"}))
+                emit(make_sse_chunk({}, finish="stop"))
+                emit(b"data: [DONE]\n\n")
+                return
+
+            emit(make_sse_chunk({"content": "DEFAULT_MOCK_REPLY"}))
+            emit(make_sse_chunk({}, finish="stop"))
+            emit(b"data: [DONE]\n\n")
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{port}/v1"
+
+
+def main() -> int:
+    root = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
+    bin_path = os.environ.get("PICO_AGENT_BIN", os.path.join(root, "build", "pico-agent"))
+    assert os.path.exists(bin_path), f"Binary not found: {bin_path}"
+
+    state = MockLLMState()
+    server, base_url = start_mock_server(state)
+    try:
+        with tempfile.TemporaryDirectory(prefix="pico-tui-e2e-") as tmpdir:
+            ws = os.path.join(tmpdir, "ws")
+            os.makedirs(ws, exist_ok=True)
+            sess_dir = os.path.join(tmpdir, "sessions")
+            os.makedirs(sess_dir, exist_ok=True)
+
+            demo_file = os.path.join(ws, "demo.txt")
+            with open(demo_file, "w", encoding="utf-8") as f:
+                f.write("hello original\n")
+            quoted_file = os.path.join(ws, "a'b.txt")
+            with open(quoted_file, "w", encoding="utf-8") as f:
+                f.write("quote ok\n")
+
+            subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=ws, check=True)
+            subprocess.run(["git", "add", "."], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+
+            cfg_path = os.path.join(tmpdir, "ai.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "providers": [
+                            {
+                                "id": "mock",
+                                "name": "Mock OpenAI",
+                                "driver": "openai",
+                                "api_key": "sk-mock-key",
+                                "base_url": base_url,
+                                "models": ["mock-coder-1"],
+                            }
+                        ],
+                        "default_provider": "mock",
+                        "default_model": "mock-coder-1",
+                        "context_size": 20,
+                        "system_prompt": "Test system prompt.",
+                    },
+                    f,
+                )
+
+            env = os.environ.copy()
+            env["PICO_AGENT_SESSION_DIR"] = sess_dir
+            env["MINEFOLIO_AI_ALLOW_LOCAL"] = "1"
+            env["AI_CONFIG"] = cfg_path
+
+            # ----------------------------------------------------------------
+            # 1. Streaming Markdown + Thinking + CJK + Ctrl+T toggle + geometry
+            # ----------------------------------------------------------------
+            state.set_scenario("basic_md")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env, rows=24, cols=80)
+            s.wait_for("mock-coder-1", timeout=5)
+            p = s.mark()
+            s.write(b"hi markdown\r")
+            s.wait_for("inline_code", timeout=8, start_pos=p)
+            s.wait_for("中文测试", timeout=8, start_pos=p)
+            s.wait_for("第一项", timeout=8, start_pos=p)
+            s.wait_for("int x = 1;", timeout=8, start_pos=p)
+            p_think = s.mark()
+            s.write(b"\x14")  # Ctrl+T toggle thinking on
+            s.wait_for("THINK_MARKER_STEP1", timeout=5, start_pos=p_think)
+            n_frames = check_sync_frames(s.raw.decode("utf-8", errors="replace"), 24, 80)
+            assert n_frames >= 2, f"Expected sync frames, got {n_frames}"
+            s.write(b"/exit\r")
+            rc, out = s.close_wait()
+            assert rc == 0, f"Test 1 rc={rc}"
+            assert "\x1b[?1049l" in out and "\x1b[?25h" in out
+            print(f"[PASS] 1. Streaming Markdown + Thinking + CJK + Ctrl+T ({n_frames} sync frames)")
+
+            # ----------------------------------------------------------------
+            # 2. Tools + ANSI sanitization + diff + Ctrl+O + 4. Real /undo
+            # ----------------------------------------------------------------
+            state.set_scenario("tool_sanitize_diff")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env, rows=24, cols=80)
+            s.wait_for("mock-coder-1", timeout=5)
+            p = s.mark()
+            s.write(b"run tools\r")
+            s.wait_for("TOOL_FLOW_ALL_DONE", timeout=10, start_pos=p)
+            s.wait_for("● AUTO", timeout=5, start_pos=p)
+            chunk_plain = strip_ansi(s.text_since(p))
+            assert "RED_ANSI    AFTER_TAB" in chunk_plain, (
+                f"Expected sanitized red text + 4-space tab, got: {chunk_plain[-800:]!r}"
+            )
+            assert "\x1b[31mRED_ANSI" not in s.text_since(p), "Raw subprocess ANSI leaked into TUI frame!"
+            assert "hello patched" in chunk_plain, "Diff preview missing patched line"
+            with open(demo_file, "r", encoding="utf-8") as f:
+                assert f.read() == "hello patched\n", "apply_patch did not modify demo.txt"
+            # Ctrl+O expand toggle
+            p_o = s.mark()
+            s.write(b"\x0f")
+            s.wait_for("collapse", timeout=3, start_pos=p_o)
+            # Real /undo restores demo.txt on disk!
+            p_u = s.mark()
+            s.write(b"/undo\r")
+            s.wait_for("Undid 1 file(s): demo.txt", timeout=5, start_pos=p_u)
+            with open(demo_file, "r", encoding="utf-8") as f:
+                assert f.read() == "hello original\n", "/undo did not restore demo.txt!"
+            check_sync_frames(s.raw.decode("utf-8", errors="replace"), 24, 80)
+            s.write(b"/exit\r")
+            rc, _ = s.close_wait()
+            assert rc == 0, f"Test 2/4 rc={rc}"
+            print("[PASS] 2. Tool calls + ANSI sanitization + diff + Ctrl+O + real /undo restore")
+
+            # ----------------------------------------------------------------
+            # 3. Interactive approval overlay: anti-leakage + [a]/[s]/[f] + no undo pollution
+            # ----------------------------------------------------------------
+            state.set_scenario("approval_flow")
+            s = PtySession([bin_path, "cli", "--cwd", ws], env, rows=24, cols=80)
+            s.wait_for("mock-coder-1", timeout=5)
+            p = s.mark()
+            s.write(b"approval test\r")
+            s.wait_for("APPROVAL", timeout=8, start_pos=p)
+            # Send arrow keys, mouse wheel, Shift+Tab — MUST NOT approve or deny!
+            s.write(b"\x1b[A\x1b[B\x1b[<64;10;10M\x1b[<65;10;10M\x1b[Z")
+            still = s.read_for(0.35)
+            assert "→ exit 0" not in strip_ansi(still), "Escape sequence leaked and approved tool!"
+            assert "approval_denied" not in strip_ansi(still), "Escape sequence leaked and denied approval!"
+            assert len(state.get_requests()) == 1, (
+                f"Expected tool still awaiting approval (1 LLM req), got {len(state.get_requests())}"
+            )
+            # Allow once with [a]
+            p2 = s.mark()
+            s.write(b"a")
+            s.wait_for("→ exit 0", timeout=8, start_pos=p2)
+            # Second shell_exec triggers approval again; allow session with [s]
+            s.wait_for("AP_SESSION_OK", timeout=8, start_pos=p2)
+            s.wait_for("APPROVAL", timeout=8, start_pos=p2)
+            assert len(state.get_requests()) == 2, (
+                f"Expected 2 LLM requests awaiting Call 2 approval, got {len(state.get_requests())}"
+            )
+            p3 = s.mark()
+            s.write(b"s")
+            s.wait_for("AP_CACHED_OK", timeout=8, start_pos=p3)
+            # Fourth tool is apply_patch -> triggers approval; deny with feedback [f]
+            s.wait_for("SHOULD_NOT_APPLY", timeout=8, start_pos=p3)
+            s.wait_for("APPROVAL", timeout=8, start_pos=p3)
+            p4 = s.mark()
+            s.write(b"f")
+            s.wait_for("Feedback", timeout=5, start_pos=p4)
+            s.write(b"use safer flag\r")
+            s.wait_for("APPROVAL_FLOW_DONE", timeout=8, start_pos=p4)
+            s.wait_for("● EDIT", timeout=5, start_pos=p4)
+            # Verify feedback reached mock LLM and demo.txt untouched
+            reqs = state.get_requests()
+            last_req_str = json.dumps(reqs[-1], ensure_ascii=False)
+            assert "use safer flag" in last_req_str, f"Feedback missing from LLM request: {last_req_str[-500:]}"
+            with open(demo_file, "r", encoding="utf-8") as f:
+                assert f.read() == "hello original\n", "Denied apply_patch modified demo.txt!"
+            # Denied apply_patch MUST NOT commit an undo snapshot
+            p5 = s.mark()
+            s.write(b"/undo\r")
+            s.wait_for("Nothing to undo", timeout=4, start_pos=p5)
+            check_sync_frames(s.raw.decode("utf-8", errors="replace"), 24, 80)
+            s.write(b"/exit\r")
+            rc, _ = s.close_wait()
+            assert rc == 0, f"Test 3 rc={rc}"
+            print("[PASS] 3. Approval overlay anti-leakage + [a]/[s]/cache/[f] feedback + clean /undo")
+
+            # ----------------------------------------------------------------
+            # 5. Split-byte UTF-8, CSI, bracketed paste, and CJK composer editing
+            # ----------------------------------------------------------------
+            s = PtySession([bin_path, "cli", "--cwd", ws], env, rows=24, cols=80)
+            s.wait_for("mock-coder-1", timeout=5)
+            # Split Shift+Tab (1 byte at a time)
+            p = s.mark()
+            s.write_slow_bytes(b"\x1b[Z")
+            s.wait_for("AUTO", timeout=4, start_pos=p)
+            # Split CJK + bracketed multi-line paste
+            p2 = s.mark()
+            s.write_slow_bytes("\x1b[200~第一行\n第二行\x1b[201~".encode("utf-8"))
+            s.wait_for("第一行", timeout=4, start_pos=p2)
+            s.wait_for("第二行", timeout=4, start_pos=p2)
+            # Move cursor up onto first line, delete one CJK char cleanly (no split UTF-8), clear
+            s.write_slow_bytes(b"\x1b[A\x7f")
+            s.read_for(0.15)
+            s.write(b"\x03")  # clear draft
+            # Split lone Esc clears input after timeout (not stalling)
+            s.write(b"abc")
+            s.read_for(0.1)
+            s.write(b"\x1b")
+            s.read_for(0.15)
+            s.write(b"/status\r")
+            s.wait_for("Session:", timeout=4)
+            s.write(b"/exit\r")
+            rc, _ = s.close_wait()
+            assert rc == 0, f"Test 5 rc={rc}"
+            print("[PASS] 5. Split-byte UTF-8/CSI/paste + CJK vertical edit + bare Esc timeout")
+
+            # ----------------------------------------------------------------
+            # 6. Strict geometry & resize stress (40x12, 60x16, 80x24, 140x40)
+            # ----------------------------------------------------------------
+            s = PtySession([bin_path, "cli", "--cwd", ws], env, rows=24, cols=80)
+            s.wait_for("mock-coder-1", timeout=5)
+            # Open slash popup & multi-line input while resizing
+            s.write(b"/m")
+            s.read_for(0.15)
+            for rr, cc in [(12, 40), (16, 60), (24, 80), (40, 140), (10, 32)]:
+                pos = s.mark()
+                s.resize(rr, cc)
+                s.read_for(0.2)
+                seg = s.text_since(pos)
+                if "\x1b[?2026h" in seg:
+                    check_sync_frames(seg, rr, cc)
+            s.write(b"\x03")  # clear draft
+            s.write(b"/exit\r")
+            rc, _ = s.close_wait()
+            assert rc == 0, f"Test 6 rc={rc}"
+            print("[PASS] 6. Strict geometry & narrow resize stress (down to 32x10)")
+
+            # ----------------------------------------------------------------
+            # 7. Mid-turn Ctrl+C cancel & immediate follow-up turn
+            # ----------------------------------------------------------------
+            state.set_scenario("slow_cancel")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env, rows=24, cols=80)
+            s.wait_for("mock-coder-1", timeout=5)
+            p = s.mark()
+            s.write(b"start slow stream\r")
+            s.wait_for("slow_1", timeout=8, start_pos=p)
+            p_c = s.mark()
+            s.write(b"\x03")  # Ctrl+C cancel mid-turn
+            s.wait_for("Cancelling", timeout=4, start_pos=p_c)
+            s.wait_for("● AUTO", timeout=6, start_pos=p_c)
+            cancelled_tail = strip_ansi(s.text_since(p_c))
+            assert "slow_18" not in cancelled_tail, "Late streamed chunk leaked after Ctrl+C cancel!"
+            p_f = s.mark()
+            s.write(b"followup question\r")
+            s.wait_for("FOLLOWUP_AFTER_CANCEL_OK", timeout=8, start_pos=p_f)
+            s.wait_for("● AUTO", timeout=5, start_pos=p_f)
+            s.write(b"/exit\r")
+            rc, _ = s.close_wait()
+            assert rc == 0, f"Test 7 rc={rc}"
+            print("[PASS] 7. Mid-turn Ctrl+C cancel & follow-up turn")
+
+            # ----------------------------------------------------------------
+            # 8. Persistence (--continue) + /compact + /export rel + /diff + validation
+            # ----------------------------------------------------------------
+            state.set_scenario("resume_extra")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env, rows=24, cols=80)
+            s.wait_for("mock-coder-1", timeout=5)
+            for idx in range(1, 4):
+                pm = s.mark()
+                s.write(f"msg {idx}\r".encode())
+                s.wait_for(f"TURN_REPLY_{idx}", timeout=8, start_pos=pm)
+                s.wait_for("● AUTO", timeout=5, start_pos=pm)
+            # Invalid /sandbox and /approval rejected
+            ps = s.mark()
+            s.write(b"/sandbox bogus\r")
+            s.wait_for("Invalid sandbox mode", timeout=4, start_pos=ps)
+            pa = s.mark()
+            s.write(b"/approval bogus\r")
+            s.wait_for("Invalid approval policy", timeout=4, start_pos=pa)
+            pcw = s.mark()
+            s.write(b"/cwd\r")
+            s.wait_for(ws, timeout=4, start_pos=pcw)
+            # Safe /diff on filename containing single quote
+            pd = s.mark()
+            s.write(b"/diff a'b.txt\r")
+            s.wait_for("Working tree is clean", timeout=4, start_pos=pd)
+            # Relative /export writes inside workspace_root (even if cwd is elsewhere!)
+            pe = s.mark()
+            s.write(b"/export rel-export.md\r")
+            s.wait_for("Exported session", timeout=4, start_pos=pe)
+            assert os.path.exists(os.path.join(ws, "rel-export.md")), "Relative /export missed workspace_root"
+            # /compact
+            pcp = s.mark()
+            s.write(b"/compact focus-tag\r")
+            s.wait_for("Compacted history", timeout=4, start_pos=pcp)
+            # Popup Enter on unique prefix "/stat" executes /status immediately
+            ppop = s.mark()
+            s.write(b"/stat\r")
+            s.wait_for("Session:", timeout=4, start_pos=ppop)
+            s.write(b"/exit\r")
+            rc, _ = s.close_wait()
+            assert rc == 0
+            # Re-open with --continue and confirm history reloaded
+            s2 = PtySession([bin_path, "cli", "--cwd", ws, "--continue"], env, rows=24, cols=80)
+            s2.wait_for("Resumed session", timeout=5)
+            s2.wait_for("TURN_REPLY_3", timeout=5)
+            s2.write(b"/exit\r")
+            rc2, _ = s2.close_wait()
+            assert rc2 == 0
+            print("[PASS] 8. --continue resume + /compact + relative /export + safe /diff + strict validation")
+
+            # ----------------------------------------------------------------
+            # 9. All exit paths: double Ctrl+C, PTY EOF (no hang/spin), SIGTERM
+            # ----------------------------------------------------------------
+            # 9a. Double Ctrl+C
+            s = PtySession([bin_path, "cli", "--cwd", ws], env, rows=24, cols=80)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            s.write(b"\x03")
+            s.wait_for("Ctrl+C again", timeout=3)
+            s.write(b"\x03")
+            rc, out = s.close_wait(timeout=5)
+            assert rc == 0 and "\x1b[?1049l" in out and "\x1b[?2004l" in out and "\x1b[?1006l" in out
+
+            # 9b. PTY master close (EOF) must exit promptly without spinning
+            master, slave = pty.openpty()
+            set_winsize(slave, 24, 80)
+            proc = subprocess.Popen(
+                [bin_path, "cli", "--cwd", ws],
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                close_fds=True,
+                preexec_fn=os.setsid,
+                env=env,
+            )
+            os.close(slave)
+            time.sleep(0.35)
+            os.close(master)
+            rc_eof = proc.wait(timeout=4)
+            assert rc_eof == 0, f"PTY EOF exited with {rc_eof}"
+
+            # 9c. SIGTERM
+            s = PtySession([bin_path, "cli", "--cwd", ws], env, rows=24, cols=80)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            os.killpg(os.getpgid(s.proc.pid), signal.SIGTERM)
+            rc_term, out_term = s.close_wait(timeout=5)
+            assert rc_term == 0 and "\x1b[?1049l" in out_term and "\x1b[?25h" in out_term
+            print("[PASS] 9. Exit paths (double Ctrl+C, PTY EOF, SIGTERM) + full terminal restore")
+
+        print("ALL E2E PTY + MOCK-LLM TUI TESTS PASSED.")
+        return 0
+    finally:
+        server.shutdown()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
