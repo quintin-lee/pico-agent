@@ -4,6 +4,32 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+cache_val() {
+  local key="$1"
+  local cache="$ROOT/build/CMakeCache.txt"
+  if [ -f "$cache" ]; then
+    grep -E "^${key}:[^=]*=" "$cache" | head -n1 | cut -d= -f2-
+  fi
+}
+
+CSILK_ROOT="${CSILK_ROOT:-$(cache_val CSILK_ROOT)}"
+CSILK_ROOT="${CSILK_ROOT:-$ROOT/../csilk}"
+CSILK_BUILD_DIR="${CSILK_BUILD_DIR:-$(cache_val CSILK_BUILD_DIR)}"
+CSILK_BUILD_DIR="${CSILK_BUILD_DIR:-$CSILK_ROOT/build}"
+CSILK_AI_ROOT="${CSILK_AI_ROOT:-$(cache_val CSILK_AI_ROOT)}"
+CSILK_AI_ROOT="${CSILK_AI_ROOT:-$ROOT/../csilk-ai}"
+CSILK_AI_BUILD_DIR="${CSILK_AI_BUILD_DIR:-$(cache_val CSILK_AI_BUILD_DIR)}"
+CSILK_AI_BUILD_DIR="${CSILK_AI_BUILD_DIR:-$CSILK_AI_ROOT/build-ai}"
+CMODEL_ROOT="${CMODEL_ROOT:-$(cache_val CMODEL_ROOT)}"
+CMODEL_ROOT="${CMODEL_ROOT:-$ROOT/../cmod}"
+CMODEL_BUILD_DIR="${CMODEL_BUILD_DIR:-$(cache_val CMODEL_BUILD_DIR)}"
+CMODEL_BUILD_DIR="${CMODEL_BUILD_DIR:-$CMODEL_ROOT/build/lib}"
+
+EXTRA_DB_LIBS=()
+if nm -u "$CSILK_BUILD_DIR/libcsilk-db.a" 2>/dev/null | grep -q 'PQconnectdb'; then
+  EXTRA_DB_LIBS+=(-lpq)
+fi
+
 echo "[1/3] Checking CLI help outputs..."
 ./build/pico-agent exec --help | grep -q "pico-agent exec"
 ./build/pico-agent cli --help | grep -q "pico-agent cli"
@@ -13,28 +39,29 @@ echo "[2/3] Compiling tests/test_coding_core.c..."
 TEST_BIN="/tmp/pico-test-coding-core"
 gcc -std=c23 -Wall -Wextra -D_GNU_SOURCE \
   -I"$ROOT/src" \
-  -I"$ROOT/../csilk/include" \
-  -I"$ROOT/../csilk-ai/packages/ai/include" \
-  -I"$ROOT/../cmod/include" \
+  -I"$CSILK_ROOT/include" \
+  -I"$CSILK_BUILD_DIR/include" \
+  -I"$CSILK_AI_ROOT/packages/ai/include" \
+  -I"$CMODEL_ROOT/include" \
   "$ROOT/tests/test_coding_core.c" \
   $(find "$ROOT/build/CMakeFiles/pico-agent.dir/src" -name '*.o' ! -name 'main.c.o') \
-  -L"$ROOT/../csilk/build" \
-  -L"$ROOT/../csilk-ai/build-ai" \
-  -L"$ROOT/../cmod/build/lib" \
-  -Wl,-rpath,"$ROOT/../csilk/build" \
-  -Wl,-rpath,"$ROOT/../csilk-ai/build-ai" \
-  -Wl,-rpath,"$ROOT/../cmod/build/lib" \
+  -L"$CSILK_BUILD_DIR" \
+  -L"$CSILK_AI_BUILD_DIR" \
+  -L"$CMODEL_BUILD_DIR" \
+  -Wl,-rpath,"$CSILK_BUILD_DIR" \
+  -Wl,-rpath,"$CSILK_AI_BUILD_DIR" \
+  -Wl,-rpath,"$CMODEL_BUILD_DIR" \
   -Wl,--start-group \
-  "$ROOT/../csilk/build/libcsilk-base.a" \
-  "$ROOT/../csilk/build/libcsilk-db.a" \
-  "$ROOT/../csilk/build/libcsilk-http.a" \
-  "$ROOT/../csilk/build/libcsilk-app.a" \
-  "$ROOT/../csilk/build/libcsilk-middleware.a" \
-  "$ROOT/../csilk/build/libcsilk-runtime.a" \
-  "$ROOT/../csilk/build/libyyjson.a" \
-  "$ROOT/../csilk-ai/build-ai/libcsilk_ai.a" \
-  "$ROOT/../cmod/build/lib/libcmodel.a" \
-  -lssl -lcrypto -lcurl -luv -lnghttp2 -lllhttp -lyaml -lsqlite3 -lpthread -ldl -lm \
+  "$CSILK_BUILD_DIR/libcsilk-base.a" \
+  "$CSILK_BUILD_DIR/libcsilk-db.a" \
+  "$CSILK_BUILD_DIR/libcsilk-http.a" \
+  "$CSILK_BUILD_DIR/libcsilk-app.a" \
+  "$CSILK_BUILD_DIR/libcsilk-middleware.a" \
+  "$CSILK_BUILD_DIR/libcsilk-runtime.a" \
+  "$CSILK_BUILD_DIR/libyyjson.a" \
+  "$CSILK_AI_BUILD_DIR/libcsilk_ai.a" \
+  "$CMODEL_BUILD_DIR/libcmodel.a" \
+  -lssl -lcrypto -lcurl -luv -lnghttp2 -lllhttp -lyaml -lsqlite3 "${EXTRA_DB_LIBS[@]}" -lpthread -ldl -lm \
   -Wl,--end-group \
   -Wl,--allow-shlib-undefined -Wl,-E \
   -o "$TEST_BIN"
