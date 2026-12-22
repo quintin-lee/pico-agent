@@ -78,13 +78,13 @@ curl http://localhost:8080/healthz
 - 其余环境变量见 `.env.example`；容器内保留鉴权，`JWT_SECRET` 必需。
 - 健康检查：`GET /healthz`。
 
-## Web / 桌面端（骨架）
+## Web / 桌面端
 
 `web/` 是 React + TypeScript + Vite 单页应用，Web 与 Tauri 桌面端共用同一份源码；
 `desktop/src-tauri/` 是 Tauri 壳，`frontendDist` 指向 `web/dist`。
 
 ```bash
-# Web 开发（默认连接 http://localhost:8080，可用 VITE_API_BASE_URL 覆盖）
+# Web 开发（默认连接 http://localhost:8080，可在登录页或设置中修改，也可用 VITE_API_BASE_URL 覆盖）
 cd web && npm install && npm run dev
 
 # Web 构建
@@ -93,6 +93,14 @@ cd web && npm run build
 # 桌面端：先构建 web，再编译 Tauri 壳
 cd desktop/src-tauri && cargo tauri dev
 ```
+
+主要特性：
+
+- **登录与跨端鉴权**：支持登录、注册、2FA 验证、可配置服务器地址与连通性检测；Web 端可生成 60s 单次票据并通过 `pico-agent://auth?ticket=...` 深链免密登录桌面端，桌面端也支持手动粘贴票据兑换。
+- **设备与设置管理**：支持查看活跃设备会话并按设备单独下线、退出当前设备或全部设备下线、浅色/深色/跟随系统主题切换，以及管理员在线配置 AI 供应商/模型与连接测试。
+- **对话体验**：流式 SSE 响应（支持中止生成）、安全 Markdown 渲染与代码块一键复制、深度思考过程折叠展示、工具调用与记忆引用卡片、多模态图片附件（选择/粘贴/拖拽，最多 3 张）、模型切换、重新生成、编辑重发、历史分页加载与 Markdown 导出。
+- **会话管理与增量同步**：侧栏搜索、重命名、内联确认删除、`Ctrl+N`/`Ctrl+B` 快捷键、响应式抽屉；增量同步结合周期性对账、页面不可见暂停与错误退避。
+- **桌面端加固**：冷启动/热启动深链票据缓冲与 URL 解码、窗口最小尺寸与居中、256×256 应用图标；令牌优先存系统钥匙串，无 Secret Service 的 Linux 环境自动降级为 `0600` 权限本地文件。
 
 跨端会话共享依赖后端扩展接口（迁移 `V019` 自动应用）：
 
@@ -103,6 +111,3 @@ cd desktop/src-tauri && cargo tauri dev
 - `GET /api/auth/devices` / `DELETE /api/auth/devices/:id` 管理与单独吊销设备会话；
 - `GET /api/ai/sessions/sync?since=<unix秒>` 与
   `GET /api/ai/sessions/:id/messages/sync?after_id=<消息ID>` 做增量同步（对话历史按 `user_id` 天然跨端共享）。
-
-Web 令牌存 `localStorage`；Tauri 令牌存系统钥匙串（IPC `auth_store` / `auth_load` / `auth_clear`），
-设备 ID 持久化在应用配置目录。骨架阶段采用「SSE 流式输出 + 轮询同步」，多端实时广播留待后续。

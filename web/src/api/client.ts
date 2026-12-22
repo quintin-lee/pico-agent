@@ -1,7 +1,85 @@
 import { clearAuth, loadAuth, saveAuth, type AuthTokens } from '../auth/store';
 import type { ChatStreamEvent, Envelope } from './types';
 
-const BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080';
+const DEFAULT_API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080').replace(
+  /\/+$/,
+  '',
+);
+const API_BASE_KEY = 'pico-agent-api-base';
+
+export function getDefaultApiBaseUrl(): string {
+  return DEFAULT_API_BASE;
+}
+
+function normalizeBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return DEFAULT_API_BASE;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `http://${trimmed}`;
+}
+
+export function getApiBaseUrl(): string {
+  try {
+    const saved = localStorage.getItem(API_BASE_KEY);
+    if (saved && saved.trim()) {
+      return normalizeBaseUrl(saved);
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  return DEFAULT_API_BASE;
+}
+
+export function setApiBaseUrl(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) {
+    try {
+      localStorage.removeItem(API_BASE_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
+    return DEFAULT_API_BASE;
+  }
+  const normalized = normalizeBaseUrl(trimmed);
+  try {
+    localStorage.setItem(API_BASE_KEY, normalized);
+  } catch {
+    // Ignore storage errors.
+  }
+  return normalized;
+}
+
+export async function checkServerHealth(
+  baseUrl?: string,
+): Promise<{ ok: boolean; latencyMs: number; service?: string; error?: string }> {
+  const target = baseUrl !== undefined ? normalizeBaseUrl(baseUrl) : getApiBaseUrl();
+  const started = performance.now();
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`${target}/healthz`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    const latencyMs = Math.max(1, Math.round(performance.now() - started));
+    if (!res.ok) {
+      return { ok: false, latencyMs, error: `HTTP ${res.status}` };
+    }
+    const json = (await res.json().catch(() => ({}))) as { status?: string; service?: string };
+    if (json.status === 'up' || json.service) {
+      return { ok: true, latencyMs, service: json.service };
+    }
+    return { ok: true, latencyMs };
+  } catch (err) {
+    const latencyMs = Math.round(performance.now() - started);
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return { ok: false, latencyMs, error: '连接超时 (5s)' };
+    }
+    return { ok: false, latencyMs, error: err instanceof Error ? err.message : '无法连接服务器' };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
 
 export class ApiError extends Error {
   constructor(
@@ -15,6 +93,20 @@ export class ApiError extends Error {
 
 let tokens: AuthTokens | null = null;
 let refreshInFlight: Promise<boolean> | null = null;
+const unauthorizedListeners = new Set<(reason: string) => void>();
+
+export function onUnauthorized(listener: (reason: string) => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+function notifyUnauthorized(reason: string): void {
+  for (const listener of unauthorizedListeners) {
+    listener(reason);
+  }
+}
 
 export async function initClient(): Promise<AuthTokens | null> {
   tokens = await loadAuth();
@@ -34,14 +126,15 @@ export async function setTokens(next: AuthTokens | null): Promise<void> {
 async function refreshTokens(): Promise<boolean> {
   if (!tokens?.refreshToken) return false;
   if (!refreshInFlight) {
+    const snapshot = tokens;
     refreshInFlight = (async () => {
       try {
-        const res = await fetch(`${BASE}/api/auth/refresh`, {
+        const res = await fetch(`${getApiBaseUrl()}/api/auth/refresh`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            device_id: tokens!.deviceId,
-            refresh_token: tokens!.refreshToken,
+            device_id: snapshot.deviceId,
+            refresh_token: snapshot.refreshToken,
           }),
         });
         const json = (await res.json()) as Envelope<{
@@ -50,13 +143,15 @@ async function refreshTokens(): Promise<boolean> {
           device_session_id?: number;
         }>;
         if (json.code !== 0 || !json.data?.token) return false;
+        // Guard against logout while refresh was in flight.
+        if (!tokens) return false;
         tokens = {
-          ...tokens!,
+          ...tokens,
           token: json.data.token,
-          refreshToken: json.data.refresh_token ?? tokens!.refreshToken,
-          deviceSessionId: json.data.device_session_id ?? tokens!.deviceSessionId,
+          refreshToken: json.data.refresh_token ?? tokens.refreshToken,
+          deviceSessionId: json.data.device_session_id ?? tokens.deviceSessionId,
         };
-        await saveAuth(tokens!);
+        await saveAuth(tokens);
         return true;
       } catch {
         return false;
@@ -66,6 +161,11 @@ async function refreshTokens(): Promise<boolean> {
     });
   }
   return refreshInFlight;
+}
+
+async function handleExpiredSession(): Promise<void> {
+  await setTokens(null);
+  notifyUnauthorized('登录已过期，请重新登录');
 }
 
 function authHeaders(extra?: HeadersInit): Headers {
@@ -79,12 +179,20 @@ function authHeaders(extra?: HeadersInit): Headers {
   return headers;
 }
 
-/** JSON API call with one automatic refresh on 401. */
+/** JSON API call with one automatic token refresh on 401. */
 export async function api<T>(path: string, init?: RequestInit, allowRetry = true): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, { ...init, headers: authHeaders(init?.headers) });
+  const hadToken = Boolean(tokens?.token);
+  const res = await fetch(`${getApiBaseUrl()}${path}`, {
+    ...init,
+    headers: authHeaders(init?.headers),
+  });
 
-  if (res.status === 401 && allowRetry && (await refreshTokens())) {
-    return api<T>(path, init, false);
+  if (res.status === 401 && hadToken) {
+    if (allowRetry && (await refreshTokens())) {
+      return api<T>(path, init, false);
+    }
+    await handleExpiredSession();
+    throw new ApiError(401, '登录已过期，请重新登录');
   }
 
   let json: Envelope<T>;
@@ -108,19 +216,42 @@ export async function* chatStream(
   signal?: AbortSignal,
 ): AsyncGenerator<ChatStreamEvent> {
   const doFetch = () =>
-    fetch(`${BASE}/api/ai/chat`, {
+    fetch(`${getApiBaseUrl()}/api/ai/chat`, {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify(body),
       signal,
     });
 
+  const hadToken = Boolean(tokens?.token);
   let res = await doFetch();
-  if (res.status === 401 && (await refreshTokens())) {
-    res = await doFetch();
+  if (res.status === 401 && hadToken) {
+    if (await refreshTokens()) {
+      res = await doFetch();
+    } else {
+      await handleExpiredSession();
+      throw new ApiError(401, '登录已过期，请重新登录');
+    }
+    if (res.status === 401) {
+      await handleExpiredSession();
+      throw new ApiError(401, '登录已过期，请重新登录');
+    }
   }
+
+  const contentType = res.headers.get('content-type') || '';
+  if (contentType.includes('application/json')) {
+    let json: Envelope<unknown> | null = null;
+    try {
+      json = (await res.json()) as Envelope<unknown>;
+    } catch {
+      throw new ApiError(res.status, `chat failed: HTTP ${res.status}`);
+    }
+    throw new ApiError(json.code || res.status || 500, json.message || `HTTP ${res.status}`);
+  }
+
   if (!res.ok || !res.body) {
-    throw new ApiError(res.status, `chat failed: HTTP ${res.status}`);
+    const fallbackText = await res.text().catch(() => '');
+    throw new ApiError(res.status, fallbackText || `chat failed: HTTP ${res.status}`);
   }
 
   const reader = res.body.getReader();
@@ -147,12 +278,18 @@ export async function* chatStream(
       buffer = buffer.slice(nl + 1);
       if (line === '') {
         yield* emit();
+      } else if (line.startsWith(':')) {
+        // SSE comment / heartbeat frame.
+        continue;
       } else if (line.startsWith('event:')) {
         event = line.slice(6).trim();
       } else if (line.startsWith('data:')) {
         data += (data ? '\n' : '') + line.slice(5).trimStart();
       }
     }
+  }
+  if (buffer.trim().startsWith('data:')) {
+    data += (data ? '\n' : '') + buffer.trim().slice(5).trimStart();
   }
   yield* emit();
 }

@@ -1,126 +1,385 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { api, initClient, setTokens } from './api/client';
-import type { Message, Session, TokenResponse } from './api/types';
+import {
+  api,
+  currentTokens,
+  initClient,
+  onUnauthorized,
+  setTokens,
+} from './api/client';
+import type {
+  AiSettings,
+  Message,
+  ProviderModels,
+  Session,
+  SyncStatus,
+  TokenResponse,
+  UserProfile,
+} from './api/types';
 import { Login } from './auth/Login';
-import { DeviceShare } from './auth/DeviceShare';
 import { getDeviceId } from './auth/store';
 import { Chat } from './chat/Chat';
 import { SessionList } from './chat/SessionList';
-import { isTauri, platformName } from './platform';
+import { SettingsModal } from './components/SettingsModal';
+import { ToastStack, type ToastItem, type ToastType } from './components/Toast';
+import {
+  applyTheme,
+  getDesktopInfo,
+  isTauri,
+  loadTheme,
+  platformName,
+  tauriInvoke,
+  type ThemeMode,
+} from './platform';
 import { SyncPoller } from './sync/poller';
+
+function sortSessions(list: Session[]): Session[] {
+  return [...list].sort((a, b) => {
+    const cmp = (b.updated_at || '').localeCompare(a.updated_at || '');
+    return cmp !== 0 ? cmp : b.id - a.id;
+  });
+}
+
+let toastSeq = 1;
 
 export default function App() {
   const [ready, setReady] = useState(false);
   const [authed, setAuthed] = useState(false);
+  const [loginNotice, setLoginNotice] = useState('');
+  const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
+
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [providers, setProviders] = useState<ProviderModels[]>([]);
+  const [defaultProvider, setDefaultProvider] = useState('');
+  const [defaultModel, setDefaultModel] = useState('');
+
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [selected, setSelected] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [external, setExternal] = useState<Message[]>([]);
-  const [error, setError] = useState('');
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
+
+  const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 768);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
   const selectedRef = useRef<number | null>(null);
+  const pollerRef = useRef<SyncPoller | null>(null);
+  const redeemedTicketsRef = useRef(new Set<string>());
 
-  async function exchangeTicket(ticket: string) {
-    setError('');
-    try {
-      const deviceId = await getDeviceId();
-      const result = await api<TokenResponse>('/api/auth/device-ticket/exchange', {
-        method: 'POST',
-        body: JSON.stringify({
-          ticket,
-          device_id: deviceId,
-          device_name: platformName(),
-          platform: 'desktop',
-        }),
-      });
-      await setTokens({
-        token: result.token,
-        refreshToken: result.refresh_token,
-        deviceSessionId: result.device_session_id,
-        deviceId,
-      });
-      setAuthed(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+  const pushToast = useCallback((type: ToastType, text: string) => {
+    const id = toastSeq++;
+    setToasts((prev) => [...prev.slice(-3), { id, type, text }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 3500);
+  }, []);
+
+  const clearWorkspaceState = useCallback(() => {
+    pollerRef.current?.stop();
+    pollerRef.current = null;
+    setAuthed(false);
+    setUser(null);
+    setSessions([]);
+    setSelectedId(null);
+    setExternal([]);
+    setSettingsOpen(false);
+    setSyncStatus('idle');
+  }, []);
+
+  const loadAiMetadata = useCallback(async () => {
+    const [modelsRes, settingsRes] = await Promise.allSettled([
+      api<ProviderModels[]>('/api/ai/models'),
+      api<AiSettings>('/api/settings/ai'),
+    ]);
+    if (modelsRes.status === 'fulfilled' && Array.isArray(modelsRes.value)) {
+      setProviders(modelsRes.value);
     }
-  }
+    if (settingsRes.status === 'fulfilled' && settingsRes.value) {
+      setDefaultProvider(settingsRes.value.default_provider || '');
+      setDefaultModel(settingsRes.value.default_model || '');
+    }
+  }, []);
 
+  const exchangeTicket = useCallback(
+    async (ticket: string) => {
+      const clean = ticket.trim();
+      if (!clean || redeemedTicketsRef.current.has(clean)) return;
+      redeemedTicketsRef.current.add(clean);
+      try {
+        await getDesktopInfo();
+        const deviceId = await getDeviceId();
+        const result = await api<TokenResponse>('/api/auth/device-ticket/exchange', {
+          method: 'POST',
+          body: JSON.stringify({
+            ticket: clean,
+            device_id: deviceId,
+            device_name: platformName(),
+            platform: isTauri() ? 'desktop' : 'web',
+          }),
+        });
+        await setTokens({
+          token: result.token,
+          refreshToken: result.refresh_token,
+          deviceSessionId: result.device_session_id,
+          deviceId,
+        });
+        setLoginNotice('');
+        setAuthed(true);
+        pushToast('success', '已通过登录票据完成免密登录');
+      } catch (err) {
+        redeemedTicketsRef.current.delete(clean);
+        const msg = err instanceof Error ? err.message : String(err);
+        pushToast('error', `票据登录失败：${msg}`);
+        throw err;
+      }
+    },
+    [pushToast],
+  );
+
+  // Startup: theme, desktop info, persisted auth, unauthorized hook, deep-link listener.
   useEffect(() => {
+    applyTheme(theme);
     let alive = true;
+
+    const offUnauthorized = onUnauthorized((reason) => {
+      clearWorkspaceState();
+      setLoginNotice(reason);
+    });
+
     void (async () => {
+      await getDesktopInfo();
       const tokens = await initClient();
-      if (alive) {
-        setAuthed(!!tokens?.token);
-        setReady(true);
+      if (!alive) return;
+      setAuthed(Boolean(tokens?.token));
+      setReady(true);
+
+      if (isTauri()) {
+        const pending = await tauriInvoke<string | null>('take_pending_ticket');
+        if (alive && pending) {
+          void exchangeTicket(pending).catch(() => undefined);
+        }
       }
     })();
 
-    // Deep link: pico-agent://auth?ticket=... (Tauri emits `auth-ticket` from Rust)
     let unlisten: (() => void) | undefined;
     if (isTauri()) {
-      void listen<string>('auth-ticket', (event) => void exchangeTicket(event.payload)).then(
-        (fn) => {
-          unlisten = fn;
-        },
-      );
+      void listen<string>('auth-ticket', (event) => {
+        void exchangeTicket(event.payload).catch(() => undefined);
+      }).then((fn) => {
+        unlisten = fn;
+      });
     }
+
     return () => {
       alive = false;
+      offUnauthorized();
       unlisten?.();
     };
-  }, []);
+  }, [clearWorkspaceState, exchangeTicket]);
 
   useEffect(() => {
-    selectedRef.current = selected;
-  }, [selected]);
+    selectedRef.current = selectedId;
+    pollerRef.current?.setActiveSession(selectedId);
+  }, [selectedId]);
 
+  // Authenticated lifecycle: fetch profile, AI metadata, and start sync poller.
   useEffect(() => {
     if (!authed) return;
-    const poller = new SyncPoller(
-      (list) =>
+    let alive = true;
+
+    void api<UserProfile>('/api/auth/me')
+      .then((profile) => {
+        if (alive) setUser(profile);
+      })
+      .catch(() => undefined);
+
+    void loadAiMetadata();
+
+    const poller = new SyncPoller({
+      onSessionsDelta: (delta) => {
         setSessions((prev) => {
           const map = new Map(prev.map((s) => [s.id, s]));
-          for (const s of list) map.set(s.id, s);
-          return [...map.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-        }),
-      (sessionId, messages) => {
+          for (const s of delta) map.set(s.id, s);
+          return sortSessions([...map.values()]);
+        });
+      },
+      onSessionsReplaced: (list) => {
+        setSessions(sortSessions(list));
+        const cur = selectedRef.current;
+        if (cur !== null && list.length > 0 && !list.some((s) => s.id === cur)) {
+          setSelectedId(null);
+          setExternal([]);
+          pushToast('info', '当前会话已在其他设备删除');
+        }
+      },
+      onMessages: (sessionId, messages) => {
         if (sessionId === selectedRef.current) {
           setExternal((prev) => [...prev, ...messages]);
         }
       },
-    );
+      onStatus: setSyncStatus,
+    });
+    pollerRef.current = poller;
+    poller.setActiveSession(selectedRef.current);
     poller.start();
-    return () => poller.stop();
+
+    return () => {
+      alive = false;
+      poller.stop();
+      if (pollerRef.current === poller) pollerRef.current = null;
+    };
+  }, [authed, loadAiMetadata, pushToast]);
+
+  // Global keyboard shortcuts: Ctrl/Cmd+N (new chat), Ctrl/Cmd+B (toggle sidebar).
+  useEffect(() => {
+    if (!authed) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'n') {
+          e.preventDefault();
+          setExternal([]);
+          setSelectedId(null);
+        } else if (key === 'b') {
+          e.preventDefault();
+          setSidebarOpen((v) => !v);
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, [authed]);
 
-  if (!ready) return <p className="loading">加载中...</p>;
-  if (!authed) return <Login onLogin={() => setAuthed(true)} />;
+  async function handleLogoutCurrent() {
+    const devSessionId = currentTokens()?.deviceSessionId;
+    if (devSessionId) {
+      await api(`/api/auth/devices/${devSessionId}`, { method: 'DELETE' }).catch(() => undefined);
+    }
+    await setTokens(null);
+    clearWorkspaceState();
+    setLoginNotice('');
+    pushToast('info', '已退出当前设备');
+  }
+
+  async function handleLogoutAll() {
+    await api('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+    await setTokens(null);
+    clearWorkspaceState();
+    setLoginNotice('');
+    pushToast('info', '已下线全部设备');
+  }
+
+  if (!ready) {
+    return (
+      <div className="splash">
+        <div className="spinner" aria-hidden="true" />
+        <span>正在启动 pico-agent...</span>
+      </div>
+    );
+  }
+
+  if (!authed) {
+    return (
+      <>
+        <Login
+          notice={loginNotice}
+          onLogin={() => {
+            setLoginNotice('');
+            setAuthed(true);
+          }}
+          onExchangeTicket={exchangeTicket}
+        />
+        <ToastStack
+          items={toasts}
+          onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        />
+      </>
+    );
+  }
+
+  const selectedSession = sessions.find((s) => s.id === selectedId) ?? null;
 
   return (
-    <div className="app">
-      <header>
-        <span>pico-agent</span>
-        <DeviceShare />
-      </header>
-      {error && <p className="error">{error}</p>}
-      <main>
-        <SessionList
-          sessions={sessions}
-          selectedId={selected}
-          onSelect={(id) => {
-            setExternal([]);
-            setSelected(id);
-          }}
-          onCreated={(s) => {
-            setSessions((prev) => [s, ...prev]);
-            setSelected(s.id);
-          }}
+    <div className={`workspace ${sidebarOpen ? 'sidebar-open' : 'sidebar-closed'}`}>
+      {sidebarOpen && (
+        <div
+          className="sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => setSidebarOpen(false)}
         />
-        {selected ? (
-          <Chat sessionId={selected} externalMessages={external} />
-        ) : (
-          <section className="chat empty">请选择或新建一个会话</section>
-        )}
-      </main>
+      )}
+
+      <SessionList
+        sessions={sessions}
+        selectedId={selectedId}
+        user={user}
+        syncStatus={syncStatus}
+        onSelect={(id) => {
+          setExternal([]);
+          setSelectedId(id);
+          if (window.innerWidth < 768) setSidebarOpen(false);
+        }}
+        onNewChat={() => {
+          setExternal([]);
+          setSelectedId(null);
+          if (window.innerWidth < 768) setSidebarOpen(false);
+        }}
+        onRenamed={(id, title) => {
+          setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s)));
+        }}
+        onDeleted={(id) => {
+          setSessions((prev) => prev.filter((s) => s.id !== id));
+          if (selectedId === id) {
+            setExternal([]);
+            setSelectedId(null);
+          }
+        }}
+        onManualSync={() => {
+          void pollerRef.current?.triggerNow(true);
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onCloseSidebar={() => setSidebarOpen(false)}
+        onToast={pushToast}
+      />
+
+      <Chat
+        session={selectedSession}
+        externalMessages={external}
+        providers={providers}
+        defaultProvider={defaultProvider}
+        defaultModel={defaultModel}
+        onSessionCreated={(s) => {
+          setSessions((prev) => sortSessions([s, ...prev.filter((item) => item.id !== s.id)]));
+          setExternal([]);
+          setSelectedId(s.id);
+        }}
+        onSessionUpdated={() => {
+          void pollerRef.current?.triggerNow(true);
+        }}
+        onMessagesHydrated={(sid, lastId) => {
+          pollerRef.current?.noteMessageId(sid, lastId);
+        }}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onToast={pushToast}
+      />
+
+      {settingsOpen && (
+        <SettingsModal
+          user={user}
+          theme={theme}
+          onThemeChange={setTheme}
+          onClose={() => setSettingsOpen(false)}
+          onLogoutCurrent={handleLogoutCurrent}
+          onLogoutAll={handleLogoutAll}
+          onAiSettingsSaved={loadAiMetadata}
+          onToast={pushToast}
+        />
+      )}
+
+      <ToastStack
+        items={toasts}
+        onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+      />
     </div>
   );
 }
