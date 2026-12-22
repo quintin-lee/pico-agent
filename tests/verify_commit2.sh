@@ -95,7 +95,28 @@ with tempfile.TemporaryDirectory(prefix="pico-app-srv-") as td:
     ren_res = rpc(17, "session/rename", {"title": "Workbench Test"})
     assert ren_res["ok"] is True and ren_res["title"] == "Workbench Test"
 
-    shut_res = rpc(18, "shutdown")
+    upd2 = rpc(18, "config/update", {"personality": "terse"})
+    assert upd2["personality"] == "terse"
+
+    chk_res = rpc(19, "session/checkpoints")
+    assert "checkpoints" in chk_res and chk_res["total"] == 0
+
+    rw_res = rpc(20, "session/rewind", {"target_count": 0})
+    assert rw_res["restored"] == 0
+
+    epc_res = rpc(21, "exec_policy/check", {"command": "git status"})
+    assert epc_res["decision"] == "allow" and epc_res["safe_readonly"] is True
+
+    fl_res = rpc(22, "features/list")
+    assert "features" in fl_res and "mcp_pool" in fl_res["features"]
+
+    fu_res = rpc(23, "features/update", {"name": "hooks", "enabled": False})
+    assert fu_res["features"]["hooks"] is False
+
+    hk_res = rpc(24, "hooks/list")
+    assert hk_res["enabled"] is False and isinstance(hk_res["pre_tool_use"], list)
+
+    shut_res = rpc(25, "shutdown")
     assert shut_res["ok"] is True
 
     rc = proc.wait(timeout=5)

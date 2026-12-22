@@ -6,6 +6,48 @@ import type { ApprovalDecision } from './ApprovalCard';
 export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access';
 export type ApprovalPolicy = 'untrusted' | 'on-request' | 'on-failure' | 'never';
 export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high';
+export type Personality = 'pragmatic' | 'friendly' | 'terse';
+
+export interface FeatureFlags {
+  web_search: boolean;
+  hooks: boolean;
+  mcp_pool: boolean;
+  auto_compact: boolean;
+  bell: boolean;
+  thinking: boolean;
+}
+
+export interface CheckpointInfo {
+  index: number;
+  label: string;
+  file_count: number;
+  history_len_before: number;
+}
+
+export interface McpServerInfo {
+  name: string;
+  transport: string;
+  target: string;
+  enabled: boolean;
+  timeout_ms: number;
+}
+
+export interface ExecPolicyRule {
+  prefix: string;
+  action: 'allow' | 'prompt' | 'forbid';
+}
+
+export interface ExecPolicyCheckResult {
+  command: string;
+  decision: 'allow' | 'prompt' | 'forbid';
+  needs_approval: boolean;
+  matched_rule: string;
+  safe_readonly: boolean;
+  dangerous: boolean;
+  chained: boolean;
+  prefix_key: string;
+  reason: string;
+}
 
 export interface PlanStep {
   step: string;
@@ -73,7 +115,9 @@ export interface LocalAgentInitResult {
   sandbox_mode: SandboxMode;
   approval_policy: ApprovalPolicy;
   reasoning_effort?: ReasoningEffort;
+  personality?: Personality;
   web_search?: boolean;
+  features?: FeatureFlags;
   trust_level?: string;
   bwrap_available?: boolean;
   git_branch?: string;

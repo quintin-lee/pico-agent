@@ -2554,7 +2554,7 @@ tui_modal_fill_features(tui_app_t* app, int keep_sel)
                    "thinking",
                    "",
                    f_th);
-    if (keep_sel >= 0 && keep_sel < app->modal_count) {
+    if (keep_sel >= 0 && (size_t)keep_sel < app->modal_count) {
         app->modal_sel = keep_sel;
     } else {
         app->modal_sel = 0;
@@ -2895,12 +2895,18 @@ tui_modal_apply_selected(tui_app_t* app)
     } else if (kind == MODAL_PERSONALITY) {
         char err[256] = {0};
         pthread_mutex_lock(&app->state_lock);
-        snprintf(app->personality, sizeof(app->personality), "%s", sel.value);
-        pthread_mutex_unlock(&app->state_lock);
-        coding_context_set_overrides(sel.value, NULL, NULL);
-        (void)pico_coding_config_set_key("personality", sel.value, false, NULL, err, sizeof(err));
         char msg[128];
-        snprintf(msg, sizeof(msg), "Personality set to '%.32s'.", sel.value);
+        if (strcmp(sel.value, "friendly") == 0) {
+            snprintf(app->personality, sizeof(app->personality), "friendly");
+        } else if (strcmp(sel.value, "terse") == 0) {
+            snprintf(app->personality, sizeof(app->personality), "terse");
+        } else {
+            snprintf(app->personality, sizeof(app->personality), "pragmatic");
+        }
+        pthread_mutex_unlock(&app->state_lock);
+        coding_context_set_overrides(app->personality, NULL, NULL);
+        (void)pico_coding_config_set_key("personality", app->personality, false, NULL, err, sizeof(err));
+        snprintf(msg, sizeof(msg), "Personality set to '%s'.", app->personality);
         tui_add_system_msg(app, msg);
     } else if (kind == MODAL_FEATURES) {
         tui_toggle_feature_item(app, sel.value, app->modal_sel);
@@ -6711,7 +6717,7 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
                              !sel.active ? "enabled" : "disabled");
                     tui_add_system_msg(app, msg);
                     tui_modal_open_mcp(app);
-                    if (keep_sel < app->modal_count) {
+                    if (keep_sel >= 0 && (size_t)keep_sel < app->modal_count) {
                         app->modal_sel = keep_sel;
                     }
                     app->dirty = true;

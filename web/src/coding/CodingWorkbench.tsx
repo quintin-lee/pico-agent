@@ -16,6 +16,12 @@ import {
   respondLocalApproval,
   type ApprovalPolicy,
   type BgProcessInfo,
+  type CheckpointInfo,
+  type ExecPolicyCheckResult,
+  type ExecPolicyRule,
+  type FeatureFlags,
+  type McpServerInfo,
+  type Personality,
   type PlanStep,
   type PromptMeta,
   type ReasoningEffort,
@@ -44,7 +50,7 @@ interface WorkbenchMsg {
   streaming?: boolean;
 }
 
-type SideDrawer = 'none' | 'diff' | 'sessions' | 'processes';
+type SideDrawer = 'none' | 'diff' | 'sessions' | 'processes' | 'checkpoints' | 'policy';
 
 interface Props {
   onBackToCloud?: () => void;
@@ -92,6 +98,7 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
   const [sandbox, setSandbox] = useState<SandboxMode>('workspace-write');
   const [approval, setApproval] = useState<ApprovalPolicy>('on-request');
   const [effort, setEffort] = useState<ReasoningEffort>('auto');
+  const [personality, setPersonality] = useState<Personality>('pragmatic');
   const [webSearch, setWebSearch] = useState(false);
   const [bwrapOk, setBwrapOk] = useState<boolean | undefined>(undefined);
   const [providers, setProviders] = useState<ProviderModels[]>([]);
@@ -115,6 +122,14 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
   const [gitDiffText, setGitDiffText] = useState('');
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [processes, setProcesses] = useState<BgProcessInfo[]>([]);
+  const [checkpoints, setCheckpoints] = useState<CheckpointInfo[]>([]);
+  const [mcpServers, setMcpServers] = useState<McpServerInfo[]>([]);
+  const [features, setFeatures] = useState<FeatureFlags | null>(null);
+  const [policyRules, setPolicyRules] = useState<ExecPolicyRule[]>([]);
+  const [newRulePrefix, setNewRulePrefix] = useState('');
+  const [newRuleAction, setNewRuleAction] = useState<'allow' | 'prompt' | 'forbid'>('allow');
+  const [checkCmd, setCheckCmd] = useState('');
+  const [checkResult, setCheckResult] = useState<ExecPolicyCheckResult | null>(null);
 
   const [quickOpen, setQuickOpen] = useState(false);
   const [prompts, setPrompts] = useState<PromptMeta[]>([]);
@@ -149,7 +164,9 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
         setSandbox(init.sandbox_mode || 'workspace-write');
         setApproval(init.approval_policy || 'on-request');
         if (init.reasoning_effort) setEffort(init.reasoning_effort);
+        if (init.personality) setPersonality(init.personality);
         if (typeof init.web_search === 'boolean') setWebSearch(init.web_search);
+        if (init.features) setFeatures(init.features);
         setBwrapOk(init.bwrap_available);
         setProviders(init.providers || []);
         setProvider((prev) => prev || init.default_provider || init.providers?.[0]?.provider_id || '');
@@ -353,6 +370,122 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
     try {
       const res = await localAgentRpc<{ processes?: BgProcessInfo[] }>('process/list');
       setProcesses(res.processes || []);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function openCheckpointsDrawer() {
+    setDrawer('checkpoints');
+    try {
+      const res = await localAgentRpc<{ checkpoints?: CheckpointInfo[] }>('session/checkpoints');
+      setCheckpoints(res.checkpoints || []);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleRewindTo(targetCount: number) {
+    if (!engineReady || running) return;
+    try {
+      const res = await localAgentRpc<{ restored?: number; summary?: string }>('session/rewind', {
+        target_count: targetCount,
+      });
+      onToast('success', `已回滚 ${res.restored ?? 0} 个文件: ${res.summary || ''}`);
+      await openCheckpointsDrawer();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function openPolicyDrawer() {
+    setDrawer('policy');
+    try {
+      const [mc, ft, rl] = await Promise.all([
+        localAgentRpc<{ servers?: McpServerInfo[] }>('mcp/list'),
+        localAgentRpc<{ features?: FeatureFlags }>('features/list'),
+        localAgentRpc<{ rules?: ExecPolicyRule[] }>('exec_policy/list'),
+      ]);
+      setMcpServers(mc.servers || []);
+      if (ft.features) setFeatures(ft.features);
+      setPolicyRules(rl.rules || []);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleToggleMcp(srv: McpServerInfo) {
+    try {
+      const res = await localAgentRpc<{ servers?: McpServerInfo[] }>('mcp/toggle', {
+        name: srv.name,
+        enabled: !srv.enabled,
+      });
+      setMcpServers(res.servers || []);
+      onToast('success', `MCP ${srv.name} 已${!srv.enabled ? '启用' : '禁用'}`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleTestMcp(name: string) {
+    try {
+      const res = await localAgentRpc<{ ok: boolean; tool_count: number; error: string }>('mcp/test', { name });
+      if (res.ok) {
+        onToast('success', `MCP ${name} 连接正常（${res.tool_count} 个工具）`);
+      } else {
+        onToast('error', `MCP ${name} 测试失败: ${res.error}`);
+      }
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleToggleFeature(key: keyof FeatureFlags, enabled: boolean) {
+    try {
+      const res = await localAgentRpc<{ features?: FeatureFlags }>('features/update', {
+        name: key,
+        enabled,
+      });
+      if (res.features) {
+        setFeatures(res.features);
+        setWebSearch(res.features.web_search);
+      }
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleAddRule() {
+    if (!newRulePrefix.trim()) return;
+    try {
+      const res = await localAgentRpc<{ rules?: ExecPolicyRule[] }>('exec_policy/add', {
+        prefix: newRulePrefix.trim(),
+        action: newRuleAction,
+      });
+      setPolicyRules(res.rules || []);
+      setNewRulePrefix('');
+      onToast('success', '已保存规则');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleRemoveRule(prefix: string) {
+    try {
+      const res = await localAgentRpc<{ rules?: ExecPolicyRule[] }>('exec_policy/remove', { prefix });
+      setPolicyRules(res.rules || []);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleCheckCommand() {
+    if (!checkCmd.trim()) return;
+    try {
+      const res = await localAgentRpc<ExecPolicyCheckResult>('exec_policy/check', {
+        command: checkCmd.trim(),
+      });
+      setCheckResult(res);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
     }
@@ -577,6 +710,9 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
           <button type="button" className="btn-secondary btn-sm" disabled={!engineReady || running} onClick={() => void handleUndo()}>
             Undo
           </button>
+          <button type="button" className="btn-secondary btn-sm" disabled={!engineReady || running} onClick={() => void openCheckpointsDrawer()}>
+            Rewind
+          </button>
           <button type="button" className="btn-secondary btn-sm" disabled={!engineReady || running} onClick={() => void handleCompact()}>
             Compact
           </button>
@@ -588,6 +724,9 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
           </button>
           <button type="button" className="btn-secondary btn-sm" onClick={() => void openProcessesDrawer()}>
             进程
+          </button>
+          <button type="button" className="btn-secondary btn-sm" onClick={() => void openPolicyDrawer()}>
+            策略/MCP
           </button>
           <button type="button" className="btn-secondary btn-sm" onClick={() => void refreshDiff()}>
             Git Diff
@@ -663,6 +802,19 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
           <option value="low">effort: low</option>
           <option value="medium">effort: medium</option>
           <option value="high">effort: high</option>
+        </select>
+        <select
+          aria-label="风格"
+          value={personality}
+          onChange={(e) => {
+            const v = e.target.value as Personality;
+            setPersonality(v);
+            void updateRuntimeConfig({ personality: v });
+          }}
+        >
+          <option value="pragmatic">style: pragmatic</option>
+          <option value="friendly">style: friendly</option>
+          <option value="terse">style: terse</option>
         </select>
         <label className="wb-toggle">
           <input
@@ -822,6 +974,132 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
                   </div>
                 </div>
               ))}
+            </div>
+          </aside>
+        )}
+
+        {drawer === 'checkpoints' && (
+          <aside className="wb-diff-drawer">
+            <div className="wb-diff-drawer-head">
+              <strong>Rewind 检查点 ({checkpoints.length})</strong>
+              <button type="button" className="icon-btn" onClick={() => setDrawer('none')}>
+                ✕
+              </button>
+            </div>
+            <div className="wb-drawer-list">
+              {checkpoints.length === 0 && <p className="muted">当前会话暂无可回滚的文件检查点</p>}
+              {checkpoints.map((cp) => (
+                <div key={cp.index} className="wb-drawer-item">
+                  <div className="wb-drawer-item-title">#{cp.index + 1} {cp.label}</div>
+                  <div className="muted-mono">{cp.file_count} file(s) · msg@{cp.history_len_before}</div>
+                  <div className="wb-drawer-actions">
+                    <button type="button" className="btn-secondary btn-sm" onClick={() => void handleRewindTo(cp.index)}>
+                      回滚至此
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </aside>
+        )}
+
+        {drawer === 'policy' && (
+          <aside className="wb-diff-drawer">
+            <div className="wb-diff-drawer-head">
+              <strong>策略、特性与 MCP</strong>
+              <button type="button" className="icon-btn" onClick={() => setDrawer('none')}>
+                ✕
+              </button>
+            </div>
+            <div className="wb-drawer-list">
+              <div className="wb-drawer-item">
+                <div className="wb-drawer-item-title">特性开关</div>
+                {features && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 }}>
+                    {(Object.keys(features) as (keyof FeatureFlags)[]).map((fk) => (
+                      <label key={fk} className="wb-toggle">
+                        <input
+                          type="checkbox"
+                          checked={features[fk]}
+                          onChange={(e) => void handleToggleFeature(fk, e.target.checked)}
+                        />
+                        {fk}
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="wb-drawer-item">
+                <div className="wb-drawer-item-title">本地 MCP ({mcpServers.length})</div>
+                {mcpServers.length === 0 && <div className="muted">未配置本地 MCP 服务</div>}
+                {mcpServers.map((s) => (
+                  <div key={s.name} style={{ marginTop: 6 }}>
+                    <div className="muted-mono">
+                      {s.enabled ? '[ON]' : '[OFF]'} {s.name} ({s.transport})
+                    </div>
+                    <div className="wb-drawer-actions">
+                      <button type="button" className="btn-secondary btn-sm" onClick={() => void handleToggleMcp(s)}>
+                        {s.enabled ? '禁用' : '启用'}
+                      </button>
+                      <button type="button" className="btn-secondary btn-sm" onClick={() => void handleTestMcp(s.name)}>
+                        测试
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="wb-drawer-item">
+                <div className="wb-drawer-item-title">ExecPolicy 检查</div>
+                <div className="wb-drawer-actions" style={{ marginTop: 6 }}>
+                  <input
+                    type="text"
+                    placeholder="输入命令测试策略"
+                    value={checkCmd}
+                    onChange={(e) => setCheckCmd(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void handleCheckCommand();
+                    }}
+                  />
+                  <button type="button" className="btn-secondary btn-sm" onClick={() => void handleCheckCommand()}>
+                    检查
+                  </button>
+                </div>
+                {checkResult && (
+                  <div className="muted-mono" style={{ marginTop: 4 }}>
+                    {checkResult.decision.toUpperCase()} ({checkResult.reason || checkResult.matched_rule})
+                  </div>
+                )}
+              </div>
+
+              <div className="wb-drawer-item">
+                <div className="wb-drawer-item-title">持久化规则 ({policyRules.length})</div>
+                <div className="wb-drawer-actions" style={{ marginTop: 6 }}>
+                  <select value={newRuleAction} onChange={(e) => setNewRuleAction(e.target.value as 'allow' | 'prompt' | 'forbid')}>
+                    <option value="allow">allow</option>
+                    <option value="prompt">prompt</option>
+                    <option value="forbid">forbid</option>
+                  </select>
+                  <input
+                    type="text"
+                    placeholder="命令前缀"
+                    value={newRulePrefix}
+                    onChange={(e) => setNewRulePrefix(e.target.value)}
+                  />
+                  <button type="button" className="btn-secondary btn-sm" onClick={() => void handleAddRule()}>
+                    添加
+                  </button>
+                </div>
+                {policyRules.map((r) => (
+                  <div key={r.prefix} className="wb-drawer-actions" style={{ marginTop: 4, justifyContent: 'space-between' }}>
+                    <span className="muted-mono">[{r.action}] {r.prefix}</span>
+                    <button type="button" className="btn-secondary btn-sm" onClick={() => void handleRemoveRule(r.prefix)}>
+                      删除
+                    </button>
+                  </div>
+                ))}
+              </div>
             </div>
           </aside>
         )}
