@@ -59,6 +59,25 @@ typedef struct {
     ai_exec_rule_action_t action;
 } ai_exec_policy_rule_t;
 
+typedef enum {
+    AI_ENV_POLICY_CORE = 0, /* Inherit non-secret env vars; scrub secret-looking keys */
+    AI_ENV_POLICY_ALL  = 1, /* Inherit all env vars except explicit exclude */
+    AI_ENV_POLICY_NONE = 2  /* Minimal PATH/HOME/USER/LANG/TERM/TMPDIR + explicit include/set */
+} ai_env_policy_mode_t;
+
+#define AI_MAX_ENV_RULES 16
+
+typedef struct {
+    ai_env_policy_mode_t mode;
+    char                 exclude[AI_MAX_ENV_RULES][64];
+    size_t               exclude_count;
+    char                 include[AI_MAX_ENV_RULES][64];
+    size_t               include_count;
+    char                 set_keys[AI_MAX_ENV_RULES][64];
+    char                 set_vals[AI_MAX_ENV_RULES][256];
+    size_t               set_count;
+} ai_shell_env_policy_t;
+
 typedef struct {
     pthread_mutex_t lock;
     bool            initialized;
@@ -71,7 +90,9 @@ const char*          ai_sandbox_mode_to_string(ai_sandbox_mode_t mode);
 ai_approval_policy_t ai_approval_policy_from_string(const char* str);
 const char*          ai_approval_policy_to_string(ai_approval_policy_t policy);
 ai_approval_decision_t ai_approval_decision_from_string(const char* str);
-const char*          ai_approval_decision_to_string(ai_approval_decision_t decision);
+const char*            ai_approval_decision_to_string(ai_approval_decision_t decision);
+ai_env_policy_mode_t   ai_env_policy_mode_from_string(const char* str);
+const char*            ai_env_policy_mode_to_string(ai_env_policy_mode_t mode);
 
 void ai_approval_session_cache_init(ai_approval_session_cache_t* cache);
 bool ai_approval_session_cache_contains(ai_approval_session_cache_t* cache, const char* key);

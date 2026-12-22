@@ -103,6 +103,14 @@ void                  coding_exec_policy_clear_rules(void);
 size_t                coding_exec_policy_get_rules(ai_exec_policy_rule_t* out, size_t max_rules);
 ai_exec_rule_action_t coding_exec_policy_match_rule(const char* command);
 
+void   coding_shell_env_policy_set(const ai_shell_env_policy_t* policy);
+void   coding_shell_env_policy_get(ai_shell_env_policy_t* out);
+void   coding_shell_env_policy_reset(void);
+bool   coding_shell_env_is_secret_key(const char* key);
+char** coding_shell_build_child_env(ai_sandbox_mode_t sandbox_mode);
+void   coding_shell_free_child_env(char** envp);
+bool   coding_bwrap_unshare_pid_available(void);
+
 /**
  * @brief Check whether a path is inside canonical workspace root.
  */

@@ -956,6 +956,7 @@ pico_app_server_run(int argc, char** argv)
     snprintf(srv.workspace_root, sizeof(srv.workspace_root), "%s", ws_real);
     pico_coding_config_load(ws_real, profile, &srv.coding_cfg);
     coding_exec_policy_set_rules(srv.coding_cfg.exec_rules, srv.coding_cfg.exec_rule_count);
+    coding_shell_env_policy_set(&srv.coding_cfg.env_policy);
     if (profile && profile[0]) {
         snprintf(srv.profile, sizeof(srv.profile), "%s", profile);
     }

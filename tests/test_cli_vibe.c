@@ -1,3 +1,5 @@
+#include "cli/coding_cli.h"
+#include "cli/coding_config.h"
 #include "cli/coding_session.h"
 #include "services/ai/model/provider.h"
 #include "services/ai/runtime/loop_internal.h"
@@ -313,6 +315,51 @@ main(void)
     csilk_json_free(src_reload);
     csilk_json_free(forked_hist);
     csilk_json_free(src_hist);
+
+    /* 9. Real JSON Schema validation for exec --output-schema */
+    csilk_json_t* schema = csilk_json_parse(
+        "{\"type\":\"object\",\"required\":[\"status\",\"count\"],\"additionalProperties\":false,"
+        "\"properties\":{\"status\":{\"type\":\"string\",\"enum\":[\"ok\",\"fail\"]},"
+        "\"count\":{\"type\":\"integer\",\"minimum\":1},"
+        "\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}");
+    char verr[256] = {0};
+    assert(schema != NULL);
+    assert(pico_cli_validate_json_schema("{\"status\":\"ok\",\"count\":2,\"tags\":[\"a\"]}", schema, verr, sizeof(verr)));
+    assert(pico_cli_validate_json_schema("```json\n{\"status\":\"fail\",\"count\":1}\n```", schema, verr, sizeof(verr)));
+    assert(!pico_cli_validate_json_schema("{\"status\":\"ok\"}", schema, verr, sizeof(verr)));
+    assert(!pico_cli_validate_json_schema("{\"status\":\"bad\",\"count\":2}", schema, verr, sizeof(verr)));
+    assert(!pico_cli_validate_json_schema("{\"status\":\"ok\",\"count\":1.5}", schema, verr, sizeof(verr)));
+    assert(!pico_cli_validate_json_schema("{\"status\":\"ok\",\"count\":2,\"extra\":true}", schema, verr, sizeof(verr)));
+    assert(!pico_cli_validate_json_schema("{\"status\":\"ok\",\"count\":2,\"tags\":[123]}", schema, verr, sizeof(verr)));
+    csilk_json_free(schema);
+
+    /* 10. Extended config.json fields & -c overrides */
+    char cfg_home[512];
+    snprintf(cfg_home, sizeof(cfg_home), "%s/home", ws);
+    mkdir(cfg_home, 0700);
+    setenv("PICO_AGENT_HOME", cfg_home, 1);
+    char ext_cfg_path[600];
+    snprintf(ext_cfg_path, sizeof(ext_cfg_path), "%s/config.json", cfg_home);
+    const char* ext_cfg =
+        "{\"web_search\":true,\"auto_compact_pct\":75,\"bell\":true,\"notify\":\"echo done\","
+        "\"shell_environment_policy\":{\"inherit\":\"none\",\"include\":[\"FOO\"],\"exclude\":[\"BAR\"],\"set\":{\"BAZ\":\"1\"}}}";
+    write_file(ext_cfg_path, ext_cfg, strlen(ext_cfg));
+    pico_coding_config_t ecfg;
+    pico_coding_config_load(ws, NULL, &ecfg);
+    assert(ecfg.has_web_search && ecfg.web_search);
+    assert(ecfg.auto_compact_pct == 75);
+    assert(ecfg.has_bell && ecfg.bell);
+    assert(strcmp(ecfg.notify_cmd, "echo done") == 0);
+    assert(ecfg.has_env_policy && ecfg.env_policy.mode == AI_ENV_POLICY_NONE);
+    assert(ecfg.env_policy.include_count == 1 && strcmp(ecfg.env_policy.include[0], "FOO") == 0);
+    assert(ecfg.env_policy.exclude_count == 1 && strcmp(ecfg.env_policy.exclude[0], "BAR") == 0);
+    assert(ecfg.env_policy.set_count == 1 && strcmp(ecfg.env_policy.set_keys[0], "BAZ") == 0);
+    assert(pico_coding_config_apply_override(&ecfg, "web_search=false") == 0 && !ecfg.web_search);
+    assert(pico_coding_config_apply_override(&ecfg, "auto_compact_pct=0") == 0 && ecfg.auto_compact_pct == -1);
+    assert(pico_coding_config_apply_override(&ecfg, "bell=off") == 0 && !ecfg.bell);
+    assert(pico_coding_config_apply_override(&ecfg, "env_policy=all") == 0 && ecfg.env_policy.mode == AI_ENV_POLICY_ALL);
+    assert(pico_coding_config_apply_override(&ecfg, "auto_compact_pct=10") != 0);
+    unsetenv("PICO_AGENT_HOME");
 
     /* Cleanup */
     char cmd[600];

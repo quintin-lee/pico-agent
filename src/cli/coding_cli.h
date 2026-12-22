@@ -1,5 +1,7 @@
 #pragma once
 
+#include "csilk/csilk.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -47,6 +49,14 @@ int pico_cli_run_review(int argc, char** argv);
  * @brief Manage local MCP servers: `pico-agent mcp [list|add|remove|test]`
  */
 int pico_cli_run_mcp(int argc, char** argv);
+
+/**
+ * @brief Validate text (optionally wrapped in markdown code fences) against a JSON Schema subset.
+ */
+bool pico_cli_validate_json_schema(const char*         text,
+                                   const csilk_json_t* schema,
+                                   char*               err_buf,
+                                   size_t              err_cap);
 
 #ifdef __cplusplus
 }

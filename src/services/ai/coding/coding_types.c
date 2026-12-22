@@ -103,6 +103,35 @@ ai_approval_decision_to_string(ai_approval_decision_t decision)
     }
 }
 
+ai_env_policy_mode_t
+ai_env_policy_mode_from_string(const char* str)
+{
+    if (!str || !str[0]) {
+        return AI_ENV_POLICY_CORE;
+    }
+    if (strcasecmp(str, "all") == 0) {
+        return AI_ENV_POLICY_ALL;
+    }
+    if (strcasecmp(str, "none") == 0 || strcasecmp(str, "minimal") == 0) {
+        return AI_ENV_POLICY_NONE;
+    }
+    return AI_ENV_POLICY_CORE;
+}
+
+const char*
+ai_env_policy_mode_to_string(ai_env_policy_mode_t mode)
+{
+    switch (mode) {
+    case AI_ENV_POLICY_ALL:
+        return "all";
+    case AI_ENV_POLICY_NONE:
+        return "none";
+    case AI_ENV_POLICY_CORE:
+    default:
+        return "core";
+    }
+}
+
 void
 ai_approval_session_cache_init(ai_approval_session_cache_t* cache)
 {

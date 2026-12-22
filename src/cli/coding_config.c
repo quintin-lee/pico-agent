@@ -168,6 +168,116 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg)
         cfg->has_thinking = true;
         cfg->enable_thinking = csilk_json_bool_value(th);
     }
+    const csilk_json_t* ws = csilk_json_get(obj, "web_search");
+    if (ws && csilk_json_is_bool(ws)) {
+        cfg->has_web_search = true;
+        cfg->web_search = csilk_json_bool_value(ws);
+    }
+    const csilk_json_t* acp = csilk_json_get(obj, "auto_compact_pct");
+    if (acp && csilk_json_is_number(acp)) {
+        int v = (int)csilk_json_as_int64(acp, 0);
+        if (v == 0) {
+            cfg->auto_compact_pct = -1;
+        } else if (v >= 40 && v <= 95) {
+            cfg->auto_compact_pct = v;
+        }
+    }
+    const csilk_json_t* bell_n = csilk_json_get(obj, "bell");
+    if (bell_n && csilk_json_is_bool(bell_n)) {
+        cfg->has_bell = true;
+        cfg->bell = csilk_json_bool_value(bell_n);
+    }
+    const csilk_json_t* notify_n = csilk_json_get(obj, "notify");
+    if (notify_n) {
+        if (csilk_json_is_string(notify_n)) {
+            const char* ns = csilk_json_string_value(notify_n);
+            if (ns) {
+                snprintf(cfg->notify_cmd, sizeof(cfg->notify_cmd), "%s", ns);
+            }
+        } else if (csilk_json_is_array(notify_n)) {
+            size_t n = csilk_json_array_size(notify_n);
+            size_t pos = 0;
+            cfg->notify_cmd[0] = '\0';
+            for (size_t i = 0; i < n && pos + 4 < sizeof(cfg->notify_cmd); i++) {
+                const csilk_json_t* it = csilk_json_array_get(notify_n, i);
+                const char*         part = csilk_json_string_value(it);
+                if (!part) {
+                    continue;
+                }
+                if (pos > 0) {
+                    cfg->notify_cmd[pos++] = ' ';
+                }
+                if (pos + 2 >= sizeof(cfg->notify_cmd)) {
+                    break;
+                }
+                cfg->notify_cmd[pos++] = '\'';
+                for (const char* p = part; *p && pos + 5 < sizeof(cfg->notify_cmd); p++) {
+                    if (*p == '\'') {
+                        memcpy(cfg->notify_cmd + pos, "'\\''", 4);
+                        pos += 4;
+                    } else {
+                        cfg->notify_cmd[pos++] = *p;
+                    }
+                }
+                cfg->notify_cmd[pos++] = '\'';
+                cfg->notify_cmd[pos] = '\0';
+            }
+        }
+    }
+    const csilk_json_t* envp = csilk_json_get_object(obj, "shell_environment_policy");
+    if (envp && csilk_json_is_object(envp)) {
+        cfg->has_env_policy = true;
+        const char* inh = csilk_json_get_string(envp, "inherit");
+        if (inh && inh[0]) {
+            cfg->env_policy.mode = ai_env_policy_mode_from_string(inh);
+        }
+        const csilk_json_t* excl = csilk_json_get_array(envp, "exclude");
+        if (excl && csilk_json_is_array(excl)) {
+            size_t n = csilk_json_array_size(excl);
+            for (size_t i = 0; i < n && cfg->env_policy.exclude_count < AI_MAX_ENV_RULES; i++) {
+                const char* pat = csilk_json_string_value(csilk_json_array_get(excl, i));
+                if (pat && pat[0]) {
+                    snprintf(cfg->env_policy.exclude[cfg->env_policy.exclude_count++], 64, "%s", pat);
+                }
+            }
+        }
+        const csilk_json_t* incl = csilk_json_get_array(envp, "include");
+        if (incl && csilk_json_is_array(incl)) {
+            size_t n = csilk_json_array_size(incl);
+            for (size_t i = 0; i < n && cfg->env_policy.include_count < AI_MAX_ENV_RULES; i++) {
+                const char* pat = csilk_json_string_value(csilk_json_array_get(incl, i));
+                if (pat && pat[0]) {
+                    snprintf(cfg->env_policy.include[cfg->env_policy.include_count++], 64, "%s", pat);
+                }
+            }
+        }
+        const csilk_json_t* set_obj = csilk_json_get_object(envp, "set");
+        if (set_obj && csilk_json_is_object(set_obj)) {
+            size_t n = csilk_json_object_size(set_obj);
+            for (size_t i = 0; i < n; i++) {
+                const char*         k = csilk_json_object_key(set_obj, i);
+                const csilk_json_t* v = csilk_json_object_val(set_obj, i);
+                const char*         vs = v ? csilk_json_string_value(v) : NULL;
+                if (!k || !k[0] || !vs) {
+                    continue;
+                }
+                size_t slot = cfg->env_policy.set_count;
+                for (size_t j = 0; j < cfg->env_policy.set_count; j++) {
+                    if (strcmp(cfg->env_policy.set_keys[j], k) == 0) {
+                        slot = j;
+                        break;
+                    }
+                }
+                if (slot < AI_MAX_ENV_RULES) {
+                    snprintf(cfg->env_policy.set_keys[slot], 64, "%s", k);
+                    snprintf(cfg->env_policy.set_vals[slot], 256, "%s", vs);
+                    if (slot == cfg->env_policy.set_count) {
+                        cfg->env_policy.set_count++;
+                    }
+                }
+            }
+        }
+    }
     s = csilk_json_get_string(obj, "profile");
     if (s && s[0]) {
         snprintf(cfg->profile, sizeof(cfg->profile), "%s", s);
@@ -340,6 +450,57 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
             return -1;
         }
         add_extra_dir_unique(cfg, val);
+        return 0;
+    }
+    if (strcmp(key, "web_search") == 0) {
+        if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0) {
+            cfg->has_web_search = true;
+            cfg->web_search = true;
+            return 0;
+        }
+        if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0) {
+            cfg->has_web_search = true;
+            cfg->web_search = false;
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "auto_compact_pct") == 0) {
+        int v = atoi(val);
+        if (v == 0) {
+            cfg->auto_compact_pct = -1;
+            return 0;
+        }
+        if (v < 40 || v > 95) {
+            return -1;
+        }
+        cfg->auto_compact_pct = v;
+        return 0;
+    }
+    if (strcmp(key, "bell") == 0) {
+        if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0) {
+            cfg->has_bell = true;
+            cfg->bell = true;
+            return 0;
+        }
+        if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0) {
+            cfg->has_bell = true;
+            cfg->bell = false;
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "notify") == 0) {
+        snprintf(cfg->notify_cmd, sizeof(cfg->notify_cmd), "%s", val);
+        return 0;
+    }
+    if (strcmp(key, "env_policy") == 0 || strcmp(key, "shell_environment_policy") == 0) {
+        if (strcasecmp(val, "core") != 0 && strcasecmp(val, "all") != 0 &&
+            strcasecmp(val, "none") != 0 && strcasecmp(val, "minimal") != 0) {
+            return -1;
+        }
+        cfg->has_env_policy = true;
+        cfg->env_policy.mode = ai_env_policy_mode_from_string(val);
         return 0;
     }
     return -1;

@@ -3,6 +3,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <fnmatch.h>
 #include <limits.h>
 #include <poll.h>
 #include <pthread.h>
@@ -322,14 +323,14 @@ coding_resolve_path(const char* workspace_root,
 
 static pthread_once_t s_bwrap_once = PTHREAD_ONCE_INIT;
 static bool           s_bwrap_ok = false;
+static bool           s_bwrap_unshare_pid = false;
 
-static void
-probe_bwrap_once(void)
+static bool
+run_bwrap_probe(bool with_unshare_pid)
 {
     pid_t pid = fork();
     if (pid < 0) {
-        s_bwrap_ok = false;
-        return;
+        return false;
     }
     if (pid == 0) {
         int devnull = open("/dev/null", O_RDWR);
@@ -341,24 +342,45 @@ probe_bwrap_once(void)
                 close(devnull);
             }
         }
-        char* const argv[] = {
-            (char*)"bwrap",
-            (char*)"--ro-bind",
-            (char*)"/",
-            (char*)"/",
-            (char*)"--",
-            (char*)"/bin/true",
-            NULL,
-        };
-        execvp("bwrap", argv);
+        if (with_unshare_pid) {
+            char* const argv[] = {
+                (char*)"bwrap",
+                (char*)"--ro-bind",
+                (char*)"/",
+                (char*)"/",
+                (char*)"--dev",
+                (char*)"/dev",
+                (char*)"--proc",
+                (char*)"/proc",
+                (char*)"--unshare-pid",
+                (char*)"--",
+                (char*)"/bin/true",
+                NULL,
+            };
+            execvp("bwrap", argv);
+        } else {
+            char* const argv[] = {
+                (char*)"bwrap",
+                (char*)"--ro-bind",
+                (char*)"/",
+                (char*)"/",
+                (char*)"--",
+                (char*)"/bin/true",
+                NULL,
+            };
+            execvp("bwrap", argv);
+        }
         _exit(127);
     }
     int status = 0;
-    if (waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
-        s_bwrap_ok = true;
-    } else {
-        s_bwrap_ok = false;
-    }
+    return (waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+static void
+probe_bwrap_once(void)
+{
+    s_bwrap_ok = run_bwrap_probe(false);
+    s_bwrap_unshare_pid = s_bwrap_ok ? run_bwrap_probe(true) : false;
 }
 
 bool
@@ -366,6 +388,240 @@ coding_bwrap_available(void)
 {
     pthread_once(&s_bwrap_once, probe_bwrap_once);
     return s_bwrap_ok;
+}
+
+bool
+coding_bwrap_unshare_pid_available(void)
+{
+    pthread_once(&s_bwrap_once, probe_bwrap_once);
+    return s_bwrap_unshare_pid;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Child environment scrubbing (shell_environment_policy)                     */
+/* -------------------------------------------------------------------------- */
+
+extern char** environ;
+
+static pthread_mutex_t       s_env_policy_lock = PTHREAD_MUTEX_INITIALIZER;
+static ai_shell_env_policy_t s_env_policy;
+
+void
+coding_shell_env_policy_set(const ai_shell_env_policy_t* policy)
+{
+    pthread_mutex_lock(&s_env_policy_lock);
+    if (policy) {
+        s_env_policy = *policy;
+    } else {
+        memset(&s_env_policy, 0, sizeof(s_env_policy));
+    }
+    pthread_mutex_unlock(&s_env_policy_lock);
+}
+
+void
+coding_shell_env_policy_get(ai_shell_env_policy_t* out)
+{
+    if (!out) {
+        return;
+    }
+    pthread_mutex_lock(&s_env_policy_lock);
+    *out = s_env_policy;
+    pthread_mutex_unlock(&s_env_policy_lock);
+}
+
+void
+coding_shell_env_policy_reset(void)
+{
+    pthread_mutex_lock(&s_env_policy_lock);
+    memset(&s_env_policy, 0, sizeof(s_env_policy));
+    pthread_mutex_unlock(&s_env_policy_lock);
+}
+
+bool
+coding_shell_env_is_secret_key(const char* key)
+{
+    if (!key || !key[0]) {
+        return false;
+    }
+    static const char* const k_exempt[] = {
+        "KEYMAP",
+        "GPG_TTY",
+    };
+    for (size_t i = 0; i < sizeof(k_exempt) / sizeof(k_exempt[0]); i++) {
+        if (strcasecmp(key, k_exempt[i]) == 0) {
+            return false;
+        }
+    }
+    static const char* const k_secret_substrings[] = {
+        "KEY",
+        "SECRET",
+        "TOKEN",
+        "PASSWORD",
+        "PASSWD",
+        "CREDENTIAL",
+        "PRIVATE",
+        "AUTH",
+        "COOKIE",
+        "DSN",
+        "BEARER",
+    };
+    for (size_t i = 0; i < sizeof(k_secret_substrings) / sizeof(k_secret_substrings[0]); i++) {
+        if (strcasestr(key, k_secret_substrings[i]) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool
+env_key_matches_patterns(const char* key,
+                         const char  patterns[AI_MAX_ENV_RULES][64],
+                         size_t      count)
+{
+    for (size_t i = 0; i < count; i++) {
+        if (!patterns[i][0]) {
+            continue;
+        }
+        if (fnmatch(patterns[i], key, FNM_CASEFOLD) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool
+is_minimal_env_key(const char* key)
+{
+    static const char* const k_minimal[] = {
+        "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "COLORTERM", "TMPDIR", "TZ",
+    };
+    if (strncmp(key, "LC_", 3) == 0) {
+        return true;
+    }
+    for (size_t i = 0; i < sizeof(k_minimal) / sizeof(k_minimal[0]); i++) {
+        if (strcmp(key, k_minimal[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool
+env_list_set(char*** list_ptr, size_t* count_ptr, size_t* cap_ptr, const char* key, const char* val)
+{
+    size_t klen = strlen(key);
+    size_t vlen = val ? strlen(val) : 0;
+    char*  entry = (char*)malloc(klen + 1 + vlen + 1);
+    if (!entry) {
+        return false;
+    }
+    memcpy(entry, key, klen);
+    entry[klen] = '=';
+    if (vlen > 0) {
+        memcpy(entry + klen + 1, val, vlen);
+    }
+    entry[klen + 1 + vlen] = '\0';
+
+    for (size_t i = 0; i < *count_ptr; i++) {
+        if (strncmp((*list_ptr)[i], key, klen) == 0 && (*list_ptr)[i][klen] == '=') {
+            free((*list_ptr)[i]);
+            (*list_ptr)[i] = entry;
+            return true;
+        }
+    }
+    if (*count_ptr + 2 > *cap_ptr) {
+        size_t ncap = (*cap_ptr == 0) ? 32 : (*cap_ptr * 2);
+        char** nl = (char**)realloc(*list_ptr, ncap * sizeof(char*));
+        if (!nl) {
+            free(entry);
+            return false;
+        }
+        *list_ptr = nl;
+        *cap_ptr = ncap;
+    }
+    (*list_ptr)[(*count_ptr)++] = entry;
+    (*list_ptr)[*count_ptr] = NULL;
+    return true;
+}
+
+char**
+coding_shell_build_child_env(ai_sandbox_mode_t sandbox_mode)
+{
+    ai_shell_env_policy_t pol;
+    coding_shell_env_policy_get(&pol);
+
+    char** list = NULL;
+    size_t count = 0;
+    size_t cap = 0;
+    bool   has_path = false;
+
+    if (environ) {
+        for (size_t i = 0; environ[i] != NULL; i++) {
+            const char* eq = strchr(environ[i], '=');
+            if (!eq || eq == environ[i]) {
+                continue;
+            }
+            size_t klen = (size_t)(eq - environ[i]);
+            char*  key = (char*)malloc(klen + 1);
+            if (!key) {
+                continue;
+            }
+            memcpy(key, environ[i], klen);
+            key[klen] = '\0';
+
+            bool keep = false;
+            if (env_key_matches_patterns(key, pol.exclude, pol.exclude_count)) {
+                keep = false;
+            } else if (env_key_matches_patterns(key, pol.include, pol.include_count)) {
+                keep = true;
+            } else if (pol.mode == AI_ENV_POLICY_NONE) {
+                keep = is_minimal_env_key(key);
+            } else if (pol.mode == AI_ENV_POLICY_CORE &&
+                       sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS) {
+                keep = !coding_shell_env_is_secret_key(key);
+            } else {
+                keep = true;
+            }
+
+            if (keep) {
+                if (strcmp(key, "PATH") == 0) {
+                    has_path = true;
+                }
+                env_list_set(&list, &count, &cap, key, eq + 1);
+            }
+            free(key);
+        }
+    }
+
+    for (size_t i = 0; i < pol.set_count; i++) {
+        if (pol.set_keys[i][0]) {
+            if (strcmp(pol.set_keys[i], "PATH") == 0) {
+                has_path = true;
+            }
+            env_list_set(&list, &count, &cap, pol.set_keys[i], pol.set_vals[i]);
+        }
+    }
+
+    if (!has_path) {
+        env_list_set(&list, &count, &cap, "PATH", "/usr/local/bin:/usr/bin:/bin");
+    }
+
+    if (!list) {
+        list = (char**)calloc(1, sizeof(char*));
+    }
+    return list;
+}
+
+void
+coding_shell_free_child_env(char** envp)
+{
+    if (!envp) {
+        return;
+    }
+    for (size_t i = 0; envp[i] != NULL; i++) {
+        free(envp[i]);
+    }
+    free(envp);
 }
 
 typedef struct {
@@ -600,12 +856,31 @@ coding_shell_run_ex(const char*            workspace_root,
     }
 
     bool use_bwrap = (sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS) && coding_bwrap_available();
+    bool use_unshare_pid = use_bwrap && coding_bwrap_unshare_pid_available();
     if (sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS) {
         snprintf(out_res->sandbox_backend, sizeof(out_res->sandbox_backend), "danger-full-access");
     } else if (use_bwrap) {
         snprintf(out_res->sandbox_backend, sizeof(out_res->sandbox_backend), "bwrap");
     } else {
         snprintf(out_res->sandbox_backend, sizeof(out_res->sandbox_backend), "direct");
+    }
+
+    char extra_git_hooks[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
+    char extra_git_config[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
+    bool extra_has_hooks[AI_MAX_EXTRA_WRITABLE_DIRS] = {false};
+    bool extra_has_config[AI_MAX_EXTRA_WRITABLE_DIRS] = {false};
+    for (size_t i = 0; i < extra_n; i++) {
+        struct stat egst;
+        if (snprintf(extra_git_hooks[i], sizeof(extra_git_hooks[i]), "%s/.git/hooks", extra_real[i]) <
+                (int)sizeof(extra_git_hooks[i]) &&
+            stat(extra_git_hooks[i], &egst) == 0 && S_ISDIR(egst.st_mode)) {
+            extra_has_hooks[i] = true;
+        }
+        if (snprintf(extra_git_config[i], sizeof(extra_git_config[i]), "%s/.git/config", extra_real[i]) <
+                (int)sizeof(extra_git_config[i]) &&
+            stat(extra_git_config[i], &egst) == 0 && S_ISREG(egst.st_mode)) {
+            extra_has_config[i] = true;
+        }
     }
 
     int out_pipe[2] = {-1, -1};
@@ -624,8 +899,10 @@ coding_shell_run_ex(const char*            workspace_root,
         return -1;
     }
 
-    pid_t pid = fork();
+    char** child_env = coding_shell_build_child_env(sandbox_mode);
+    pid_t  pid = fork();
     if (pid < 0) {
+        coding_shell_free_child_env(child_env);
         close(out_pipe[0]);
         close(out_pipe[1]);
         close(err_pipe[0]);
@@ -652,7 +929,7 @@ coding_shell_run_ex(const char*            workspace_root,
         close(err_pipe[1]);
 
         if (use_bwrap) {
-            const char* argv[64];
+            const char* argv[128];
             int         idx = 0;
             argv[idx++] = "bwrap";
             argv[idx++] = "--die-with-parent";
@@ -666,6 +943,9 @@ coding_shell_run_ex(const char*            workspace_root,
             argv[idx++] = "/proc";
             argv[idx++] = "--tmpfs";
             argv[idx++] = "/tmp";
+            if (use_unshare_pid) {
+                argv[idx++] = "--unshare-pid";
+            }
             if (!allow_network) {
                 argv[idx++] = "--unshare-net";
             }
@@ -673,20 +953,32 @@ coding_shell_run_ex(const char*            workspace_root,
                 argv[idx++] = "--bind";
                 argv[idx++] = root_real;
                 argv[idx++] = root_real;
-                for (size_t i = 0; i < extra_n && idx + 3 < 56; i++) {
+                for (size_t i = 0; i < extra_n && idx + 3 < 110; i++) {
                     argv[idx++] = "--bind";
                     argv[idx++] = extra_real[i];
                     argv[idx++] = extra_real[i];
                 }
-                if (has_git_hooks && idx + 3 < 59) {
+                if (has_git_hooks && idx + 3 < 120) {
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = git_hooks_path;
                     argv[idx++] = git_hooks_path;
                 }
-                if (has_git_config && idx + 3 < 59) {
+                if (has_git_config && idx + 3 < 120) {
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = git_config_path;
                     argv[idx++] = git_config_path;
+                }
+                for (size_t i = 0; i < extra_n && idx + 6 < 120; i++) {
+                    if (extra_has_hooks[i]) {
+                        argv[idx++] = "--ro-bind";
+                        argv[idx++] = extra_git_hooks[i];
+                        argv[idx++] = extra_git_hooks[i];
+                    }
+                    if (extra_has_config[i]) {
+                        argv[idx++] = "--ro-bind";
+                        argv[idx++] = extra_git_config[i];
+                        argv[idx++] = extra_git_config[i];
+                    }
                 }
             } else {
                 if (strncmp(root_real, "/tmp/", 5) == 0 || strcmp(root_real, "/tmp") == 0) {
@@ -695,7 +987,7 @@ coding_shell_run_ex(const char*            workspace_root,
                     argv[idx++] = root_real;
                     argv[idx++] = root_real;
                 }
-                for (size_t i = 0; i < extra_n && idx + 3 < 59; i++) {
+                for (size_t i = 0; i < extra_n && idx + 3 < 120; i++) {
                     if (strncmp(extra_real[i], "/tmp/", 5) == 0 ||
                         strcmp(extra_real[i], "/tmp") == 0) {
                         argv[idx++] = "--ro-bind";
@@ -711,16 +1003,21 @@ coding_shell_run_ex(const char*            workspace_root,
             argv[idx++] = "-c";
             argv[idx++] = command;
             argv[idx] = NULL;
-            execvp("bwrap", (char* const*)argv);
+            execvpe("bwrap", (char* const*)argv, child_env);
             _exit(127);
         }
 
         if (chdir(eff_cwd) != 0) {
             _exit(126);
         }
-        execl("/bin/sh", "sh", "-c", command, (char*)NULL);
+        {
+            char* const sh_argv[] = {(char*)"sh", (char*)"-c", (char*)command, NULL};
+            execve("/bin/sh", sh_argv, child_env);
+        }
         _exit(127);
     }
+
+    coding_shell_free_child_env(child_env);
 
     (void)setpgid(pid, pid);
     close(out_pipe[1]);
@@ -1048,26 +1345,74 @@ coding_exec_policy_get_rules(ai_exec_policy_rule_t* out, size_t max_rules)
     return n;
 }
 
-ai_exec_rule_action_t
-coding_exec_policy_match_rule(const char* command)
+static const char*
+skip_leading_env_assignments(const char* seg)
 {
-    if (!command || !command[0]) {
-        return AI_EXEC_RULE_NONE;
+    const char* p = seg;
+    while (*p) {
+        while (*p && isspace((unsigned char)*p)) {
+            p++;
+        }
+        if (!*p) {
+            break;
+        }
+        /* Check KEY=VALUE prefix */
+        if (isalpha((unsigned char)*p) || *p == '_') {
+            const char* k = p + 1;
+            while (*k && (isalnum((unsigned char)*k) || *k == '_')) {
+                k++;
+            }
+            if (*k == '=') {
+                p = k + 1;
+                char quote = 0;
+                while (*p) {
+                    if (quote) {
+                        if (*p == '\\' && quote == '"' && p[1]) {
+                            p += 2;
+                            continue;
+                        }
+                        if (*p == quote) {
+                            quote = 0;
+                        }
+                        p++;
+                    } else if (*p == '\'' || *p == '"') {
+                        quote = *p++;
+                    } else if (*p == '\\' && p[1]) {
+                        p += 2;
+                    } else if (isspace((unsigned char)*p)) {
+                        break;
+                    } else {
+                        p++;
+                    }
+                }
+                continue;
+            }
+        }
+        break;
     }
-    while (*command && isspace((unsigned char)*command)) {
-        command++;
+    while (*p && isspace((unsigned char)*p)) {
+        p++;
+    }
+    return p;
+}
+
+static ai_exec_rule_action_t
+match_single_segment_locked(const char* seg)
+{
+    const char* p = skip_leading_env_assignments(seg);
+    if (!p || !p[0]) {
+        return AI_EXEC_RULE_NONE;
     }
     ai_exec_rule_action_t best_action = AI_EXEC_RULE_NONE;
     size_t                best_len = 0;
-    pthread_mutex_lock(&s_exec_rules_lock);
     for (size_t i = 0; i < s_exec_rules_count; i++) {
         const char* pfx = s_exec_rules[i].prefix;
         size_t      plen = strlen(pfx);
         if (plen == 0) {
             continue;
         }
-        if (strncmp(command, pfx, plen) == 0 &&
-            (command[plen] == '\0' || isspace((unsigned char)command[plen]))) {
+        if (strncmp(p, pfx, plen) == 0 &&
+            (p[plen] == '\0' || isspace((unsigned char)p[plen]))) {
             ai_exec_rule_action_t act = s_exec_rules[i].action;
             if (act > best_action || (act == best_action && plen > best_len)) {
                 best_action = act;
@@ -1075,8 +1420,112 @@ coding_exec_policy_match_rule(const char* command)
             }
         }
     }
-    pthread_mutex_unlock(&s_exec_rules_lock);
     return best_action;
+}
+
+ai_exec_rule_action_t
+coding_exec_policy_match_rule(const char* command)
+{
+    if (!command || !command[0]) {
+        return AI_EXEC_RULE_NONE;
+    }
+    bool   saw_segment = false;
+    bool   all_allow = true;
+    bool   any_prompt = false;
+    bool   any_forbid = false;
+    char   quote = 0;
+    const char* p = command;
+    const char* seg_start = command;
+
+    pthread_mutex_lock(&s_exec_rules_lock);
+    for (;;) {
+        bool at_end = (*p == '\0');
+        bool is_sep = false;
+        size_t sep_len = 0;
+
+        if (!at_end) {
+            if (quote) {
+                if (*p == '\\' && quote == '"' && p[1]) {
+                    p += 2;
+                    continue;
+                }
+                if (*p == quote) {
+                    quote = 0;
+                }
+                p++;
+                continue;
+            }
+            if (*p == '\\' && p[1]) {
+                p += 2;
+                continue;
+            }
+            if (*p == '\'' || *p == '"') {
+                quote = *p++;
+                continue;
+            }
+            if (p[0] == '&' && p[1] == '&') {
+                is_sep = true;
+                sep_len = 2;
+            } else if (p[0] == '|' && p[1] == '|') {
+                is_sep = true;
+                sep_len = 2;
+            } else if (*p == ';' || *p == '|' || *p == '\n') {
+                is_sep = true;
+                sep_len = 1;
+            }
+        }
+
+        if (at_end || is_sep) {
+            size_t slen = (size_t)(p - seg_start);
+            while (slen > 0 && isspace((unsigned char)seg_start[slen - 1])) {
+                slen--;
+            }
+            const char* ts = seg_start;
+            while (slen > 0 && isspace((unsigned char)*ts)) {
+                ts++;
+                slen--;
+            }
+            if (slen > 0) {
+                char* seg = (char*)malloc(slen + 1);
+                if (seg) {
+                    memcpy(seg, ts, slen);
+                    seg[slen] = '\0';
+                    ai_exec_rule_action_t act = match_single_segment_locked(seg);
+                    free(seg);
+                    saw_segment = true;
+                    if (act == AI_EXEC_RULE_FORBID) {
+                        any_forbid = true;
+                        break;
+                    }
+                    if (act == AI_EXEC_RULE_PROMPT) {
+                        any_prompt = true;
+                    }
+                    if (act != AI_EXEC_RULE_ALLOW) {
+                        all_allow = false;
+                    }
+                }
+            }
+            if (at_end) {
+                break;
+            }
+            p += sep_len;
+            seg_start = p;
+            continue;
+        }
+        p++;
+    }
+    pthread_mutex_unlock(&s_exec_rules_lock);
+
+    if (any_forbid) {
+        return AI_EXEC_RULE_FORBID;
+    }
+    if (any_prompt) {
+        return AI_EXEC_RULE_PROMPT;
+    }
+    if (saw_segment && all_allow) {
+        return AI_EXEC_RULE_ALLOW;
+    }
+    return AI_EXEC_RULE_NONE;
 }
 
 bool

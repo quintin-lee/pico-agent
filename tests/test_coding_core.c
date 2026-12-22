@@ -481,6 +481,68 @@ main(void)
     csilk_json_free(f_cmd);
     coding_exec_policy_clear_rules();
 
+    /* 20b. Chained exec_policy matching & shell_environment_policy scrubbing */
+    ai_exec_policy_rule_t chain_rules[3] = {
+        {.prefix = "echo", .action = AI_EXEC_RULE_ALLOW},
+        {.prefix = "dangerous_tool", .action = AI_EXEC_RULE_PROMPT},
+        {.prefix = "rm -rf", .action = AI_EXEC_RULE_FORBID},
+    };
+    coding_exec_policy_set_rules(chain_rules, 3);
+    assert(coding_exec_policy_match_rule("echo hi && rm -rf /tmp/x") == AI_EXEC_RULE_FORBID);
+    assert(coding_exec_policy_match_rule("echo hi | dangerous_tool") == AI_EXEC_RULE_PROMPT);
+    assert(coding_exec_policy_match_rule("echo hi && FOO=1 echo ok") == AI_EXEC_RULE_ALLOW);
+    assert(coding_exec_policy_match_rule("echo 'rm -rf fake'") == AI_EXEC_RULE_ALLOW);
+    assert(coding_exec_policy_match_rule("echo hi && unknown_cmd") == AI_EXEC_RULE_NONE);
+    coding_exec_policy_clear_rules();
+
+    setenv("AI_API_KEY", "super-secret-xyz", 1);
+    setenv("SAFE_CUSTOM_VAR", "hello123", 1);
+    setenv("CUSTOM_TOKEN_VAR", "tok-hidden", 1);
+    coding_shell_env_policy_reset();
+    coding_shell_result_t env_res;
+    assert(coding_shell_run(ws,
+                            NULL,
+                            "printenv AI_API_KEY; printenv SAFE_CUSTOM_VAR; printenv CUSTOM_TOKEN_VAR",
+                            AI_SANDBOX_WORKSPACE_WRITE,
+                            false,
+                            5000,
+                            NULL,
+                            NULL,
+                            NULL,
+                            &env_res) == 0);
+    assert(env_res.stdout_buf && strstr(env_res.stdout_buf, "super-secret-xyz") == NULL);
+    assert(env_res.stdout_buf && strstr(env_res.stdout_buf, "tok-hidden") == NULL);
+    assert(env_res.stdout_buf && strstr(env_res.stdout_buf, "hello123") != NULL);
+    coding_shell_result_free(&env_res);
+
+    ai_shell_env_policy_t epol;
+    memset(&epol, 0, sizeof(epol));
+    epol.mode = AI_ENV_POLICY_CORE;
+    snprintf(epol.include[0], 64, "CUSTOM_TOKEN_VAR");
+    epol.include_count = 1;
+    snprintf(epol.set_keys[0], 64, "INJECTED_FOO");
+    snprintf(epol.set_vals[0], 256, "bar_val");
+    epol.set_count = 1;
+    coding_shell_env_policy_set(&epol);
+    assert(coding_shell_run(ws,
+                            NULL,
+                            "printenv CUSTOM_TOKEN_VAR; printenv INJECTED_FOO; printenv AI_API_KEY",
+                            AI_SANDBOX_WORKSPACE_WRITE,
+                            false,
+                            5000,
+                            NULL,
+                            NULL,
+                            NULL,
+                            &env_res) == 0);
+    assert(env_res.stdout_buf && strstr(env_res.stdout_buf, "tok-hidden") != NULL);
+    assert(env_res.stdout_buf && strstr(env_res.stdout_buf, "bar_val") != NULL);
+    assert(env_res.stdout_buf && strstr(env_res.stdout_buf, "super-secret-xyz") == NULL);
+    coding_shell_result_free(&env_res);
+    coding_shell_env_policy_reset();
+    unsetenv("AI_API_KEY");
+    unsetenv("SAFE_CUSTOM_VAR");
+    unsetenv("CUSTOM_TOKEN_VAR");
+
     /* 21. Real local stdio MCP server E2E */
     char mcp_py[600];
     snprintf(mcp_py, sizeof(mcp_py), "%s/echo_mcp.py", fake_home);
