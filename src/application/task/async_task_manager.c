@@ -1,7 +1,7 @@
 #include "application/task/async_task_manager.h"
 #include "application/notification/usecases.h"
 #include "infrastructure/repositories/async_task_repo_impl.h"
-#include "core/scheduler/scheduler_worker_pool.h"
+#include "common/worker_pool.h"
 #include "common/db.h"
 #include "common/response.h"
 #include <pthread.h>

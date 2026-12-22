@@ -1,6 +1,6 @@
 #include "common/sse_async.h"
 #include "common/sse.h"
-#include "core/scheduler/scheduler_worker_pool.h"
+#include "common/worker_pool.h"
 #include "csilk/core/config/hooks.h"
 #include "csilk/core/ctx/context.h"
 #include "csilk/core/ctx/response.h"

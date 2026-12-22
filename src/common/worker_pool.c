@@ -1,10 +1,10 @@
-#include "core/scheduler/scheduler_worker_pool.h"
+#include "common/worker_pool.h"
 
 #include <pthread.h>
 #include <stdlib.h>
 
 /**
- * @file scheduler_worker_pool.c
+ * @file worker_pool.c
  * @brief 基于 pthread 的固定大小工作线程池实现
  *
  * 队列用单向链表 + 互斥锁 + 条件变量实现：生产者 submit 时加锁入队并 signal，

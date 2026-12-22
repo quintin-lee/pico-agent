@@ -27,12 +27,6 @@ find_package(Threads REQUIRED)
 # ── 源文件 ──────────────────────────────────────────────────────────────
 file(GLOB_RECURSE PICO_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.c")
 
-# decimal 使用原生 __int128 后端，-Wpedantic 下豁免（与 Minefolio 一致）
-set_source_files_properties(
-  "${CMAKE_SOURCE_DIR}/src/core/financial/decimal.c"
-  "${CMAKE_SOURCE_DIR}/src/core/financial/decimal_parse.c"
-  PROPERTIES COMPILE_OPTIONS "-Wno-pedantic")
-
 add_executable(pico-agent ${PICO_SOURCES})
 
 target_compile_options(pico-agent PRIVATE

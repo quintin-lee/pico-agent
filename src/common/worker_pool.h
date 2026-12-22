@@ -4,10 +4,10 @@
 #include <stddef.h>
 
 /**
- * @file scheduler_worker_pool.h
- * @brief 调度器工作线程池接口
+ * @file worker_pool.h
+ * @brief 通用工作线程池接口
  *
- * 线程池用于异步执行定时任务（如 AI 任务、行情刷新），避免阻塞调度主循环。
+ * 线程池用于异步执行后台任务（如异步 AI 任务、SSE 流式处理），避免阻塞主事件循环。
  * 任务以 FIFO 队列形式排队，由固定数量的工作线程竞争取出执行。
  */
 
