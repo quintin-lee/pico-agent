@@ -60,3 +60,20 @@ JWT_SECRET='your-strong-random-secret' ./scripts/run.sh
 ## 构建产物
 
 `build/pico-agent` 为可执行文件；`config/` 与 `sql/` 会在构建时复制到 `build/`。
+
+## Docker Compose 部署
+
+镜像在构建阶段从固定 git tag 克隆并静态构建 csilk / csilk-ai / cmod，宿主机无需这些仓库。
+
+```bash
+cp .env.example .env
+# 编辑 .env，设置强随机 JWT_SECRET（例如 openssl rand -hex 32）
+docker compose up -d --build
+curl http://localhost:8080/healthz
+```
+
+- 端口：`HOST_PORT`（默认 8080）映射到容器 8080。
+- 数据：SQLite 数据库位于命名卷 `pico-agent-data` 的 `/app/data/pico-agent.db`。
+- 配置：`config/ai.json` 以只读方式挂载，可在宿主机修改模型配置后重启容器生效。
+- 其余环境变量见 `.env.example`；容器内保留鉴权，`JWT_SECRET` 必需。
+- 健康检查：`GET /healthz`。

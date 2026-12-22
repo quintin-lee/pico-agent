@@ -1,0 +1,11 @@
+build/
+data/
+*.db
+*.db-shm
+*.db-wal
+.git/
+.gitignore
+.serena/
+.env
+.env.*
+!.env.example

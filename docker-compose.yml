@@ -1,0 +1,44 @@
+# pico-agent deployment
+#
+# Quick start:
+#   cp .env.example .env
+#   # edit .env and set a strong JWT_SECRET
+#   docker compose up -d --build
+#   curl http://localhost:8080/healthz
+#
+# The image builds csilk / csilk-ai / cmod from pinned git tags, so no
+# sibling repositories are required on the Docker host.
+
+services:
+  pico-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: pico-agent:local
+    container_name: pico-agent
+    ports:
+      - "${HOST_PORT:-8080}:8080"
+    environment:
+      JWT_SECRET: "${JWT_SECRET:?JWT_SECRET is required}"
+      PICO_AGENT_DB_DRIVER: "${PICO_AGENT_DB_DRIVER:-sqlite}"
+      PICO_AGENT_DB_DSN: /app/data/pico-agent.db
+      PICO_AGENT_WORKERS: "${PICO_AGENT_WORKERS:-4}"
+      PICO_AGENT_READ_TIMEOUT_MS: "${PICO_AGENT_READ_TIMEOUT_MS:-0}"
+      CORS_ORIGIN: "${CORS_ORIGIN:-}"
+      TZ: "${TZ:-Asia/Shanghai}"
+    volumes:
+      - pico-agent-data:/app/data
+      # Edit model providers / system prompt on the host without rebuilding.
+      - ./config/ai.json:/app/config/ai.json:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 1.0
+
+volumes:
+  pico-agent-data:
