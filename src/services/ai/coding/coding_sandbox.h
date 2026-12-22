@@ -56,6 +56,25 @@ int coding_resolve_path(const char* workspace_root,
 bool coding_bwrap_available(void);
 
 /**
+ * @brief Returns true if Linux Landlock LSM is supported by the running kernel.
+ */
+bool coding_landlock_available(void);
+
+/**
+ * @brief Returns the active Linux Landlock ABI version (0 if unsupported).
+ */
+int coding_landlock_abi_version(void);
+
+/**
+ * @brief Apply Linux Landlock filesystem restrictions to the calling process.
+ */
+bool coding_landlock_apply(const char*        workspace_root,
+                           const char* const* extra_writable_dirs,
+                           size_t             extra_writable_dir_count,
+                           ai_sandbox_mode_t  sandbox_mode,
+                           bool               allow_pty);
+
+/**
  * @brief Run a shell command with process-group isolation, timeout, cancel token,
  *        optional bubblewrap sandboxing, streaming output callbacks, and head/tail truncation.
  */

@@ -18,6 +18,16 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef __linux__
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#if defined(__has_include) && __has_include(<linux/landlock.h>)
+#include <linux/landlock.h>
+#define PICO_HAVE_LINUX_LANDLOCK 1
+#endif
+#endif
+
 #define CODING_SHELL_DEFAULT_TIMEOUT_MS 30000
 #define CODING_SHELL_MAX_TIMEOUT_MS 300000
 #define CODING_SHELL_INLINE_LIMIT 16384
@@ -537,6 +547,154 @@ coding_bwrap_unshare_pid_available(void)
     return s_bwrap_unshare_pid;
 }
 
+static pthread_once_t s_landlock_once = PTHREAD_ONCE_INIT;
+static int            s_landlock_abi = 0;
+
+static void
+probe_landlock_once(void)
+{
+#ifdef PICO_HAVE_LINUX_LANDLOCK
+    long abi = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
+    if (abi >= 1) {
+        s_landlock_abi = (int)abi;
+    } else {
+        s_landlock_abi = 0;
+    }
+#else
+    s_landlock_abi = 0;
+#endif
+}
+
+int
+coding_landlock_abi_version(void)
+{
+    pthread_once(&s_landlock_once, probe_landlock_once);
+    return s_landlock_abi;
+}
+
+bool
+coding_landlock_available(void)
+{
+    return coding_landlock_abi_version() >= 1;
+}
+
+#ifdef PICO_HAVE_LINUX_LANDLOCK
+static void
+landlock_add_path(int ruleset_fd, const char* path, uint64_t access, uint64_t file_mask)
+{
+    if (!path || !path[0]) {
+        return;
+    }
+    int fd = open(path, O_PATH | O_CLOEXEC);
+    if (fd < 0) {
+        return;
+    }
+    struct stat st;
+    if (fstat(fd, &st) == 0) {
+        uint64_t eff = S_ISDIR(st.st_mode) ? access : (access & file_mask);
+        if (eff != 0) {
+            struct landlock_path_beneath_attr attr;
+            memset(&attr, 0, sizeof(attr));
+            attr.allowed_access = eff;
+            attr.parent_fd = fd;
+            (void)syscall(SYS_landlock_add_rule, ruleset_fd, LANDLOCK_RULE_PATH_BENEATH, &attr, 0);
+        }
+    }
+    close(fd);
+}
+#endif
+
+bool
+coding_landlock_apply(const char*        workspace_root,
+                      const char* const* extra_writable_dirs,
+                      size_t             extra_writable_dir_count,
+                      ai_sandbox_mode_t  sandbox_mode,
+                      bool               allow_pty)
+{
+    if (sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS) {
+        return true;
+    }
+#ifdef PICO_HAVE_LINUX_LANDLOCK
+    int abi = coding_landlock_abi_version();
+    if (abi < 1) {
+        return false;
+    }
+    uint64_t fs_read = LANDLOCK_ACCESS_FS_EXECUTE |
+                       LANDLOCK_ACCESS_FS_READ_FILE |
+                       LANDLOCK_ACCESS_FS_READ_DIR;
+    uint64_t fs_write = LANDLOCK_ACCESS_FS_WRITE_FILE |
+                        LANDLOCK_ACCESS_FS_REMOVE_DIR |
+                        LANDLOCK_ACCESS_FS_REMOVE_FILE |
+                        LANDLOCK_ACCESS_FS_MAKE_CHAR |
+                        LANDLOCK_ACCESS_FS_MAKE_DIR |
+                        LANDLOCK_ACCESS_FS_MAKE_REG |
+                        LANDLOCK_ACCESS_FS_MAKE_SOCK |
+                        LANDLOCK_ACCESS_FS_MAKE_FIFO |
+                        LANDLOCK_ACCESS_FS_MAKE_BLOCK |
+                        LANDLOCK_ACCESS_FS_MAKE_SYM;
+    uint64_t file_mask = LANDLOCK_ACCESS_FS_EXECUTE |
+                         LANDLOCK_ACCESS_FS_READ_FILE |
+                         LANDLOCK_ACCESS_FS_WRITE_FILE;
+    uint64_t fs_file_rw = LANDLOCK_ACCESS_FS_READ_FILE |
+                          LANDLOCK_ACCESS_FS_WRITE_FILE;
+#ifdef LANDLOCK_ACCESS_FS_REFER
+    if (abi >= 2) {
+        fs_write |= LANDLOCK_ACCESS_FS_REFER;
+    }
+#endif
+#ifdef LANDLOCK_ACCESS_FS_TRUNCATE
+    if (abi >= 3) {
+        fs_write |= LANDLOCK_ACCESS_FS_TRUNCATE;
+        file_mask |= LANDLOCK_ACCESS_FS_TRUNCATE;
+        fs_file_rw |= LANDLOCK_ACCESS_FS_TRUNCATE;
+    }
+#endif
+
+    struct landlock_ruleset_attr ruleset_attr;
+    memset(&ruleset_attr, 0, sizeof(ruleset_attr));
+    ruleset_attr.handled_access_fs = fs_read | fs_write;
+
+    int ruleset_fd = (int)syscall(
+        SYS_landlock_create_ruleset, &ruleset_attr, sizeof(ruleset_attr), 0);
+    if (ruleset_fd < 0) {
+        return false;
+    }
+
+    landlock_add_path(ruleset_fd, "/", fs_read, file_mask);
+    landlock_add_path(ruleset_fd, "/dev/null", fs_file_rw, file_mask);
+    if (allow_pty) {
+        landlock_add_path(ruleset_fd, "/dev/tty", fs_file_rw, file_mask);
+        landlock_add_path(ruleset_fd, "/dev/pts", fs_read | fs_write, file_mask);
+    }
+    if (sandbox_mode == AI_SANDBOX_WORKSPACE_WRITE) {
+        landlock_add_path(ruleset_fd, workspace_root, fs_read | fs_write, file_mask);
+        for (size_t i = 0; i < extra_writable_dir_count; i++) {
+            if (extra_writable_dirs && extra_writable_dirs[i] && extra_writable_dirs[i][0]) {
+                landlock_add_path(ruleset_fd, extra_writable_dirs[i], fs_read | fs_write, file_mask);
+            }
+        }
+        const char* tmpdir = getenv("TMPDIR");
+        if (tmpdir && tmpdir[0] && strcmp(tmpdir, "/tmp") != 0 && strcmp(tmpdir, "/") != 0) {
+            landlock_add_path(ruleset_fd, tmpdir, fs_read | fs_write, file_mask);
+        }
+    }
+
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+        close(ruleset_fd);
+        return false;
+    }
+    long rc = syscall(SYS_landlock_restrict_self, ruleset_fd, 0);
+    close(ruleset_fd);
+    return (rc == 0);
+#else
+    (void)workspace_root;
+    (void)extra_writable_dirs;
+    (void)extra_writable_dir_count;
+    (void)allow_pty;
+    return false;
+#endif
+}
+
 /* -------------------------------------------------------------------------- */
 /* Child environment scrubbing (shell_environment_policy)                     */
 /* -------------------------------------------------------------------------- */
@@ -1034,12 +1192,27 @@ coding_shell_run_ex(const char*            workspace_root,
         timeout_ms = CODING_SHELL_MAX_TIMEOUT_MS;
     }
 
-    bool use_bwrap = (sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS) && coding_bwrap_available();
+    const char* forced_backend = getenv("PICO_AGENT_SANDBOX_BACKEND");
+    bool        use_bwrap = false;
+    bool        use_landlock = false;
+    if (sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS) {
+        if (forced_backend && strcasecmp(forced_backend, "landlock") == 0) {
+            use_landlock = coding_landlock_available();
+        } else if (forced_backend && strcasecmp(forced_backend, "direct") == 0) {
+            use_bwrap = false;
+            use_landlock = false;
+        } else {
+            use_bwrap = coding_bwrap_available();
+            use_landlock = !use_bwrap && coding_landlock_available();
+        }
+    }
     bool use_unshare_pid = use_bwrap && coding_bwrap_unshare_pid_available();
     if (sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS) {
         snprintf(out_res->sandbox_backend, sizeof(out_res->sandbox_backend), "danger-full-access");
     } else if (use_bwrap) {
         snprintf(out_res->sandbox_backend, sizeof(out_res->sandbox_backend), "bwrap");
+    } else if (use_landlock) {
+        snprintf(out_res->sandbox_backend, sizeof(out_res->sandbox_backend), "landlock");
     } else {
         snprintf(out_res->sandbox_backend, sizeof(out_res->sandbox_backend), "direct");
     }
@@ -1050,16 +1223,22 @@ coding_shell_run_ex(const char*            workspace_root,
     bool extra_has_config[AI_MAX_EXTRA_WRITABLE_DIRS] = {false};
     char root_pico_dir[PATH_MAX + 32];
     char root_codex_dir[PATH_MAX + 32];
+    char root_agents_dir[PATH_MAX + 32];
     bool has_root_pico = (snprintf(root_pico_dir, sizeof(root_pico_dir), "%s/.pico-agent", root_real) <
                               (int)sizeof(root_pico_dir) &&
                           stat(root_pico_dir, &gst) == 0 && S_ISDIR(gst.st_mode));
     bool has_root_codex = (snprintf(root_codex_dir, sizeof(root_codex_dir), "%s/.codex", root_real) <
                                (int)sizeof(root_codex_dir) &&
                            stat(root_codex_dir, &gst) == 0 && S_ISDIR(gst.st_mode));
+    bool has_root_agents = (snprintf(root_agents_dir, sizeof(root_agents_dir), "%s/.agents", root_real) <
+                                (int)sizeof(root_agents_dir) &&
+                            stat(root_agents_dir, &gst) == 0 && S_ISDIR(gst.st_mode));
     char extra_pico_dir[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
     char extra_codex_dir[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
+    char extra_agents_dir[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
     bool extra_has_pico[AI_MAX_EXTRA_WRITABLE_DIRS] = {false};
     bool extra_has_codex[AI_MAX_EXTRA_WRITABLE_DIRS] = {false};
+    bool extra_has_agents[AI_MAX_EXTRA_WRITABLE_DIRS] = {false};
     for (size_t i = 0; i < extra_n; i++) {
         struct stat egst;
         if (snprintf(extra_git_hooks[i], sizeof(extra_git_hooks[i]), "%s/.git/hooks", extra_real[i]) <
@@ -1081,6 +1260,11 @@ coding_shell_run_ex(const char*            workspace_root,
                 (int)sizeof(extra_codex_dir[i]) &&
             stat(extra_codex_dir[i], &egst) == 0 && S_ISDIR(egst.st_mode)) {
             extra_has_codex[i] = true;
+        }
+        if (snprintf(extra_agents_dir[i], sizeof(extra_agents_dir[i]), "%s/.agents", extra_real[i]) <
+                (int)sizeof(extra_agents_dir[i]) &&
+            stat(extra_agents_dir[i], &egst) == 0 && S_ISDIR(egst.st_mode)) {
+            extra_has_agents[i] = true;
         }
     }
 
@@ -1129,8 +1313,14 @@ coding_shell_run_ex(const char*            workspace_root,
         close(out_pipe[1]);
         close(err_pipe[1]);
 
+#ifdef __linux__
+        if (sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS) {
+            struct rlimit rl = {0, 0};
+            (void)setrlimit(RLIMIT_CORE, &rl);
+        }
+#endif
         if (use_bwrap) {
-            const char* argv[192];
+            const char* argv[224];
             int         idx = 0;
             argv[idx++] = "bwrap";
             argv[idx++] = "--die-with-parent";
@@ -1189,7 +1379,12 @@ coding_shell_run_ex(const char*            workspace_root,
                     argv[idx++] = root_codex_dir;
                     argv[idx++] = root_codex_dir;
                 }
-                for (size_t i = 0; i < extra_n && idx + 12 < 180; i++) {
+                if (has_root_agents && idx + 3 < 180) {
+                    argv[idx++] = "--ro-bind";
+                    argv[idx++] = root_agents_dir;
+                    argv[idx++] = root_agents_dir;
+                }
+                for (size_t i = 0; i < extra_n && idx + 15 < 210; i++) {
                     if (extra_has_hooks[i]) {
                         argv[idx++] = "--ro-bind";
                         argv[idx++] = extra_git_hooks[i];
@@ -1209,6 +1404,11 @@ coding_shell_run_ex(const char*            workspace_root,
                         argv[idx++] = "--ro-bind";
                         argv[idx++] = extra_codex_dir[i];
                         argv[idx++] = extra_codex_dir[i];
+                    }
+                    if (extra_has_agents[i]) {
+                        argv[idx++] = "--ro-bind";
+                        argv[idx++] = extra_agents_dir[i];
+                        argv[idx++] = extra_agents_dir[i];
                     }
                 }
             } else {
@@ -1238,6 +1438,15 @@ coding_shell_run_ex(const char*            workspace_root,
             _exit(127);
         }
 
+        if (use_landlock) {
+            const char* extra_ptrs[AI_MAX_EXTRA_WRITABLE_DIRS];
+            for (size_t i = 0; i < extra_n; i++) {
+                extra_ptrs[i] = extra_real[i];
+            }
+            if (!coding_landlock_apply(root_real, extra_ptrs, extra_n, sandbox_mode, false)) {
+                _exit(125);
+            }
+        }
         if (chdir(eff_cwd) != 0) {
             _exit(126);
         }
@@ -3068,20 +3277,26 @@ coding_exec_policy_evaluate(const char*                  tool_name,
 
     if (strcmp(tool_name, "shell_exec") == 0 || strcmp(tool_name, "shell_start") == 0) {
         const char* cmd = args ? csilk_json_get_string(args, "command") : NULL;
+        const char* sp = args ? csilk_json_get_string(args, "sandbox_permissions") : NULL;
+        const char* arg_just = args ? csilk_json_get_string(args, "justification") : NULL;
+        bool        req_escalated = (sp && strcmp(sp, "require_escalated") == 0);
         bool        allow_net = args ? (csilk_json_get_bool(args, "allow_network") != 0) : false;
         bool        chained = command_has_shell_chaining(cmd);
         bool        has_redir = has_redirection_or_subshell(cmd);
         char        prefix[96] = {0};
         out->is_chained = chained;
-        if (!chained) {
+        if (!chained && !req_escalated) {
             extract_command_prefix(cmd, prefix, sizeof(prefix));
             snprintf(out->prefix_key, sizeof(out->prefix_key), "shell:%s", prefix[0] ? prefix : "cmd");
         }
 
         ai_exec_rule_action_t ract =
             coding_exec_policy_match_rule_ex(cmd, out->justification, sizeof(out->justification));
+        if (arg_just && arg_just[0] && !out->justification[0]) {
+            snprintf(out->justification, sizeof(out->justification), "%s", arg_just);
+        }
         out->matched_rule = ract;
-        out->is_dangerous = allow_net || is_dangerous_command(cmd);
+        out->is_dangerous = allow_net || req_escalated || is_dangerous_command(cmd);
         out->is_safe_readonly = is_safe_readonly_command(cmd);
 
         if (ract == AI_EXEC_RULE_FORBID) {
@@ -3098,6 +3313,18 @@ coding_exec_policy_evaluate(const char*                  tool_name,
             return;
         }
 
+        if (req_escalated) {
+            out->prefix_key[0] = '\0';
+            out->needs_approval = true;
+            snprintf(out->reason,
+                     sizeof(out->reason),
+                     "%s",
+                     (arg_just && arg_just[0])
+                         ? arg_just
+                         : "Shell command requests escalated unsandboxed execution");
+            return;
+        }
+
         if (ract == AI_EXEC_RULE_PROMPT) {
             out->needs_approval = true;
             snprintf(out->reason,
@@ -3110,10 +3337,13 @@ coding_exec_policy_evaluate(const char*                  tool_name,
 
         if (out->is_dangerous) {
             out->needs_approval = true;
-            snprintf(out->reason,
-                     sizeof(out->reason),
-                     allow_net ? "Shell command requests network access"
-                               : "Potentially destructive or networked shell command");
+            const char* base = allow_net ? "Shell command requests network access"
+                                         : "Potentially destructive or networked shell command";
+            if (arg_just && arg_just[0]) {
+                snprintf(out->reason, sizeof(out->reason), "%s (%s)", base, arg_just);
+            } else {
+                snprintf(out->reason, sizeof(out->reason), "%s", base);
+            }
             return;
         }
 
@@ -3135,10 +3365,13 @@ coding_exec_policy_evaluate(const char*                  tool_name,
         }
 
         out->needs_approval = true;
-        snprintf(out->reason,
-                 sizeof(out->reason),
-                 out->is_safe_readonly ? "Untrusted approval policy requires confirmation"
-                                       : "Execute mutating shell command");
+        const char* base = out->is_safe_readonly ? "Untrusted approval policy requires confirmation"
+                                                 : "Execute mutating shell command";
+        if (arg_just && arg_just[0]) {
+            snprintf(out->reason, sizeof(out->reason), "%s (%s)", base, arg_just);
+        } else {
+            snprintf(out->reason, sizeof(out->reason), "%s", base);
+        }
     }
 }
 

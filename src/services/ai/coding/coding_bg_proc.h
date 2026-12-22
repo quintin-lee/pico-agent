@@ -24,6 +24,25 @@ typedef struct {
     size_t  total_output_bytes;
 } coding_bg_proc_info_t;
 
+int coding_bg_proc_start_pty(const char*        workspace_root,
+                             const char* const* extra_dirs,
+                             size_t             extra_cnt,
+                             const char*        cwd,
+                             const char*        command,
+                             ai_sandbox_mode_t  sandbox_mode,
+                             bool               allow_network,
+                             bool               use_pty,
+                             int                pty_cols,
+                             int                pty_rows,
+                             int                wait_ms,
+                             char*              out_proc_id,
+                             size_t             id_cap,
+                             char**             out_initial_output,
+                             bool*              out_running,
+                             int*               out_exit_code,
+                             char*              err_buf,
+                             size_t             err_cap);
+
 int coding_bg_proc_start_ex(const char*        workspace_root,
                             const char* const* extra_dirs,
                             size_t             extra_cnt,
@@ -65,6 +84,12 @@ int coding_bg_proc_poll(const char* proc_id,
                         int*        out_exit_code,
                         char*       err_buf,
                         size_t      err_cap);
+
+int coding_bg_proc_stop_signal(const char* proc_id,
+                               int         sig,
+                               int*        out_exit_code,
+                               char*       err_buf,
+                               size_t      err_cap);
 
 int coding_bg_proc_stop(const char* proc_id,
                         int*        out_exit_code,

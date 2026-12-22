@@ -918,6 +918,13 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                         ai_tool_coding_exec_opts_t coding_opts;
                         loop_build_coding_exec_opts(
                             ctx, cbs, user_data, tc_id_copy, extra_ptrs, &coding_opts);
+                        if (strcmp(tc->name, "shell_exec") == 0 ||
+                            strcmp(tc->name, "shell_start") == 0) {
+                            const char* sp = csilk_json_get_string(args, "sandbox_permissions");
+                            if (sp && strcmp(sp, "require_escalated") == 0) {
+                                coding_opts.sandbox_mode = AI_SANDBOX_DANGER_FULL_ACCESS;
+                            }
+                        }
                         result_str = ai_tools_execute_with_coding(pool,
                                                                   ctx->user_id,
                                                                   ctx->session_id,

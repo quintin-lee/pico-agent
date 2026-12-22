@@ -215,22 +215,24 @@ slot_free_locked(bg_slot_t* s)
 }
 
 int
-coding_bg_proc_start_ex(const char*        workspace_root,
-                        const char* const* extra_dirs,
-                        size_t             extra_cnt,
-                        const char*        cwd,
-                        const char*        command,
-                        ai_sandbox_mode_t  sandbox_mode,
-                        bool               allow_network,
-                        bool               use_pty,
-                        int                wait_ms,
-                        char*              out_proc_id,
-                        size_t             id_cap,
-                        char**             out_initial_output,
-                        bool*              out_running,
-                        int*               out_exit_code,
-                        char*              err_buf,
-                        size_t             err_cap)
+coding_bg_proc_start_pty(const char*        workspace_root,
+                         const char* const* extra_dirs,
+                         size_t             extra_cnt,
+                         const char*        cwd,
+                         const char*        command,
+                         ai_sandbox_mode_t  sandbox_mode,
+                         bool               allow_network,
+                         bool               use_pty,
+                         int                pty_cols,
+                         int                pty_rows,
+                         int                wait_ms,
+                         char*              out_proc_id,
+                         size_t             id_cap,
+                         char**             out_initial_output,
+                         bool*              out_running,
+                         int*               out_exit_code,
+                         char*              err_buf,
+                         size_t             err_cap)
 {
     if (out_initial_output) {
         *out_initial_output = NULL;
@@ -295,6 +297,7 @@ coding_bg_proc_start_ex(const char*        workspace_root,
     char        git_common_config[PATH_MAX + 32];
     char        root_pico_dir[PATH_MAX + 32];
     char        root_codex_dir[PATH_MAX + 32];
+    char        root_agents_dir[PATH_MAX + 32];
     struct stat gst;
     bool        has_git_hooks = false;
     bool        has_git_config = false;
@@ -327,8 +330,25 @@ coding_bg_proc_start_ex(const char*        workspace_root,
         snprintf(root_codex_dir, sizeof(root_codex_dir), "%s/.codex", root_real) <
             (int)sizeof(root_codex_dir) &&
         stat(root_codex_dir, &gst) == 0 && S_ISDIR(gst.st_mode);
+    bool has_root_agents =
+        snprintf(root_agents_dir, sizeof(root_agents_dir), "%s/.agents", root_real) <
+            (int)sizeof(root_agents_dir) &&
+        stat(root_agents_dir, &gst) == 0 && S_ISDIR(gst.st_mode);
 
-    bool use_bwrap = (sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS) && coding_bwrap_available();
+    const char* forced_backend = getenv("PICO_AGENT_SANDBOX_BACKEND");
+    bool        use_bwrap = false;
+    bool        use_landlock = false;
+    if (sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS) {
+        if (forced_backend && strcasecmp(forced_backend, "landlock") == 0) {
+            use_landlock = coding_landlock_available();
+        } else if (forced_backend && strcasecmp(forced_backend, "direct") == 0) {
+            use_bwrap = false;
+            use_landlock = false;
+        } else {
+            use_bwrap = coding_bwrap_available();
+            use_landlock = !use_bwrap && coding_landlock_available();
+        }
+    }
     bool use_unshare_pid = use_bwrap && coding_bwrap_unshare_pid_available();
 
     pthread_mutex_lock(&s_bg_lock);
@@ -372,7 +392,16 @@ coding_bg_proc_start_ex(const char*        workspace_root,
                 ptsname_r(m, sname, sizeof(sname)) == 0) {
                 int sl = open(sname, O_RDWR | O_NOCTTY);
                 if (sl >= 0) {
-                    struct winsize ws = {.ws_row = 24, .ws_col = 120};
+                    int eff_cols = pty_cols;
+                    int eff_rows = pty_rows;
+                    if (eff_cols <= 0) eff_cols = 120;
+                    if (eff_cols < 20) eff_cols = 20;
+                    if (eff_cols > 500) eff_cols = 500;
+                    if (eff_rows <= 0) eff_rows = 24;
+                    if (eff_rows < 5) eff_rows = 5;
+                    if (eff_rows > 200) eff_rows = 200;
+                    struct winsize ws = {.ws_row = (unsigned short)eff_rows,
+                                         .ws_col = (unsigned short)eff_cols};
                     (void)ioctl(sl, TIOCSWINSZ, &ws);
                     struct termios tio;
                     if (tcgetattr(sl, &tio) == 0) {
@@ -521,6 +550,11 @@ coding_bg_proc_start_ex(const char*        workspace_root,
                     argv[idx++] = root_codex_dir;
                     argv[idx++] = root_codex_dir;
                 }
+                if (has_root_agents && idx + 3 < 120) {
+                    argv[idx++] = "--ro-bind";
+                    argv[idx++] = root_agents_dir;
+                    argv[idx++] = root_agents_dir;
+                }
             } else {
                 if (strncmp(root_real, "/tmp/", 5) == 0 || strcmp(root_real, "/tmp") == 0) {
                     argv[idx++] = "--ro-bind";
@@ -539,6 +573,15 @@ coding_bg_proc_start_ex(const char*        workspace_root,
             _exit(127);
         }
 
+        if (use_landlock) {
+            const char* extra_ptrs[AI_MAX_EXTRA_WRITABLE_DIRS];
+            for (size_t i = 0; i < extra_n; i++) {
+                extra_ptrs[i] = extra_real[i];
+            }
+            if (!coding_landlock_apply(root_real, extra_ptrs, extra_n, sandbox_mode, pty_ok)) {
+                _exit(125);
+            }
+        }
         if (chdir(eff_cwd) != 0) {
             _exit(126);
         }
@@ -599,6 +642,44 @@ coding_bg_proc_start_ex(const char*        workspace_root,
                                out_exit_code,
                                err_buf,
                                err_cap);
+}
+
+int
+coding_bg_proc_start_ex(const char*        workspace_root,
+                        const char* const* extra_dirs,
+                        size_t             extra_cnt,
+                        const char*        cwd,
+                        const char*        command,
+                        ai_sandbox_mode_t  sandbox_mode,
+                        bool               allow_network,
+                        bool               use_pty,
+                        int                wait_ms,
+                        char*              out_proc_id,
+                        size_t             id_cap,
+                        char**             out_initial_output,
+                        bool*              out_running,
+                        int*               out_exit_code,
+                        char*              err_buf,
+                        size_t             err_cap)
+{
+    return coding_bg_proc_start_pty(workspace_root,
+                                    extra_dirs,
+                                    extra_cnt,
+                                    cwd,
+                                    command,
+                                    sandbox_mode,
+                                    allow_network,
+                                    use_pty,
+                                    120,
+                                    24,
+                                    wait_ms,
+                                    out_proc_id,
+                                    id_cap,
+                                    out_initial_output,
+                                    out_running,
+                                    out_exit_code,
+                                    err_buf,
+                                    err_cap);
 }
 
 int
@@ -746,10 +827,17 @@ coding_bg_proc_poll(const char* proc_id,
 }
 
 int
-coding_bg_proc_stop(const char* proc_id, int* out_exit_code, char* err_buf, size_t err_cap)
+coding_bg_proc_stop_signal(const char* proc_id,
+                           int         sig,
+                           int*        out_exit_code,
+                           char*       err_buf,
+                           size_t      err_cap)
 {
     if (out_exit_code) {
         *out_exit_code = -1;
+    }
+    if (sig != SIGINT && sig != SIGTERM && sig != SIGKILL) {
+        sig = SIGTERM;
     }
     pthread_mutex_lock(&s_bg_lock);
     bg_slot_t* s = find_slot_locked(proc_id);
@@ -767,7 +855,7 @@ coding_bg_proc_stop(const char* proc_id, int* out_exit_code, char* err_buf, size
         s->in_fd = -1;
     }
     if (was_running && pid > 0) {
-        (void)kill(-pid, SIGTERM);
+        (void)kill(-pid, sig);
     }
     pthread_mutex_unlock(&s_bg_lock);
 
@@ -822,6 +910,12 @@ coding_bg_proc_stop(const char* proc_id, int* out_exit_code, char* err_buf, size
         *out_exit_code = exit_code;
     }
     return 0;
+}
+
+int
+coding_bg_proc_stop(const char* proc_id, int* out_exit_code, char* err_buf, size_t err_cap)
+{
+    return coding_bg_proc_stop_signal(proc_id, SIGTERM, out_exit_code, err_buf, err_cap);
 }
 
 size_t
