@@ -3,6 +3,7 @@
 
 #include "application/ai/config_provider.h"
 #include "services/ai/coding/coding_context.h"
+#include "services/ai/coding/coding_local_mcp.h"
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai/coding/coding_skills.h"
 #include "services/ai/coding/coding_types.h"
@@ -569,6 +570,7 @@ typedef enum {
     ENTRY_THINKING,
     ENTRY_TOOL,
     ENTRY_DIFF,
+    ENTRY_PLAN,
     ENTRY_ERROR
 } entry_kind_t;
 
@@ -616,6 +618,9 @@ static const slash_cmd_t k_slash_cmds[] = {
     {"/status", "Show session, token, cost & mode summary"},
     {"/sessions", "List saved sessions (/sessions all)"},
     {"/resume", "Interactive session resume picker"},
+    {"/fork", "Fork current session into a new session ID"},
+    {"/skills", "Browse local SKILL.md entries and insert $skill"},
+    {"/mcp", "Inspect configured local MCP servers"},
     {"/export", "Export conversation to Markdown"},
     {"/copy", "Copy last assistant reply via OSC52"},
     {"/init", "Create starter AGENTS.md in workspace"},
@@ -697,7 +702,9 @@ typedef enum {
     MODAL_RESUME,
     MODAL_APPROVALS,
     MODAL_EFFORT,
-    MODAL_HIST_SEARCH
+    MODAL_HIST_SEARCH,
+    MODAL_SKILLS,
+    MODAL_MCP
 } tui_modal_kind_t;
 
 typedef struct {
@@ -759,6 +766,7 @@ typedef struct {
     time_t        turn_start_sec;
     int           spinner_idx;
     char          active_status_text[160];
+    char          active_plan_summary[160];
     sbuf_t        active_prompt;
     sbuf_t        active_display_prompt;
     sbuf_t        active_shell_cmd;
@@ -1267,6 +1275,57 @@ tui_on_file_diff(const char* call_id, const char* path, const char* diff_text, v
 }
 
 static void
+tui_on_plan_update(const char* call_id, const char* plan_json, void* udata)
+{
+    (void)call_id;
+    tui_app_t* app = (tui_app_t*)udata;
+    if (!plan_json || !plan_json[0]) {
+        return;
+    }
+    char          summary[160] = {0};
+    csilk_json_t* parsed = csilk_json_parse(plan_json);
+    if (parsed && csilk_json_is_object(parsed)) {
+        const csilk_json_t* arr = csilk_json_get_array(parsed, "plan");
+        size_t              total = arr ? csilk_json_array_size(arr) : 0;
+        size_t              done = 0;
+        const char*         active = NULL;
+        for (size_t i = 0; i < total; i++) {
+            const csilk_json_t* it = csilk_json_array_get(arr, i);
+            const char*         st = it ? csilk_json_get_string(it, "status") : NULL;
+            const char*         step = it ? csilk_json_get_string(it, "step") : NULL;
+            if (st && strcmp(st, "completed") == 0) {
+                done++;
+            } else if (!active && st && strcmp(st, "in_progress") == 0 && step && step[0]) {
+                active = step;
+            }
+        }
+        if (total > 0) {
+            if (active) {
+                snprintf(summary, sizeof(summary), "Plan %zu/%zu · %.80s", done, total, active);
+            } else {
+                snprintf(summary, sizeof(summary), "Plan %zu/%zu", done, total);
+            }
+        }
+    }
+    csilk_json_free(parsed);
+
+    pthread_mutex_lock(&app->state_lock);
+    if (summary[0]) {
+        snprintf(app->active_plan_summary, sizeof(app->active_plan_summary), "%s", summary);
+    }
+    if (app->entry_count > 0 && app->entries[app->entry_count - 1].kind == ENTRY_PLAN) {
+        tui_entry_t* pe = &app->entries[app->entry_count - 1];
+        sb_clear(&pe->text);
+        sb_append(&pe->text, plan_json);
+    } else {
+        tui_add_entry_locked(app, ENTRY_PLAN, "Plan", plan_json);
+    }
+    app->dirty = true;
+    pthread_mutex_unlock(&app->state_lock);
+    tui_wake(app);
+}
+
+static void
 tui_on_tool_result(const char* id, const char* name, const char* result_json, void* udata)
 {
     tui_app_t* app = (tui_app_t*)udata;
@@ -1518,6 +1577,7 @@ tui_turn_worker(void* arg)
         .on_tool_output_chunk = tui_on_tool_output_chunk,
         .on_approval_request = tui_on_approval_request,
         .on_file_diff = tui_on_file_diff,
+        .on_plan_update = tui_on_plan_update,
     };
 
     ai_runtime_status_t status = ai_runtime_execute_stream(NULL, &rctx, &cbs, app);
@@ -1544,6 +1604,7 @@ tui_turn_worker(void* arg)
     app->approval_pending = false;
     app->has_active_asst = false;
     app->has_active_think = false;
+    app->active_plan_summary[0] = '\0';
     app->dirty = true;
     pthread_mutex_unlock(&app->state_lock);
 
@@ -1744,61 +1805,6 @@ tui_is_running(tui_app_t* app)
     return r;
 }
 
-static void
-tui_compact_history_locked(tui_app_t* app, const char* focus, size_t* out_before, size_t* out_after)
-{
-    *out_before = pico_cli_estimate_history_tokens(app->history);
-    size_t n = app->history ? csilk_json_array_size(app->history) : 0;
-    if (n <= 4) {
-        *out_after = *out_before;
-        return;
-    }
-    size_t keep_tail = 4;
-    size_t end = n - keep_tail;
-    char   summary[4096];
-    size_t pos = (size_t)snprintf(summary,
-                                  sizeof(summary),
-                                  "[Compacted summary of %zu earlier messages%s%s]\n",
-                                  end,
-                                  (focus && focus[0]) ? "; focus: " : "",
-                                  (focus && focus[0]) ? focus : "");
-    for (size_t i = 0; i < end && pos + 180 < sizeof(summary); i++) {
-        csilk_json_t* m = csilk_json_array_get(app->history, i);
-        const char*   role = m ? csilk_json_get_string(m, "role") : "";
-        const char*   content = m ? csilk_json_get_string(m, "content") : "";
-        if (!content || !content[0]) {
-            continue;
-        }
-        char   snip[150];
-        size_t clen = strlen(content);
-        size_t take = clen < 130 ? clen : 130;
-        while (take > 0 && ((unsigned char)content[take] & 0xC0) == 0x80) {
-            take--;
-        }
-        size_t sp = 0;
-        for (size_t k = 0; k < take && sp + 1 < sizeof(snip); k++) {
-            snip[sp++] = (content[k] == '\n' || content[k] == '\r') ? ' ' : content[k];
-        }
-        snip[sp] = '\0';
-        pos += (size_t)snprintf(
-            summary + pos, sizeof(summary) - pos, "- %s: %s%s\n", role, snip, clen > take ? "..." : "");
-    }
-    csilk_json_t* next = csilk_json_array();
-    csilk_json_t* sm = csilk_json_object();
-    csilk_json_add_string(sm, "role", "user");
-    csilk_json_add_string(sm, "content", summary);
-    csilk_json_array_append(next, sm);
-    for (size_t i = end; i < n; i++) {
-        csilk_json_t* it = csilk_json_array_get(app->history, i);
-        if (it) {
-            csilk_json_array_append(next, csilk_json_copy(it));
-        }
-    }
-    csilk_json_free(app->history);
-    app->history = next;
-    *out_after = pico_cli_estimate_history_tokens(app->history);
-}
-
 static bool
 shell_escape_single_quoted(const char* src, char* out, size_t cap)
 {
@@ -1920,10 +1926,10 @@ tui_modal_push(tui_app_t* app, const char* label, const char* desc, const char* 
     }
     tui_modal_item_t* it = &app->modal_items[app->modal_count++];
     memset(it, 0, sizeof(*it));
-    snprintf(it->label, sizeof(it->label), "%s", label ? label : "");
-    snprintf(it->desc, sizeof(it->desc), "%s", desc ? desc : "");
-    snprintf(it->value, sizeof(it->value), "%s", value ? value : "");
-    snprintf(it->extra, sizeof(it->extra), "%s", extra ? extra : "");
+    snprintf(it->label, sizeof(it->label), "%.159s", label ? label : "");
+    snprintf(it->desc, sizeof(it->desc), "%.199s", desc ? desc : "");
+    snprintf(it->value, sizeof(it->value), "%.255s", value ? value : "");
+    snprintf(it->extra, sizeof(it->extra), "%.63s", extra ? extra : "");
     it->active = active;
 }
 
@@ -2132,6 +2138,62 @@ tui_modal_open_hist_search(tui_app_t* app)
 }
 
 static void
+tui_modal_open_skills(tui_app_t* app)
+{
+    char ws_copy[PATH_MAX];
+    pthread_mutex_lock(&app->state_lock);
+    snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
+    pthread_mutex_unlock(&app->state_lock);
+
+    coding_skill_meta_t items[64];
+    size_t              cnt = coding_skills_discover(ws_copy, items, 64);
+    if (cnt == 0) {
+        tui_add_system_msg(app, "No local SKILL.md entries found (add .agents/skills/<name>/SKILL.md).");
+        return;
+    }
+    tui_modal_close(app);
+    app->modal_kind = MODAL_SKILLS;
+    app->modal_filterable = true;
+    snprintf(app->modal_title, sizeof(app->modal_title), "Local Skills (Enter to insert $skill)");
+    for (size_t i = 0; i < cnt; i++) {
+        char desc[200];
+        snprintf(desc,
+                 sizeof(desc),
+                 "[%.24s] %.160s",
+                 items[i].source,
+                 items[i].description[0] ? items[i].description : "Local SKILL.md");
+        tui_modal_push(app, items[i].name, desc, items[i].name, items[i].source, false);
+    }
+    app->dirty = true;
+}
+
+static void
+tui_modal_open_mcp(tui_app_t* app)
+{
+    char ws_copy[PATH_MAX];
+    pthread_mutex_lock(&app->state_lock);
+    snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
+    pthread_mutex_unlock(&app->state_lock);
+
+    coding_local_mcp_server_info_t items[32];
+    size_t                         cnt = coding_local_mcp_list_servers(ws_copy, items, 32);
+    if (cnt == 0) {
+        tui_add_system_msg(app, "No local MCP servers configured (use `pico-agent mcp add ...`).");
+        return;
+    }
+    tui_modal_close(app);
+    app->modal_kind = MODAL_MCP;
+    app->modal_filterable = false;
+    snprintf(app->modal_title, sizeof(app->modal_title), "Local MCP Servers (Enter to test)");
+    for (size_t i = 0; i < cnt; i++) {
+        char desc[200];
+        snprintf(desc, sizeof(desc), "[%.16s] %.170s", items[i].transport, items[i].target);
+        tui_modal_push(app, items[i].name, desc, items[i].name, items[i].transport, items[i].enabled);
+    }
+    app->dirty = true;
+}
+
+static void
 tui_modal_apply_selected(tui_app_t* app)
 {
     int idx_map[256];
@@ -2229,6 +2291,43 @@ tui_modal_apply_selected(tui_app_t* app)
         app->cursor = app->input.len;
         app->popup_dismissed = true;
         app->dirty = true;
+    } else if (kind == MODAL_SKILLS) {
+        char   ins[160];
+        size_t ilen = (size_t)snprintf(ins, sizeof(ins), "$%.127s ", sel.value);
+        sb_reserve(&app->input, ilen);
+        if (app->input.len + ilen + 1 <= app->input.cap) {
+            if (app->cursor > app->input.len) {
+                app->cursor = app->input.len;
+            }
+            memmove(app->input.data + app->cursor + ilen,
+                    app->input.data + app->cursor,
+                    app->input.len - app->cursor + 1);
+            memcpy(app->input.data + app->cursor, ins, ilen);
+            app->input.len += ilen;
+            app->cursor += ilen;
+        }
+        app->popup_dismissed = true;
+        app->dirty = true;
+    } else if (kind == MODAL_MCP) {
+        char ws_copy[PATH_MAX];
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
+        pthread_mutex_unlock(&app->state_lock);
+        size_t tcnt = 0;
+        char   err[256] = {0};
+        if (coding_local_mcp_test_server(ws_copy, sel.value, &tcnt, err, sizeof(err)) == 0) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "MCP '%.100s': OK (%zu tool(s) discovered)", sel.value, tcnt);
+            tui_add_system_msg(app, msg);
+        } else {
+            char msg[384];
+            snprintf(msg,
+                     sizeof(msg),
+                     "MCP '%.100s' error: %.240s",
+                     sel.value,
+                     err[0] ? err : "connection failed");
+            tui_add_error_msg(app, msg);
+        }
     }
 }
 
@@ -2240,8 +2339,8 @@ is_exact_slash_cmd(const char* line)
         "/review",   "/cwd",       "/sandbox",   "/approval",    "/model",
         "/provider", "/thinking",  "/diff",      "/undo",        "/compact",
         "/status",   "/stats",     "/cost",      "/sessions",    "/resume",
-        "/export",   "/copy",      "/init",      "/new",         "/clear",
-        "/exit",     "/quit",
+        "/fork",     "/skills",    "/mcp",       "/export",      "/copy",
+        "/init",     "/new",       "/clear",     "/exit",        "/quit",
     };
     for (size_t i = 0; i < sizeof(k_exact) / sizeof(k_exact[0]); i++) {
         if (strcmp(line, k_exact[i]) == 0) {
@@ -2333,6 +2432,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
         app->scroll_offset = 0;
         app->has_active_asst = false;
         app->has_active_think = false;
+        app->active_plan_summary[0] = '\0';
         csilk_json_free(app->history);
         app->history = csilk_json_array();
         ai_approval_session_cache_clear(&app->approval_cache);
@@ -2610,32 +2710,104 @@ tui_handle_slash(tui_app_t* app, const char* line)
             tui_add_system_msg(app, "Cannot /compact while a task is running.");
             return;
         }
-        size_t before = 0;
-        size_t after = 0;
+        const char*   focus = (strncmp(line, "/compact ", 9) == 0) ? line + 9 : NULL;
+        size_t        before = 0;
+        char          prov[64] = {0};
+        char          mod[128] = {0};
+        csilk_json_t* hcopy = NULL;
         pthread_mutex_lock(&app->state_lock);
-        tui_compact_history_locked(app, strncmp(line, "/compact ", 9) == 0 ? line + 9 : NULL, &before, &after);
+        before = pico_cli_estimate_history_tokens(app->history);
+        snprintf(prov, sizeof(prov), "%s", app->provider);
+        snprintf(mod, sizeof(mod), "%s", app->model);
+        if (app->history) {
+            hcopy = csilk_json_copy(app->history);
+            if (!hcopy) {
+                size_t hl = 0;
+                char*  hs = csilk_json_serialize(app->history, &hl);
+                if (hs) {
+                    hcopy = csilk_json_parse(hs);
+                    free(hs);
+                }
+            }
+        }
+        pthread_mutex_unlock(&app->state_lock);
+
+        bool used_llm = false;
+        if (hcopy) {
+            pico_cli_compact_history(&hcopy, focus, prov, mod, true, &used_llm);
+        }
+
+        pthread_mutex_lock(&app->state_lock);
+        if (hcopy) {
+            csilk_json_free(app->history);
+            app->history = hcopy;
+        }
+        size_t after = pico_cli_estimate_history_tokens(app->history);
         app->has_active_asst = false;
         app->has_active_think = false;
         tui_save_session_locked(app);
-        char msg[160];
-        snprintf(msg, sizeof(msg), "Compacted history (~%zu -> ~%zu est. tokens).", before, after);
+        char msg[192];
+        snprintf(msg,
+                 sizeof(msg),
+                 "Compacted history (%s) (~%zu -> ~%zu est. tokens).",
+                 used_llm ? "LLM" : "heuristic",
+                 before,
+                 after);
         tui_add_entry_locked(app, ENTRY_SYSTEM, "", msg);
         app->scroll_offset = 0;
         pthread_mutex_unlock(&app->state_lock);
         return;
     }
+    if (strcmp(line, "/fork") == 0) {
+        if (tui_is_running(app)) {
+            tui_add_system_msg(app, "Cannot /fork while a task is running.");
+            return;
+        }
+        char old_id[64] = {0};
+        char msg[192];
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(old_id, sizeof(old_id), "%s", app->session_id);
+        pico_cli_session_generate_id(app->session_id, sizeof(app->session_id));
+        tui_save_session_locked(app);
+        snprintf(msg, sizeof(msg), "Forked session %s -> %s.", old_id, app->session_id);
+        tui_add_entry_locked(app, ENTRY_SYSTEM, "", msg);
+        app->scroll_offset = 0;
+        pthread_mutex_unlock(&app->state_lock);
+        return;
+    }
+    if (strcmp(line, "/skills") == 0) {
+        tui_modal_open_skills(app);
+        return;
+    }
+    if (strcmp(line, "/mcp") == 0) {
+        tui_modal_open_mcp(app);
+        return;
+    }
     if (strcmp(line, "/status") == 0 || strcmp(line, "/stats") == 0 || strcmp(line, "/cost") == 0) {
-        char msg[PATH_MAX + 512];
+        char                           ws_copy[PATH_MAX];
+        char                           inst_paths[34][PATH_MAX];
+        coding_skill_meta_t            sk_tmp[64];
+        coding_local_mcp_server_info_t mcp_tmp[32];
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
+        pthread_mutex_unlock(&app->state_lock);
+        size_t inst_cnt = coding_discover_instruction_files(ws_copy, inst_paths, 34);
+        size_t sk_cnt = coding_skills_discover(ws_copy, sk_tmp, 64);
+        size_t mcp_cnt = coding_local_mcp_list_servers(ws_copy, mcp_tmp, 32);
+
+        char msg[PATH_MAX + 768];
         pthread_mutex_lock(&app->state_lock);
         snprintf(msg,
                  sizeof(msg),
-                 "Session:   %s\n"
+                 "Session:   %s%s\n"
                  "Workspace: %s\n"
                  "Mode:      %s / %s (%s)\n"
-                 "Model:     %s%s%s\n"
+                 "Model:     %s%s%s (effort: %s)\n"
+                 "Context:   %zu AGENTS.md | Skills: %zu | MCP: %zu | Add-dirs: %zu\n"
                  "Messages:  %zu (~%zu est. ctx tokens)\n"
                  "Usage:     %d turns, %d tools, %d tok, $%.4f",
                  app->session_id,
+                 app->ephemeral ? " (ephemeral)" : "",
                  app->workspace_root,
                  ai_sandbox_mode_to_string(app->sandbox),
                  ai_approval_policy_to_string(app->approval),
@@ -2643,6 +2815,11 @@ tui_handle_slash(tui_app_t* app, const char* line)
                  app->provider[0] ? app->provider : "default",
                  app->model[0] ? "/" : "",
                  app->model[0] ? app->model : "",
+                 app->reasoning_effort[0] ? app->reasoning_effort : "auto",
+                 inst_cnt,
+                 sk_cnt,
+                 mcp_cnt,
+                 app->extra_writable_dir_count,
                  app->history ? csilk_json_array_size(app->history) : 0,
                  pico_cli_estimate_history_tokens(app->history),
                  app->turn_count,
@@ -3317,6 +3494,188 @@ render_md_table(vlines_t* vl, const char* start, int max_cols)
     return consumed;
 }
 
+static bool
+is_code_keyword(const char* word, size_t len)
+{
+    static const char* const k_kw[] = {
+        "if",     "else",      "for",    "while",   "do",     "switch",   "case",
+        "default","break",     "continue","return", "struct", "union",    "enum",
+        "typedef","sizeof",    "const",  "static",  "extern", "inline",   "volatile",
+        "void",   "char",      "short",  "int",     "long",   "float",    "double",
+        "bool",   "size_t",    "uint8_t","uint16_t","uint32_t","uint64_t","int64_t",
+        "true",   "false",     "NULL",   "nullptr", "fn",     "let",      "mut",
+        "pub",    "use",       "mod",    "impl",    "trait",  "match",    "def",
+        "class",  "import",    "from",   "as",      "with",   "try",      "except",
+        "finally","raise",     "yield",  "lambda",  "None",   "True",     "False",
+        "function","var",      "async",  "await",   "export", "interface","type",
+        "package","func",      "go",     "defer",   "chan",   "select",   "SELECT",
+        "FROM",   "WHERE",     "INSERT", "UPDATE",  "DELETE", NULL,
+    };
+    for (int i = 0; k_kw[i]; i++) {
+        if (strlen(k_kw[i]) == len && strncmp(word, k_kw[i], len) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool
+lang_uses_hash_comment(const char* lang)
+{
+    if (!lang || !lang[0]) {
+        return false;
+    }
+    return strcmp(lang, "py") == 0 || strcmp(lang, "python") == 0 ||
+           strcmp(lang, "sh") == 0 || strcmp(lang, "bash") == 0 ||
+           strcmp(lang, "zsh") == 0 || strcmp(lang, "yaml") == 0 ||
+           strcmp(lang, "yml") == 0 || strcmp(lang, "toml") == 0 ||
+           strcmp(lang, "rb") == 0 || strcmp(lang, "ruby") == 0 ||
+           strcmp(lang, "makefile") == 0 || strcmp(lang, "cmake") == 0;
+}
+
+static void
+format_code_line(const char* line, const char* lang, sbuf_t* out)
+{
+    sbuf_t clean = {0};
+    tui_sanitize_plain(line ? line : "", line ? strlen(line) : 0, &clean, false);
+    const char* s = clean.data ? clean.data : "";
+    size_t      len = clean.len;
+    size_t      i = 0;
+    bool        is_sql_lua = (lang && (strcmp(lang, "sql") == 0 || strcmp(lang, "lua") == 0));
+    bool        hash_cmt = lang_uses_hash_comment(lang);
+    bool        is_json = (lang && strcmp(lang, "json") == 0);
+
+    while (i < len && (s[i] == ' ' || s[i] == '\t')) {
+        sb_append_n(out, s + i, 1);
+        i++;
+    }
+    if (i < len && s[i] == '#' && !hash_cmt) {
+        size_t start = i++;
+        while (i < len && (isalpha((unsigned char)s[i]) || s[i] == '_')) {
+            i++;
+        }
+        sb_append(out, ANSI_MAGENTA);
+        sb_append_n(out, s + start, i - start);
+        sb_append(out, ANSI_RESET);
+    }
+
+    while (i < len) {
+        char c = s[i];
+        if ((c == '/' && i + 1 < len && s[i + 1] == '/') ||
+            (c == '#' && hash_cmt) ||
+            (is_sql_lua && c == '-' && i + 1 < len && s[i + 1] == '-')) {
+            sb_append(out, ANSI_DIM ANSI_GREEN);
+            sb_append_n(out, s + i, len - i);
+            sb_append(out, ANSI_RESET);
+            break;
+        }
+        if (c == '"' || c == '\'' || c == '`') {
+            char   q = c;
+            size_t start = i++;
+            while (i < len) {
+                if (s[i] == '\\' && i + 1 < len) {
+                    i += 2;
+                    continue;
+                }
+                if (s[i] == q) {
+                    i++;
+                    break;
+                }
+                i++;
+            }
+            bool key_col = false;
+            if (is_json && q == '"') {
+                size_t k = i;
+                while (k < len && s[k] == ' ') {
+                    k++;
+                }
+                if (k < len && s[k] == ':') {
+                    key_col = true;
+                }
+            }
+            sb_append(out, key_col ? ANSI_CYAN : ANSI_YELLOW);
+            sb_append_n(out, s + start, i - start);
+            sb_append(out, ANSI_RESET);
+            continue;
+        }
+        if (isdigit((unsigned char)c)) {
+            size_t start = i++;
+            if (c == '0' && i < len && (s[i] == 'x' || s[i] == 'X')) {
+                i++;
+                while (i < len && isxdigit((unsigned char)s[i])) {
+                    i++;
+                }
+            } else {
+                while (i < len && (isdigit((unsigned char)s[i]) || s[i] == '.')) {
+                    i++;
+                }
+            }
+            sb_append(out, ANSI_MAGENTA);
+            sb_append_n(out, s + start, i - start);
+            sb_append(out, ANSI_RESET);
+            continue;
+        }
+        if (isalpha((unsigned char)c) || c == '_') {
+            size_t start = i++;
+            while (i < len && (isalnum((unsigned char)s[i]) || s[i] == '_')) {
+                i++;
+            }
+            if (is_code_keyword(s + start, i - start)) {
+                sb_append(out, ANSI_BOLD ANSI_CYAN);
+                sb_append_n(out, s + start, i - start);
+                sb_append(out, ANSI_RESET);
+            } else {
+                sb_append(out, ANSI_WHITE);
+                sb_append_n(out, s + start, i - start);
+                sb_append(out, ANSI_RESET);
+            }
+            continue;
+        }
+        sb_append(out, ANSI_WHITE);
+        sb_append_n(out, s + i, 1);
+        sb_append(out, ANSI_RESET);
+        i++;
+    }
+    sb_free(&clean);
+}
+
+static void
+render_plan_lines(vlines_t* vl, const char* plan_json, int max_cols)
+{
+    csilk_json_t* parsed = (plan_json && plan_json[0]) ? csilk_json_parse(plan_json) : NULL;
+    const char*   expl = (parsed && csilk_json_is_object(parsed))
+                             ? csilk_json_get_string(parsed, "explanation")
+                             : NULL;
+    char hdr[192];
+    if (expl && expl[0]) {
+        snprintf(hdr, sizeof(hdr), "╭─ Plan · %.120s", expl);
+    } else {
+        snprintf(hdr, sizeof(hdr), "╭─ Plan");
+    }
+    vl_push_wrapped(vl, "  ", ANSI_BOLD ANSI_CYAN, hdr, max_cols);
+
+    const csilk_json_t* arr = (parsed && csilk_json_is_object(parsed))
+                                  ? csilk_json_get_array(parsed, "plan")
+                                  : NULL;
+    if (arr) {
+        size_t n = csilk_json_array_size(arr);
+        for (size_t i = 0; i < n; i++) {
+            const csilk_json_t* it = csilk_json_array_get(arr, i);
+            const char*         step = it ? csilk_json_get_string(it, "step") : "";
+            const char*         st = it ? csilk_json_get_string(it, "status") : "pending";
+            if (st && strcmp(st, "completed") == 0) {
+                vl_push_wrapped(vl, "  │ ✔ ", ANSI_GREEN, step ? step : "", max_cols);
+            } else if (st && strcmp(st, "in_progress") == 0) {
+                vl_push_wrapped(vl, "  │ ▶ ", ANSI_BOLD ANSI_CYAN, step ? step : "", max_cols);
+            } else {
+                vl_push_wrapped(vl, "  │ ○ ", ANSI_DIM, step ? step : "", max_cols);
+            }
+        }
+    }
+    vl_push_wrapped(vl, "  ", ANSI_DIM ANSI_CYAN, "╰─", max_cols);
+    csilk_json_free(parsed);
+}
+
 static void
 render_assistant_markdown(vlines_t* vl, const char* text, int max_cols)
 {
@@ -3325,6 +3684,7 @@ render_assistant_markdown(vlines_t* vl, const char* text, int max_cols)
         return;
     }
     bool        in_code = false;
+    char        code_lang[32] = {0};
     const char* p = text;
     while (*p) {
         const char* nl = strchr(p, '\n');
@@ -3350,15 +3710,29 @@ render_assistant_markdown(vlines_t* vl, const char* text, int max_cols)
         if (strncmp(line, "```", 3) == 0) {
             if (!in_code) {
                 in_code = true;
+                code_lang[0] = '\0';
+                const char* lp = line + 3;
+                while (*lp == ' ' || *lp == '\t') {
+                    lp++;
+                }
+                size_t li = 0;
+                while (*lp && !isspace((unsigned char)*lp) && li + 1 < sizeof(code_lang)) {
+                    code_lang[li++] = (char)tolower((unsigned char)*lp++);
+                }
+                code_lang[li] = '\0';
                 char hdr[96];
-                snprintf(hdr, sizeof(hdr), "╭─ %.64s", line[3] ? line + 3 : "code");
+                snprintf(hdr, sizeof(hdr), "╭─ %.64s", code_lang[0] ? code_lang : "code");
                 vl_push_wrapped(vl, "  ", ANSI_DIM ANSI_CYAN, hdr, max_cols);
             } else {
                 in_code = false;
+                code_lang[0] = '\0';
                 vl_push_wrapped(vl, "  ", ANSI_DIM ANSI_CYAN, "╰─", max_cols);
             }
         } else if (in_code) {
-            vl_push_wrapped(vl, "  │ ", ANSI_WHITE, line, max_cols);
+            sbuf_t cstyled = {0};
+            format_code_line(line, code_lang, &cstyled);
+            vl_push_wrapped_styled(vl, "  │ ", ANSI_DIM ANSI_CYAN, cstyled.data ? cstyled.data : "", max_cols);
+            sb_free(&cstyled);
         } else if (line[0] == '#') {
             vl_push_wrapped(vl, "  ", ANSI_BOLD ANSI_CYAN, line, max_cols);
         } else if ((strcmp(line, "---") == 0 || strcmp(line, "***") == 0 ||
@@ -3904,6 +4278,10 @@ tui_render_frame(tui_app_t* app)
             render_diff_lines(&vl, e->title, e->text.data ? e->text.data : "", cols, expand);
             vl_push_owned(&vl, strdup(""));
             break;
+        case ENTRY_PLAN:
+            render_plan_lines(&vl, e->text.data ? e->text.data : "", cols);
+            vl_push_owned(&vl, strdup(""));
+            break;
         case ENTRY_ERROR:
             vl_push_wrapped(&vl, "✗ ", ANSI_BOLD ANSI_RED, e->text.data ? e->text.data : "", cols);
             vl_push_owned(&vl, strdup(""));
@@ -4035,13 +4413,23 @@ tui_render_frame(tui_app_t* app)
         if (elapsed < 0) {
             elapsed = 0;
         }
-        char sline[256];
-        snprintf(sline,
-                 sizeof(sline),
-                 "  %s %s (%lds · esc to interrupt)",
-                 k_spin[spin % 10],
-                 app->active_status_text[0] ? app->active_status_text : "Working",
-                 elapsed);
+        char sline[320];
+        if (app->active_plan_summary[0]) {
+            snprintf(sline,
+                     sizeof(sline),
+                     "  %s %s · %.96s (%lds · esc to interrupt)",
+                     k_spin[spin % 10],
+                     app->active_status_text[0] ? app->active_status_text : "Working",
+                     app->active_plan_summary,
+                     elapsed);
+        } else {
+            snprintf(sline,
+                     sizeof(sline),
+                     "  %s %s (%lds · esc to interrupt)",
+                     k_spin[spin % 10],
+                     app->active_status_text[0] ? app->active_status_text : "Working",
+                     elapsed);
+        }
         sb_append(&frame, ANSI_CYAN);
         sb_append_clipped(&frame, sline, cols);
         sb_append(&frame, ANSI_RESET);
@@ -4099,7 +4487,7 @@ tui_render_frame(tui_app_t* app)
         if (li >= 0 && li < total_clines) {
             if (r == 0 && total_clines == 1 && app->input.len == 0 && !ap_pending && !running) {
                 sb_append(&frame, ANSI_DIM);
-                sb_append_clipped(&frame, "Ask anything · @file · !cmd · /help", comp_avail);
+                sb_append_clipped(&frame, "Ask anything · @file · $skill · !cmd · /help", comp_avail);
                 sb_append(&frame, ANSI_RESET);
             } else {
                 sbuf_t seg = {0};

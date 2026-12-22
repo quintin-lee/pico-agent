@@ -453,6 +453,33 @@ def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
                 emit(b"data: [DONE]\n\n")
                 return
 
+            if scenario == "plan_and_code":
+                if step == 1:
+                    args = json.dumps({
+                        "explanation": "Phase 4 plan",
+                        "plan": [
+                            {"step": "Inspect files", "status": "completed"},
+                            {"step": "Edit module", "status": "in_progress"},
+                            {"step": "Run verify", "status": "pending"},
+                        ],
+                    })
+                    emit(make_sse_chunk({
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_plan_1",
+                            "type": "function",
+                            "function": {"name": "update_plan", "arguments": args},
+                        }]
+                    }))
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                code_reply = "Plan complete:\n\n```c\nint main(void) {\n    // hello\n    return 0;\n}\n```\n"
+                emit(make_sse_chunk({"content": code_reply}))
+                emit(make_sse_chunk({}, finish="stop"))
+                emit(b"data: [DONE]\n\n")
+                return
+
             if scenario == "resume_extra":
                 emit(make_sse_chunk({"content": f"TURN_REPLY_{step}"}))
                 emit(make_sse_chunk({}, finish="stop"))
@@ -937,6 +964,81 @@ def main() -> int:
             with open(demo_file, "w", encoding="utf-8") as f:
                 f.write("hello original\n")
             print("[PASS] 12. Word edit + fuzzy @dmt + /review + Ctrl+G $EDITOR + persistent Ctrl+R")
+
+            # ----------------------------------------------------------------
+            # 13. Live update_plan panel + fenced C code syntax highlighting
+            # ----------------------------------------------------------------
+            state.set_scenario("plan_and_code")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env, rows=24, cols=80)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            p13 = s.mark()
+            s.write(b"make a plan and show C\r")
+            s.wait_for("Plan complete:", timeout=8, start_pos=p13)
+            s.wait_for("● AUTO", timeout=5, start_pos=p13)
+            raw13 = s.raw.decode("utf-8", errors="replace")
+            assert "Inspect files" in raw13 and "Edit module" in raw13 and "Run verify" in raw13, "Plan steps missing"
+            assert "✔" in raw13 and "▶" in raw13 and "○" in raw13, "Plan status markers missing"
+            assert "╭─ c" in raw13 and "return" in raw13, "Code block missing"
+            check_sync_frames(raw13, 24, 80)
+            s.write(b"/exit\r")
+            rc13, _ = s.close_wait()
+            assert rc13 == 0
+            print("[PASS] 13. Live update_plan panel + fenced C syntax highlighting")
+
+            # ----------------------------------------------------------------
+            # 14. /skills modal insert + /mcp modal + /fork + /status metadata
+            # ----------------------------------------------------------------
+            state.set_scenario("resume_extra")
+            sk_dir = os.path.join(ws, ".agents", "skills", "demo-sk")
+            os.makedirs(sk_dir, exist_ok=True)
+            with open(os.path.join(sk_dir, "SKILL.md"), "w", encoding="utf-8") as f:
+                f.write("---\nname: demo-sk\ndescription: Demo TUI skill\n---\nFollow demo steps.\n")
+            fake_home = os.path.join(tmpdir, "pico_home_14")
+            os.makedirs(fake_home, exist_ok=True)
+            with open(os.path.join(fake_home, "mcp.json"), "w", encoding="utf-8") as f:
+                json.dump({"mcp_servers": {"localdemo": {"url": "http://127.0.0.1:9999/mcp", "enabled": True}}}, f)
+            sess_dir_14 = os.path.join(tmpdir, "sess_14")
+            os.makedirs(sess_dir_14, exist_ok=True)
+            env14 = env.copy()
+            env14["PICO_AGENT_HOME"] = fake_home
+            env14["PICO_AGENT_SESSION_DIR"] = sess_dir_14
+
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env14, rows=24, cols=80)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            # /skills -> Enter inserts "$demo-sk "
+            ps = s.mark()
+            s.write(b"/skills\r")
+            s.wait_for("Local Skills", timeout=4, start_pos=ps)
+            s.write(b"\r")
+            s.wait_for("$demo-sk", timeout=4, start_pos=ps)
+            s.write(b"\x03")  # clear input cleanly
+            s.read_for(0.15)
+            # /mcp -> modal displays localdemo
+            pm = s.mark()
+            s.write(b"/mcp\r")
+            s.wait_for("localdemo", timeout=4, start_pos=pm)
+            s.write(b"\x1b")  # close modal
+            s.read_for(0.15)
+            # One turn then /fork creates second session file
+            pt = s.mark()
+            s.write(b"hello fork test\r")
+            s.wait_for("TURN_REPLY_1", timeout=8, start_pos=pt)
+            s.wait_for("● AUTO", timeout=5, start_pos=pt)
+            pf = s.mark()
+            s.write(b"/fork\r")
+            s.wait_for("Forked session", timeout=4, start_pos=pf)
+            sess_files = [fn for fn in os.listdir(sess_dir_14) if fn.endswith(".json")]
+            assert len(sess_files) >= 2, f"Expected >=2 session files after /fork, got {sess_files}"
+            # /status shows Skills: and MCP:
+            pst = s.mark()
+            s.write(b"/status\r")
+            s.wait_for("MCP: 1", timeout=4, start_pos=pst)
+            st_text = strip_ansi(s.text_since(pst))
+            assert re.search(r"Skills:\s*[1-9]\d*", st_text), f"Expected non-zero Skills count in status: {st_text!r}"
+            s.write(b"/exit\r")
+            rc14, _ = s.close_wait()
+            assert rc14 == 0
+            print("[PASS] 14. /skills modal insert + /mcp modal + /fork + /status metadata")
 
         print("ALL E2E PTY + MOCK-LLM TUI TESTS PASSED.")
         return 0
