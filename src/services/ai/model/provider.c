@@ -1,0 +1,261 @@
+#include "services/ai/model/provider.h"
+#include "common/http_safety.h"
+#include "config/secret.h"
+#include <ctype.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+
+static bool
+starts_with_ci(const char* s, const char* prefix)
+{
+    size_t plen = strlen(prefix);
+    return s && strncasecmp(s, prefix, plen) == 0;
+}
+
+static bool
+contains_ci(const char* haystack, const char* needle)
+{
+    if (!haystack || !needle || !needle[0]) {
+        return false;
+    }
+    size_t nlen = strlen(needle);
+    for (const char* p = haystack; *p; p++) {
+        if (strncasecmp(p, needle, nlen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const char*
+ai_provider_normalize_driver(const char* driver)
+{
+    if (!driver || !driver[0]) {
+        return NULL;
+    }
+    if (strcasecmp(driver, "openai") == 0) {
+        return "openai";
+    }
+    if (strcasecmp(driver, "anthropic") == 0) {
+        return "anthropic";
+    }
+    if (strcasecmp(driver, "ollama") == 0) {
+        return "ollama";
+    }
+    if (strcasecmp(driver, "auto") == 0) {
+        /* 显式“自动”：按 provider id / base_url 推断，等效清空旧驱动值 */
+        return "auto";
+    }
+    return NULL;
+}
+
+const char*
+ai_model_resolve_driver(const char* provider_id, const char* base_url)
+{
+    if (provider_id && provider_id[0]) {
+        if (strcasecmp(provider_id, "ollama") == 0 || starts_with_ci(provider_id, "ollama-") ||
+            starts_with_ci(provider_id, "ollama_")) {
+            return "ollama";
+        }
+        if (strcasecmp(provider_id, "anthropic") == 0 || strcasecmp(provider_id, "claude") == 0 ||
+            starts_with_ci(provider_id, "anthropic-") ||
+            starts_with_ci(provider_id, "anthropic_") || starts_with_ci(provider_id, "claude-") ||
+            starts_with_ci(provider_id, "claude_")) {
+            return "anthropic";
+        }
+    }
+    if (base_url && base_url[0] && contains_ci(base_url, "api.anthropic.com")) {
+        return "anthropic";
+    }
+    return "openai";
+}
+
+const char*
+ai_model_resolve_driver_ex(const char* explicit_driver,
+                           const char* provider_id,
+                           const char* base_url)
+{
+    const char* norm = ai_provider_normalize_driver(explicit_driver);
+    if (norm && strcmp(norm, "auto") != 0) {
+        return norm;
+    }
+    /* norm==NULL（字段缺失）或 "auto" 均走推断 */
+    return ai_model_resolve_driver(provider_id, base_url);
+}
+
+const char*
+ai_provider_resolve_driver(const ai_provider_t* provider)
+{
+    if (!provider) {
+        return "openai";
+    }
+    return ai_model_resolve_driver_ex(provider->driver, provider->id, provider->base_url);
+}
+
+const ai_provider_t*
+ai_model_find_provider(const ai_config_t* cfg, const char* provider_id)
+{
+    if (!cfg || !cfg->providers) {
+        return NULL;
+    }
+    const char* target = (provider_id && provider_id[0]) ? provider_id : cfg->default_provider;
+    for (int i = 0; i < cfg->provider_count; i++) {
+        if (strcmp(cfg->providers[i].id, target) == 0) {
+            return &cfg->providers[i];
+        }
+    }
+    return cfg->provider_count > 0 ? &cfg->providers[0] : NULL;
+}
+
+int
+ai_model_build_chat_url(const ai_provider_t* provider, char* out_url, size_t sz)
+{
+    if (!provider || !out_url || sz == 0) {
+        return -1;
+    }
+    const char* dname = ai_provider_resolve_driver(provider);
+    bool        is_anthropic = (strcmp(dname, "anthropic") == 0);
+    const char* base = provider->base_url;
+    if (!base || !base[0]) {
+        base = is_anthropic ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1";
+    }
+
+    const char* endpoint = is_anthropic ? "messages" : "chat/completions";
+    size_t      len = strlen(base);
+    if (len > 0 && base[len - 1] == '/') {
+        snprintf(out_url, sz, "%s%s", base, endpoint);
+    } else {
+        snprintf(out_url, sz, "%s/%s", base, endpoint);
+    }
+    return 0;
+}
+
+int
+ai_model_test_provider(const ai_provider_t* provider, const char* model, char* out_msg, size_t sz)
+{
+    if (!provider) {
+        if (out_msg && sz > 0) {
+            snprintf(out_msg, sz, "服务商未配置");
+        }
+        return -1;
+    }
+    (void)model;
+    if (out_msg && sz > 0) {
+        snprintf(out_msg, sz, "服务商配置就绪: %s", provider->name);
+    }
+    return 0;
+}
+
+int
+ai_provider_resolve_api_key(const ai_provider_t* provider, char* out_buf, size_t out_sz)
+{
+    if (!out_buf || out_sz == 0) {
+        return -1;
+    }
+    explicit_bzero(out_buf, out_sz);
+    if (!provider) {
+        return -1;
+    }
+    if (provider->api_key[0] != '\0') {
+        snprintf(out_buf, out_sz, "%s", provider->api_key);
+        return (out_buf[0] != '\0') ? 0 : -1;
+    }
+    const char* sec = config_secret_get("AI_API_KEY", out_buf, out_sz);
+    if (sec && sec[0] != '\0') {
+        if (sec != out_buf) {
+            snprintf(out_buf, out_sz, "%s", sec);
+        }
+        return 0;
+    }
+    explicit_bzero(out_buf, out_sz);
+    return -1;
+}
+
+bool
+ai_provider_allow_local(const char* driver_name)
+{
+    if (driver_name && strcmp(driver_name, "ollama") == 0) {
+        return true;
+    }
+    const char* v = config_secret_get("MINEFOLIO_AI_ALLOW_LOCAL", NULL, 0);
+    return v && strcmp(v, "1") == 0;
+}
+
+static bool
+extract_provider_url_host(const char* url, char* host_out, size_t host_cap)
+{
+    if (!url || !host_out || host_cap < 2) {
+        return false;
+    }
+    host_out[0] = '\0';
+    const char* p = NULL;
+    if (strncasecmp(url, "https://", 8) == 0) {
+        p = url + 8;
+    } else if (strncasecmp(url, "http://", 7) == 0) {
+        p = url + 7;
+    } else {
+        return false;
+    }
+    const char* auth_end = p;
+    while (*auth_end && *auth_end != '/' && *auth_end != '?' && *auth_end != '#') {
+        if (*auth_end == '@') {
+            return false;
+        }
+        auth_end++;
+    }
+    if (auth_end == p) {
+        return false;
+    }
+    if (*p == '[') {
+        p++;
+        const char* endb = memchr(p, ']', (size_t)(auth_end - p));
+        if (!endb || endb == p) {
+            return false;
+        }
+        size_t len = (size_t)(endb - p);
+        if (len >= host_cap) {
+            return false;
+        }
+        memcpy(host_out, p, len);
+        host_out[len] = '\0';
+        return true;
+    }
+    size_t i = 0;
+    while (p + i < auth_end && p[i] != ':') {
+        if (i + 1 >= host_cap) {
+            return false;
+        }
+        host_out[i] = p[i];
+        i++;
+    }
+    host_out[i] = '\0';
+    return i > 0;
+}
+
+bool
+ai_provider_is_local_ollama(const ai_provider_t* provider)
+{
+    if (!provider) {
+        return false;
+    }
+    const char* drv = ai_provider_resolve_driver(provider);
+    if (!drv || strcmp(drv, "ollama") != 0) {
+        return false;
+    }
+    if (!provider->base_url[0]) {
+        return true;
+    }
+    char host[256];
+    if (!extract_provider_url_host(provider->base_url, host, sizeof(host))) {
+        return false;
+    }
+    if (mf_http_host_is_private_literal(host)) {
+        return true;
+    }
+    /* Docker Compose 内部单标签服务名（如 ollama）视为本地网络 */
+    if (strchr(host, '.') == NULL && strchr(host, ':') == NULL) {
+        return true;
+    }
+    return false;
+}

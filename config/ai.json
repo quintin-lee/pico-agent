@@ -1,0 +1,23 @@
+{
+  "providers": [
+    {
+      "id": "openai",
+      "name": "OpenAI Compatible",
+      "driver": "openai",
+      "api_key": "REPLACE_WITH_YOUR_API_KEY",
+      "base_url": "https://api.openai.com/v1",
+      "models": ["gpt-4o-mini"]
+    }
+  ],
+  "default_provider": "openai",
+  "default_model": "gpt-4o-mini",
+  "context_size": 20,
+  "system_prompt": "You are a helpful general-purpose assistant.",
+  "privacy_mode": "full",
+  "vector": {
+    "driver": "none",
+    "endpoint": "",
+    "api_key": "",
+    "collection": "pico_agent_memories"
+  }
+}

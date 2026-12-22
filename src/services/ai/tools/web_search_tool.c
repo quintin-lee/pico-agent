@@ -1,0 +1,622 @@
+#include "services/ai/tools/web_search_internal.h"
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int
+base64_val(char c)
+{
+    if (c >= 'A' && c <= 'Z') {
+        return c - 'A';
+    }
+    if (c >= 'a' && c <= 'z') {
+        return c - 'a' + 26;
+    }
+    if (c >= '0' && c <= '9') {
+        return c - '0' + 52;
+    }
+    if (c == '+' || c == '-') {
+        return 62;
+    }
+    if (c == '/' || c == '_') {
+        return 63;
+    }
+    return -1;
+}
+
+/**
+ * @brief 解码 Bing /ck/a?u=a1<base64> 形式的真实目标 URL
+ */
+char*
+mf_bing_unpack_url(const char* href)
+{
+    if (!href || !href[0]) {
+        return strdup("");
+    }
+    const char* p = strstr(href, "u=a1");
+    if (!p) {
+        p = strstr(href, "/ck/a?");
+    }
+    if (!p) {
+        return strdup(href);
+    }
+    const char* u_start = strstr(href, "u=a1");
+    if (!u_start) {
+        return strdup(href);
+    }
+    u_start += 4; /* 跳过 u=a1 */
+
+    const char* u_end = u_start;
+    while (*u_end && *u_end != '&' && *u_end != '#') {
+        u_end++;
+    }
+    size_t in_len = (size_t)(u_end - u_start);
+    if (in_len == 0 || in_len > 4096) {
+        return strdup(href);
+    }
+
+    char* decoded = (char*)malloc(in_len + 1);
+    if (!decoded) {
+        return strdup(href);
+    }
+
+    size_t   di = 0;
+    uint32_t buf = 0;
+    int      bits = 0;
+    for (size_t i = 0; i < in_len; i++) {
+        char c = u_start[i];
+        if (c == '=') {
+            break;
+        }
+        int val = base64_val(c);
+        if (val < 0) {
+            continue;
+        }
+        buf = (buf << 6) | val;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            decoded[di++] = (char)((buf >> bits) & 0xFF);
+        }
+    }
+    decoded[di] = '\0';
+
+    if (strncmp(decoded, "http://", 7) == 0 || strncmp(decoded, "https://", 8) == 0) {
+        return decoded;
+    }
+
+    free(decoded);
+    return strdup(href);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Bing 搜索结果 HTML 解析器                                                   */
+/* -------------------------------------------------------------------------- */
+
+csilk_json_t*
+mf_bing_html_parse(const char* html, size_t max_results)
+{
+    csilk_json_t* list = csilk_json_array();
+    if (!html || !html[0]) {
+        return list;
+    }
+
+    const char* cur = html;
+    size_t      count = 0;
+
+    while (count < max_results) {
+        const char* li = strstr(cur, "<li class=\"b_algo\"");
+        if (!li) {
+            break;
+        }
+        const char* next_li = strstr(li + 18, "<li class=\"b_algo\"");
+        cur = next_li ? next_li : (li + strlen(li));
+
+        /* 提取 <h2><a ... href="URL">Title</a></h2> */
+        const char* h2 = strstr(li, "<h2");
+        if (!h2 || (next_li && h2 > next_li)) {
+            continue;
+        }
+        const char* a = strstr(h2, "<a ");
+        if (!a || (next_li && a > next_li)) {
+            continue;
+        }
+        const char* href_attr = strstr(a, "href=\"");
+        if (!href_attr || (next_li && href_attr > next_li)) {
+            continue;
+        }
+        href_attr += 6;
+        const char* href_end = strchr(href_attr, '"');
+        if (!href_end) {
+            continue;
+        }
+
+        char   raw_href[2048];
+        size_t hlen = (size_t)(href_end - href_attr);
+        if (hlen >= sizeof(raw_href)) {
+            hlen = sizeof(raw_href) - 1;
+        }
+        memcpy(raw_href, href_attr, hlen);
+        raw_href[hlen] = '\0';
+
+        char* canonical_url = mf_bing_unpack_url(raw_href);
+
+        /* 提取标题 */
+        const char* a_content_start = strchr(a, '>');
+        if (!a_content_start) {
+            free(canonical_url);
+            continue;
+        }
+        a_content_start++;
+        const char* a_content_end = strstr(a_content_start, "</a>");
+        if (!a_content_end) {
+            free(canonical_url);
+            continue;
+        }
+
+        char   raw_title[1024];
+        size_t tlen = (size_t)(a_content_end - a_content_start);
+        if (tlen >= sizeof(raw_title)) {
+            tlen = sizeof(raw_title) - 1;
+        }
+        memcpy(raw_title, a_content_start, tlen);
+        raw_title[tlen] = '\0';
+
+        char* clean_title = mf_web_html_strip_tags(raw_title);
+
+        /* 提取摘要：匹配 <div class="b_caption"><p ...> 或 <p class="b_lineclamp */
+        char raw_snippet[2048];
+        raw_snippet[0] = '\0';
+        const char* cap = strstr(h2, "class=\"b_caption\"");
+        if (!cap || (next_li && cap > next_li)) {
+            cap = strstr(h2, "class=\"b_lineclamp");
+        }
+        if (cap && (!next_li || cap < next_li)) {
+            const char* p_start = strchr(cap, '>');
+            if (p_start) {
+                p_start++;
+                /* 若有内层 <p>，寻内层 */
+                const char* inner_p = strstr(cap, "<p");
+                if (inner_p && (!next_li || inner_p < next_li)) {
+                    const char* inner_p_start = strchr(inner_p, '>');
+                    if (inner_p_start) {
+                        p_start = inner_p_start + 1;
+                    }
+                }
+                const char* p_end = strstr(p_start, "</p>");
+                if (p_end && (!next_li || p_end < next_li)) {
+                    size_t slen = (size_t)(p_end - p_start);
+                    if (slen >= sizeof(raw_snippet)) {
+                        slen = sizeof(raw_snippet) - 1;
+                    }
+                    memcpy(raw_snippet, p_start, slen);
+                    raw_snippet[slen] = '\0';
+                }
+            }
+        }
+
+        char* clean_snippet = mf_web_html_strip_tags(raw_snippet);
+
+        /* 过滤无效项 */
+        if (clean_title[0] && canonical_url[0]) {
+            csilk_json_t* item = csilk_json_object();
+            csilk_json_add_string(item, "title", clean_title);
+            csilk_json_add_string(item, "url", canonical_url);
+            csilk_json_add_string(item, "snippet", clean_snippet);
+            csilk_json_array_append(list, item);
+            count++;
+        }
+
+        free(canonical_url);
+        free(clean_title);
+        free(clean_snippet);
+    }
+
+    return list;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Wikipedia OpenSearch 兜底                                                 */
+/* -------------------------------------------------------------------------- */
+
+static csilk_json_t*
+wikipedia_opensearch(const char* query, size_t max_results, const volatile bool* cancel_token)
+{
+    csilk_json_t* list = csilk_json_array();
+    if (!query || !query[0]) {
+        return list;
+    }
+    if (cancel_token && *cancel_token) {
+        return list;
+    }
+
+    CURL* curl = curl_easy_init();
+    if (!curl) {
+        return list;
+    }
+    char* encoded_q = curl_easy_escape(curl, query, (int)strlen(query));
+    curl_easy_cleanup(curl);
+    if (!encoded_q) {
+        return list;
+    }
+
+    char url[1024];
+    int  ulen = snprintf(url,
+                         sizeof(url),
+                         "https://zh.wikipedia.org/w/api.php?action=opensearch&search=%s&limit=%zu&"
+                         "namespace=0&format=json",
+                         encoded_q,
+                         max_results);
+    curl_free(encoded_q);
+    if (ulen <= 0 || (size_t)ulen >= sizeof(url)) {
+        return list;
+    }
+
+    char*  body = NULL;
+    size_t body_len = 0;
+    long   http_code = 0;
+    int    rc = mf_web_curl_http_get(
+        url, DEFAULT_SEARCH_TIMEOUT_MS, "application/json", &body, &body_len, &http_code, cancel_token);
+    if (rc != 0 || !body || http_code != 200) {
+        free(body);
+        return list;
+    }
+
+    csilk_json_t* root = csilk_json_parse(body);
+    free(body);
+    if (!root || !csilk_json_is_array(root)) {
+        if (root) {
+            csilk_json_free(root);
+        }
+        return list;
+    }
+
+    /* 格式：[query, [titles], [snippets], [urls]] */
+    if (csilk_json_array_size(root) >= 4) {
+        const csilk_json_t* titles = csilk_json_array_get(root, 1);
+        const csilk_json_t* snippets = csilk_json_array_get(root, 2);
+        const csilk_json_t* urls = csilk_json_array_get(root, 3);
+
+        if (titles && urls && csilk_json_is_array(titles) && csilk_json_is_array(urls)) {
+            size_t n = csilk_json_array_size(titles);
+            size_t un = csilk_json_array_size(urls);
+            size_t sn = (snippets && csilk_json_is_array(snippets)) ? csilk_json_array_size(snippets) : 0;
+            for (size_t i = 0; i < n && i < un && i < max_results; i++) {
+                const char* t = csilk_json_string_value(csilk_json_array_get(titles, i));
+                const char* s =
+                    (i < sn) ? csilk_json_string_value(csilk_json_array_get(snippets, i)) : "";
+                const char* u = csilk_json_string_value(csilk_json_array_get(urls, i));
+                if (t && t[0] && u && u[0]) {
+                    csilk_json_t* item = csilk_json_object();
+                    csilk_json_add_string(item, "title", t);
+                    csilk_json_add_string(item, "url", u);
+                    csilk_json_add_string(item, "snippet", s ? s : "");
+                    csilk_json_array_append(list, item);
+                }
+            }
+        }
+    }
+
+    csilk_json_free(root);
+    return list;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 工具执行入口：web_search                                                    */
+/* -------------------------------------------------------------------------- */
+
+static char*
+exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+{
+    (void)tool;
+    if (!args) {
+        return strdup("{\"error\":\"invalid_parameters\",\"message\":\"missing query\"}");
+    }
+
+    const char* query = csilk_json_get_string(args, "query");
+    if (!query || !query[0]) {
+        return strdup("{\"error\":\"invalid_parameters\",\"message\":\"query must be non-empty\"}");
+    }
+
+    size_t num_results = 5;
+    double nr = db_get_num(args, "num_results");
+    if (nr >= 1.0 && nr <= 10.0) {
+        num_results = (size_t)nr;
+    }
+
+    CURL* curl = curl_easy_init();
+    if (!curl) {
+        return strdup("{\"error\":\"internal_error\",\"message\":\"curl init failed\"}");
+    }
+    char* encoded_q = curl_easy_escape(curl, query, (int)strlen(query));
+    curl_easy_cleanup(curl);
+    if (!encoded_q) {
+        return strdup("{\"error\":\"internal_error\",\"message\":\"query encoding failed\"}");
+    }
+
+    const volatile bool* cancel_token = ctx ? ctx->cancel_token : NULL;
+    if (cancel_token && *cancel_token) {
+        curl_free(encoded_q);
+        return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+    }
+
+    char search_url[2048];
+    int  slen = snprintf(search_url, sizeof(search_url), "https://www.bing.com/search?q=%s", encoded_q);
+    curl_free(encoded_q);
+    if (slen <= 0 || (size_t)slen >= sizeof(search_url)) {
+        return strdup("{\"error\":\"invalid_parameters\",\"message\":\"query is too long\"}");
+    }
+
+    char*  body = NULL;
+    size_t body_len = 0;
+    long   http_code = 0;
+    int    rc = mf_web_curl_http_get(search_url,
+                                  DEFAULT_SEARCH_TIMEOUT_MS,
+                                  "text/html,application/xhtml+xml",
+                                  &body,
+                                  &body_len,
+                                  &http_code,
+                                  cancel_token);
+
+    if (rc == -4 || (cancel_token && *cancel_token)) {
+        free(body);
+        return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+    }
+    csilk_json_t* results_arr = NULL;
+    if (rc == 0 && body && http_code == 200) {
+        results_arr = mf_bing_html_parse(body, num_results);
+    }
+    free(body);
+
+    /* 若 Bing 未获取到结果，执行 Wikipedia OpenSearch 兜底 */
+    if (!results_arr || csilk_json_array_size(results_arr) == 0) {
+        if (results_arr) {
+            csilk_json_free(results_arr);
+        }
+        results_arr = wikipedia_opensearch(query, num_results, cancel_token);
+        if (cancel_token && *cancel_token) {
+            if (results_arr) {
+                csilk_json_free(results_arr);
+            }
+            return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+        }
+    }
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_string(res, "query", query);
+    size_t count = results_arr ? csilk_json_array_size(results_arr) : 0;
+    csilk_json_add_number(res, "count", (double)count);
+    if (results_arr) {
+        csilk_json_add_array(res, "results", results_arr);
+    } else {
+        csilk_json_add_array(res, "results", csilk_json_array());
+    }
+
+    size_t out_len = 0;
+    char*  serialized = csilk_json_serialize(res, &out_len);
+    csilk_json_free(res);
+    return serialized;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 工具执行入口：fetch_webpage                                                 */
+/* -------------------------------------------------------------------------- */
+
+static char*
+exec_fetch_webpage(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+{
+    (void)tool;
+    if (!args) {
+        return strdup("{\"error\":\"invalid_parameters\",\"message\":\"missing url\"}");
+    }
+
+    const char* url = csilk_json_get_string(args, "url");
+    if (!url || !url[0]) {
+        return strdup("{\"error\":\"invalid_parameters\",\"message\":\"url must be non-empty\"}");
+    }
+
+    /* 1. SSRF 拦截检查 */
+    if (!mf_ai_rule_validate_url(url, 4096)) {
+        return strdup("{\"error\":\"forbidden_url\",\"message\":\"Access to local or private "
+                      "network addresses is prohibited for security.\"}");
+    }
+
+    size_t max_chars = 4000;
+    double mc = db_get_num(args, "max_chars");
+    if (mc >= 500.0 && mc <= 10000.0) {
+        max_chars = (size_t)mc;
+    }
+
+    const volatile bool* cancel_token = ctx ? ctx->cancel_token : NULL;
+    if (cancel_token && *cancel_token) {
+        return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+    }
+
+    char* content_text = NULL;
+    char  extracted_title[512];
+    extracted_title[0] = '\0';
+
+    /* 2. 主通道：通过 Jina Reader Proxy (https://r.jina.ai/<url>) 提取结构化 Markdown */
+    char jina_url[4096 + 32];
+    int  jlen = snprintf(jina_url, sizeof(jina_url), "https://r.jina.ai/%s", url);
+
+    char*  jina_body = NULL;
+    size_t jina_len = 0;
+    long   jina_code = 0;
+    int    rc = (jlen > 0 && (size_t)jlen < sizeof(jina_url))
+                    ? mf_web_curl_http_get(jina_url,
+                                           DEFAULT_FETCH_TIMEOUT_MS,
+                                           "text/plain",
+                                           &jina_body,
+                                           &jina_len,
+                                           &jina_code,
+                                           cancel_token)
+                    : -1;
+
+    if (rc == -4 || (cancel_token && *cancel_token)) {
+        free(jina_body);
+        return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+    }
+    if (rc == 0 && jina_body && jina_code == 200 && jina_len > 0) {
+        /* 解析 Jina 返回的前置 Title 标头（形如 "Title: ...\n"） */
+        if (strncmp(jina_body, "Title: ", 7) == 0) {
+            const char* nl = strchr(jina_body, '\n');
+            if (nl) {
+                size_t tlen = (size_t)(nl - (jina_body + 7));
+                if (tlen >= sizeof(extracted_title)) {
+                    tlen = sizeof(extracted_title) - 1;
+                }
+                memcpy(extracted_title, jina_body + 7, tlen);
+                extracted_title[tlen] = '\0';
+            }
+        }
+        content_text = jina_body; /* 移交所有权 */
+    } else {
+        free(jina_body);
+        /* 3. 兜底通道：直接 HTTP GET 抓取目标 URL + 本地 HTML 清洗流水线 */
+        char*  direct_body = NULL;
+        size_t direct_len = 0;
+        long   direct_code = 0;
+        int    direct_rc = mf_web_curl_http_get(url,
+                                             DEFAULT_FETCH_TIMEOUT_MS,
+                                             "text/html,*/*",
+                                             &direct_body,
+                                             &direct_len,
+                                             &direct_code,
+                                             cancel_token);
+
+        if (direct_rc == -4 || (cancel_token && *cancel_token)) {
+            free(direct_body);
+            return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+        }
+        if (direct_rc == -2) {
+            free(direct_body);
+            return strdup("{\"error\":\"forbidden_redirect_url\",\"message\":\"Redirect to "
+                          "internal subnet was blocked.\"}");
+        }
+        if (direct_rc != 0 || !direct_body || direct_code >= 400) {
+            free(direct_body);
+            const char* err_kind = (direct_rc == -3)
+                                       ? "memory_error"
+                                       : ((direct_rc != 0) ? "network_error" : "fetch_failed");
+            csilk_json_t* err = csilk_json_object();
+            csilk_json_add_string(err, "error", err_kind);
+            csilk_json_add_number(err, "status_code", (double)direct_code);
+            csilk_json_add_string(err, "url", url);
+            size_t elen = 0;
+            char*  estr = csilk_json_serialize(err, &elen);
+            csilk_json_free(err);
+            return estr;
+        }
+
+        /* 提取 <title>...</title> */
+        const char* t_start = strstr(direct_body, "<title");
+        if (t_start) {
+            const char* inner = strchr(t_start, '>');
+            if (inner) {
+                inner++;
+                const char* t_end = strstr(inner, "</title>");
+                if (t_end) {
+                    size_t tlen = (size_t)(t_end - inner);
+                    if (tlen >= sizeof(extracted_title)) {
+                        tlen = sizeof(extracted_title) - 1;
+                    }
+                    memcpy(extracted_title, inner, tlen);
+                    extracted_title[tlen] = '\0';
+                    char* utitle = mf_web_html_unescape_entities(extracted_title);
+                    strncpy(extracted_title, utitle, sizeof(extracted_title) - 1);
+                    extracted_title[sizeof(extracted_title) - 1] = '\0';
+                    free(utitle);
+                }
+            }
+        }
+
+        content_text = mf_web_html_strip_tags(direct_body);
+        free(direct_body);
+    }
+
+    if (!content_text) {
+        content_text = strdup("");
+    } else {
+        char* cleaned = ai_strip_markdown_images(content_text);
+        if (cleaned) {
+            free(content_text);
+            content_text = cleaned;
+        }
+    }
+
+    /* 4. Token 预算安全截断（UTF-8 字符边界对齐） */
+    bool   truncated = false;
+    size_t clen = strlen(content_text);
+    if (clen > max_chars) {
+        mf_utf8_truncate(content_text, max_chars);
+        truncated = true;
+        const char* banner = "\n\n[Content truncated due to character limit]";
+        size_t      cur_len = strlen(content_text);
+        char*       expanded = (char*)realloc(content_text, cur_len + strlen(banner) + 1);
+        if (expanded) {
+            content_text = expanded;
+            strcat(content_text, banner);
+        }
+    }
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_string(res, "url", url);
+    csilk_json_add_string(res, "title", extracted_title);
+    csilk_json_add_string(res, "content", content_text);
+    csilk_json_add_bool(res, "truncated", truncated);
+
+    free(content_text);
+    size_t out_len = 0;
+    char*  serialized = csilk_json_serialize(res, &out_len);
+    csilk_json_free(res);
+    return serialized;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 工具注册                                                                   */
+/* -------------------------------------------------------------------------- */
+
+static const ai_tool_spec_t s_web_search_tool_specs[] = {
+    {
+     .name = "web_search",
+     .description = "搜索互联网获取最新的财经市场资讯、宏观经济数据及通用知识。返回相关网页"
+                       "的标题、链接和摘要。", .permission = AI_PERM_READ,
+     .risk = AI_RISK_LOW,
+     .execute = exec_web_search,
+     .param_count = 2,
+     .params =
+            {
+                AI_TOOL_PARAM_REQ(
+                    "query",
+                    "string",
+                    "搜索关键词或短语，例如：'美联储 利率决议 2026' 或 '英伟达 财报 营收'"),
+                AI_TOOL_PARAM("num_results", "integer", "期望返回的结果条数，默认 5，范围 1-10"),
+            }, },
+    {
+     .name = "fetch_webpage",
+     .description = "抓取并深入阅读指定网页的正文详情，提取清洗后的纯文本/"
+                       "Markdown内容。当搜索结果摘要不足以回答用户问题时使用。",
+     .permission = AI_PERM_READ,
+     .risk = AI_RISK_LOW,
+     .execute = exec_fetch_webpage,
+     .param_count = 2,
+     .params =
+            {
+                AI_TOOL_PARAM_REQ(
+                    "url",
+                    "string",
+                    "要深入阅读的目标网页完整 URL（必须以 http:// 或 https:// 开头）"),
+                AI_TOOL_PARAM("max_chars",
+                              "integer",
+                              "提取的最大正文字符数，默认 4000，上限 10000，防止上下文溢出"),
+            }, },
+};
+
+void
+ai_tool_web_search_register_all(void)
+{
+    ai_tool_register_specs(s_web_search_tool_specs,
+                           sizeof(s_web_search_tool_specs) / sizeof(s_web_search_tool_specs[0]));
+}

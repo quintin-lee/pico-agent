@@ -1,0 +1,62 @@
+# pico-agent
+
+从 Minefolio 抽取的独立通用 C23 AI Agent 服务，基于 csilk / csilk-ai / cmod 构建。
+提供 SSE 聊天、长期记忆、工具调用（MCP）、技能与任务管理，并保留 JWT/2FA/OAuth 鉴权体系。
+
+## 依赖
+
+- CMake ≥ 3.16、C23 编译器
+- csilk、csilk-ai、cmod（默认从兄弟仓库 `../csilk`、`../csilk-ai`、`../cmod` 查找）
+- 系统库：libcurl、OpenSSL、libuv、nghttp2、llhttp、libyaml、sqlite3
+
+依赖路径通过 CMake 缓存变量控制，不硬编码绝对路径：
+
+```bash
+cmake -S . -B build \
+  -DCSILK_ROOT=/path/to/csilk -DCSILK_BUILD_DIR=/path/to/csilk/build \
+  -DCSILK_AI_ROOT=/path/to/csilk-ai -DCSILK_AI_BUILD_DIR=/path/to/csilk-ai/build-ai \
+  -DCMODEL_ROOT=/path/to/cmod -DCMODEL_BUILD_DIR=/path/to/cmod/build/lib
+```
+
+或直接用脚本：`./scripts/build.sh`。
+
+## 配置
+
+| 环境变量 | 说明 | 默认值 |
+| --- | --- | --- |
+| `JWT_SECRET` | **必需**，JWT 签名密钥（不可为默认弱口令） | 无 |
+| `PORT` | 监听端口 | `8080` |
+| `PICO_AGENT_WORKERS` | 工作线程数（1–16） | `4` |
+| `PICO_AGENT_DB_DRIVER` | 数据库驱动 | `sqlite` |
+| `PICO_AGENT_DB_DSN` | 数据库连接串 | `./data/pico-agent.db` |
+| `PICO_AGENT_READ_TIMEOUT_MS` | 读超时（0=禁用，利于长 SSE） | `0` |
+| `RSA_KEY_PATH` | RSA 私钥路径（留空自动生成） | 无 |
+| `CORS_ORIGIN` | 允许的跨域来源 | `*` |
+| `AI_CONFIG` | AI 配置文件路径 | `config/ai.json` |
+
+说明：密钥读取同时兼容 `MINEFOLIO_` 前缀（便于复用既有部署环境）。
+模型服务商配置见 `config/ai.json`，工具路由规则示例见 `config/ai_tool_routing.sample.json`。
+
+## 启动
+
+```bash
+JWT_SECRET='your-strong-random-secret' ./scripts/run.sh
+```
+
+服务启动后：
+
+- `GET /healthz` → `{"status":"up","service":"pico-agent"}`
+- `POST /api/auth/register`、`POST /api/auth/login` → 获取 JWT
+- `POST /api/ai/chat` → SSE 流式对话（需 Bearer Token）
+- `/api/ai/sessions`、`/api/ai/memories`、`/api/ai/skills`、`/api/ai/mcp/*`、`/api/ai/traces`、`/api/tasks` → 资源管理
+
+未携带 Token 访问 `/api/*` 返回 401。
+
+## 数据库
+
+首次启动自动执行 `sql/migrations/sqlite/` 下的迁移（最小集合，仅含鉴权与 AI 相关表，
+已剥离 Minefolio 的账本/财务/市场表）。目前仅支持 SQLite。
+
+## 构建产物
+
+`build/pico-agent` 为可执行文件；`config/` 与 `sql/` 会在构建时复制到 `build/`。
