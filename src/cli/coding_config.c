@@ -1342,6 +1342,7 @@ pico_coding_config_load(const char*           workspace_root,
         return;
     }
     memset(out, 0, sizeof(*out));
+    out->tui_mouse_scroll = true;
     snprintf(out->workspace_trust_level, sizeof(out->workspace_trust_level), "unset");
 
     csilk_json_t* codex_user_toml = NULL;

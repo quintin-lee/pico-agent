@@ -17,6 +17,8 @@ typedef struct {
     void (*on_tool_call)(const char* id, const char* name, const char* args_json, void* udata);
     void (*on_tool_result)(const char* id, const char* name, const char* result_json, void* udata);
     void (*on_error)(const ai_runtime_status_t* status, void* udata);
+    /** 模型调用失败自动重试通知回调（attempt 为 1..max_retries，可为 NULL） */
+    void (*on_retry)(int attempt, int max_retries, int delay_ms, const char* reason, void* udata);
     void (*on_done)(const ai_runtime_stats_t* stats, void* udata);
     /** 消息持久化完成回调（assistant 落库后携带真实数据库 ID，可为 NULL） */
     void (*on_message_persisted)(const char* role, int64_t message_id, void* udata);

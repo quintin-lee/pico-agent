@@ -63,8 +63,8 @@
 #define ANSI_SYNC_END    "\x1b[?2026l"
 
 #define TUI_MAX_INPUT_HIST   128
-#define TUI_MAX_ENTRIES      512
-#define TUI_TOOL_OUT_LIMIT   32768
+#define TUI_MAX_ENTRIES      1024
+#define TUI_TOOL_OUT_LIMIT   262144
 #define TUI_MAX_POPUP_ITEMS  6
 #define TUI_MAX_COMPOSER_ROW 6
 #define TUI_IN_BUF_CAP       512
@@ -618,6 +618,8 @@ static const slash_cmd_t k_slash_cmds[] = {
     {"/sandbox ", "read-only | workspace-write | danger-full-access"},
     {"/approval ", "untrusted | on-request | on-failure | never"},
     {"/thinking", "Toggle thinking display & reasoning mode"},
+    {"/mouse", "Toggle mouse wheel scrolling (/mouse on|off)"},
+    {"/retry", "Retry the last failed model call (Alt+R)"},
     {"/search", "Toggle web_search / fetch_webpage (/search on|off)"},
     {"/image ", "Attach image file for next turn (/image clear)"},
     {"/ps", "List or stop background shell processes"},
@@ -813,6 +815,12 @@ typedef struct {
     bool          shell_mode;
     bool          turn_had_patch_success;
     bool          last_turn_was_cancelled;
+    bool          last_turn_failed;
+    sbuf_t        last_failed_prompt;
+    sbuf_t        last_failed_display_prompt;
+    char          last_failed_images[AI_VISION_MAX_IMAGES][PATH_MAX];
+    size_t        last_failed_image_count;
+    size_t        last_failed_history_len;
     pthread_t     turn_thread;
     bool          turn_thread_valid;
     volatile bool turn_cancel;
@@ -1725,6 +1733,40 @@ tui_on_steer_poll(char* out_msg, size_t cap, void* udata)
 }
 
 static void
+tui_apply_mouse_scroll_seq(bool enabled)
+{
+    const char* seq = enabled ? "\x1b[?1000h\x1b[?1006h"
+                              : "\x1b[?1000l\x1b[?1006l\x1b[?1007l";
+    ssize_t     r = write(STDOUT_FILENO, seq, strlen(seq));
+    (void)r;
+}
+
+static void
+tui_on_retry(int attempt, int max_retries, int delay_ms, const char* reason, void* udata)
+{
+    tui_app_t* app = (tui_app_t*)udata;
+    char       smsg[256];
+    snprintf(smsg,
+             sizeof(smsg),
+             "Retrying model call (%d/%d) in %.1fs: %.120s",
+             attempt,
+             max_retries,
+             (double)delay_ms / 1000.0,
+             (reason && reason[0]) ? reason : "transient error");
+    pthread_mutex_lock(&app->state_lock);
+    snprintf(app->active_status_text,
+             sizeof(app->active_status_text),
+             "Retrying (%d/%d)...",
+             attempt,
+             max_retries);
+    /* Do NOT reset scroll_offset so users inspecting earlier output stay anchored */
+    tui_add_entry_locked(app, ENTRY_SYSTEM, "", smsg);
+    app->dirty = true;
+    pthread_mutex_unlock(&app->state_lock);
+    tui_wake(app);
+}
+
+static void
 tui_on_error(const ai_runtime_status_t* status, void* udata)
 {
     tui_app_t*  app = (tui_app_t*)udata;
@@ -1815,6 +1857,7 @@ tui_turn_worker(void* arg)
     pthread_mutex_unlock(&app->state_lock);
 
     char  attached[512] = {0};
+    char* prompt_for_retry = strdup(raw_prompt ? raw_prompt : "");
     char* expanded = pico_cli_expand_at_mentions(ws_copy, raw_prompt ? raw_prompt : "", attached, sizeof(attached));
     free(raw_prompt);
     char  sk_attached[256] = {0};
@@ -1910,8 +1953,9 @@ tui_turn_worker(void* arg)
         rctx.enable_thinking = true;
     }
 
+    size_t pre_turn_hist_len = csilk_json_array_size(app->history);
     pico_undo_begin_turn_labeled(&app->undo_stack,
-                                 csilk_json_array_size(app->history),
+                                 pre_turn_hist_len,
                                  app->active_display_prompt.data ? app->active_display_prompt.data
                                                                  : app->active_prompt.data);
     app->turn_had_patch_success = false;
@@ -1935,6 +1979,7 @@ tui_turn_worker(void* arg)
         .on_tool_call = tui_on_tool_call,
         .on_tool_result = tui_on_tool_result,
         .on_error = tui_on_error,
+        .on_retry = tui_on_retry,
         .on_done = tui_on_done,
         .on_tool_output_chunk = tui_on_tool_output_chunk,
         .on_approval_request = tui_on_approval_request,
@@ -1963,6 +2008,33 @@ tui_turn_worker(void* arg)
     }
     tui_save_session_locked(app);
     bool    was_cancelled = (status.code == AI_RUNTIME_ERR_CANCELLED || app->turn_cancel);
+    if (status.code == AI_RUNTIME_ERR_OK) {
+        app->last_turn_failed = false;
+        sb_clear(&app->last_failed_prompt);
+        sb_clear(&app->last_failed_display_prompt);
+        app->last_failed_image_count = 0;
+    } else if (!was_cancelled) {
+        app->last_turn_failed = true;
+        sb_clear(&app->last_failed_prompt);
+        if (prompt_for_retry && prompt_for_retry[0]) {
+            sb_append(&app->last_failed_prompt, prompt_for_retry);
+        }
+        sb_clear(&app->last_failed_display_prompt);
+        if (app->active_display_prompt.data && app->active_display_prompt.len > 0) {
+            sb_append_n(&app->last_failed_display_prompt,
+                        app->active_display_prompt.data,
+                        app->active_display_prompt.len);
+        }
+        app->last_failed_image_count = img_cnt;
+        for (size_t ii = 0; ii < img_cnt && ii < AI_VISION_MAX_IMAGES; ii++) {
+            memcpy(app->last_failed_images[ii], img_copies[ii], PATH_MAX);
+            app->last_failed_images[ii][PATH_MAX - 1] = '\0';
+        }
+        app->last_failed_history_len = pre_turn_hist_len;
+        tui_add_entry_locked(
+            app, ENTRY_SYSTEM, "", "Model call failed. Type /retry (or press Alt+R) to retry.");
+    }
+    free(prompt_for_retry);
     int64_t dur_ms = (app->turn_started_ms > 0) ? (tui_monotonic_ms() - app->turn_started_ms) : 0;
     bool    do_bell = (app->enable_bell && dur_ms >= 5000);
     char    notify_copy[512];
@@ -2167,6 +2239,48 @@ tui_start_turn(tui_app_t* app, const char* prompt)
     app->dirty = true;
     pthread_mutex_unlock(&app->state_lock);
     tui_wake(app);
+}
+
+static bool tui_is_running(tui_app_t* app);
+
+static void
+tui_retry_last_failed_turn(tui_app_t* app)
+{
+    if (tui_is_running(app)) {
+        tui_add_system_msg(app, "Cannot /retry while a task is running.");
+        return;
+    }
+    pthread_mutex_lock(&app->state_lock);
+    if (!app->last_turn_failed || !app->last_failed_prompt.data || app->last_failed_prompt.len == 0) {
+        pthread_mutex_unlock(&app->state_lock);
+        tui_add_system_msg(app, "No failed turn to retry.");
+        return;
+    }
+    if (app->history && csilk_json_array_size(app->history) > app->last_failed_history_len) {
+        csilk_json_t* trimmed = csilk_json_array();
+        for (size_t i = 0; i < app->last_failed_history_len; i++) {
+            csilk_json_t* item = csilk_json_array_get(app->history, i);
+            if (item) {
+                csilk_json_array_append(trimmed, csilk_json_copy(item));
+            }
+        }
+        csilk_json_free(app->history);
+        app->history = trimmed;
+    }
+    if (app->pending_image_count == 0 && app->last_failed_image_count > 0) {
+        app->pending_image_count = app->last_failed_image_count;
+        for (size_t ii = 0; ii < app->last_failed_image_count && ii < AI_VISION_MAX_IMAGES; ii++) {
+            memcpy(app->pending_images[ii], app->last_failed_images[ii], PATH_MAX);
+            app->pending_images[ii][PATH_MAX - 1] = '\0';
+        }
+    }
+    char* retry_prompt = strdup(app->last_failed_prompt.data);
+    app->last_turn_failed = false;
+    pthread_mutex_unlock(&app->state_lock);
+    if (retry_prompt) {
+        tui_start_turn(app, retry_prompt);
+        free(retry_prompt);
+    }
 }
 
 static void
@@ -2686,12 +2800,13 @@ tui_modal_open_personality(tui_app_t* app)
 static void
 tui_modal_fill_features(tui_app_t* app, int keep_sel)
 {
-    bool f_ws, f_ac, f_bl, f_th;
+    bool f_ws = false, f_ac = false, f_bl = false, f_th = false, f_ms = false;
     pthread_mutex_lock(&app->state_lock);
     f_ws = app->enable_web_search;
     f_ac = (app->auto_compact_pct >= 0);
     f_bl = app->enable_bell;
     f_th = app->enable_thinking;
+    f_ms = app->mouse_scroll_enabled;
     pthread_mutex_unlock(&app->state_lock);
     bool f_hk = coding_hooks_is_enabled();
     bool f_mp = coding_local_mcp_is_pool_enabled();
@@ -2737,6 +2852,12 @@ tui_modal_fill_features(tui_app_t* app, int keep_sel)
                    "thinking",
                    "",
                    f_th);
+    tui_modal_push(app,
+                   f_ms ? "[x] mouse_scroll" : "[ ] mouse_scroll",
+                   "Mouse wheel scrolling (Alt+M to toggle for drag select)",
+                   "mouse_scroll",
+                   "",
+                   f_ms);
     if (keep_sel >= 0 && (size_t)keep_sel < app->modal_count) {
         app->modal_sel = keep_sel;
     } else {
@@ -2860,6 +2981,14 @@ tui_toggle_feature_item(tui_app_t* app, const char* feat, int keep_sel)
         app->show_thinking = app->enable_thinking;
         next_val = app->enable_thinking;
         pthread_mutex_unlock(&app->state_lock);
+    } else if (strcmp(feat, "mouse_scroll") == 0) {
+        pthread_mutex_lock(&app->state_lock);
+        app->mouse_scroll_enabled = !app->mouse_scroll_enabled;
+        next_val = app->mouse_scroll_enabled;
+        pthread_mutex_unlock(&app->state_lock);
+        tui_apply_mouse_scroll_seq(next_val);
+        tui_modal_fill_features(app, keep_sel);
+        return;
     } else {
         return;
     }
@@ -3067,6 +3196,10 @@ tui_modal_apply_selected(tui_app_t* app)
                      app->session_id,
                      csilk_json_array_size(app->history));
             tui_add_entry_locked(app, ENTRY_SYSTEM, "", msg);
+            app->last_turn_failed = false;
+            sb_clear(&app->last_failed_prompt);
+            sb_clear(&app->last_failed_display_prompt);
+            app->last_failed_image_count = 0;
             pthread_mutex_unlock(&app->state_lock);
         }
     } else if (kind == MODAL_APPROVALS) {
@@ -3241,7 +3374,7 @@ is_exact_slash_cmd(const char* line)
         "/help",     "/mode",      "/approvals", "/permissions", "/effort",
         "/plan",     "/personality", "/features", "/experimental", "/hooks",
         "/review",   "/cwd",       "/sandbox",   "/approval",    "/model",
-        "/provider", "/thinking",  "/search",    "/image",       "/ps",
+        "/provider", "/thinking",  "/mouse",     "/retry",       "/search",    "/image",       "/ps",
         "/add-dir",  "/config",    "/debug-config", "/diff",      "/undo",        "/compact",
         "/status",   "/stats",     "/cost",      "/sessions",    "/resume",
         "/fork",     "/skills",    "/mcp",       "/export",      "/copy",
@@ -3286,7 +3419,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
         sb_append(&b,
                   "Syntax: !<cmd> shell  |  @path attach  |  $skill invoke\n"
                   "Keys:   Enter send · Ctrl+J nl · Shift+Tab mode · Ctrl+F find\n"
-                  "        PgUp/PgDn scroll · Ctrl+O expand · Ctrl+T think · Ctrl+C/D");
+                  "        Wheel/PgUp/PgDn/Shift+↑↓ scroll · Ctrl+O expand · Alt+M mouse · Alt+R /retry");
         tui_add_system_msg(app, b.data ? b.data : "");
         sb_free(&b);
         return;
@@ -3351,6 +3484,10 @@ tui_handle_slash(tui_app_t* app, const char* line)
         app->session_tool_calls = 0;
         app->session_cost = 0.0;
         app->turn_count = 0;
+        app->last_turn_failed = false;
+        sb_clear(&app->last_failed_prompt);
+        sb_clear(&app->last_failed_display_prompt);
+        app->last_failed_image_count = 0;
         char msg[160];
         snprintf(msg, sizeof(msg), "Conversation and session approvals cleared. New session: %s", app->session_id);
         tui_add_entry_locked(app, ENTRY_SYSTEM, "", msg);
@@ -3574,6 +3711,27 @@ tui_handle_slash(tui_app_t* app, const char* line)
         bool on = app->enable_thinking;
         pthread_mutex_unlock(&app->state_lock);
         tui_add_system_msg(app, on ? "Thinking mode: ON" : "Thinking mode: OFF");
+        return;
+    }
+    if (strcmp(line, "/mouse") == 0 || strncmp(line, "/mouse ", 7) == 0) {
+        pthread_mutex_lock(&app->state_lock);
+        if (strcmp(line, "/mouse on") == 0) {
+            app->mouse_scroll_enabled = true;
+        } else if (strcmp(line, "/mouse off") == 0) {
+            app->mouse_scroll_enabled = false;
+        } else {
+            app->mouse_scroll_enabled = !app->mouse_scroll_enabled;
+        }
+        bool on = app->mouse_scroll_enabled;
+        pthread_mutex_unlock(&app->state_lock);
+        tui_apply_mouse_scroll_seq(on);
+        tui_add_system_msg(app,
+                           on ? "Mouse wheel scrolling: ON (Alt+M or /mouse off for native drag select)"
+                              : "Mouse wheel scrolling: OFF (native drag select enabled; use PgUp/PgDn/Shift+↑↓)");
+        return;
+    }
+    if (strcmp(line, "/retry") == 0) {
+        tui_retry_last_failed_turn(app);
         return;
     }
     if (strcmp(line, "/search") == 0 || strncmp(line, "/search ", 8) == 0) {
@@ -4400,6 +4558,10 @@ tui_handle_slash(tui_app_t* app, const char* line)
                      app->session_id,
                      csilk_json_array_size(app->history));
             tui_add_entry_locked(app, ENTRY_SYSTEM, "", msg);
+            app->last_turn_failed = false;
+            sb_clear(&app->last_failed_prompt);
+            sb_clear(&app->last_failed_display_prompt);
+            app->last_failed_image_count = 0;
             pthread_mutex_unlock(&app->state_lock);
         } else {
             char msg[160];
@@ -5930,7 +6092,7 @@ tui_render_frame(tui_app_t* app)
             if (e->output.data && e->output.len > 0) {
                 const char* op = e->output.data;
                 size_t      olen = e->output.len;
-                int         max_tail = expand ? 40 : 8;
+                int         max_tail = expand ? 100000 : 8;
                 int         nl_seen = 0;
                 size_t      tail_start = olen;
                 while (tail_start > 0) {
@@ -6040,7 +6202,7 @@ tui_render_frame(tui_app_t* app)
             char scmsg[128];
             snprintf(scmsg,
                      sizeof(scmsg),
-                     "  [scrolled ↑ %d/%d lines — PgDn/End to follow]",
+                     "  [scrolled ↑ %d/%d lines — Wheel/PgDn/End to follow]",
                      app->scroll_offset,
                      max_scroll);
             sb_append(&frame, ANSI_YELLOW);
@@ -6232,6 +6394,13 @@ tui_render_frame(tui_app_t* app)
             snprintf(footer, sizeof(footer), " a/1: once  s/2: session  d/3: deny  f/4: feedback  p/5: always");
         } else if (ui_pending) {
             snprintf(footer, sizeof(footer), " ↑/↓ select  1-6 pick  Enter confirm  Esc cancel");
+        } else if (!running && app->last_turn_failed) {
+            snprintf(footer,
+                     sizeof(footer),
+                     " Model call failed — /retry or Alt+R to retry  |  Shift+Tab mode  Ctrl+O %s  ctx %d%%%s",
+                     expand ? "collapse" : "expand",
+                     ctx_pct,
+                     img_badge);
         } else if (show_tokens && (app->session_total_tokens > 0 || app->session_tool_calls > 0)) {
             snprintf(footer,
                      sizeof(footer),
@@ -6251,7 +6420,10 @@ tui_render_frame(tui_app_t* app)
                      ctx_pct,
                      img_badge);
         }
-        sb_append(&frame, (ctx_pct >= 90) ? ANSI_RED : (ctx_pct >= 75 ? ANSI_YELLOW : ANSI_DIM));
+        sb_append(&frame,
+                  (!running && !ap_pending && !ui_pending && !app->ctrl_c_warned && app->last_turn_failed)
+                      ? ANSI_YELLOW
+                      : ((ctx_pct >= 90) ? ANSI_RED : (ctx_pct >= 75 ? ANSI_YELLOW : ANSI_DIM)));
         sb_append_clipped(&frame, footer, cols > 1 ? cols - 1 : 1);
         sb_append(&frame, ANSI_RESET);
     }
@@ -6562,11 +6734,14 @@ typedef enum {
     EV_DELETE_WORD_RIGHT,
     EV_ALT_UP,
     EV_ALT_DOWN,
+    EV_SCROLL_UP_LINE,
+    EV_SCROLL_DOWN_LINE,
     EV_HOME,
     EV_END,
     EV_PGUP,
     EV_PGDN,
     EV_CTRL_A,
+    EV_CTRL_B,
     EV_CTRL_C,
     EV_CTRL_D,
     EV_CTRL_E,
@@ -6582,6 +6757,9 @@ typedef enum {
     EV_CTRL_U,
     EV_CTRL_W,
     EV_CTRL_Z,
+    EV_ALT_M,
+    EV_ALT_R,
+    EV_ALT_V,
     EV_MOUSE_WHEEL_UP,
     EV_MOUSE_WHEEL_DOWN,
     EV_MOUSE_OTHER,
@@ -6712,6 +6890,22 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
             return 0;
         }
         if (buf[1] == '\x1b') {
+            if (len == 2 && !flush_esc) {
+                return 0;
+            }
+            if (len >= 3 && buf[2] == '[') {
+                if (len < 4 && !flush_esc) {
+                    return 0;
+                }
+                if (len >= 4 && buf[3] == 'A') {
+                    ev->kind = EV_ALT_UP;
+                    return 4;
+                }
+                if (len >= 4 && buf[3] == 'B') {
+                    ev->kind = EV_ALT_DOWN;
+                    return 4;
+                }
+            }
             ev->kind = EV_ESC;
             return 1;
         }
@@ -6729,6 +6923,18 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
         }
         if (buf[1] == 'd' || buf[1] == 'D') {
             ev->kind = EV_DELETE_WORD_RIGHT;
+            return 2;
+        }
+        if (buf[1] == 'm' || buf[1] == 'M') {
+            ev->kind = EV_ALT_M;
+            return 2;
+        }
+        if (buf[1] == 'r' || buf[1] == 'R') {
+            ev->kind = EV_ALT_R;
+            return 2;
+        }
+        if (buf[1] == 'v' || buf[1] == 'V') {
+            ev->kind = EV_ALT_V;
             return 2;
         }
         if (buf[1] == 0x7f || buf[1] == 0x08) {
@@ -6765,9 +6971,9 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
                         btn = btn * 10 + (buf[k] - '0');
                         k++;
                     }
-                    if (btn == 64) {
+                    if ((btn & 64) != 0 && (btn & 3) == 0) {
                         ev->kind = EV_MOUSE_WHEEL_UP;
-                    } else if (btn == 65) {
+                    } else if ((btn & 64) != 0 && (btn & 3) == 1) {
                         ev->kind = EV_MOUSE_WHEEL_DOWN;
                     } else {
                         ev->kind = EV_MOUSE_OTHER;
@@ -6776,6 +6982,25 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
                 }
                 ev->kind = EV_UNKNOWN_SEQ;
                 return j < len ? j + 1 : len;
+            }
+            /* Legacy X10 mouse: \x1b[M <cb> <cx> <cy> */
+            if (len >= 3 && buf[2] == 'M') {
+                if (len < 6 && !flush_esc) {
+                    return 0;
+                }
+                if (len >= 6) {
+                    int cb = (unsigned char)buf[3] - 32;
+                    if ((cb & 64) != 0 && (cb & 3) == 0) {
+                        ev->kind = EV_MOUSE_WHEEL_UP;
+                    } else if ((cb & 64) != 0 && (cb & 3) == 1) {
+                        ev->kind = EV_MOUSE_WHEEL_DOWN;
+                    } else {
+                        ev->kind = EV_MOUSE_OTHER;
+                    }
+                    return 6;
+                }
+                ev->kind = EV_UNKNOWN_SEQ;
+                return len;
             }
             /* General CSI sequence: \x1b[ params final(0x40..0x7e) */
             size_t j = 2;
@@ -6817,6 +7042,10 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
                     ev->kind = EV_ALT_UP;
                 } else if (final == 'B' && strstr(seq, ";3") != NULL) {
                     ev->kind = EV_ALT_DOWN;
+                } else if (final == 'A' && (strstr(seq, ";2") != NULL || strstr(seq, ";5") != NULL)) {
+                    ev->kind = EV_SCROLL_UP_LINE;
+                } else if (final == 'B' && (strstr(seq, ";2") != NULL || strstr(seq, ";5") != NULL)) {
+                    ev->kind = EV_SCROLL_DOWN_LINE;
                 } else if (final == 'H') {
                     ev->kind = EV_HOME;
                 } else if (final == 'F') {
@@ -6879,6 +7108,10 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
     }
     if (c == 0x01) {
         ev->kind = EV_CTRL_A;
+        return 1;
+    }
+    if (c == 0x02) {
+        ev->kind = EV_CTRL_B;
         return 1;
     }
     if (c == 0x03) {
@@ -7215,7 +7448,7 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
     /* Approval overlay: allow scrolling transcript in both normal & feedback modes */
     if (ap_pending) {
         int page = app->rows > 10 ? app->rows - 8 : 5;
-        if (ev->kind == EV_PGUP) {
+        if (ev->kind == EV_PGUP || ev->kind == EV_CTRL_B || ev->kind == EV_ALT_V) {
             tui_scroll_by(app, page);
             return;
         }
@@ -7223,11 +7456,11 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
             tui_scroll_by(app, -page);
             return;
         }
-        if (ev->kind == EV_MOUSE_WHEEL_UP || ev->kind == EV_ALT_UP) {
+        if (ev->kind == EV_MOUSE_WHEEL_UP || ev->kind == EV_ALT_UP || ev->kind == EV_SCROLL_UP_LINE) {
             tui_scroll_by(app, 3);
             return;
         }
-        if (ev->kind == EV_MOUSE_WHEEL_DOWN || ev->kind == EV_ALT_DOWN) {
+        if (ev->kind == EV_MOUSE_WHEEL_DOWN || ev->kind == EV_ALT_DOWN || ev->kind == EV_SCROLL_DOWN_LINE) {
             tui_scroll_by(app, -3);
             return;
         }
@@ -7370,12 +7603,20 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
 
     if (ui_pending) {
         int page = app->rows > 10 ? app->rows - 8 : 5;
-        if (ev->kind == EV_PGUP) {
+        if (ev->kind == EV_PGUP || ev->kind == EV_CTRL_B || ev->kind == EV_ALT_V) {
             tui_scroll_by(app, page);
             return;
         }
         if (ev->kind == EV_PGDN) {
             tui_scroll_by(app, -page);
+            return;
+        }
+        if (ev->kind == EV_MOUSE_WHEEL_UP || ev->kind == EV_ALT_UP || ev->kind == EV_SCROLL_UP_LINE) {
+            tui_scroll_by(app, 3);
+            return;
+        }
+        if (ev->kind == EV_MOUSE_WHEEL_DOWN || ev->kind == EV_ALT_DOWN || ev->kind == EV_SCROLL_DOWN_LINE) {
+            tui_scroll_by(app, -3);
             return;
         }
         if (ev->kind == EV_CTRL_C) {
@@ -7502,14 +7743,30 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
         int fcnt = tui_modal_filtered_indices(app, idx_map, 256);
         if (ev->kind == EV_ESC || ev->kind == EV_CTRL_C) {
             tui_modal_close(app);
-        } else if (ev->kind == EV_UP || ev->kind == EV_CTRL_P) {
+        } else if (ev->kind == EV_UP || ev->kind == EV_CTRL_P || ev->kind == EV_MOUSE_WHEEL_UP) {
             if (fcnt > 0) {
                 app->modal_sel = (app->modal_sel + fcnt - 1) % fcnt;
                 app->dirty = true;
             }
-        } else if (ev->kind == EV_DOWN || ev->kind == EV_CTRL_N) {
+        } else if (ev->kind == EV_DOWN || ev->kind == EV_CTRL_N || ev->kind == EV_MOUSE_WHEEL_DOWN) {
             if (fcnt > 0) {
                 app->modal_sel = (app->modal_sel + 1) % fcnt;
+                app->dirty = true;
+            }
+        } else if (ev->kind == EV_PGUP) {
+            if (fcnt > 0) {
+                app->modal_sel -= 8;
+                if (app->modal_sel < 0) {
+                    app->modal_sel = 0;
+                }
+                app->dirty = true;
+            }
+        } else if (ev->kind == EV_PGDN) {
+            if (fcnt > 0) {
+                app->modal_sel += 8;
+                if (app->modal_sel >= fcnt) {
+                    app->modal_sel = fcnt - 1;
+                }
                 app->dirty = true;
             }
         } else if (ev->kind == EV_ENTER) {
@@ -7704,12 +7961,15 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
         }
         break;
     case EV_PGUP:
+    case EV_CTRL_B:
+    case EV_ALT_V:
         tui_scroll_by(app, app->rows > 10 ? app->rows - 8 : 5);
         break;
     case EV_PGDN:
         tui_scroll_by(app, -(app->rows > 10 ? app->rows - 8 : 5));
         break;
     case EV_MOUSE_WHEEL_UP:
+    case EV_SCROLL_UP_LINE:
         tui_scroll_by(app, 3);
         break;
     case EV_ALT_UP:
@@ -7724,8 +7984,23 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
         }
         break;
     case EV_MOUSE_WHEEL_DOWN:
+    case EV_SCROLL_DOWN_LINE:
     case EV_ALT_DOWN:
         tui_scroll_by(app, -3);
+        break;
+    case EV_ALT_M: {
+        pthread_mutex_lock(&app->state_lock);
+        app->mouse_scroll_enabled = !app->mouse_scroll_enabled;
+        bool on = app->mouse_scroll_enabled;
+        pthread_mutex_unlock(&app->state_lock);
+        tui_apply_mouse_scroll_seq(on);
+        tui_add_system_msg(app,
+                           on ? "Mouse wheel scrolling: ON (Alt+M or /mouse off for native drag select)"
+                              : "Mouse wheel scrolling: OFF (native drag select enabled; use PgUp/PgDn/Shift+↑↓)");
+        break;
+    }
+    case EV_ALT_R:
+        tui_retry_last_failed_turn(app);
         break;
     case EV_CTRL_C: {
         pthread_mutex_lock(&app->state_lock);
@@ -8247,6 +8522,8 @@ pico_tui_run(const pico_tui_options_t* opts)
     sb_free(&app.hist_draft);
     sb_free(&app.active_prompt);
     sb_free(&app.active_display_prompt);
+    sb_free(&app.last_failed_prompt);
+    sb_free(&app.last_failed_display_prompt);
     sb_free(&app.active_shell_cmd);
     sb_free(&app.queued_prompt);
     sb_free(&app.steer_prompt);

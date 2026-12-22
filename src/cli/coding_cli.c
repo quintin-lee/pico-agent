@@ -306,7 +306,7 @@ print_cli_usage(void)
            "  --help                 Show this help message\n"
            "Commands:\n"
            "  /help /mode /cwd /sandbox /approval /model /provider /effort /thinking\n"
-           "  /diff /undo /compact /status /sessions /resume /fork /skills /mcp\n"
+           "  /diff /undo /compact /status /sessions /resume /fork /skills /mcp /retry\n"
            "  /export /copy /init /clear /exit\n"
            "  !<cmd>                 Run shell command directly in workspace\n"
            "  @path / $skill         Attach file or local skill into prompt context\n");
@@ -810,6 +810,28 @@ cli_on_approval_request(const ai_approval_request_t* req,
 }
 
 static void
+cli_on_retry(int attempt, int max_retries, int delay_ms, const char* reason, void* udata)
+{
+    cli_stream_state_t* st = (cli_stream_state_t*)udata;
+    if (st->json_output) {
+        csilk_json_t* o = csilk_json_object();
+        csilk_json_add_number(o, "attempt", (double)attempt);
+        csilk_json_add_number(o, "max_retries", (double)max_retries);
+        csilk_json_add_number(o, "delay_ms", (double)delay_ms);
+        csilk_json_add_string(o, "reason", reason ? reason : "");
+        emit_ndjson_event("turn.retry", o);
+    } else {
+        fprintf(stderr,
+                "\n[retry %d/%d] waiting %.1fs: %s\n",
+                attempt,
+                max_retries,
+                (double)delay_ms / 1000.0,
+                (reason && reason[0]) ? reason : "transient error");
+        fflush(stderr);
+    }
+}
+
+static void
 cli_on_error(const ai_runtime_status_t* status, void* udata)
 {
     cli_stream_state_t* st = (cli_stream_state_t*)udata;
@@ -1138,6 +1160,7 @@ run_single_turn(const char*                  workspace_root,
         .on_tool_call = cli_on_tool_call,
         .on_tool_result = cli_on_tool_result,
         .on_error = cli_on_error,
+        .on_retry = cli_on_retry,
         .on_done = cli_on_done,
         .on_tool_output_chunk = cli_on_tool_output_chunk,
         .on_approval_request = cli_on_approval_request,
@@ -2068,7 +2091,7 @@ run_interactive_with_opts(cli_opts_t* opts)
            ai_sandbox_mode_to_string(cur_sandbox),
            coding_bwrap_available() ? "bwrap" : "direct");
     printf("  approval:  %s\n", ai_approval_policy_to_string(cur_approval));
-    printf("  commands:  /help /mode /cwd /sandbox /approval /model /effort /diff /undo /compact /status /sessions /resume /fork /skills /mcp /export /init /clear /exit\n\n");
+    printf("  commands:  /help /mode /cwd /sandbox /approval /model /effort /diff /undo /compact /status /sessions /resume /fork /skills /mcp /retry /export /init /clear /exit\n\n");
 
     char warn_buf[256] = {0};
     if (!pico_cli_check_provider_ready(
@@ -2118,6 +2141,7 @@ run_interactive_with_opts(cli_opts_t* opts)
     }
 
     char*  line = NULL;
+    char*  last_failed_prompt = NULL;
     size_t cap = 0;
     for (;;) {
         g_cli_cancel = false;
@@ -2173,6 +2197,8 @@ run_interactive_with_opts(cli_opts_t* opts)
             ai_approval_session_cache_clear(&cache);
             pico_undo_stack_clear(&undo_stack);
             pico_cli_session_generate_id(session_id, sizeof(session_id));
+            free(last_failed_prompt);
+            last_failed_prompt = NULL;
             total_tokens = 0;
             total_tool_calls = 0;
             total_cost = 0.0;
@@ -2468,35 +2494,54 @@ run_interactive_with_opts(cli_opts_t* opts)
                 }
             }
         } else {
+            bool is_retry_cmd = (strcmp(line, "/retry") == 0);
+            const char* prompt_to_run = line;
+            if (is_retry_cmd) {
+                if (!last_failed_prompt || !last_failed_prompt[0]) {
+                    printf("No failed turn to retry.\n");
+                    continue;
+                }
+                prompt_to_run = last_failed_prompt;
+            }
             ai_runtime_stats_t st;
             memset(&st, 0, sizeof(st));
-            run_single_turn(ws_real,
-                            opts->extra_writable_dirs,
-                            opts->extra_writable_dir_count,
-                            cur_sandbox,
-                            cur_approval,
-                            cur_provider,
-                            cur_model,
-                            cur_effort,
-                            opts->max_turns,
-                            cur_thinking,
-                            opts->enable_web_search,
-                            NULL,
-                            0,
-                            false,
-                            &cache,
-                            &undo_stack,
-                            &history,
-                            line,
-                            true,
-                            &st,
-                            NULL);
+            int trc = run_single_turn(ws_real,
+                                      opts->extra_writable_dirs,
+                                      opts->extra_writable_dir_count,
+                                      cur_sandbox,
+                                      cur_approval,
+                                      cur_provider,
+                                      cur_model,
+                                      cur_effort,
+                                      opts->max_turns,
+                                      cur_thinking,
+                                      opts->enable_web_search,
+                                      NULL,
+                                      0,
+                                      false,
+                                      &cache,
+                                      &undo_stack,
+                                      &history,
+                                      prompt_to_run,
+                                      true,
+                                      &st,
+                                      NULL);
+            if (trc == 0) {
+                free(last_failed_prompt);
+                last_failed_prompt = NULL;
+            } else {
+                if (!is_retry_cmd) {
+                    free(last_failed_prompt);
+                    last_failed_prompt = strdup(prompt_to_run);
+                }
+                printf("Tip: run /retry to retry the failed request.\n");
+            }
             total_tokens += st.total_tokens;
             total_tool_calls += st.tool_calls_count;
             total_cost += st.total_cost;
-            coding_hooks_run_stop(ws_real, session_id, "ok", st.total_tokens, "");
+            coding_hooks_run_stop(ws_real, session_id, trc == 0 ? "ok" : "error", st.total_tokens, "");
             if (cfg.notify_cmd[0]) {
-                pico_cli_fire_notify(cfg.notify_cmd, session_id, ws_real, "ok", st.total_tokens, "", false);
+                pico_cli_fire_notify(cfg.notify_cmd, session_id, ws_real, trc == 0 ? "ok" : "error", st.total_tokens, "", false);
             }
             if (!opts->ephemeral) {
                 plain_save_session(session_id,
@@ -2512,6 +2557,7 @@ run_interactive_with_opts(cli_opts_t* opts)
         }
     }
 
+    free(last_failed_prompt);
     free(line);
     pico_undo_stack_free(&undo_stack);
     csilk_json_free(history);

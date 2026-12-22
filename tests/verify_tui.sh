@@ -122,10 +122,19 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     assert "pico-agent TUI" in buf, f"Missing TUI header: {buf[:300]!r}"
     assert "workspace-write" in buf, "Missing default sandbox mode in header"
     assert "on-request" in buf, "Missing default approval policy in header"
-    assert "\x1b[?1000h" not in buf, "Default TUI must not enable mouse reporting (native drag selection)"
-    assert "\x1b[?1006h" not in buf, "Default TUI must not enable SGR mouse reporting"
+    assert "\x1b[?1000h" in buf, "Default TUI should enable mouse wheel scrolling"
+    assert "\x1b[?1006h" in buf, "Default TUI should enable SGR mouse reporting"
     assert "\x1b[?2004h" in buf, "Bracketed paste should still be enabled"
-    assert "\x1b[?1007l" in buf, "Alt-screen wheel-to-arrow should be disabled for native selection"
+    assert "\x1b[?1007l" not in buf, "Default TUI must not disable alternate-screen wheel scrolling on startup"
+
+    # Toggle mouse scrolling live via /mouse off and /mouse on
+    os.write(master, b"/mouse off\r")
+    buf += read_for(master, 0.25)
+    assert "Mouse wheel scrolling: OFF" in buf, "/mouse off message missing"
+    assert "\x1b[?1007l" in buf, "/mouse off did not emit alternate scroll disable seq"
+    os.write(master, b"/mouse on\r")
+    buf += read_for(master, 0.25)
+    assert "Mouse wheel scrolling: ON" in buf, "/mouse on message missing"
 
     # Shift+Tab cycles mode: EDIT -> AUTO -> PLAN -> EDIT
     os.write(master, b"\x1b[Z")
@@ -288,11 +297,11 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     assert "\x1b[?1007h" in out2, "TUI Ctrl+D did not restore alternate-screen scroll mode"
     print("PTY Ctrl+D exit test PASSED.")
 
-    # Test 2b: Opt-in mouse reporting with -c tui_mouse_scroll=true
+    # Test 2b: Opt-out mouse reporting with -c tui_mouse_scroll=false
     master2b, slave2b = pty.openpty()
     set_winsize(slave2b, 24, 80)
     proc2b = subprocess.Popen(
-        [f"{root}/build/pico-agent", "cli", "--cwd", root, "-c", "tui_mouse_scroll=true"],
+        [f"{root}/build/pico-agent", "cli", "--cwd", root, "-c", "tui_mouse_scroll=false"],
         stdin=slave2b,
         stdout=slave2b,
         stderr=slave2b,
@@ -302,17 +311,18 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     )
     os.close(slave2b)
     out2b = read_for(master2b, 0.5)
-    assert "\x1b[?1049h" in out2b, "Opt-in TUI did not enter alternate screen"
-    assert "\x1b[?1000h" in out2b and "\x1b[?1006h" in out2b, "Opt-in TUI did not enable mouse reporting"
-    assert "pico-agent TUI" in out2b, "Opt-in TUI did not render header"
+    assert "\x1b[?1049h" in out2b, "Opt-out TUI did not enter alternate screen"
+    assert "\x1b[?1000h" not in out2b and "\x1b[?1006h" not in out2b, "Opt-out TUI must not enable mouse reporting"
+    assert "\x1b[?1007l" in out2b, "Opt-out TUI did not disable alternate-screen wheel-to-arrow"
+    assert "pico-agent TUI" in out2b, "Opt-out TUI did not render header"
     os.write(master2b, b"/exit\r")
     tail2b = read_for(master2b, 0.6)
     out2b += tail2b
     os.close(master2b)
     rc2b = proc2b.wait(timeout=5)
-    assert rc2b == 0, f"Opt-in TUI exited with {rc2b}"
-    assert "\x1b[?1049l" in out2b and "\x1b[?1006l" in out2b, "Opt-in TUI did not restore terminal"
-    print("PTY opt-in mouse reporting test PASSED.")
+    assert rc2b == 0, f"Opt-out TUI exited with {rc2b}"
+    assert "\x1b[?1049l" in out2b and "\x1b[?1006l" in out2b, "Opt-out TUI did not restore terminal"
+    print("PTY opt-out mouse reporting test PASSED.")
 
     # Test 2c: Ctrl+Z suspend (SIGSTOP) & SIGCONT resume
     import signal

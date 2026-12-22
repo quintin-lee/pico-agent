@@ -212,6 +212,20 @@ def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
             msgs = req.get("messages", [])
             tool_msgs = [m for m in msgs if m.get("role") == "tool"]
 
+            if scenario == "auto_retry_503" and step <= 3:
+                self.send_response(503)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error":{"message":"upstream temporarily unavailable"}}')
+                return
+
+            if scenario == "manual_retry_after_exhaust" and step <= 6:
+                self.send_response(503)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error":{"message":"service overloaded"}}')
+                return
+
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
@@ -679,6 +693,38 @@ def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
                     emit(make_sse_chunk({"content": "STEER_INJECTED_OK"}))
                 else:
                     emit(make_sse_chunk({"content": "STEER_MISSING"}))
+                emit(make_sse_chunk({}, finish="stop"))
+                emit(b"data: [DONE]\n\n")
+                return
+
+            if scenario == "auto_retry_503":
+                emit(make_sse_chunk({"content": "AUTO_RETRY_OK"}))
+                emit(make_sse_chunk({}, finish="stop"))
+                emit(b"data: [DONE]\n\n")
+                return
+
+            if scenario == "manual_retry_after_exhaust":
+                emit(make_sse_chunk({"content": "MANUAL_RETRY_OK"}))
+                emit(make_sse_chunk({}, finish="stop"))
+                emit(b"data: [DONE]\n\n")
+                return
+
+            if scenario == "scroll_long_output":
+                if not tool_msgs:
+                    cmd = "python3 -c \"print('\\n'.join(f'TOOL_LINE_{i:03d}' for i in range(1, 61)))\""
+                    emit(make_sse_chunk({
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_scroll_1",
+                            "type": "function",
+                            "function": {"name": "shell_exec", "arguments": json.dumps({"command": cmd})},
+                        }]
+                    }))
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                lines = [f"TOP_OUTPUT_LINE_{i:03d}" if i == 1 else (f"BOTTOM_OUTPUT_LINE_{i:03d}" if i == 50 else f"MIDDLE_OUTPUT_LINE_{i:03d}") for i in range(1, 51)]
+                emit(make_sse_chunk({"content": "\n".join(lines) + "\n"}))
                 emit(make_sse_chunk({}, finish="stop"))
                 emit(b"data: [DONE]\n\n")
                 return
@@ -1448,6 +1494,92 @@ def main() -> int:
             rc20, _ = s.close_wait()
             assert rc20 == 0
             print("[PASS] 20. Live mid-turn /steer injection at tool boundary")
+
+            # ----------------------------------------------------------------
+            # 21. Automatic model retry with live progress
+            # ----------------------------------------------------------------
+            env21 = env.copy()
+            env21["PICO_AGENT_MODEL_RETRIES"] = "2"
+            env21["PICO_AGENT_RETRY_BASE_MS"] = "20"
+            state.set_scenario("auto_retry_503")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env21, rows=24, cols=80)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            p21 = s.mark()
+            s.write(b"trigger auto retry\r")
+            s.wait_for("Retrying model call (1/2)", timeout=12, start_pos=p21)
+            s.wait_for("AUTO_RETRY_OK", timeout=12, start_pos=p21)
+            assert len(state.get_requests()) == 4, f"Expected 4 requests (3x503 + 200), got {len(state.get_requests())}"
+            check_sync_frames(s.raw.decode("utf-8", errors="replace"), 24, 80)
+            s.write(b"/exit\r")
+            rc21, _ = s.close_wait()
+            assert rc21 == 0
+            print("[PASS] 21. Automatic model retry with live progress")
+
+            # ----------------------------------------------------------------
+            # 22. Manual /retry after retries exhausted (no duplicate user msg)
+            # ----------------------------------------------------------------
+            env22 = env.copy()
+            env22["PICO_AGENT_MODEL_RETRIES"] = "1"
+            env22["PICO_AGENT_RETRY_BASE_MS"] = "20"
+            state.set_scenario("manual_retry_after_exhaust")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env22, rows=24, cols=80)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            p22 = s.mark()
+            s.write(b"trigger manual retry\r")
+            s.wait_for("Retrying model call (1/1)", timeout=15, start_pos=p22)
+            s.wait_for("/retry", timeout=15, start_pos=p22)
+            p22r = s.mark()
+            s.write(b"/retry\r")
+            s.wait_for("MANUAL_RETRY_OK", timeout=10, start_pos=p22r)
+            reqs22 = state.get_requests()
+            assert len(reqs22) == 7, f"Expected 7 requests (6x503 + /retry 200), got {len(reqs22)}"
+            user_msgs = [m for m in reqs22[-1].get("messages", []) if m.get("role") == "user"]
+            assert len(user_msgs) == 1, f"Expected 1 user message after /retry, got {len(user_msgs)}: {user_msgs}"
+            check_sync_frames(s.raw.decode("utf-8", errors="replace"), 24, 80)
+            s.write(b"/exit\r")
+            rc22, _ = s.close_wait()
+            assert rc22 == 0
+            print("[PASS] 22. Manual /retry after retries exhausted")
+
+            # ----------------------------------------------------------------
+            # 23. Scroll up (wheel/Shift+Up/PgUp) & Ctrl+O full tool output expand
+            # ----------------------------------------------------------------
+            state.set_scenario("scroll_long_output")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env, rows=24, cols=80)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            p23 = s.mark()
+            s.write(b"print long output\r")
+            s.wait_for("BOTTOM_OUTPUT_LINE_050", timeout=10, start_pos=p23)
+            # Scroll up via SGR mouse wheel, Shift+Up, and PgUp
+            p23s = s.mark()
+            for _ in range(4):
+                s.write(b"\x1b[<64;10;10M")
+                time.sleep(0.03)
+            s.wait_for("scrolled ↑", timeout=4, start_pos=p23s)
+            for _ in range(4):
+                s.write(b"\x1b[1;2A")
+                time.sleep(0.03)
+            for _ in range(5):
+                s.write(b"\x1b[5~")
+                time.sleep(0.04)
+            s.wait_for("TOP_OUTPUT_LINE_001", timeout=4, start_pos=p23s)
+            # Expand tool output with Ctrl+O and scroll to top to see TOOL_LINE_001
+            p23e = s.mark()
+            s.write(b"\x0f")
+            time.sleep(0.15)
+            for _ in range(10):
+                s.write(b"\x1b[5~")
+                time.sleep(0.03)
+            s.wait_for("TOOL_LINE_001", timeout=5, start_pos=p23e)
+            # Return to bottom via End
+            p23b = s.mark()
+            s.write(b"\x1b[F")
+            s.wait_for("BOTTOM_OUTPUT_LINE_050", timeout=4, start_pos=p23b)
+            check_sync_frames(s.raw.decode("utf-8", errors="replace"), 24, 80)
+            s.write(b"/exit\r")
+            rc23, _ = s.close_wait()
+            assert rc23 == 0
+            print("[PASS] 23. Scroll up & Ctrl+O full tool output expand")
 
         print("ALL E2E PTY + MOCK-LLM TUI TESTS PASSED.")
         return 0

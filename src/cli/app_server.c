@@ -467,6 +467,19 @@ srv_on_user_input_request(const char* call_id,
 }
 
 static void
+srv_on_retry(int attempt, int max_retries, int delay_ms, const char* reason, void* udata)
+{
+    turn_job_t*   job = (turn_job_t*)udata;
+    csilk_json_t* p = csilk_json_object();
+    csilk_json_add_string(p, "session_id", job->session_id);
+    csilk_json_add_number(p, "attempt", (double)attempt);
+    csilk_json_add_number(p, "max_retries", (double)max_retries);
+    csilk_json_add_number(p, "delay_ms", (double)delay_ms);
+    csilk_json_add_string(p, "reason", reason ? reason : "");
+    send_notification(job->srv, "turn/retry", p);
+}
+
+static void
 srv_on_error(const ai_runtime_status_t* status, void* udata)
 {
     turn_job_t* job = (turn_job_t*)udata;
@@ -558,6 +571,7 @@ turn_worker_thread(void* arg)
         .on_tool_call = srv_on_tool_call,
         .on_tool_result = srv_on_tool_result,
         .on_error = srv_on_error,
+        .on_retry = srv_on_retry,
         .on_done = srv_on_done,
         .on_tool_output_chunk = srv_on_tool_output_chunk,
         .on_approval_request = srv_on_approval_request,
@@ -567,11 +581,11 @@ turn_worker_thread(void* arg)
         .on_steer_poll = srv_on_steer_poll,
     };
 
-    ai_runtime_execute_stream(NULL, &rctx, &cbs, job);
+    ai_runtime_status_t status = ai_runtime_execute_stream(NULL, &rctx, &cbs, job);
 
     coding_hooks_run_stop(job->workspace_root,
                           job->session_id,
-                          job->srv->turn_cancel ? "cancelled" : "ok",
+                          job->srv->turn_cancel ? "cancelled" : (status.code == AI_RUNTIME_ERR_OK ? "ok" : "error"),
                           rctx.stats.total_tokens,
                           job->accumulated ? job->accumulated : "");
 
@@ -586,6 +600,23 @@ turn_worker_thread(void* arg)
         csilk_json_add_string(amsg, "role", "assistant");
         csilk_json_add_string(amsg, "content", job->accumulated);
         csilk_json_array_append(srv->history, amsg);
+    } else if (status.code != AI_RUNTIME_ERR_OK && srv->history && csilk_json_is_array(srv->history)) {
+        size_t hn = csilk_json_array_size(srv->history);
+        if (hn > 0) {
+            csilk_json_t* last = csilk_json_array_get(srv->history, hn - 1);
+            const char*   role = last ? csilk_json_get_string(last, "role") : NULL;
+            if (role && strcmp(role, "user") == 0) {
+                csilk_json_t* next = csilk_json_array();
+                for (size_t i = 0; i + 1 < hn; i++) {
+                    csilk_json_t* item = csilk_json_array_get(srv->history, i);
+                    if (item) {
+                        csilk_json_array_append(next, csilk_json_copy(item));
+                    }
+                }
+                csilk_json_free(srv->history);
+                srv->history = next;
+            }
+        }
     }
     if (srv->history && csilk_json_array_size(srv->history) > 0) {
         pico_cli_session_meta_t smeta;

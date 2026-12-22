@@ -114,6 +114,9 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
   const [engineReady, setEngineReady] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState('');
+  const [retryNotice, setRetryNotice] = useState('');
+  const [lastFailedPrompt, setLastFailedPrompt] = useState('');
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
 
   const [messages, setMessages] = useState<WorkbenchMsg[]>([]);
   const [planSteps, setPlanSteps] = useState<PlanStep[]>([]);
@@ -152,14 +155,31 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
 
   const activeAsstKeyRef = useRef<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
 
-  const scrollToEnd = useCallback(() => {
+  const scrollToEnd = useCallback((force = false) => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    if (force || stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+      if (force) {
+        stickToBottomRef.current = true;
+        setShowScrollBottom(false);
+      }
+    }
+  }, []);
+
+  const handleTimelineScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const atBottom = distance < 48;
+    stickToBottomRef.current = atBottom;
+    setShowScrollBottom(!atBottom);
   }, []);
 
   useEffect(() => {
-    scrollToEnd();
+    scrollToEnd(false);
   }, [messages, pendingApproval, scrollToEnd]);
 
   const startEngine = useCallback(
@@ -263,9 +283,23 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
         setMessages((prev) => prev.map((m) => (m.key === key ? fn(m) : m)));
       };
 
+      if (ev.method === 'turn/retry') {
+        const attempt = Number(p.attempt || 1);
+        const maxRetries = Number(p.max_retries || 3);
+        const delayMs = Number(p.delay_ms || 0);
+        const reason = String(p.reason || 'transient error');
+        setRetryNotice(
+          `模型调用失败（${reason}），正在重试 (${attempt}/${maxRetries}，等待 ${(delayMs / 1000).toFixed(1)}s)...`,
+        );
+        return;
+      }
+
       if (ev.method === 'turn/delta') {
         const delta = String(p.content || '');
-        if (delta) updateAsst((m) => ({ ...m, content: m.content + delta }));
+        if (delta) {
+          setRetryNotice('');
+          updateAsst((m) => ({ ...m, content: m.content + delta }));
+        }
       } else if (ev.method === 'turn/thinking') {
         const delta = String(p.content || '');
         if (delta) updateAsst((m) => ({ ...m, thinking: m.thinking + delta }));
@@ -309,6 +343,7 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
           ),
         }));
       } else if (ev.method === 'turn/error') {
+        setRetryNotice('');
         setError(String(p.message || '执行失败'));
         setRunning(false);
         setPendingApproval(null);
@@ -316,6 +351,8 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
         updateAsst((m) => ({ ...m, streaming: false }));
         activeAsstKeyRef.current = null;
       } else if (ev.method === 'turn/done') {
+        setRetryNotice('');
+        setLastFailedPrompt('');
         setRunning(false);
         setPendingApproval(null);
         setPendingInput(null);
@@ -689,13 +726,17 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
     }
   }
 
-  async function handleSend() {
-    const prompt = input.trim();
+  async function sendPrompt(promptText: string) {
+    const prompt = promptText.trim();
     if (!prompt || running || !engineReady) return;
     setInput('');
     setQuickOpen(false);
     setError('');
+    setRetryNotice('');
+    setLastFailedPrompt(prompt);
     setRunning(true);
+    stickToBottomRef.current = true;
+    setShowScrollBottom(false);
 
     const userMsg: WorkbenchMsg = {
       key: nextKey('u'),
@@ -727,12 +768,17 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg);
+      setRetryNotice('');
       setRunning(false);
       activeAsstKeyRef.current = null;
       setMessages((prev) =>
         prev.map((m) => (m.key === asstKey ? { ...m, streaming: false } : m)),
       );
     }
+  }
+
+  async function handleSend() {
+    await sendPrompt(input);
   }
 
   async function handleCancel() {
@@ -1003,7 +1049,7 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
       )}
 
       <div className="workbench-body">
-        <div className="workbench-timeline" ref={scrollRef}>
+        <div className="workbench-timeline" ref={scrollRef} onScroll={handleTimelineScroll}>
           {messages.length === 0 && (
             <div className="wb-empty">
               <h3>pico-agent 本地代码工作台</h3>
@@ -1130,7 +1176,31 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
             </div>
           )}
 
-          {error && <div className="wb-error">{error}</div>}
+          {retryNotice && <div className="wb-error">{retryNotice}</div>}
+          {error && (
+            <div className="wb-error" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <span>{error}</span>
+              {lastFailedPrompt && !running && engineReady && (
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() => void sendPrompt(lastFailedPrompt)}
+                >
+                  重试
+                </button>
+              )}
+            </div>
+          )}
+          {showScrollBottom && (
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              style={{ position: 'sticky', bottom: 8, alignSelf: 'flex-end', zIndex: 10 }}
+              onClick={() => scrollToEnd(true)}
+            >
+              回到底部
+            </button>
+          )}
         </div>
 
         {drawer === 'diff' && (

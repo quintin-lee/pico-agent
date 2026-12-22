@@ -21,6 +21,7 @@
 #include "infrastructure/repositories/ai_session_repo_impl.h"
 #include "infrastructure/repositories/skill_repo_impl.h"
 #include "common/db.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +40,20 @@ loop_effective_max_tokens(bool is_openai_driver, int requested_max_tokens)
     (void)is_openai_driver;
     return requested_max_tokens > 0 ? requested_max_tokens : 0;
 }
+
+static int loop_retry_max_attempts(void);
+static int loop_chat_with_retry(csilk_ai_t*                   ai_inst,
+                                csilk_ai_chat_request_t*      req,
+                                csilk_ai_chat_response_t*     out_res,
+                                const ai_runtime_context_t*   ctx,
+                                loop_stream_bridge_t*         bridge,
+                                const ai_runtime_callbacks_t* cbs,
+                                void*                         user_data,
+                                csilk_ai_message_t*           msgs_ptr,
+                                size_t*                       mc_ptr,
+                                size_t                        initial_mc,
+                                bool                          allow_overflow_compact,
+                                int                           max_retries);
 
 bool
 loop_execute_budget_wrap(csilk_db_pool_t*              pool,
@@ -85,7 +100,22 @@ loop_execute_budget_wrap(csilk_db_pool_t*              pool,
         .timeout_ms = http_timeout_ms,
     };
     csilk_ai_chat_response_t wrap_res = {0};
-    int                      wrap_rc = csilk_ai_chat(ai_inst, &wrap_req, &wrap_res);
+    int                      wrap_max_retries = loop_retry_max_attempts();
+    if (wrap_max_retries > 2) {
+        wrap_max_retries = 2;
+    }
+    int wrap_rc = loop_chat_with_retry(ai_inst,
+                                       &wrap_req,
+                                       &wrap_res,
+                                       ctx,
+                                       bridge,
+                                       cbs,
+                                       user_data,
+                                       NULL,
+                                       NULL,
+                                       0,
+                                       false,
+                                       wrap_max_retries);
     double                   wrap_cost = 0.0;
     mf_ai_rule_calculate_token_cost(wrap_res.prompt_tokens,
                                     wrap_res.completion_tokens,
@@ -153,6 +183,83 @@ is_context_overflow_error_msg(const char* emsg)
 }
 
 static bool
+msg_has_http_status_code(const char* emsg, int code)
+{
+    if (!emsg || !emsg[0] || code < 100 || code > 599) {
+        return false;
+    }
+    char needle[8];
+    snprintf(needle, sizeof(needle), "%d", code);
+    size_t nlen = strlen(needle);
+    const char* p = emsg;
+    while ((p = strstr(p, needle)) != NULL) {
+        bool left_ok = (p == emsg) || !isdigit((unsigned char)p[-1]);
+        bool right_ok = !isdigit((unsigned char)p[nlen]);
+        if (left_ok && right_ok) {
+            return true;
+        }
+        p += nlen;
+    }
+    return false;
+}
+
+static bool
+is_rate_limit_or_overload_msg(const char* emsg)
+{
+    if (!emsg || !emsg[0]) {
+        return false;
+    }
+    return msg_has_http_status_code(emsg, 429) ||
+           msg_has_http_status_code(emsg, 503) ||
+           msg_has_http_status_code(emsg, 529) ||
+           strcasestr(emsg, "rate limit") != NULL ||
+           strcasestr(emsg, "too many requests") != NULL ||
+           strcasestr(emsg, "overloaded") != NULL;
+}
+
+static int
+loop_retry_max_attempts(void)
+{
+    const char* env = getenv("PICO_AGENT_MODEL_RETRIES");
+    if (env && env[0]) {
+        char* end = NULL;
+        long v = strtol(env, &end, 10);
+        if (end && end != env && *end == '\0') {
+            if (v < 0) {
+                return 0;
+            }
+            if (v > 10) {
+                return 10;
+            }
+            return (int)v;
+        }
+    }
+    return 3;
+}
+
+static long
+loop_retry_delay_ms(int attempt, bool rate_limited)
+{
+    long base = 500L;
+    const char* env = getenv("PICO_AGENT_RETRY_BASE_MS");
+    if (env && env[0]) {
+        long v = atol(env);
+        if (v >= 10L && v <= 10000L) {
+            base = v;
+        }
+    }
+    int shift = (attempt < 0) ? 0 : (attempt < 5 ? attempt : 5);
+    long delay = base * (1L << shift);
+    if (rate_limited) {
+        delay *= 2L;
+    }
+    if (base <= 15000L && delay > 15000L) {
+        delay = 15000L;
+    }
+    return delay;
+}
+
+static bool
 is_non_retryable_runtime_error(const char* emsg)
 {
     if (!emsg || !emsg[0]) {
@@ -161,8 +268,13 @@ is_non_retryable_runtime_error(const char* emsg)
     if (is_context_overflow_error_msg(emsg)) {
         return true;
     }
+    static const int k_codes[] = {400, 401, 403, 404, 422};
+    for (size_t i = 0; i < sizeof(k_codes) / sizeof(k_codes[0]); i++) {
+        if (msg_has_http_status_code(emsg, k_codes[i])) {
+            return true;
+        }
+    }
     static const char* const k_tokens[] = {
-        "400", "401", "403", "404", "422",
         "Auth", "Quota", "Cancelled", "InvalidArgument",
         "Unsupported", "Protocol", "SSRF",
     };
@@ -278,6 +390,74 @@ loop_compact_messages_emergency(csilk_ai_message_t* msgs, size_t* mc_ptr, size_t
             }
         }
     }
+}
+
+static int
+loop_chat_with_retry(csilk_ai_t*                   ai_inst,
+                     csilk_ai_chat_request_t*      req,
+                     csilk_ai_chat_response_t*     out_res,
+                     const ai_runtime_context_t*   ctx,
+                     loop_stream_bridge_t*         bridge,
+                     const ai_runtime_callbacks_t* cbs,
+                     void*                         user_data,
+                     csilk_ai_message_t*           msgs_ptr,
+                     size_t*                       mc_ptr,
+                     size_t                        initial_mc,
+                     bool                          allow_overflow_compact,
+                     int                           max_retries)
+{
+    int  rc = csilk_ai_chat(ai_inst, req, out_res);
+    bool overflow_retried = false;
+    for (int attempt = 0; rc != 0 && attempt < max_retries; attempt++) {
+        const char* emsg =
+            (out_res->error_message && out_res->error_message[0]) ? out_res->error_message : "";
+        if ((bridge && bridge->accumulated_len > 0) ||
+            (ctx && ctx->cancel_token && *(ctx->cancel_token))) {
+            break;
+        }
+        if (allow_overflow_compact && !overflow_retried && msgs_ptr && mc_ptr &&
+            is_context_overflow_error_msg(emsg)) {
+            overflow_retried = true;
+            size_t old_mc = *mc_ptr;
+            loop_compact_messages_emergency(msgs_ptr, mc_ptr, initial_mc);
+            if (*mc_ptr == old_mc) {
+                break;
+            }
+            if (cbs && cbs->on_retry) {
+                cbs->on_retry(
+                    attempt + 1, max_retries, 0, "context overflow — compacted history", user_data);
+            }
+            if (bridge && bridge->thinking_accumulated) {
+                bridge->thinking_accumulated[0] = '\0';
+                bridge->thinking_accumulated_len = 0;
+            }
+            req->messages = msgs_ptr;
+            req->message_count = *mc_ptr;
+            csilk_ai_chat_response_free(out_res);
+            memset(out_res, 0, sizeof(*out_res));
+            rc = csilk_ai_chat(ai_inst, req, out_res);
+            continue;
+        }
+        if (is_non_retryable_runtime_error(emsg)) {
+            break;
+        }
+        long delay_ms = loop_retry_delay_ms(attempt, is_rate_limit_or_overload_msg(emsg));
+        if (cbs && cbs->on_retry) {
+            cbs->on_retry(attempt + 1, max_retries, (int)delay_ms, emsg, user_data);
+        }
+        if (bridge && bridge->thinking_accumulated) {
+            bridge->thinking_accumulated[0] = '\0';
+            bridge->thinking_accumulated_len = 0;
+        }
+        csilk_ai_chat_response_free(out_res);
+        memset(out_res, 0, sizeof(*out_res));
+        loop_sleep_cancelable_ms(delay_ms, ctx ? ctx->cancel_token : NULL);
+        if (ctx && ctx->cancel_token && *(ctx->cancel_token)) {
+            break;
+        }
+        rc = csilk_ai_chat(ai_inst, req, out_res);
+    }
+    return rc;
 }
 
 static void
@@ -437,43 +617,18 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
         };
 
         csilk_ai_chat_response_t ai_res = {0};
-        int                      rc = csilk_ai_chat(env.ai_inst, &req, &ai_res);
-
-        /* Runtime 层兜底重试：对瞬态 HTTP/超时错误做可取消指数退避重试，
-         * 对上下文超限错误做一次紧急压缩后重试。 */
-        static const long k_retry_delays_ms[3] = {500L, 1200L, 2500L};
-        bool              overflow_retried = false;
-        for (int attempt = 0; rc != 0 && attempt < 3; attempt++) {
-            const char* emsg =
-                (ai_res.error_message && ai_res.error_message[0]) ? ai_res.error_message : "";
-            if (bridge.accumulated_len > 0 || (ctx->cancel_token && *(ctx->cancel_token))) {
-                break;
-            }
-            if (!overflow_retried && is_context_overflow_error_msg(emsg)) {
-                overflow_retried = true;
-                size_t old_mc = env.mc;
-                loop_compact_messages_emergency(env.msgs, &env.mc, env.initial_mc);
-                if (env.mc == old_mc) {
-                    break;
-                }
-                req.messages = env.msgs;
-                req.message_count = env.mc;
-                csilk_ai_chat_response_free(&ai_res);
-                memset(&ai_res, 0, sizeof(ai_res));
-                rc = csilk_ai_chat(env.ai_inst, &req, &ai_res);
-                continue;
-            }
-            if (is_non_retryable_runtime_error(emsg)) {
-                break;
-            }
-            csilk_ai_chat_response_free(&ai_res);
-            memset(&ai_res, 0, sizeof(ai_res));
-            loop_sleep_cancelable_ms(k_retry_delays_ms[attempt], ctx->cancel_token);
-            if (ctx->cancel_token && *(ctx->cancel_token)) {
-                break;
-            }
-            rc = csilk_ai_chat(env.ai_inst, &req, &ai_res);
-        }
+        int                      rc = loop_chat_with_retry(env.ai_inst,
+                                                           &req,
+                                                           &ai_res,
+                                                           ctx,
+                                                           &bridge,
+                                                           cbs,
+                                                           user_data,
+                                                           env.msgs,
+                                                           &env.mc,
+                                                           env.initial_mc,
+                                                           true,
+                                                           loop_retry_max_attempts());
 
         /* 记录 Token 消耗与费用
          * 流式模式下部分驱动不报告 usage；用累积缓冲区长度估算 token 兜底预算 */
@@ -806,6 +961,15 @@ exec_extra_error(const ai_runtime_status_t* status, void* udata)
 }
 
 static void
+exec_extra_retry(int attempt, int max_retries, int delay_ms, const char* reason, void* udata)
+{
+    exec_extra_ctx_t* e = (exec_extra_ctx_t*)udata;
+    if (e->extra && e->extra->on_retry) {
+        e->extra->on_retry(attempt, max_retries, delay_ms, reason, e->extra_udata);
+    }
+}
+
+static void
 exec_extra_done(const ai_runtime_stats_t* stats, void* udata)
 {
     exec_extra_ctx_t* e = (exec_extra_ctx_t*)udata;
@@ -840,6 +1004,7 @@ ai_runtime_execute_with_callbacks(csilk_db_pool_t*              pool,
         .on_tool_call = exec_extra_tool_call,
         .on_tool_result = exec_extra_tool_result,
         .on_error = exec_extra_error,
+        .on_retry = exec_extra_retry,
         .on_done = exec_extra_done,
         .on_message_persisted = exec_extra_persisted,
     };
