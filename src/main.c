@@ -152,6 +152,9 @@ main(int argc, char** argv)
         if (strcmp(argv[1], "fork") == 0) {
             return pico_cli_run_fork(argc - 2, argv + 2);
         }
+        if (strcmp(argv[1], "sessions") == 0) {
+            return pico_cli_run_sessions(argc - 2, argv + 2);
+        }
         if (strcmp(argv[1], "review") == 0) {
             return pico_cli_run_review(argc - 2, argv + 2);
         }
@@ -214,12 +217,13 @@ main(int argc, char** argv)
                    "  pico-agent cli [options] [initial prompt]\n"
                    "  pico-agent resume [--last|<id>] [options]\n"
                    "  pico-agent fork [--last|<id>] [options]\n"
+                   "  pico-agent sessions [list|show|rename|delete|export] [options]\n"
                    "  pico-agent review [--base <ref>|--uncommitted|--commit <sha>] [options]\n"
-                   "  pico-agent mcp [list|add|remove|test] [options]\n"
+                   "  pico-agent mcp [list|add|get|enable|disable|remove|test] [options]\n"
                    "  pico-agent sandbox [-C <dir>] [-s <mode>] [--allow-network] [--] <command...>\n"
-                   "  pico-agent config [show|set <k> <v>|profiles] [options]\n"
+                   "  pico-agent config [show|get|set|unset|trust|untrust|rules|profiles] [options]\n"
                    "  pico-agent completion <bash|zsh|fish>\n"
-                   "  pico-agent apply [-C <dir>] [--path <file>] [<patch-file>|-]\n"
+                   "  pico-agent apply [-C <dir>] [--check] [--stat] [--path <file>] [<patch-file>|-]\n"
                    "  pico-agent app-server [options]\n"
                    "  pico-agent runner --server <url> [options]\n");
             return 0;

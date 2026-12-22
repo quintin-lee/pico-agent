@@ -25,6 +25,7 @@ typedef struct {
     size_t               image_count;
     const char*          resume_session_id;
     bool                 continue_latest;
+    bool                 open_resume_picker;
     bool                 fork_session;
     bool                 ephemeral;
     const char*          extra_writable_dirs[AI_MAX_EXTRA_WRITABLE_DIRS];

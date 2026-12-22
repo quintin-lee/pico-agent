@@ -532,6 +532,35 @@ pico_cli_session_fork(const char*              src_id_or_prefix,
     return 0;
 }
 
+int
+pico_cli_session_delete(const char* id_or_prefix)
+{
+    char path[PATH_MAX];
+    if (resolve_session_file(id_or_prefix, path, sizeof(path)) != 0) {
+        return -1;
+    }
+    return unlink(path) == 0 ? 0 : -1;
+}
+
+int
+pico_cli_session_rename(const char* id_or_prefix, const char* new_title)
+{
+    if (!new_title || !new_title[0]) {
+        return -1;
+    }
+    pico_cli_session_meta_t meta;
+    csilk_json_t*           hist = NULL;
+    if (pico_cli_session_load(id_or_prefix, &meta, &hist) != 0 || !hist) {
+        csilk_json_free(hist);
+        return -1;
+    }
+    snprintf(meta.title, sizeof(meta.title), "%s", new_title);
+    meta.updated_at = (int64_t)time(NULL);
+    int rc = pico_cli_session_save(&meta, hist);
+    csilk_json_free(hist);
+    return rc;
+}
+
 static void
 build_heuristic_compact_summary(const csilk_json_t* old,
                                 size_t              summarize_end,

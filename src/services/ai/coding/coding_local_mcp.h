@@ -36,6 +36,26 @@ int coding_local_mcp_add_server(const char*        name,
                                 char*              err_buf,
                                 size_t             err_cap);
 
+int coding_local_mcp_add_server_ex(const char*        name,
+                                   const char*        command_or_url,
+                                   const char* const* args,
+                                   size_t             arg_count,
+                                   bool               is_http,
+                                   const char* const* env_kvs,
+                                   size_t             env_count,
+                                   const char* const* header_kvs,
+                                   size_t             header_count,
+                                   int                timeout_ms,
+                                   char*              err_buf,
+                                   size_t             err_cap);
+
+int coding_local_mcp_set_enabled(const char* name,
+                                 bool        enabled,
+                                 char*       err_buf,
+                                 size_t      err_cap);
+
+char* coding_local_mcp_get_server_json(const char* workspace_root, const char* name);
+
 /**
  * @brief Remove a local MCP server from <pico_home>/mcp.json.
  */

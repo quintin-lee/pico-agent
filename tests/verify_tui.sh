@@ -278,10 +278,13 @@ echo "[5/6] Testing exec/cli/resume/fork/review/mcp --help, mcp CRUD, and exec a
 ./build/pico-agent mcp --help | grep -q -- "add"
 ./build/pico-agent sandbox --help | grep -q -- "--env-policy"
 ./build/pico-agent config --help | grep -q -- "profiles"
-./build/pico-agent completion bash | grep -q "sandbox"
+./build/pico-agent completion bash | grep -q "sessions"
 ./build/pico-agent completion zsh | grep -q "config"
 ./build/pico-agent completion fish | grep -q "apply"
-./build/pico-agent apply --help | grep -q -- "--path"
+./build/pico-agent apply --help | grep -q -- "--check"
+./build/pico-agent sessions --help | grep -q -- "rename"
+./build/pico-agent mcp --help | grep -q -- "--bearer-env"
+./build/pico-agent config --help | grep -q -- "trust"
 
 python3 - "$ROOT" <<'PY'
 import json
@@ -353,8 +356,15 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
                 text = "RESUMED_TURN_OK"
             elif len(seen_msgs) == 3:
                 text = "REVIEW_FINDINGS_OK"
-            else:
+            elif len(seen_msgs) == 4:
                 text = "SEARCH_IMG_NOTIFY_OK"
+            elif len(seen_msgs) == 5:
+                # First response intentionally violates schema to trigger auto-repair
+                text = 'not valid json at all'
+            elif len(seen_msgs) == 6:
+                text = '{"status":"repaired","count":3}'
+            else:
+                text = "PROMPT_EXPAND_OK"
             if body.get("stream"):
                 ev = {
                     "id": "cmpl-1",
@@ -458,6 +468,82 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
         assert saw_web_search_tool, "web_search tool was not injected when --search was set"
         assert saw_vision_image, "vision request was not sent when -i was set"
         assert os.path.exists(notify_out) and json.loads(open(notify_out).read())["event"] == "turn_complete"
+
+        # sessions list / show / rename / export / delete
+        r = subprocess.run([bin_path, "sessions", "list", "--all", "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        slist = json.loads(r.stdout)
+        assert len(slist) >= 1
+        sid0 = slist[0]["id"]
+        r = subprocess.run([bin_path, "sessions", "rename", sid0, "RenamedSession"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "sessions", "show", sid0, "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and json.loads(r.stdout)["title"] == "RenamedSession", r.stdout
+        exp_md = os.path.join(td, "exported.md")
+        r = subprocess.run([bin_path, "sessions", "export", sid0, exp_md], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and os.path.exists(exp_md), r.stderr
+        r = subprocess.run([bin_path, "sessions", "delete", sid0], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+
+        # mcp add --env --header --bearer-env --timeout / get / disable / enable
+        r = subprocess.run(
+            [bin_path, "mcp", "add", "secure_srv", "--env", "FOO=BAR", "--bearer-env", "MY_MCP_TOK", "--timeout", "9000", "--url", "http://127.0.0.1:9998/mcp"],
+            env=env, capture_output=True, text=True,
+        )
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "mcp", "get", "secure_srv"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and json.loads(r.stdout)["timeout_ms"] == 9000, r.stdout
+        r = subprocess.run([bin_path, "mcp", "disable", "secure_srv"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "mcp", "get", "secure_srv"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and json.loads(r.stdout)["enabled"] is False, r.stdout
+        r = subprocess.run([bin_path, "mcp", "enable", "secure_srv"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "mcp", "remove", "secure_srv"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+
+        # config get / unset / trust / untrust / rules
+        r = subprocess.run([bin_path, "config", "get", "model", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and r.stdout.strip() == "gpt-5-codex", r.stdout
+        r = subprocess.run([bin_path, "config", "unset", "model"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "config", "untrust", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "config", "get", "trust_level", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and r.stdout.strip() == "untrusted", r.stdout
+        r = subprocess.run([bin_path, "config", "trust", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "config", "get", "trust_level", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and r.stdout.strip() == "trusted", r.stdout
+        r = subprocess.run([bin_path, "config", "rules", "add", "allow", "git status"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "config", "rules", "list", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and "git status" in r.stdout, r.stdout
+        r = subprocess.run([bin_path, "config", "rules", "remove", "git status"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+
+        # apply --check --stat must NOT write file
+        chk_patch = "*** Begin Patch\n*** Add File: should_not_exist.txt\n+dry\n*** End Patch\n"
+        r = subprocess.run([bin_path, "apply", "-C", ws, "--check", "--stat", "-"], input=chk_patch, env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and "checked" in r.stdout, r.stderr + r.stdout
+        assert not os.path.exists(os.path.join(ws, "should_not_exist.txt"))
+
+        # exec --output-schema auto-repair retry (msg 5 fails, msg 6 repairs)
+        out5 = os.path.join(td, "out5.txt")
+        r = subprocess.run([bin_path, "exec", "-C", ws, "--config", ai_cfg, "--skip-git-repo-check", "-o", out5, "--output-schema", schema, "trigger repair"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, f"exec auto-repair failed: {r.stderr}\n{r.stdout}"
+        assert json.loads(open(out5).read())["status"] == "repaired"
+
+        # exec /prompts:<name> expansion (msg 7)
+        pr_dir = os.path.join(env["PICO_AGENT_HOME"], "prompts")
+        os.makedirs(pr_dir, exist_ok=True)
+        with open(os.path.join(pr_dir, "greet.md"), "w") as f:
+            f.write("---\ndescription: sample greeting\n---\nGREET_MARKER $1\n")
+        out6 = os.path.join(td, "out6.txt")
+        r = subprocess.run([bin_path, "exec", "-C", ws, "--config", ai_cfg, "--skip-git-repo-check", "-o", out6, "/prompts:greet WORLD"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, f"exec prompt expand failed: {r.stderr}\n{r.stdout}"
+        assert any("GREET_MARKER WORLD" in (m.get("content") or "") for m in seen_msgs[-1]), "prompt template did not expand!"
+
         print("Codex CLI subcommands & exec automation PASSED.")
     finally:
         srv.shutdown()

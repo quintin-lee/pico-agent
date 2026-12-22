@@ -41,6 +41,11 @@ int pico_cli_run_resume(int argc, char** argv);
 int pico_cli_run_fork(int argc, char** argv);
 
 /**
+ * @brief Manage persisted CLI/TUI sessions: `pico-agent sessions [list|show|rename|delete|export]`
+ */
+int pico_cli_run_sessions(int argc, char** argv);
+
+/**
  * @brief Run a read-only code review: `pico-agent review [--base <ref>|--uncommitted|--commit <sha>]`
  */
 int pico_cli_run_review(int argc, char** argv);

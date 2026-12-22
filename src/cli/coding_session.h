@@ -40,6 +40,8 @@ int  pico_cli_session_load(const char*              id_or_prefix,
 int  pico_cli_session_fork(const char*              src_id_or_prefix,
                            pico_cli_session_meta_t* out_meta,
                            csilk_json_t**           out_history);
+int  pico_cli_session_delete(const char* id_or_prefix);
+int  pico_cli_session_rename(const char* id_or_prefix, const char* new_title);
 int  pico_cli_compact_history(csilk_json_t** history_ptr,
                               const char*    focus,
                               const char*    provider,

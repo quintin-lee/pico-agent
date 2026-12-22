@@ -166,6 +166,64 @@ serialize_node_into(const csilk_json_t* node, char* out, size_t cap)
 }
 
 static void
+expand_env_refs(const char* src, char* out, size_t cap)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    size_t pos = 0;
+    for (const char* p = src ? src : ""; *p && pos + 1 < cap;) {
+        if (p[0] == '$' && p[1] == '{') {
+            const char* end = strchr(p + 2, '}');
+            if (end && end > p + 2 && (size_t)(end - (p + 2)) < 128) {
+                char vname[128];
+                size_t vlen = (size_t)(end - (p + 2));
+                memcpy(vname, p + 2, vlen);
+                vname[vlen] = '\0';
+                const char* val = getenv(vname);
+                if (val) {
+                    size_t rlen = strlen(val);
+                    size_t take = (pos + rlen < cap) ? rlen : (cap - 1 - pos);
+                    memcpy(out + pos, val, take);
+                    pos += take;
+                }
+                p = end + 1;
+                continue;
+            }
+        }
+        out[pos++] = *p++;
+    }
+    out[pos] = '\0';
+}
+
+static void
+serialize_expanded_string_map(const csilk_json_t* map, char* out, size_t cap)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (!map || !csilk_json_is_object(map)) {
+        return;
+    }
+    csilk_json_t* expanded = csilk_json_object();
+    size_t        n = csilk_json_object_size(map);
+    for (size_t i = 0; i < n; i++) {
+        const char*         k = csilk_json_object_key(map, i);
+        const csilk_json_t* v = csilk_json_object_val(map, i);
+        const char*         vs = v ? csilk_json_string_value(v) : NULL;
+        if (!k || !vs) {
+            continue;
+        }
+        char buf[1024];
+        expand_env_refs(vs, buf, sizeof(buf));
+        csilk_json_add_string(expanded, k, buf);
+    }
+    serialize_node_into(expanded, out, cap);
+    csilk_json_free(expanded);
+}
+
+static void
 merge_servers_object(const csilk_json_t* map, local_mcp_cfg_t* cfg)
 {
     if (!map || !csilk_json_is_object(map)) {
@@ -215,11 +273,11 @@ merge_servers_object(const csilk_json_t* map, local_mcp_cfg_t* cfg)
         }
         const csilk_json_t* env_n = csilk_json_get_object(entry, "env");
         if (env_n) {
-            serialize_node_into(env_n, s->env_json, sizeof(s->env_json));
+            serialize_expanded_string_map(env_n, s->env_json, sizeof(s->env_json));
         }
         const csilk_json_t* hdr_n = csilk_json_get_object(entry, "headers");
         if (hdr_n) {
-            serialize_node_into(hdr_n, s->headers_json, sizeof(s->headers_json));
+            serialize_expanded_string_map(hdr_n, s->headers_json, sizeof(s->headers_json));
         }
         const csilk_json_t* en = csilk_json_get(entry, "enabled");
         s->enabled = en ? csilk_json_as_bool(en, true) : true;
@@ -344,6 +402,34 @@ coding_local_mcp_add_server(const char*        name,
                             char*              err_buf,
                             size_t             err_cap)
 {
+    return coding_local_mcp_add_server_ex(name,
+                                          command_or_url,
+                                          args,
+                                          arg_count,
+                                          is_http,
+                                          NULL,
+                                          0,
+                                          NULL,
+                                          0,
+                                          15000,
+                                          err_buf,
+                                          err_cap);
+}
+
+int
+coding_local_mcp_add_server_ex(const char*        name,
+                               const char*        command_or_url,
+                               const char* const* args,
+                               size_t             arg_count,
+                               bool               is_http,
+                               const char* const* env_kvs,
+                               size_t             env_count,
+                               const char* const* header_kvs,
+                               size_t             header_count,
+                               int                timeout_ms,
+                               char*              err_buf,
+                               size_t             err_cap)
+{
     if (!is_valid_server_name(name)) {
         if (err_buf && err_cap > 0) {
             snprintf(err_buf, err_cap, "invalid server name");
@@ -415,8 +501,58 @@ coding_local_mcp_add_server(const char*        name,
             csilk_json_add_array(entry, "args", arr);
         }
     }
+    if (env_kvs && env_count > 0) {
+        csilk_json_t* env_obj = csilk_json_object();
+        for (size_t i = 0; i < env_count; i++) {
+            if (!env_kvs[i]) {
+                continue;
+            }
+            const char* eq = strchr(env_kvs[i], '=');
+            if (!eq || eq == env_kvs[i]) {
+                continue;
+            }
+            char k[128];
+            size_t kl = (size_t)(eq - env_kvs[i]);
+            if (kl >= sizeof(k)) {
+                continue;
+            }
+            memcpy(k, env_kvs[i], kl);
+            k[kl] = '\0';
+            csilk_json_add_string(env_obj, k, eq + 1);
+        }
+        csilk_json_add_object(entry, "env", env_obj);
+    }
+    if (header_kvs && header_count > 0) {
+        csilk_json_t* hdr_obj = csilk_json_object();
+        for (size_t i = 0; i < header_count; i++) {
+            if (!header_kvs[i]) {
+                continue;
+            }
+            const char* col = strchr(header_kvs[i], ':');
+            if (!col || col == header_kvs[i]) {
+                continue;
+            }
+            char k[128];
+            size_t kl = (size_t)(col - header_kvs[i]);
+            while (kl > 0 && (header_kvs[i][kl - 1] == ' ' || header_kvs[i][kl - 1] == '\t')) {
+                kl--;
+            }
+            if (kl == 0 || kl >= sizeof(k)) {
+                continue;
+            }
+            memcpy(k, header_kvs[i], kl);
+            k[kl] = '\0';
+            const char* val = col + 1;
+            while (*val == ' ' || *val == '\t') {
+                val++;
+            }
+            csilk_json_add_string(hdr_obj, k, val);
+        }
+        csilk_json_add_object(entry, "headers", hdr_obj);
+    }
+    int eff_to = (timeout_ms > 0 && timeout_ms <= 120000) ? timeout_ms : 15000;
     csilk_json_add_bool(entry, "enabled", true);
-    csilk_json_add_int(entry, "timeout_ms", 15000);
+    csilk_json_add_int(entry, "timeout_ms", eff_to);
     csilk_json_add_object(next_map, name, entry);
     csilk_json_add_object(next_doc, "mcp_servers", next_map);
 
@@ -430,6 +566,121 @@ coding_local_mcp_add_server(const char*        name,
     }
     coding_local_mcp_invalidate_cache();
     return 0;
+}
+
+int
+coding_local_mcp_set_enabled(const char* name, bool enabled, char* err_buf, size_t err_cap)
+{
+    if (!name || !name[0]) {
+        return -1;
+    }
+    char pico_home[PATH_MAX];
+    if (!get_pico_home(pico_home, sizeof(pico_home))) {
+        return -1;
+    }
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/mcp.json", pico_home) >= (int)sizeof(path)) {
+        return -1;
+    }
+    csilk_json_t* doc = read_json_file(path);
+    const csilk_json_t* src_map = doc ? csilk_json_get_object(doc, "mcp_servers") : NULL;
+    if (!src_map && doc) {
+        src_map = csilk_json_get_object(doc, "mcpServers");
+    }
+    if (!src_map) {
+        csilk_json_free(doc);
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "server '%s' not found", name);
+        }
+        return -1;
+    }
+    csilk_json_t* next_doc = csilk_json_object();
+    csilk_json_t* next_map = csilk_json_object();
+    bool          found = false;
+    size_t        n = csilk_json_object_size(src_map);
+    for (size_t i = 0; i < n; i++) {
+        const char*         k = csilk_json_object_key(src_map, i);
+        const csilk_json_t* v = csilk_json_object_val(src_map, i);
+        if (!k || !v) {
+            continue;
+        }
+        if (strcmp(k, name) == 0 && csilk_json_is_object(v)) {
+            found = true;
+            csilk_json_t* ne = csilk_json_object();
+            size_t        en = csilk_json_object_size(v);
+            for (size_t j = 0; j < en; j++) {
+                const char*         ek = csilk_json_object_key(v, j);
+                const csilk_json_t* ev = csilk_json_object_val(v, j);
+                if (!ek || !ev || strcmp(ek, "enabled") == 0) {
+                    continue;
+                }
+                csilk_json_t* ecp = csilk_json_copy(ev);
+                if (ecp) {
+                    csilk_json_add_object(ne, ek, ecp);
+                }
+            }
+            csilk_json_add_bool(ne, "enabled", enabled);
+            csilk_json_add_object(next_map, k, ne);
+        } else {
+            csilk_json_t* cp = csilk_json_copy(v);
+            if (cp) {
+                csilk_json_add_object(next_map, k, cp);
+            }
+        }
+    }
+    csilk_json_free(doc);
+    if (!found) {
+        csilk_json_free(next_map);
+        csilk_json_free(next_doc);
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "server '%s' not found in mcp.json", name);
+        }
+        return -1;
+    }
+    csilk_json_add_object(next_doc, "mcp_servers", next_map);
+    int rc = write_json_atomic(path, next_doc);
+    csilk_json_free(next_doc);
+    if (rc != 0) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "failed to update %s", path);
+        }
+        return -1;
+    }
+    coding_local_mcp_invalidate_cache();
+    return 0;
+}
+
+char*
+coding_local_mcp_get_server_json(const char* workspace_root, const char* name)
+{
+    if (!name || !name[0]) {
+        return NULL;
+    }
+    local_mcp_cfg_t cfg;
+    load_all_servers(workspace_root, &cfg);
+    const mf_mcp_server_t* s = find_server_by_name(&cfg, name);
+    if (!s) {
+        return NULL;
+    }
+    csilk_json_t* o = csilk_json_object();
+    csilk_json_add_string(o, "name", s->name);
+    csilk_json_add_string(o, "transport", s->transport == MCP_TRANSPORT_HTTP ? "http" : "stdio");
+    if (s->transport == MCP_TRANSPORT_HTTP) {
+        csilk_json_add_string(o, "url", s->url);
+    } else {
+        csilk_json_add_string(o, "command", s->command);
+    }
+    csilk_json_add_bool(o, "enabled", s->enabled);
+    csilk_json_add_int(o, "timeout_ms", s->timeout_ms);
+    if (s->args_json[0]) {
+        csilk_json_t* a = csilk_json_parse(s->args_json);
+        if (a) {
+            csilk_json_add_object(o, "args", a);
+        }
+    }
+    char* out = csilk_json_serialize_pretty(o, NULL);
+    csilk_json_free(o);
+    return out;
 }
 
 int
