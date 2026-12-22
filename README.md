@@ -5,7 +5,7 @@ A self-hosted, local-first general-purpose AI Agent runtime and coding assistant
 A single `pico-agent` binary supports four runtime forms:
 
 - **HTTP/SSE Agent Server (`serve`)** — multi-user AI chat, long-term memory, skills, MCP client and Streamable-HTTP MCP server, async tasks, trace observability, and JWT / TOTP-2FA / OAuth authentication.
-- **Local Terminal Coding Agent (`cli`, `exec`, `resume`, `fork`, `review`, ...)** — interactive full-screen TUI and scriptable non-interactive agent with sandbox isolation, approval policies, and 15 built-in coding tools.
+- **Local Terminal Coding Agent (`cli`, `exec`, `resume`, `fork`, `review`, ...)** — interactive full-screen TUI and scriptable non-interactive agent with sandbox isolation, approval policies, and 20 built-in coding tools.
 - **Desktop Local Workbench (`app-server`)** — JSON-RPC 2.0 stdio sidecar powering local coding workspaces inside the Tauri desktop application.
 - **Distributed Runner (`runner`)** — connects a local development workspace to a remote `serve` instance so Web/Desktop clients can operate on local repositories under local sandbox and approval controls.
 
@@ -73,7 +73,7 @@ pico-agent/
 
 ### Local Coding Agent & Built-in Tools
 
-The local coding runtime registers 15 built-in tools (plus 2 optional web tools enabled with `--search`):
+The local coding runtime registers 20 built-in tools (plus 2 optional web tools enabled with `--search`):
 
 - **Filesystem & Patching**
   - `read_file` — line-sliced file reads (`offset`/`limit` aliases) with long-line truncation
@@ -87,7 +87,8 @@ The local coding runtime registers 15 built-in tools (plus 2 optional web tools 
 - **Planning, Interaction & Subagents**
   - `update_plan` — live structured task checklist updates
   - `request_user_input` — interactive clarifying questions inside the agent loop
-  - `delegate_task` — bounded depth-1 subagent delegation with `explorer` / `reviewer` / `worker` role presets, model/effort overrides, and progress streaming
+  - `delegate_task` — bounded synchronous delegation (supports built-in & custom roles, `background`, `fork_context`, `cwd`, model/effort overrides)
+  - `spawn_agent`, `send_to_agent`, `wait_agent`, `list_agents`, `close_agent` — async multi-turn subagent orchestration with mid-turn steering, `wait_all`/first-done synchronization, cooperative cancellation, and concurrency/depth limits
 - **Multimodal & MCP Resources**
   - `view_image` — magic-byte image inspection (`PNG`, `JPEG`, `GIF`, `WEBP`)
   - `list_mcp_resources`, `read_mcp_resource` — query resources exposed by connected MCP servers
@@ -97,7 +98,7 @@ The local coding runtime registers 15 built-in tools (plus 2 optional web tools 
 #### Context, Configuration & Extensibility
 
 - **Hierarchical Instructions:** Discovers `AGENTS.override.md`, `AGENTS.md`, and `CLAUDE.md` across workspace levels with `project_doc_max_bytes` / `project_doc_fallback_filenames` limits, plus `personality`, `model_verbosity`, `hide_agent_reasoning`, `developer_instructions`, and `model_instructions_file` controls.
-- **Skills & Prompt Templates:** Local `SKILL.md` discovery and custom `/prompts:<name>` templates supporting `$1`–`$9`, `$ARGUMENTS`, and `KEY=VALUE` interpolation (`.codex/` directory compatibility supported).
+- **Skills, Prompt Templates & Subagent Roles:** Local `SKILL.md` discovery, custom `/prompts:<name>` templates (`$1`–`$9`, `$ARGUMENTS`, `KEY=VALUE`), and custom subagent role definitions under `.pico-agent/agents/*.md` / `~/.pico-agent/agents/*.md` (YAML frontmatter for `mode`, `model`, `reasoning_effort`, `max_turns`, `tools`, `disallowed_tools`; `.codex/` and `.agents/` directory compatibility supported).
 - **Layered Config & Auth Store:** Supports `config.json` and zero-dependency `config.toml` (including `.codex/config.toml` and `[sandbox_workspace_write]` / `[history].persistence`), named profiles, feature flags, and `0600`-permissioned `auth.json` credentials.
 - **MCP Integration:** Persistent pooled stdio and HTTP MCP transports (`mcp_pool`), `${ENV}` interpolation in `env`/`headers`, `enabled_tools`/`disabled_tools`/`env_vars` filtering, resource reads, and standalone stdio `mcp-server` exposure (`tools`, `logging`, `prompts`, `resources`, live `notifications/message` and `notifications/progress`).
 - **Hooks & Resilience:** Trust-gated lifecycle hooks (`PreToolUse` exit-2 blocking, `PostToolUse`, `Stop`), transient HTTP retry backoff, and automatic + emergency context-overflow compaction.
@@ -115,7 +116,7 @@ The local coding runtime registers 15 built-in tools (plus 2 optional web tools 
 
 - **Rendering & Navigation:** Full-screen alternate-screen layout with synchronized flicker-free rendering, terminal Alternate Scroll (`?1007h`), and native terminal drag selection enabled by default. Press `/mouse on` (`Alt+M`) or set `tui_mouse_scroll=true` to opt into SGR mouse capture (hold `Shift` to select). Includes syntax-highlighted Markdown and code blocks, colorized diffs with `(+N -M)` stats, live `update_plan` checklist, context gauge (`ctx %`), `[img:N]` attachment badge, and per-tool elapsed timers.
 - **Modal Pickers:** `/model` (live filtering), `/resume`, `/rewind` (also double-`Esc` when idle), `/approvals` (`/permissions`), `/effort`, `/personality` (`pragmatic` / `friendly` / `terse`), `/features` (`/experimental`), `/prompts`, `/skills`, `/mcp`, `/find` (`Ctrl+F`), `request_user_input` Q&A modal, and `Ctrl+R` persistent history search.
-- **Workflow Commands:** `/plan`, `/review`, `/diff`, `/undo`, `/compact`, `/steer` (live mid-turn steering), `/retry` (`Alt+R`), `/mouse`, `/theme [codex|nord|mono]` (honors `NO_COLOR`), `/statusline`, `/rename`, `/rules`, `/hooks`, `/search`, `/image`, `/ps`, `/add-dir`, `/config`, `/debug-config`, `/fork`, `/status`, `/export`, `/copy` (OSC52 + `wl-copy`/`xclip`), `/init`, `/help`, `/new` (`/clear`), `!<cmd>` shell passthrough, and fuzzy `@file` (incl. `@file:L10-L30`), `$skill`, and `/prompts:<name>` Tab completion.
+- **Workflow Commands:** `/plan`, `/review`, `/diff`, `/undo`, `/compact`, `/steer` (live mid-turn steering), `/retry` (`Alt+R`), `/mouse`, `/theme [codex|nord|mono]` (honors `NO_COLOR`), `/statusline`, `/rename`, `/rules`, `/hooks`, `/search`, `/image`, `/ps`, `/agents` (`defs`, `inspect <id>`, `stop <id|all>`), `/add-dir`, `/config`, `/debug-config`, `/fork`, `/status`, `/export`, `/copy` (OSC52 + `wl-copy`/`xclip`), `/init`, `/help`, `/new` (`/clear`), `!<cmd>` shell passthrough, and fuzzy `@file` (incl. `@file:L10-L30`), `$skill`, and `/prompts:<name>` Tab completion.
 - **Keybindings:** `Shift+Tab` (cycle `PLAN` / `EDIT` / `AUTO`), prompt queueing while running (`Alt+↑` to edit queued prompt), `Esc` interrupt, `Ctrl+G` external editor (`$VISUAL` / `$EDITOR`), `Ctrl+O` expand/collapse tool outputs and diffs, `Ctrl+T` toggle thinking, `Ctrl+L` redraw, `Ctrl+Z` suspend/resume, multiline bracketed paste, word-wise navigation/deletion (`Ctrl+←/→`, `Alt+B/F/D/Backspace`), and `1`–`5` / `a`/`s`/`d`/`f`/`p` approval shortcuts (`p` persists an allow rule).
 
 #### Desktop Local Workbench (`app-server`)
@@ -124,7 +125,7 @@ The JSON-RPC 2.0 stdio sidecar mirrors local TUI capabilities for the Tauri desk
 
 - Live plan checklist, reasoning effort & personality selectors, and web search toggle
 - Undo, Rewind checkpoints, Compact, and Review / Git diff
-- Sessions drawer (`session/list`, `session/search`, `session/rename`, `session/fork`, Markdown `session/export`) and Processes drawer (`process/*`)
+- Sessions drawer (`session/list`, `session/search`, `session/rename`, `session/fork`, Markdown `session/export`), Processes drawer (`process/*`), and Subagents drawer (`subagent/list`, `subagent/defs`, `subagent/get`, `subagent/spawn`, `subagent/send`, `subagent/cancel`, `subagent/close`, live `subagent/event` updates)
 - Prompts & Skills quick insertion, `@file` autocomplete (`workspace/files`), `request_user_input` cards (`input/request` + `input/respond`), and live mid-turn steering (`turn/steer`)
 - Policy & MCP drawer: workspace trust toggle (`config/trust`), `doctor/run` health diagnostics, feature flags (`features/*`), MCP CRUD/test/resources browser (`mcp/*`), and live `exec_policy/check` with rule management
 
@@ -146,9 +147,10 @@ The JSON-RPC 2.0 stdio sidecar mirrors local TUI capabilities for the Tauri desk
 | `config` | Inspect and update layered config (`show`, `get`, `set`, `unset`, `trust`, `untrust`, `rules`, `profiles`) |
 | `execpolicy` | Evaluate and validate shell commands and `.rules` files (`check`, `validate`) |
 | `apply` | Apply a patch directly without calling an LLM (`--check`, `--stat`, `--path`) |
-| `doctor` | Check config, auth, sandbox, MCP, and trust health (`--json`) |
+| `doctor` | Check config, auth, sandbox, MCP, subagent definitions, and trust health (`--json`) |
+| `agents` | Inspect and scaffold built-in/custom subagent definitions (`list`, `show <name>`, `create <name>`) |
 | `login` / `logout` / `auth` | Manage local API credentials in `auth.json` (`0600`) |
-| `features` | List, enable, or disable feature flags (`web_search`, `hooks`, `mcp_pool`, `auto_compact`, `bell`, `thinking`) |
+| `features` | List, enable, or disable feature flags (`web_search`, `hooks`, `mcp_pool`, `auto_compact`, `bell`, `thinking`, `subagents`) |
 | `completion` | Generate shell completion scripts (`bash`, `zsh`, `fish`) |
 | `app-server` | Run the JSON-RPC 2.0 stdio sidecar for the desktop local workbench |
 | `runner` | Run a local workspace Runner connected to a remote `serve` instance |
@@ -320,7 +322,10 @@ On startup, `serve` automatically applies SQLite migrations under `sql/migration
 # Unit tests, real-PTY checks, CLI subcommands, and mock-LLM E2E TUI suite (tests/verify_tui_e2e.py)
 ./tests/verify_tui.sh
 
-# Coding core, tools, patch engine, sandbox/bwrap, ExecPolicy/.rules, trust gating, TOML config, prompts/skills, and local MCP
+# Subagent engine, custom definitions, async parallel/multi-turn/steering, limits, tool filtering, and fork_context
+./tests/verify_subagent.sh
+
+# Coding core, tools, patch engine, sandbox/bwrap, ExecPolicy/.rules, trust gating, TOML config, prompts/skills, local MCP, and subagent suite
 ./tests/verify_commit1.sh
 
 # app-server JSON-RPC parity suite (plus optional Rust/Web checks)

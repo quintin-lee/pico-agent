@@ -108,7 +108,7 @@ with tempfile.TemporaryDirectory(prefix="pico-app-srv-") as td:
     assert epc_res["decision"] == "allow" and epc_res["safe_readonly"] is True
 
     fl_res = rpc(22, "features/list")
-    assert "features" in fl_res and "mcp_pool" in fl_res["features"]
+    assert "features" in fl_res and "mcp_pool" in fl_res["features"] and "subagents" in fl_res["features"], fl_res
 
     fu_res = rpc(23, "features/update", {"name": "hooks", "enabled": False})
     assert fu_res["features"]["hooks"] is False
@@ -140,6 +140,15 @@ with tempfile.TemporaryDirectory(prefix="pico-app-srv-") as td:
     doc_res = rpc(32, "doctor/run")
     assert doc_res["workspace_root"] == root and isinstance(doc_res["bwrap_available"], bool), doc_res
     assert isinstance(doc_res["instruction_files"], int) and isinstance(doc_res["exec_policy_rules"], int), doc_res
+    assert isinstance(doc_res.get("subagent_defs"), int) and doc_res["subagent_defs"] >= 4, doc_res
+
+    sa_defs_res = rpc(37, "subagent/defs")
+    sa_def_names = {d["name"] for d in sa_defs_res.get("defs", [])}
+    assert {"default", "explorer", "reviewer", "worker"}.issubset(sa_def_names), sa_defs_res
+    sa_list_res = rpc(38, "subagent/list")
+    assert isinstance(sa_list_res.get("agents"), list) and isinstance(sa_list_res.get("limits"), dict), sa_list_res
+    sa_close_res = rpc(39, "subagent/close", {"agent_id": "all"})
+    assert sa_close_res.get("ok") is True, sa_close_res
 
     ss_res = rpc(33, "session/search", {"query": "Workbench"})
     assert isinstance(ss_res["sessions"], list), ss_res

@@ -226,6 +226,31 @@ def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
                 self.wfile.write(b'{"error":{"message":"service overloaded"}}')
                 return
 
+            if scenario == "subagent_spawn_wait" and not req.get("stream"):
+                all_user = " ".join(
+                    (m.get("content") or "")
+                    for m in msgs
+                    if m.get("role") == "user"
+                )
+                if "SUBAGENT_CHILD_WORK" in all_user:
+                    payload = json.dumps({
+                        "id": "chatcmpl-subagent-mock",
+                        "object": "chat.completion",
+                        "model": req.get("model") or "mock-coder-1",
+                        "choices": [{
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "SUBAGENT_CHILD_DONE_88"},
+                            "finish_reason": "stop",
+                        }],
+                        "usage": {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10},
+                    }).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
@@ -706,6 +731,60 @@ def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
             if scenario == "manual_retry_after_exhaust":
                 emit(make_sse_chunk({"content": "MANUAL_RETRY_OK"}))
                 emit(make_sse_chunk({}, finish="stop"))
+                emit(b"data: [DONE]\n\n")
+                return
+
+            if scenario == "subagent_spawn_wait":
+                all_user = " ".join(
+                    (m.get("content") or "")
+                    for m in msgs
+                    if m.get("role") == "user"
+                )
+                if "SUBAGENT_CHILD_WORK" in all_user:
+                    emit(make_sse_chunk({"content": "SUBAGENT_CHILD_DONE_88"}))
+                    emit(make_sse_chunk({}, finish="stop", usage={"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10}))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                if len(tool_msgs) == 0:
+                    emit(make_sse_chunk({
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_sa_spawn_1",
+                            "type": "function",
+                            "function": {
+                                "name": "spawn_agent",
+                                "arguments": json.dumps({"task": "SUBAGENT_CHILD_WORK", "role": "explorer", "background": True}),
+                            },
+                        }]
+                    }))
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                if len(tool_msgs) == 1:
+                    emit(make_sse_chunk({
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_sa_wait_1",
+                            "type": "function",
+                            "function": {
+                                "name": "wait_agent",
+                                "arguments": json.dumps({"wait_all": True, "timeout_ms": 5000}),
+                            },
+                        }]
+                    }))
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                try:
+                    wobj = json.loads(tool_msgs[-1].get("content") or "{}")
+                    if isinstance(wobj.get("content"), str):
+                        wobj = json.loads(wobj["content"])
+                    ag = (wobj.get("agents") or [{}])[0]
+                    summary_txt = f"{ag.get('status')} {ag.get('summary')}"
+                except Exception:
+                    summary_txt = (tool_msgs[-1].get("content") or "")[-200:]
+                emit(make_sse_chunk({"content": f"SUBAGENT_PARENT_OK {summary_txt}"}))
+                emit(make_sse_chunk({}, finish="stop", usage={"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20}))
                 emit(b"data: [DONE]\n\n")
                 return
 
@@ -1580,6 +1659,27 @@ def main() -> int:
             rc23, _ = s.close_wait()
             assert rc23 == 0
             print("[PASS] 23. Scroll up & Ctrl+O full tool output expand")
+
+            # ----------------------------------------------------------------
+            # 24. /agents defs, async spawn_agent + wait_agent, and /agents list
+            # ----------------------------------------------------------------
+            state.set_scenario("subagent_spawn_wait")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env, rows=24, cols=80)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            p24d = s.mark()
+            s.write(b"/agents defs\r")
+            s.wait_for("explorer", timeout=5, start_pos=p24d)
+            p24 = s.mark()
+            s.write(b"run async subagent\r")
+            s.wait_for("SUBAGENT_CHILD_DONE_88", timeout=15, start_pos=p24)
+            p24l = s.mark()
+            s.write(b"/agents\r")
+            s.wait_for("Subagents (", timeout=5, start_pos=p24l)
+            check_sync_frames(s.raw.decode("utf-8", errors="replace"), 24, 80)
+            s.write(b"/exit\r")
+            rc24, _ = s.close_wait()
+            assert rc24 == 0
+            print("[PASS] 24. /agents defs, spawn_agent + wait_agent, and /agents list")
 
         print("ALL E2E PTY + MOCK-LLM TUI TESTS PASSED.")
         return 0

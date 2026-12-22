@@ -69,4 +69,5 @@ gcc -std=c23 -Wall -Wextra -D_GNU_SOURCE \
 echo "[3/3] Running test_coding_core..."
 "$TEST_BIN"
 rm -f "$TEST_BIN"
+"$ROOT/tests/verify_subagent.sh"
 echo "Commit 1 verification PASSED."

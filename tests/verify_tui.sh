@@ -828,8 +828,21 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
         r = subprocess.run([bin_path, "doctor", "-C", ws, "--json"], env=env, capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
         doc = json.loads(r.stdout)
-        for k in ("version", "bwrap_available", "trust_level", "exec_policy_rules_count", "skills_count", "mcp_servers_count"):
+        for k in ("version", "bwrap_available", "trust_level", "exec_policy_rules_count", "skills_count", "mcp_servers_count", "subagent_defs_count", "subagent_limits"):
             assert k in doc, f"doctor missing {k}: {doc}"
+
+        # agents subcommand: list --json, show explorer, create custom-check
+        r = subprocess.run([bin_path, "agents", "list", "-C", ws, "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        al = json.loads(r.stdout)
+        anames = {a["name"] for a in al.get("agents", [])}
+        assert {"default", "explorer", "reviewer", "worker"}.issubset(anames), al
+        r = subprocess.run([bin_path, "agents", "show", "explorer", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and "Explorer subagent" in r.stdout, r.stdout
+        r = subprocess.run([bin_path, "agents", "create", "custom-check", "--workspace", "-C", ws, "--description", "Check bot"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "agents", "show", "custom-check", "-C", ws, "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and json.loads(r.stdout).get("source") == "workspace", r.stdout
 
         # exec --experimental-json (Codex canonical JSONL events)
         r = subprocess.run([bin_path, "exec", "--experimental-json", "-C", ws, "--config", ai_cfg, "--skip-git-repo-check", "hello codex events"], env=env, capture_output=True, text=True)
