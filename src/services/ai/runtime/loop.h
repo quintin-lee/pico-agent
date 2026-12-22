@@ -42,6 +42,14 @@ typedef struct {
                                  void*       udata);
     /** 轮中 Steering 轮询回调（每批工具执行完毕后调用；返回 true 且写入非空 out_msg 时立即注入 user 消息） */
     bool (*on_steer_poll)(char* out_msg, size_t cap, void* udata);
+    /** 上下文压缩事件回调（mid_turn / overflow / auto / manual，可为 NULL） */
+    void (*on_compact)(const char* trigger,
+                       const char* strategy,
+                       size_t      messages_compacted,
+                       size_t      tokens_before,
+                       size_t      tokens_after,
+                       const char* summary,
+                       void*       udata);
 } ai_runtime_callbacks_t;
 
 typedef struct {

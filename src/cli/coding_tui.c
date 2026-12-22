@@ -4,6 +4,7 @@
 
 #include "application/ai/config_provider.h"
 #include "services/ai/coding/coding_bg_proc.h"
+#include "services/ai/coding/coding_compact.h"
 #include "services/ai/coding/coding_context.h"
 #include "services/ai/coding/coding_hooks.h"
 #include "services/ai/coding/coding_image.h"
@@ -578,6 +579,7 @@ typedef enum {
     ENTRY_TOOL,
     ENTRY_DIFF,
     ENTRY_PLAN,
+    ENTRY_COMPACT,
     ENTRY_ERROR
 } entry_kind_t;
 
@@ -815,6 +817,9 @@ typedef struct {
     /* Active worker (agent turn or !shell command) */
     bool          turn_running;
     bool          shell_mode;
+    bool          compact_mode;
+    char          compact_focus[512];
+    char          active_plan_json[4096];
     bool          turn_had_patch_success;
     bool          last_turn_was_cancelled;
     bool          last_turn_failed;
@@ -862,6 +867,8 @@ typedef struct {
     int     last_tokens;
     int64_t last_elapsed_ms;
     int     session_prompt_tokens;
+    int     last_prompt_tokens;
+    int     compact_count;
     int     session_completion_tokens;
     int     session_total_tokens;
     int     session_tool_calls;
@@ -1047,8 +1054,41 @@ tui_save_session_locked(tui_app_t* app)
     meta.approval = app->approval;
     meta.updated_at = (int64_t)time(NULL);
     meta.total_tokens = app->session_total_tokens;
+    meta.compact_count = app->compact_count;
+    meta.last_prompt_tokens = app->last_prompt_tokens;
     meta.total_cost = app->session_cost;
     pico_cli_session_save(&meta, app->history);
+}
+
+static void
+tui_add_compact_entry_locked(tui_app_t*  app,
+                             const char* trigger,
+                             const char* strategy,
+                             size_t      msgs_compacted,
+                             size_t      tok_before,
+                             size_t      tok_after,
+                             const char* summary)
+{
+    char title[128];
+    if (strategy && strcmp(strategy, "micro") == 0) {
+        snprintf(title,
+                 sizeof(title),
+                 "Context micro-compacted (%s · %zu tool outputs · ~%zu -> ~%zu tok)",
+                 (trigger && trigger[0]) ? trigger : "mid_turn",
+                 msgs_compacted,
+                 tok_before,
+                 tok_after);
+    } else {
+        snprintf(title,
+                 sizeof(title),
+                 "Context compacted (%s · %s · %zu msgs · ~%zu -> ~%zu tok)",
+                 (trigger && trigger[0]) ? trigger : "manual",
+                 (strategy && strategy[0]) ? strategy : "heuristic",
+                 msgs_compacted,
+                 tok_before,
+                 tok_after);
+    }
+    tui_add_entry_locked(app, ENTRY_COMPACT, title, summary ? summary : "");
 }
 
 static void
@@ -1074,7 +1114,18 @@ tui_rebuild_transcript_from_history_locked(tui_app_t* app)
         if (!role || !content) {
             continue;
         }
-        if (strcmp(role, "user") == 0) {
+        csilk_json_t* cmeta = csilk_json_get_object(m, "pico_compact");
+        if (cmeta) {
+            const char* trig = csilk_json_get_string(cmeta, "trigger");
+            const char* strat = csilk_json_get_string(cmeta, "strategy");
+            csilk_json_t* mc_v = csilk_json_get(cmeta, "compacted_messages");
+            csilk_json_t* tb_v = csilk_json_get(cmeta, "tokens_before");
+            csilk_json_t* ta_v = csilk_json_get(cmeta, "tokens_after");
+            size_t mc = (mc_v && csilk_json_is_number(mc_v)) ? (size_t)csilk_json_number_value(mc_v) : 0;
+            size_t tb = (tb_v && csilk_json_is_number(tb_v)) ? (size_t)csilk_json_number_value(tb_v) : 0;
+            size_t ta = (ta_v && csilk_json_is_number(ta_v)) ? (size_t)csilk_json_number_value(ta_v) : 0;
+            tui_add_compact_entry_locked(app, trig, strat, mc, tb, ta, content);
+        } else if (strcmp(role, "user") == 0) {
             tui_add_entry_locked(app, ENTRY_USER, "You", content);
         } else if (strcmp(role, "assistant") == 0) {
             tui_add_entry_locked(app, ENTRY_ASSISTANT, "Agent", content);
@@ -1493,6 +1544,9 @@ tui_on_plan_update(const char* call_id, const char* plan_json, void* udata)
     csilk_json_free(parsed);
 
     pthread_mutex_lock(&app->state_lock);
+    if (plan_json && plan_json[0]) {
+        snprintf(app->active_plan_json, sizeof(app->active_plan_json), "%s", plan_json);
+    }
     if (summary[0]) {
         snprintf(app->active_plan_summary, sizeof(app->active_plan_summary), "%s", summary);
     }
@@ -1784,6 +1838,31 @@ tui_on_error(const ai_runtime_status_t* status, void* udata)
 }
 
 static void
+tui_on_compact(const char* trigger,
+               const char* strategy,
+               size_t      messages_compacted,
+               size_t      tokens_before,
+               size_t      tokens_after,
+               const char* summary,
+               void*       udata)
+{
+    tui_app_t* app = (tui_app_t*)udata;
+    pthread_mutex_lock(&app->state_lock);
+    app->compact_count++;
+    if (strategy && strcmp(strategy, "micro") == 0) {
+        app->last_prompt_tokens =
+            coding_compact_adjust_prompt_tokens(app->last_prompt_tokens, tokens_before, tokens_after);
+    } else {
+        app->last_prompt_tokens = 0;
+    }
+    tui_add_compact_entry_locked(
+        app, trigger, strategy, messages_compacted, tokens_before, tokens_after, summary);
+    app->dirty = true;
+    pthread_mutex_unlock(&app->state_lock);
+    tui_wake(app);
+}
+
+static void
 tui_on_done(const ai_runtime_stats_t* stats, void* udata)
 {
     tui_app_t* app = (tui_app_t*)udata;
@@ -1794,6 +1873,9 @@ tui_on_done(const ai_runtime_stats_t* stats, void* udata)
         app->last_tokens = stats->total_tokens;
         app->last_elapsed_ms = stats->elapsed_ms;
         app->session_prompt_tokens += stats->prompt_tokens;
+        if (stats->last_prompt_tokens > 0) {
+            app->last_prompt_tokens = stats->last_prompt_tokens;
+        }
         app->session_completion_tokens += stats->completion_tokens;
         app->session_total_tokens += stats->total_tokens;
         app->session_tool_calls += stats->tool_calls_count;
@@ -1845,11 +1927,24 @@ tui_turn_worker(void* arg)
     size_t img_cnt = 0;
     char   prov_copy[64] = {0};
     char   mod_copy[128] = {0};
+    char   sid_copy_pre[64] = {0};
+    char   plan_copy_pre[4096] = {0};
+    char   touched_copy_pre[2048] = {0};
+    int    ac_pct = 80;
+    int    cfg_cw = 0;
+    int    last_pt = 0;
     bool   ws_enabled = false;
+    csilk_json_t* pre_hcopy = NULL;
     pthread_mutex_lock(&app->state_lock);
     snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
     snprintf(prov_copy, sizeof(prov_copy), "%s", app->provider);
     snprintf(mod_copy, sizeof(mod_copy), "%s", app->model);
+    snprintf(sid_copy_pre, sizeof(sid_copy_pre), "%s", app->session_id);
+    snprintf(plan_copy_pre, sizeof(plan_copy_pre), "%s", app->active_plan_json);
+    pico_undo_format_touched_files(&app->undo_stack, touched_copy_pre, sizeof(touched_copy_pre));
+    ac_pct = coding_compact_resolve_threshold_pct(app->auto_compact_pct);
+    cfg_cw = app->context_window;
+    last_pt = app->last_prompt_tokens;
     ws_enabled = app->enable_web_search;
     raw_prompt = strdup(app->active_prompt.data ? app->active_prompt.data : "");
     img_cnt = app->pending_image_count;
@@ -1857,7 +1952,71 @@ tui_turn_worker(void* arg)
         snprintf(img_copies[ii], PATH_MAX, "%s", app->pending_images[ii]);
     }
     app->pending_image_count = 0;
+    if (ac_pct > 0 && app->history && csilk_json_array_size(app->history) > 4) {
+        int    eff_cw = coding_compact_resolve_context_window(cfg_cw);
+        size_t est_tok = coding_compact_estimate_history_tokens(app->history);
+        size_t eff_tok = coding_compact_effective_context_tokens(est_tok, last_pt);
+        if ((int)((eff_tok * 100) / (size_t)eff_cw) >= ac_pct) {
+            pre_hcopy = csilk_json_copy(app->history);
+            snprintf(app->active_status_text, sizeof(app->active_status_text), "Auto-compacting context");
+            app->dirty = true;
+        }
+    }
     pthread_mutex_unlock(&app->state_lock);
+
+    if (pre_hcopy) {
+        tui_wake(app);
+        coding_compact_options_t copts;
+        coding_compact_options_init(&copts);
+        copts.trigger = CODING_COMPACT_TRIGGER_AUTO;
+        copts.provider = prov_copy;
+        copts.model = mod_copy;
+        copts.workspace_root = ws_copy;
+        copts.session_id = sid_copy_pre;
+        copts.active_plan_json = plan_copy_pre;
+        copts.modified_files_summary = touched_copy_pre;
+        copts.context_window = cfg_cw;
+        copts.auto_compact_pct = ac_pct;
+        copts.keep_min_messages = 4;
+        copts.allow_llm = true;
+        copts.run_hooks = true;
+        copts.cancel_token = &app->turn_cancel;
+
+        coding_compact_result_t cres;
+        if (coding_compact_history(&pre_hcopy, &copts, &cres) == 0 && cres.compacted) {
+            pthread_mutex_lock(&app->state_lock);
+            csilk_json_free(app->history);
+            app->history = pre_hcopy;
+            app->compact_count++;
+            app->last_prompt_tokens = 0;
+            tui_add_compact_entry_locked(app,
+                                         cres.trigger_name,
+                                         cres.strategy_name,
+                                         cres.messages_compacted,
+                                         cres.tokens_before,
+                                         cres.tokens_after,
+                                         cres.summary);
+            tui_save_session_locked(app);
+            snprintf(app->active_status_text, sizeof(app->active_status_text), "Working");
+            app->dirty = true;
+            pthread_mutex_unlock(&app->state_lock);
+            pre_hcopy = NULL;
+        } else {
+            pthread_mutex_lock(&app->state_lock);
+            if (cres.blocked_by_hook) {
+                char bmsg[320];
+                snprintf(bmsg, sizeof(bmsg), "Auto-compact blocked by PreCompact hook: %s", cres.block_reason);
+                tui_add_entry_locked(app, ENTRY_SYSTEM, "", bmsg);
+            }
+            snprintf(app->active_status_text, sizeof(app->active_status_text), "Working");
+            app->dirty = true;
+            pthread_mutex_unlock(&app->state_lock);
+            csilk_json_free(pre_hcopy);
+            pre_hcopy = NULL;
+        }
+        coding_compact_result_free(&cres);
+        tui_wake(app);
+    }
 
     char  attached[512] = {0};
     char* prompt_for_retry = strdup(raw_prompt ? raw_prompt : "");
@@ -1925,6 +2084,10 @@ tui_turn_worker(void* arg)
     rctx.session_id = 0;
     rctx.enable_coding_tools = true;
     rctx.enable_web_search = ws_enabled;
+    rctx.context_window = coding_compact_resolve_context_window(app->context_window);
+    rctx.auto_compact_pct = app->auto_compact_pct;
+    snprintf(rctx.compact_session_id, sizeof(rctx.compact_session_id), "%s", app->session_id);
+    snprintf(rctx.active_plan_json, sizeof(rctx.active_plan_json), "%s", app->active_plan_json);
     if (!app->enable_subagents) {
         snprintf(rctx.disallowed_tools,
                  sizeof(rctx.disallowed_tools),
@@ -1995,6 +2158,7 @@ tui_turn_worker(void* arg)
         .on_plan_update = tui_on_plan_update,
         .on_user_input_request = tui_on_user_input_request,
         .on_steer_poll = tui_on_steer_poll,
+        .on_compact = tui_on_compact,
     };
 
     ai_runtime_status_t status = ai_runtime_execute_stream(NULL, &rctx, &cbs, app);
@@ -2180,6 +2344,112 @@ tui_join_previous_worker(tui_app_t* app)
     }
 }
 
+static void*
+tui_compact_worker(void* arg)
+{
+    tui_app_t*    app = (tui_app_t*)arg;
+    char          focus[512] = {0};
+    char          prov[64] = {0};
+    char          mod[128] = {0};
+    char          ws[PATH_MAX] = {0};
+    char          sid[64] = {0};
+    char          plan_json[4096] = {0};
+    char          touched[2048] = {0};
+    int           cfg_cw = 0;
+    int           last_pt = 0;
+    csilk_json_t* hcopy = NULL;
+
+    pthread_mutex_lock(&app->state_lock);
+    snprintf(focus, sizeof(focus), "%s", app->compact_focus);
+    snprintf(prov, sizeof(prov), "%s", app->provider);
+    snprintf(mod, sizeof(mod), "%s", app->model);
+    snprintf(ws, sizeof(ws), "%s", app->workspace_root);
+    snprintf(sid, sizeof(sid), "%s", app->session_id);
+    snprintf(plan_json, sizeof(plan_json), "%s", app->active_plan_json);
+    pico_undo_format_touched_files(&app->undo_stack, touched, sizeof(touched));
+    cfg_cw = app->context_window;
+    last_pt = app->last_prompt_tokens;
+    if (app->history) {
+        hcopy = csilk_json_copy(app->history);
+        if (!hcopy) {
+            size_t hl = 0;
+            char*  hs = csilk_json_serialize(app->history, &hl);
+            if (hs) {
+                hcopy = csilk_json_parse(hs);
+                free(hs);
+            }
+        }
+    }
+    pthread_mutex_unlock(&app->state_lock);
+
+    coding_compact_options_t copts;
+    coding_compact_options_init(&copts);
+    copts.trigger = CODING_COMPACT_TRIGGER_MANUAL;
+    copts.focus = focus[0] ? focus : NULL;
+    copts.provider = prov;
+    copts.model = mod;
+    copts.workspace_root = ws;
+    copts.session_id = sid;
+    copts.active_plan_json = plan_json;
+    copts.modified_files_summary = touched;
+    copts.context_window = cfg_cw;
+    copts.keep_min_messages = 4;
+    copts.allow_llm = true;
+    copts.run_hooks = true;
+    copts.cancel_token = &app->turn_cancel;
+
+    coding_compact_result_t cres;
+    memset(&cres, 0, sizeof(cres));
+    int rc = hcopy ? coding_compact_history(&hcopy, &copts, &cres) : -1;
+
+    pthread_mutex_lock(&app->state_lock);
+    bool cancelled = app->turn_cancel;
+    if (cancelled) {
+        csilk_json_free(hcopy);
+        tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Compaction cancelled.");
+    } else if (rc == 0 && cres.compacted && hcopy) {
+        csilk_json_free(app->history);
+        app->history = hcopy;
+        app->compact_count++;
+        app->last_prompt_tokens = 0;
+        app->has_active_asst = false;
+        app->has_active_think = false;
+        tui_save_session_locked(app);
+        tui_add_compact_entry_locked(app,
+                                     cres.trigger_name,
+                                     cres.strategy_name,
+                                     cres.messages_compacted,
+                                     cres.tokens_before,
+                                     cres.tokens_after,
+                                     cres.summary);
+        app->scroll_offset = 0;
+    } else if (cres.blocked_by_hook) {
+        csilk_json_free(hcopy);
+        char bmsg[320];
+        snprintf(bmsg, sizeof(bmsg), "Compaction blocked by PreCompact hook: %s", cres.block_reason);
+        tui_add_entry_locked(app, ENTRY_SYSTEM, "", bmsg);
+    } else if (rc == 0) {
+        csilk_json_free(hcopy);
+        char nmsg[160];
+        snprintf(nmsg,
+                 sizeof(nmsg),
+                 "Nothing to compact yet (%zu messages, ~%zu est. tokens).",
+                 cres.messages_before,
+                 coding_compact_effective_context_tokens(cres.tokens_before, last_pt));
+        tui_add_entry_locked(app, ENTRY_SYSTEM, "", nmsg);
+    } else {
+        csilk_json_free(hcopy);
+        tui_add_entry_locked(app, ENTRY_ERROR, "Error", "Compaction failed.");
+    }
+    coding_compact_result_free(&cres);
+    app->turn_running = false;
+    app->compact_mode = false;
+    app->dirty = true;
+    pthread_mutex_unlock(&app->state_lock);
+    tui_wake(app);
+    return NULL;
+}
+
 static void
 tui_start_turn(tui_app_t* app, const char* prompt)
 {
@@ -2188,43 +2458,6 @@ tui_start_turn(tui_app_t* app, const char* prompt)
     if (app->turn_running) {
         pthread_mutex_unlock(&app->state_lock);
         return;
-    }
-    /* Auto-compaction when context exceeds configured threshold */
-    if (app->auto_compact_pct > 0 && app->history && csilk_json_array_size(app->history) > 6) {
-        size_t      ctx_tok = pico_cli_estimate_history_tokens(app->history);
-        long        ctx_win = (app->context_window >= 4096) ? app->context_window : 128000;
-        const char* env_cw = getenv("PICO_AGENT_CTX_WINDOW");
-        if (env_cw && env_cw[0]) {
-            long v = atol(env_cw);
-            if (v >= 1000) {
-                ctx_win = v;
-            }
-        }
-        int pct = (int)((ctx_tok * 100) / (size_t)ctx_win);
-        if (pct >= app->auto_compact_pct) {
-            csilk_json_t* hcopy = csilk_json_copy(app->history);
-            char          cp[64];
-            char          cm[128];
-            snprintf(cp, sizeof(cp), "%s", app->provider);
-            snprintf(cm, sizeof(cm), "%s", app->model);
-            pthread_mutex_unlock(&app->state_lock);
-            bool used_llm = false;
-            if (hcopy && pico_cli_compact_history(&hcopy, NULL, cp, cm, true, &used_llm) == 0) {
-                pthread_mutex_lock(&app->state_lock);
-                csilk_json_free(app->history);
-                app->history = hcopy;
-                char cmsg[192];
-                snprintf(cmsg,
-                         sizeof(cmsg),
-                         "Auto-compacted conversation history (was %d%% of context window, %s).",
-                         pct,
-                         used_llm ? "LLM" : "heuristic");
-                tui_add_entry_locked(app, ENTRY_SYSTEM, "", cmsg);
-            } else {
-                csilk_json_free(hcopy);
-                pthread_mutex_lock(&app->state_lock);
-            }
-        }
     }
     sb_clear(&app->active_prompt);
     sb_append(&app->active_prompt, prompt);
@@ -2235,6 +2468,7 @@ tui_start_turn(tui_app_t* app, const char* prompt)
     app->turn_cancel = false;
     app->turn_running = true;
     app->shell_mode = false;
+    app->compact_mode = false;
     app->turn_start_sec = time(NULL);
     app->turn_started_ms = tui_monotonic_ms();
     snprintf(app->active_status_text, sizeof(app->active_status_text), "Working");
@@ -3241,6 +3475,9 @@ tui_modal_apply_selected(tui_app_t* app)
                 snprintf(app->reasoning_effort, sizeof(app->reasoning_effort), "%s", loaded.reasoning_effort);
             }
             app->session_total_tokens = loaded.total_tokens;
+            app->compact_count = loaded.compact_count;
+            app->last_prompt_tokens = loaded.last_prompt_tokens;
+            app->active_plan_json[0] = '\0';
             app->session_cost = loaded.total_cost;
             pico_undo_stack_clear(&app->undo_stack);
             tui_rebuild_transcript_from_history_locked(app);
@@ -3535,6 +3772,9 @@ tui_handle_slash(tui_app_t* app, const char* line)
         coding_subagent_close("all", NULL, 0);
         pico_cli_session_generate_id(app->session_id, sizeof(app->session_id));
         app->session_prompt_tokens = 0;
+        app->last_prompt_tokens = 0;
+        app->compact_count = 0;
+        app->active_plan_json[0] = '\0';
         app->session_completion_tokens = 0;
         app->session_total_tokens = 0;
         app->session_tool_calls = 0;
@@ -4211,52 +4451,32 @@ tui_handle_slash(tui_app_t* app, const char* line)
             tui_add_system_msg(app, "Cannot /compact while a task is running.");
             return;
         }
-        const char*   focus = (strncmp(line, "/compact ", 9) == 0) ? line + 9 : NULL;
-        size_t        before = 0;
-        char          prov[64] = {0};
-        char          mod[128] = {0};
-        csilk_json_t* hcopy = NULL;
+        tui_join_previous_worker(app);
+        const char* focus = (strncmp(line, "/compact ", 9) == 0) ? line + 9 : "";
         pthread_mutex_lock(&app->state_lock);
-        before = pico_cli_estimate_history_tokens(app->history);
-        snprintf(prov, sizeof(prov), "%s", app->provider);
-        snprintf(mod, sizeof(mod), "%s", app->model);
-        if (app->history) {
-            hcopy = csilk_json_copy(app->history);
-            if (!hcopy) {
-                size_t hl = 0;
-                char*  hs = csilk_json_serialize(app->history, &hl);
-                if (hs) {
-                    hcopy = csilk_json_parse(hs);
-                    free(hs);
-                }
-            }
+        if (app->turn_running) {
+            pthread_mutex_unlock(&app->state_lock);
+            tui_add_system_msg(app, "Cannot /compact while a task is running.");
+            return;
         }
+        snprintf(app->compact_focus, sizeof(app->compact_focus), "%s", focus ? focus : "");
+        app->turn_cancel = false;
+        app->turn_running = true;
+        app->shell_mode = false;
+        app->compact_mode = true;
+        app->turn_start_sec = time(NULL);
+        app->turn_started_ms = tui_monotonic_ms();
+        snprintf(app->active_status_text, sizeof(app->active_status_text), "Compacting context");
+        if (pthread_create(&app->turn_thread, NULL, tui_compact_worker, app) == 0) {
+            app->turn_thread_valid = true;
+        } else {
+            app->turn_running = false;
+            app->compact_mode = false;
+            tui_add_entry_locked(app, ENTRY_ERROR, "Error", "Failed to spawn compact worker thread");
+        }
+        app->dirty = true;
         pthread_mutex_unlock(&app->state_lock);
-
-        bool used_llm = false;
-        if (hcopy) {
-            pico_cli_compact_history(&hcopy, focus, prov, mod, true, &used_llm);
-        }
-
-        pthread_mutex_lock(&app->state_lock);
-        if (hcopy) {
-            csilk_json_free(app->history);
-            app->history = hcopy;
-        }
-        size_t after = pico_cli_estimate_history_tokens(app->history);
-        app->has_active_asst = false;
-        app->has_active_think = false;
-        tui_save_session_locked(app);
-        char msg[192];
-        snprintf(msg,
-                 sizeof(msg),
-                 "Compacted history (%s) (~%zu -> ~%zu est. tokens).",
-                 used_llm ? "LLM" : "heuristic",
-                 before,
-                 after);
-        tui_add_entry_locked(app, ENTRY_SYSTEM, "", msg);
-        app->scroll_offset = 0;
-        pthread_mutex_unlock(&app->state_lock);
+        tui_wake(app);
         return;
     }
     if (strcmp(line, "/fork") == 0) {
@@ -4559,6 +4779,14 @@ tui_handle_slash(tui_app_t* app, const char* line)
         for (size_t i = 0; i < hk.stop_count; i++) {
             sb_printf(&b, "    - %s\n", hk.stop[i]);
         }
+        sb_printf(&b, "  PreCompact  (%zu)\n", hk.pre_compact_count);
+        for (size_t i = 0; i < hk.pre_compact_count; i++) {
+            sb_printf(&b, "    - %s\n", hk.pre_compact[i]);
+        }
+        sb_printf(&b, "  PostCompact (%zu)\n", hk.post_compact_count);
+        for (size_t i = 0; i < hk.post_compact_count; i++) {
+            sb_printf(&b, "    - %s\n", hk.post_compact[i]);
+        }
         sb_append(&b, "  Note: workspace hooks are ignored when workspace trust_level is restricted.");
         tui_add_system_msg(app, b.data ? b.data : "No hooks configured.");
         sb_free(&b);
@@ -4609,7 +4837,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
                  "Model:     %s%s%s (effort: %s, personality: %s)\n"
                  "Context:   %zu AGENTS.md | Skills: %zu | Prompts: %zu | MCP: %zu | Rules: %zu | Add-dirs: %zu\n"
                  "Runtime:   Web search: %s | Hooks: %zu (%s) | MCP pool: %s | Bg: %zu | Subagents: %zu/%zu (%zu defs) | Undo: %zu | Compact: %d%%\n"
-                 "Messages:  %zu (~%zu est. ctx tokens)\n"
+                 "Messages:  %zu (~%zu eff. ctx tokens / %d win, compacted %d×)\n"
                  "Usage:     %d turns, %d tools, %d tok (%d in / %d out), $%.4f",
                  app->session_id,
                  app->session_title[0] ? " — " : "",
@@ -4642,7 +4870,11 @@ tui_handle_slash(tui_app_t* app, const char* line)
                  app->undo_stack.turn_count,
                  app->auto_compact_pct > 0 ? app->auto_compact_pct : 0,
                  app->history ? csilk_json_array_size(app->history) : 0,
-                 pico_cli_estimate_history_tokens(app->history),
+                 coding_compact_effective_context_tokens(
+                     coding_compact_estimate_history_tokens(app->history),
+                     app->last_prompt_tokens),
+                 coding_compact_resolve_context_window(app->context_window),
+                 app->compact_count,
                  app->turn_count,
                  app->session_tool_calls,
                  app->session_total_tokens,
@@ -4724,6 +4956,9 @@ tui_handle_slash(tui_app_t* app, const char* line)
                 snprintf(app->provider, sizeof(app->provider), "%s", loaded.provider);
             }
             app->session_total_tokens = loaded.total_tokens;
+            app->compact_count = loaded.compact_count;
+            app->last_prompt_tokens = loaded.last_prompt_tokens;
+            app->active_plan_json[0] = '\0';
             app->session_cost = loaded.total_cost;
             pico_undo_stack_clear(&app->undo_stack);
             tui_rebuild_transcript_from_history_locked(app);
@@ -6299,6 +6534,23 @@ tui_render_frame(tui_app_t* app)
             render_plan_lines(&vl, e->text.data ? e->text.data : "", cols);
             vl_push_owned(&vl, strdup(""));
             break;
+        case ENTRY_COMPACT: {
+            char hdr[220];
+            snprintf(hdr,
+                     sizeof(hdr),
+                     "──── ✦ %s ────",
+                     e->title[0] ? e->title : "Context compacted");
+            vl_push_wrapped(&vl, "  ", ANSI_CYAN, hdr, cols);
+            if (e->text.data && e->text.len > 0) {
+                if (expand) {
+                    vl_push_wrapped(&vl, "  │ ", ANSI_DIM, e->text.data, cols);
+                } else {
+                    vl_push_wrapped(&vl, "", ANSI_DIM, "  · [compacted summary — Ctrl+O to expand]", cols);
+                }
+            }
+            vl_push_owned(&vl, strdup(""));
+            break;
+        }
         case ENTRY_ERROR:
             vl_push_wrapped(&vl, "✗ ", ANSI_BOLD ANSI_RED, e->text.data ? e->text.data : "", cols);
             vl_push_owned(&vl, strdup(""));
@@ -6546,16 +6798,10 @@ tui_render_frame(tui_app_t* app)
     /* Footer (strictly clipped to cols - 1 so bottom-right cell never auto-scrolls) */
     if (footer_rows && cur_row <= rows) {
         sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
-        size_t      ctx_tok = pico_cli_estimate_history_tokens(app->history);
-        long        ctx_win = (app->context_window >= 4096) ? app->context_window : 128000;
-        const char* env_cw = getenv("PICO_AGENT_CTX_WINDOW");
-        if (env_cw && env_cw[0]) {
-            long v = atol(env_cw);
-            if (v >= 1000) {
-                ctx_win = v;
-            }
-        }
-        int ctx_pct = (int)((ctx_tok * 100) / (size_t)ctx_win);
+        size_t est_tok = coding_compact_estimate_history_tokens(app->history);
+        size_t ctx_tok = coding_compact_effective_context_tokens(est_tok, app->last_prompt_tokens);
+        long   ctx_win = (long)coding_compact_resolve_context_window(app->context_window);
+        int    ctx_pct = (int)((ctx_tok * 100) / (size_t)ctx_win);
         if (ctx_pct > 100) {
             ctx_pct = 100;
         }
@@ -8585,6 +8831,8 @@ pico_tui_run(const pico_tui_options_t* opts)
                     snprintf(app.provider, sizeof(app.provider), "%s", loaded.provider);
                 }
                 app.session_total_tokens = loaded.total_tokens;
+                app.compact_count = loaded.compact_count;
+                app.last_prompt_tokens = loaded.last_prompt_tokens;
                 app.session_cost = loaded.total_cost;
                 tui_rebuild_transcript_from_history_locked(&app);
                 char rmsg[180];

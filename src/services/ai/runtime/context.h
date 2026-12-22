@@ -62,6 +62,10 @@ typedef struct {
     char                         extra_writable_dirs[AI_MAX_EXTRA_WRITABLE_DIRS][4096];
     size_t                       extra_writable_dir_count;
     bool                         enable_web_search;
+    int                          context_window;
+    int                          auto_compact_pct;
+    char                         compact_session_id[64];
+    char                         active_plan_json[4096];
     int                          subagent_depth;
     int                          subagent_max_depth;
     char                         subagent_id[32];

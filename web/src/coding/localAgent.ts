@@ -170,6 +170,7 @@ export interface ConfigReadResult {
   approval_policy: ApprovalPolicy;
   web_search?: boolean;
   auto_compact_pct?: number;
+  context_window?: number;
   env_policy?: string;
   trust_level?: string;
   sandbox_network_access?: boolean;
@@ -220,6 +221,10 @@ export interface LocalAgentInitResult {
   personality?: Personality;
   web_search?: boolean;
   features?: FeatureFlags;
+  context_window?: number;
+  auto_compact_pct?: number;
+  context_tokens?: number;
+  context_pct?: number;
   trust_level?: string;
   bwrap_available?: boolean;
   git_branch?: string;
@@ -227,6 +232,23 @@ export interface LocalAgentInitResult {
   default_provider?: string;
   default_model?: string;
   providers?: ProviderModels[];
+}
+
+export interface CompactResult {
+  compacted: boolean;
+  blocked_by_hook?: boolean;
+  block_reason?: string;
+  trigger?: string;
+  strategy?: string;
+  message_count?: number;
+  messages_before?: number;
+  messages_compacted?: number;
+  tokens_before?: number;
+  tokens_after?: number;
+  context_window?: number;
+  context_pct?: number;
+  used_llm?: boolean;
+  summary?: string;
 }
 
 export interface LocalAgentEvent {

@@ -19,6 +19,7 @@ import {
   type ApprovalPolicy,
   type BgProcessInfo,
   type CheckpointInfo,
+  type CompactResult,
   type ConfigReadResult,
   type DoctorReport,
   type ExecPolicyCheckResult,
@@ -54,11 +55,18 @@ interface CodingToolItem {
 
 interface WorkbenchMsg {
   key: string;
-  role: 'user' | 'assistant';
+  role: 'user' | 'assistant' | 'compact';
   content: string;
   thinking: string;
   tools: CodingToolItem[];
   streaming?: boolean;
+  compactMeta?: {
+    trigger: string;
+    strategy: string;
+    messagesCompacted: number;
+    tokensBefore: number;
+    tokensAfter: number;
+  };
 }
 
 type SideDrawer = 'none' | 'diff' | 'sessions' | 'processes' | 'checkpoints' | 'policy' | 'subagents';
@@ -165,6 +173,12 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
   const [quickOpen, setQuickOpen] = useState(false);
   const [prompts, setPrompts] = useState<PromptMeta[]>([]);
   const [skills, setSkills] = useState<SkillMeta[]>([]);
+  const [contextPct, setContextPct] = useState(0);
+  const [contextTokens, setContextTokens] = useState(0);
+  const [contextWindow, setContextWindow] = useState(128000);
+  const [compacting, setCompacting] = useState(false);
+  const [compactPopoverOpen, setCompactPopoverOpen] = useState(false);
+  const [compactFocus, setCompactFocus] = useState('');
 
   const activeAsstKeyRef = useRef<string | null>(null);
   const inspectedAgentIdRef = useRef<string | null>(null);
@@ -216,6 +230,9 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
         if (init.personality) setPersonality(init.personality);
         if (typeof init.web_search === 'boolean') setWebSearch(init.web_search);
         if (init.features) setFeatures(init.features);
+        if (typeof init.context_window === 'number' && init.context_window > 0) setContextWindow(init.context_window);
+        if (typeof init.context_tokens === 'number') setContextTokens(init.context_tokens);
+        if (typeof init.context_pct === 'number') setContextPct(init.context_pct);
         setBwrapOk(init.bwrap_available);
         setProviders(init.providers || []);
         setProvider((prev) => prev || init.default_provider || init.providers?.[0]?.provider_id || '');
@@ -251,6 +268,36 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
         const parsed = parsePlanPayload(p.plan);
         setPlanExplanation(parsed.explanation);
         setPlanSteps(parsed.steps);
+        return;
+      }
+
+      if (ev.method === 'session/compacted') {
+        const trig = String(p.trigger || 'manual');
+        const strat = String(p.strategy || 'heuristic');
+        const mc = Number(p.messages_compacted || 0);
+        const tb = Number(p.tokens_before || 0);
+        const ta = Number(p.tokens_after || 0);
+        const sum = p.summary ? String(p.summary) : '';
+        if (typeof p.context_window === 'number' && p.context_window > 0) setContextWindow(p.context_window);
+        if (typeof p.context_tokens === 'number') setContextTokens(p.context_tokens);
+        if (typeof p.context_pct === 'number') setContextPct(p.context_pct);
+        setMessages((prev) => [
+          ...prev,
+          {
+            key: nextKey('cmp'),
+            role: 'compact',
+            content: sum,
+            thinking: '',
+            tools: [],
+            compactMeta: {
+              trigger: trig,
+              strategy: strat,
+              messagesCompacted: mc,
+              tokensBefore: tb,
+              tokensAfter: ta,
+            },
+          },
+        ]);
         return;
       }
 
@@ -387,6 +434,9 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
         setRunning(false);
         setPendingApproval(null);
         setPendingInput(null);
+        if (typeof p.context_window === 'number' && p.context_window > 0) setContextWindow(p.context_window);
+        if (typeof p.context_tokens === 'number') setContextTokens(p.context_tokens);
+        if (typeof p.context_pct === 'number') setContextPct(p.context_pct);
         updateAsst((m) => ({ ...m, streaming: false }));
         activeAsstKeyRef.current = null;
       }
@@ -808,16 +858,34 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
     }
   }
 
-  async function handleCompact() {
-    if (!engineReady || running) return;
+  async function handleCompact(focusOverride?: string) {
+    if (!engineReady || running || compacting) return;
+    const focusText = (focusOverride ?? compactFocus).trim();
+    setCompactPopoverOpen(false);
+    setCompacting(true);
     try {
-      const res = await localAgentRpc<{ message_count?: number; used_llm?: boolean }>(
-        'session/compact',
-        { use_llm: true },
-      );
-      onToast('success', `上下文已压缩（剩余 ${res.message_count ?? 0} 条消息）`);
+      const res = await localAgentRpc<CompactResult>('session/compact', {
+        use_llm: true,
+        ...(focusText ? { focus: focusText } : {}),
+      });
+      if (typeof res.context_window === 'number' && res.context_window > 0) setContextWindow(res.context_window);
+      if (typeof res.context_pct === 'number') setContextPct(res.context_pct);
+      if (typeof res.tokens_after === 'number') setContextTokens(res.tokens_after);
+      if (res.blocked_by_hook) {
+        onToast('error', `压缩被 PreCompact hook 阻止：${res.block_reason || 'exit 2'}`);
+      } else if (res.compacted) {
+        setCompactFocus('');
+        onToast(
+          'success',
+          `已压缩 ${res.messages_compacted ?? 0} 条消息（${res.strategy ?? 'heuristic'}，~${res.tokens_before ?? 0} → ~${res.tokens_after ?? 0} tok）`,
+        );
+      } else {
+        onToast('info', `当前无需压缩（共 ${res.message_count ?? 0} 条消息）`);
+      }
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setCompacting(false);
     }
   }
 
@@ -920,9 +988,18 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
 
   async function handleResumeSession(id: string) {
     try {
-      const res = await localAgentRpc<{ id: string; message_count: number }>('session/resume', {
+      const res = await localAgentRpc<{
+        id: string;
+        message_count: number;
+        context_tokens?: number;
+        context_window?: number;
+        context_pct?: number;
+      }>('session/resume', {
         session_id: id,
       });
+      if (typeof res.context_window === 'number' && res.context_window > 0) setContextWindow(res.context_window);
+      if (typeof res.context_tokens === 'number') setContextTokens(res.context_tokens);
+      if (typeof res.context_pct === 'number') setContextPct(res.context_pct);
       onToast('success', `已恢复会话 ${res.id}（${res.message_count} 条消息）`);
       setDrawer('none');
     } catch (err) {
@@ -964,6 +1041,9 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
     setPlanSteps([]);
     setPlanExplanation('');
     setPendingApproval(null);
+    setContextPct(0);
+    setContextTokens(0);
+    setCompactPopoverOpen(false);
     setError('');
     if (engineReady) {
       await localAgentRpc('session/reset').catch(() => undefined);
@@ -1000,6 +1080,14 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
           {trustLevel && trustLevel !== 'unset' && (
             <span className="wb-badge muted">trust: {trustLevel}</span>
           )}
+          {engineReady && (
+            <span
+              className={`wb-ctx-badge ${contextPct >= 90 ? 'danger' : contextPct >= 75 ? 'warn' : ''}`}
+              title={`上下文占用 ~${contextTokens} / ${contextWindow} tokens`}
+            >
+              ctx {contextPct}%
+            </span>
+          )}
         </div>
         <div className="workspace-bar-right">
           <button type="button" className="btn-secondary btn-sm" disabled={!engineReady || running} onClick={() => void handleUndo()}>
@@ -1008,9 +1096,44 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
           <button type="button" className="btn-secondary btn-sm" disabled={!engineReady || running} onClick={() => void openCheckpointsDrawer()}>
             Rewind
           </button>
-          <button type="button" className="btn-secondary btn-sm" disabled={!engineReady || running} onClick={() => void handleCompact()}>
-            Compact
-          </button>
+          <div className="wb-compact-wrap">
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              disabled={!engineReady || running || compacting}
+              onClick={() => setCompactPopoverOpen((v) => !v)}
+            >
+              {compacting ? '压缩中…' : 'Compact'}
+            </button>
+            {compactPopoverOpen && (
+              <div className="wb-compact-popover">
+                <div className="wb-compact-title">压缩上下文</div>
+                <input
+                  type="text"
+                  value={compactFocus}
+                  placeholder="可选 focus（如：保留测试与错误细节）"
+                  autoFocus
+                  onChange={(e) => setCompactFocus(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleCompact();
+                    } else if (e.key === 'Escape') {
+                      setCompactPopoverOpen(false);
+                    }
+                  }}
+                />
+                <div className="wb-compact-actions">
+                  <button type="button" className="btn-secondary btn-sm" onClick={() => setCompactPopoverOpen(false)}>
+                    取消
+                  </button>
+                  <button type="button" className="btn-primary btn-sm" onClick={() => void handleCompact()}>
+                    立即压缩
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
           <button type="button" className="btn-secondary btn-sm" disabled={!engineReady || running} onClick={() => void handleReview()}>
             Review
           </button>
@@ -1182,38 +1305,57 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
             </div>
           )}
 
-          {messages.map((m) => (
-            <div key={m.key} className={`wb-msg wb-msg-${m.role}`}>
-              <div className="wb-msg-role">{m.role === 'user' ? '你' : 'Agent'}</div>
-              {m.thinking && (
-                <details className="wb-thinking">
-                  <summary>思考过程</summary>
-                  <pre>{m.thinking}</pre>
-                </details>
-              )}
-              {m.tools.map((t) => (
-                <div key={t.id} className={`wb-tool wb-tool-${t.status}`}>
-                  <div className="wb-tool-head">
-                    <span className="wb-tool-name">{t.name}</span>
-                    <span className="muted-mono">{t.status === 'running' ? '执行中…' : '完成'}</span>
-                  </div>
-                  <pre className="wb-tool-args">{t.arguments}</pre>
-                  {t.output && <pre className="terminal-output">{t.output}</pre>}
-                  {t.diff && <DiffViewer diff={t.diff} title={t.diffPath || 'Patch Diff'} />}
-                  {t.result && !t.diff && (
-                    <details className="wb-tool-result">
-                      <summary>结果</summary>
-                      <pre>{t.result.slice(0, 4000)}</pre>
-                    </details>
-                  )}
+          {messages.map((m) =>
+            m.role === 'compact' ? (
+              <div key={m.key} className="wb-msg-compact">
+                <div className="wb-compact-divider">
+                  <span>
+                    ✦ 上下文已压缩
+                    {m.compactMeta
+                      ? ` · ${m.compactMeta.trigger}/${m.compactMeta.strategy} · ${m.compactMeta.messagesCompacted} ${m.compactMeta.strategy === 'micro' ? '工具输出' : '条消息'} · ~${m.compactMeta.tokensBefore} → ~${m.compactMeta.tokensAfter} tok`
+                      : ''}
+                  </span>
                 </div>
-              ))}
-              {m.content && <Markdown content={m.content} />}
-              {m.streaming && !m.content && m.tools.length === 0 && (
-                <div className="muted">正在思考…</div>
-              )}
-            </div>
-          ))}
+                {m.content && (
+                  <details className="wb-compact-details">
+                    <summary>查看压缩摘要</summary>
+                    <Markdown content={m.content} />
+                  </details>
+                )}
+              </div>
+            ) : (
+              <div key={m.key} className={`wb-msg wb-msg-${m.role}`}>
+                <div className="wb-msg-role">{m.role === 'user' ? '你' : 'Agent'}</div>
+                {m.thinking && (
+                  <details className="wb-thinking">
+                    <summary>思考过程</summary>
+                    <pre>{m.thinking}</pre>
+                  </details>
+                )}
+                {m.tools.map((t) => (
+                  <div key={t.id} className={`wb-tool wb-tool-${t.status}`}>
+                    <div className="wb-tool-head">
+                      <span className="wb-tool-name">{t.name}</span>
+                      <span className="muted-mono">{t.status === 'running' ? '执行中…' : '完成'}</span>
+                    </div>
+                    <pre className="wb-tool-args">{t.arguments}</pre>
+                    {t.output && <pre className="terminal-output">{t.output}</pre>}
+                    {t.diff && <DiffViewer diff={t.diff} title={t.diffPath || 'Patch Diff'} />}
+                    {t.result && !t.diff && (
+                      <details className="wb-tool-result">
+                        <summary>结果</summary>
+                        <pre>{t.result.slice(0, 4000)}</pre>
+                      </details>
+                    )}
+                  </div>
+                ))}
+                {m.content && <Markdown content={m.content} />}
+                {m.streaming && !m.content && m.tools.length === 0 && (
+                  <div className="muted">正在思考…</div>
+                )}
+              </div>
+            ),
+          )}
 
           {pendingApproval && (
             <ApprovalCard

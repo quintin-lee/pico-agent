@@ -69,6 +69,32 @@ void coding_hooks_run_stop(const char* workspace_root,
                            int         total_tokens,
                            const char* last_message);
 
+/**
+ * @brief Run all PreCompact hooks before context compaction.
+ *        If any hook exits with code 2, compaction is blocked and out_block_reason is filled.
+ * @return true to allow compaction, false if blocked by a hook.
+ */
+bool coding_hooks_run_pre_compact(const char* workspace_root,
+                                  const char* session_id,
+                                  const char* trigger,
+                                  size_t      message_count,
+                                  size_t      estimated_tokens,
+                                  const char* focus,
+                                  char*       out_block_reason,
+                                  size_t      reason_cap);
+
+/**
+ * @brief Run all PostCompact hooks after context compaction completes (observational, non-blocking).
+ */
+void coding_hooks_run_post_compact(const char* workspace_root,
+                                   const char* session_id,
+                                   const char* trigger,
+                                   const char* strategy,
+                                   size_t      messages_compacted,
+                                   size_t      tokens_before,
+                                   size_t      tokens_after,
+                                   const char* summary_preview);
+
 #ifdef __cplusplus
 }
 #endif

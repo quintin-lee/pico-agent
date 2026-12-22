@@ -29,6 +29,8 @@ typedef struct {
     int64_t              updated_at;
     int                  message_count;
     int                  total_tokens;
+    int                  compact_count;
+    int                  last_prompt_tokens;
     double               total_cost;
 } pico_cli_session_meta_t;
 
@@ -107,6 +109,7 @@ int  pico_undo_rewind_to(pico_undo_stack_t* st,
                          char*              summary_buf,
                          size_t             summary_cap,
                          size_t*            out_history_len_before);
+void pico_undo_format_touched_files(const pico_undo_stack_t* st, char* out, size_t cap);
 
 /* -------------------------------------------------------------------------- */
 /* @file mentions & workspace file discovery                                  */

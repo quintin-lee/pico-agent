@@ -2093,6 +2093,99 @@ kbd {
   color: var(--text-muted);
 }
 
+.wb-ctx-badge {
+  font-size: 11px;
+  font-family: var(--font-mono, monospace);
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+}
+
+.wb-ctx-badge.warn {
+  border-color: #d97706;
+  color: #b45309;
+  background: rgba(217, 119, 6, 0.1);
+}
+
+.wb-ctx-badge.danger {
+  border-color: var(--danger, #dc2626);
+  color: var(--danger, #dc2626);
+  background: var(--danger-soft, rgba(220, 38, 38, 0.1));
+}
+
+.wb-compact-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.wb-compact-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: 280px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-compact-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.wb-compact-popover input {
+  width: 100%;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.wb-compact-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.wb-msg-compact {
+  max-width: 900px;
+  width: 100%;
+  margin: 4px auto;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--bg-sidebar);
+  border: 1px dashed var(--border);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.wb-compact-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+}
+
+.wb-compact-details {
+  margin-top: 6px;
+}
+
+.wb-compact-details summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 .wb-toggle {
   display: inline-flex;
   align-items: center;

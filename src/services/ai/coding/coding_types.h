@@ -76,6 +76,10 @@ typedef struct {
     size_t post_tool_use_count;
     char   stop[AI_MAX_HOOK_CMDS][512];
     size_t stop_count;
+    char   pre_compact[AI_MAX_HOOK_CMDS][512];
+    size_t pre_compact_count;
+    char   post_compact[AI_MAX_HOOK_CMDS][512];
+    size_t post_compact_count;
 } ai_coding_hooks_t;
 
 typedef struct {

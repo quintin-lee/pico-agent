@@ -12,6 +12,7 @@
 #include "services/ai/memory/memory_distill.h"
 #include "services/ai/memory/summary.h"
 #include "services/ai/policy/policy.h"
+#include "services/ai/coding/coding_compact.h"
 #include "services/ai/tools/dispatcher.h"
 #include "services/ai/tools/registry.h"
 #include "services/ai/tools/mcp/mcp_bridge.h"
@@ -45,13 +46,13 @@ static int loop_retry_max_attempts(void);
 static int loop_chat_with_retry(csilk_ai_t*                   ai_inst,
                                 csilk_ai_chat_request_t*      req,
                                 csilk_ai_chat_response_t*     out_res,
-                                const ai_runtime_context_t*   ctx,
+                                ai_runtime_context_t*         ctx,
+                                const loop_exec_env_t*        env,
                                 loop_stream_bridge_t*         bridge,
                                 const ai_runtime_callbacks_t* cbs,
                                 void*                         user_data,
-                                csilk_ai_message_t*           msgs_ptr,
+                                csilk_ai_message_t**          msgs_pptr,
                                 size_t*                       mc_ptr,
-                                size_t                        initial_mc,
                                 bool                          allow_overflow_compact,
                                 int                           max_retries);
 
@@ -108,12 +109,12 @@ loop_execute_budget_wrap(csilk_db_pool_t*              pool,
                                        &wrap_req,
                                        &wrap_res,
                                        ctx,
+                                       NULL,
                                        bridge,
                                        cbs,
                                        user_data,
                                        NULL,
                                        NULL,
-                                       0,
                                        false,
                                        wrap_max_retries);
     double                   wrap_cost = 0.0;
@@ -302,93 +303,86 @@ loop_sleep_cancelable_ms(long delay_ms, const volatile bool* cancel_token)
 }
 
 static void
-loop_compact_messages_emergency(csilk_ai_message_t* msgs, size_t* mc_ptr, size_t initial_mc)
+loop_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
+                            loop_exec_env_t*              env,
+                            int*                          full_compacts_done,
+                            const ai_runtime_callbacks_t* cbs,
+                            void*                         user_data)
 {
-    if (!msgs || !mc_ptr || *mc_ptr == 0) {
+    if (!ctx || !env || !env->msgs || env->mc == 0 || !ctx->enable_coding_tools) {
         return;
     }
-    size_t mc = *mc_ptr;
-    size_t keep_recent = (mc > 6) ? (mc - 6) : initial_mc;
-    if (keep_recent < initial_mc) {
-        keep_recent = initial_mc;
+    int pct_th = coding_compact_resolve_threshold_pct(ctx->auto_compact_pct);
+    if (pct_th < 0) {
+        return;
     }
+    int    ctx_win = coding_compact_resolve_context_window(ctx->context_window);
+    size_t est_tok = coding_compact_estimate_ai_messages_tokens(env->msgs, env->mc);
+    size_t eff_tok = coding_compact_effective_context_tokens(est_tok, ctx->stats.last_prompt_tokens);
 
-    /* 1. Shrink all older tool outputs (>256 bytes) to compact summaries */
-    for (size_t i = 0; i < keep_recent; i++) {
-        if (!msgs[i].role || strcmp(msgs[i].role, "tool") != 0 || !msgs[i].content) {
-            continue;
+    size_t byte_th = 120 * 1024;
+    const char* env_th = getenv("PICO_AGENT_COMPACT_BYTES");
+    if (env_th && env_th[0]) {
+        long v = atol(env_th);
+        if (v >= 8192) {
+            byte_th = (size_t)v;
         }
-        size_t len = strlen(msgs[i].content);
-        if (len <= 256) {
-            continue;
-        }
-        char preview[120];
-        size_t plen = len > 96 ? 96 : len;
-        while (plen > 0 && ((unsigned char)msgs[i].content[plen] & 0xC0) == 0x80) {
-            plen--;
-        }
-        memcpy(preview, msgs[i].content, plen);
-        preview[plen] = '\0';
-        char* stub = (char*)malloc(256);
-        if (stub) {
-            snprintf(stub,
-                     256,
-                     "[emergency compacted tool output: %zu bytes; preview: %s...]",
-                     len,
-                     preview);
-            free((void*)msgs[i].content);
-            msgs[i].content = stub;
+    }
+    size_t total_bytes = 0;
+    for (size_t i = 0; i < env->mc; i++) {
+        if (env->msgs[i].content) {
+            total_bytes += strlen(env->msgs[i].content);
         }
     }
 
-    /* 2. Collapse oldest half of middle non-system messages into one assistant summary note */
-    size_t sys_end = 0;
-    while (sys_end < mc && msgs[sys_end].role && strcmp(msgs[sys_end].role, "system") == 0) {
-        sys_end++;
+    int soft_pct = (pct_th > 20) ? (pct_th - 15) : 50;
+    if (eff_tok >= (size_t)ctx_win * (size_t)soft_pct / 100 || total_bytes > byte_th) {
+        size_t bytes_saved = 0;
+        size_t pruned = coding_compact_micro_ai_messages(env->msgs, env->mc, 6, 1024, &bytes_saved);
+        if (pruned > 0) {
+            size_t new_est = coding_compact_estimate_ai_messages_tokens(env->msgs, env->mc);
+            ctx->stats.last_prompt_tokens =
+                coding_compact_adjust_prompt_tokens(ctx->stats.last_prompt_tokens, est_tok, new_est);
+            if (cbs && cbs->on_compact) {
+                cbs->on_compact("mid_turn", "micro", pruned, est_tok, new_est, NULL, user_data);
+            }
+            est_tok = new_est;
+            eff_tok = coding_compact_effective_context_tokens(est_tok, ctx->stats.last_prompt_tokens);
+        }
     }
-    if (mc > sys_end + 8) {
-        size_t middle_start = sys_end;
-        size_t keep_tail = 6;
-        size_t drop_end = middle_start + (mc - keep_tail - middle_start) / 2;
-        /* Avoid splitting right before a tool message whose parent tool_call is dropped */
-        while (drop_end < mc - keep_tail && msgs[drop_end].role &&
-               strcmp(msgs[drop_end].role, "tool") == 0) {
-            drop_end++;
-        }
-        if (drop_end > middle_start + 1 && drop_end < mc) {
-            size_t dropped = drop_end - middle_start;
-            for (size_t i = middle_start; i < drop_end; i++) {
-                free((void*)msgs[i].content);
-                free((void*)msgs[i].tool_call_id);
-                if (msgs[i].tool_calls) {
-                    for (size_t j = 0; j < msgs[i].tool_call_count; j++) {
-                        free(msgs[i].tool_calls[j].id);
-                        free(msgs[i].tool_calls[j].name);
-                        free(msgs[i].tool_calls[j].arguments);
-                    }
-                    free(msgs[i].tool_calls);
-                }
-            }
-            char* note = (char*)malloc(160);
-            if (note) {
-                snprintf(note,
-                         160,
-                         "[emergency compacted %zu earlier messages due to context limit]",
-                         dropped);
-                msgs[middle_start] = (csilk_ai_message_t){
-                    .role = "assistant",
-                    .content = note,
-                    .tool_call_id = NULL,
-                    .tool_calls = NULL,
-                    .tool_call_count = 0,
-                };
-                size_t tail_count = mc - drop_end;
-                memmove(&msgs[middle_start + 1],
-                        &msgs[drop_end],
-                        tail_count * sizeof(csilk_ai_message_t));
-                *mc_ptr = middle_start + 1 + tail_count;
+
+    if (eff_tok >= (size_t)ctx_win * (size_t)pct_th / 100 &&
+        full_compacts_done && *full_compacts_done < 3) {
+        coding_compact_options_t copts;
+        coding_compact_options_init(&copts);
+        copts.trigger = CODING_COMPACT_TRIGGER_MID_TURN;
+        copts.provider = (env->prov && env->prov->id[0]) ? env->prov->id : ctx->provider_id;
+        copts.model = env->model ? env->model : ctx->model_name;
+        copts.workspace_root = ctx->workspace_root;
+        copts.session_id = ctx->compact_session_id;
+        copts.active_plan_json = ctx->active_plan_json;
+        copts.context_window = ctx_win;
+        copts.auto_compact_pct = pct_th;
+        copts.keep_min_messages = 4;
+        copts.allow_llm = true;
+        copts.run_hooks = true;
+        copts.cancel_token = ctx->cancel_token;
+
+        coding_compact_result_t cres;
+        if (coding_compact_ai_messages(&env->msgs, &env->mc, &copts, &cres) == 0 && cres.compacted) {
+            (*full_compacts_done)++;
+            ctx->stats.last_prompt_tokens = 0;
+            if (cbs && cbs->on_compact) {
+                cbs->on_compact(cres.trigger_name,
+                                cres.strategy_name,
+                                cres.messages_compacted,
+                                cres.tokens_before,
+                                cres.tokens_after,
+                                cres.summary,
+                                user_data);
             }
         }
+        coding_compact_result_free(&cres);
     }
 }
 
@@ -396,18 +390,18 @@ static int
 loop_chat_with_retry(csilk_ai_t*                   ai_inst,
                      csilk_ai_chat_request_t*      req,
                      csilk_ai_chat_response_t*     out_res,
-                     const ai_runtime_context_t*   ctx,
+                     ai_runtime_context_t*         ctx,
+                     const loop_exec_env_t*        env,
                      loop_stream_bridge_t*         bridge,
                      const ai_runtime_callbacks_t* cbs,
                      void*                         user_data,
-                     csilk_ai_message_t*           msgs_ptr,
+                     csilk_ai_message_t**          msgs_pptr,
                      size_t*                       mc_ptr,
-                     size_t                        initial_mc,
                      bool                          allow_overflow_compact,
                      int                           max_retries)
 {
-    int  rc = csilk_ai_chat(ai_inst, req, out_res);
-    bool overflow_retried = false;
+    int rc = csilk_ai_chat(ai_inst, req, out_res);
+    int overflow_attempts = 0;
     for (int attempt = 0; rc != 0 && attempt < max_retries; attempt++) {
         const char* emsg =
             (out_res->error_message && out_res->error_message[0]) ? out_res->error_message : "";
@@ -415,14 +409,50 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
             (ctx && ctx->cancel_token && *(ctx->cancel_token))) {
             break;
         }
-        if (allow_overflow_compact && !overflow_retried && msgs_ptr && mc_ptr &&
+        if (allow_overflow_compact && overflow_attempts < 2 && msgs_pptr && *msgs_pptr && mc_ptr &&
             is_context_overflow_error_msg(emsg)) {
-            overflow_retried = true;
+            overflow_attempts++;
             size_t old_mc = *mc_ptr;
-            loop_compact_messages_emergency(msgs_ptr, mc_ptr, initial_mc);
-            if (*mc_ptr == old_mc) {
+            size_t tok_before = coding_compact_estimate_ai_messages_tokens(*msgs_pptr, old_mc);
+            size_t bytes_saved = 0;
+            size_t pruned =
+                coding_compact_micro_ai_messages(*msgs_pptr, old_mc, 4, 256, &bytes_saved);
+
+            coding_compact_options_t copts;
+            coding_compact_options_init(&copts);
+            copts.trigger = CODING_COMPACT_TRIGGER_OVERFLOW;
+            copts.provider = (env && env->prov && env->prov->id[0]) ? env->prov->id
+                                                                    : (ctx ? ctx->provider_id : NULL);
+            copts.model = (env && env->model) ? env->model : (ctx ? ctx->model_name : NULL);
+            copts.workspace_root = ctx ? ctx->workspace_root : NULL;
+            copts.session_id = ctx ? ctx->compact_session_id : NULL;
+            copts.active_plan_json = ctx ? ctx->active_plan_json : NULL;
+            copts.context_window = ctx ? ctx->context_window : 0;
+            copts.keep_min_messages = (overflow_attempts == 1) ? 2 : 1;
+            copts.allow_llm = (overflow_attempts == 1);
+            copts.run_hooks = true;
+            copts.cancel_token = ctx ? ctx->cancel_token : NULL;
+
+            coding_compact_result_t cres;
+            (void)coding_compact_ai_messages(msgs_pptr, mc_ptr, &copts, &cres);
+            size_t tok_after = coding_compact_estimate_ai_messages_tokens(*msgs_pptr, *mc_ptr);
+            if (!cres.compacted && pruned == 0 && *mc_ptr == old_mc && tok_after >= tok_before) {
+                coding_compact_result_free(&cres);
                 break;
             }
+            if (ctx) {
+                ctx->stats.last_prompt_tokens = 0;
+            }
+            if (cbs && cbs->on_compact) {
+                cbs->on_compact("overflow",
+                                cres.compacted ? cres.strategy_name : "micro",
+                                cres.compacted ? cres.messages_compacted : pruned,
+                                tok_before,
+                                tok_after,
+                                cres.summary,
+                                user_data);
+            }
+            coding_compact_result_free(&cres);
             if (cbs && cbs->on_retry) {
                 cbs->on_retry(
                     attempt + 1, max_retries, 0, "context overflow — compacted history", user_data);
@@ -431,7 +461,7 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
                 bridge->thinking_accumulated[0] = '\0';
                 bridge->thinking_accumulated_len = 0;
             }
-            req->messages = msgs_ptr;
+            req->messages = *msgs_pptr;
             req->message_count = *mc_ptr;
             csilk_ai_chat_response_free(out_res);
             memset(out_res, 0, sizeof(*out_res));
@@ -458,60 +488,6 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
         rc = csilk_ai_chat(ai_inst, req, out_res);
     }
     return rc;
-}
-
-static void
-loop_compact_messages_if_needed(csilk_ai_message_t* msgs, size_t mc, size_t initial_mc)
-{
-    if (!msgs || mc <= initial_mc + 12) {
-        return;
-    }
-    size_t threshold = 120 * 1024;
-    const char* env_th = getenv("PICO_AGENT_COMPACT_BYTES");
-    if (env_th && env_th[0]) {
-        long v = atol(env_th);
-        if (v >= 8192) {
-            threshold = (size_t)v;
-        }
-    }
-    size_t total_bytes = 0;
-    for (size_t i = 0; i < mc; i++) {
-        if (msgs[i].content) {
-            total_bytes += strlen(msgs[i].content);
-        }
-    }
-    if (total_bytes <= threshold) {
-        return;
-    }
-    size_t keep_recent = (mc > 10) ? (mc - 10) : initial_mc;
-    for (size_t i = initial_mc; i < keep_recent && total_bytes > threshold / 2; i++) {
-        if (!msgs[i].role || strcmp(msgs[i].role, "tool") != 0 || !msgs[i].content) {
-            continue;
-        }
-        size_t len = strlen(msgs[i].content);
-        if (len <= 1024) {
-            continue;
-        }
-        char preview[220];
-        size_t plen = len > 200 ? 200 : len;
-        while (plen > 0 && ((unsigned char)msgs[i].content[plen] & 0xC0) == 0x80) {
-            plen--;
-        }
-        memcpy(preview, msgs[i].content, plen);
-        preview[plen] = '\0';
-        char* stub = (char*)malloc(512);
-        if (!stub) {
-            continue;
-        }
-        snprintf(stub,
-                 512,
-                 "[compacted earlier tool output: %zu bytes; preview: %s...]",
-                 len,
-                 preview);
-        free((void*)msgs[i].content);
-        msgs[i].content = stub;
-        total_bytes = (total_bytes > len) ? (total_bytes - len + strlen(stub)) : strlen(stub);
-    }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -566,6 +542,7 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
     }
     int got_text = 0;
     int model_call_failed = 0;
+    int full_compacts_done = 0;
     snprintf(ctx->stats.finish_reason, sizeof(ctx->stats.finish_reason), "stop");
 
     /* 单次运行内同参工具调用去重表 */
@@ -586,7 +563,7 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
             break;
         }
         if (ctx->enable_coding_tools) {
-            loop_compact_messages_if_needed(env.msgs, env.mc, env.initial_mc);
+            loop_maybe_compact_mid_turn(ctx, &env, &full_compacts_done, cbs, user_data);
         }
 
         /* 重置流式累积缓冲区 */
@@ -621,12 +598,12 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
                                                            &req,
                                                            &ai_res,
                                                            ctx,
+                                                           &env,
                                                            &bridge,
                                                            cbs,
                                                            user_data,
-                                                           env.msgs,
+                                                           &env.msgs,
                                                            &env.mc,
-                                                           env.initial_mc,
                                                            true,
                                                            loop_retry_max_attempts());
 

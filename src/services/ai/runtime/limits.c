@@ -117,6 +117,7 @@ ai_runtime_limits_record_tokens(ai_runtime_stats_t* stats,
     }
     if (prompt_tokens > 0) {
         stats->prompt_tokens += prompt_tokens;
+        stats->last_prompt_tokens = prompt_tokens;
     }
     if (completion_tokens > 0) {
         stats->completion_tokens += completion_tokens;

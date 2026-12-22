@@ -5,6 +5,7 @@
 
 #include "application/ai/config_provider.h"
 #include "services/ai/coding/coding_bg_proc.h"
+#include "services/ai/coding/coding_compact.h"
 #include "services/ai/coding/coding_context.h"
 #include "services/ai/coding/coding_hooks.h"
 #include "services/ai/coding/coding_image.h"
@@ -815,6 +816,40 @@ cli_on_approval_request(const ai_approval_request_t* req,
 }
 
 static void
+cli_on_compact(const char* trigger,
+               const char* strategy,
+               size_t      messages_compacted,
+               size_t      tokens_before,
+               size_t      tokens_after,
+               const char* summary,
+               void*       udata)
+{
+    cli_stream_state_t* st = (cli_stream_state_t*)udata;
+    if (st->json_output) {
+        csilk_json_t* o = csilk_json_object();
+        csilk_json_add_string(o, "trigger", trigger ? trigger : "mid_turn");
+        csilk_json_add_string(o, "strategy", strategy ? strategy : "heuristic");
+        csilk_json_add_number(o, "messages_compacted", (double)messages_compacted);
+        csilk_json_add_number(o, "tokens_before", (double)tokens_before);
+        csilk_json_add_number(o, "tokens_after", (double)tokens_after);
+        if (summary && summary[0]) {
+            csilk_json_add_string(o, "summary", summary);
+        }
+        emit_ndjson_event("session.compacted", o);
+    } else {
+        fprintf(stderr,
+                "\n[compact:%s/%s] %zu %s (~%zu -> ~%zu est. tokens)\n",
+                (trigger && trigger[0]) ? trigger : "mid_turn",
+                (strategy && strategy[0]) ? strategy : "heuristic",
+                messages_compacted,
+                (strategy && strcmp(strategy, "micro") == 0) ? "tool output(s) pruned" : "message(s) compacted",
+                tokens_before,
+                tokens_after);
+        fflush(stderr);
+    }
+}
+
+static void
 cli_on_retry(int attempt, int max_retries, int delay_ms, const char* reason, void* udata)
 {
     cli_stream_state_t* st = (cli_stream_state_t*)udata;
@@ -1098,6 +1133,11 @@ run_single_turn(const char*                  workspace_root,
     {
         pico_coding_config_t scfg;
         pico_coding_config_load(workspace_root, NULL, &scfg);
+        rctx.context_window = coding_compact_resolve_context_window(scfg.context_window);
+        rctx.auto_compact_pct = scfg.auto_compact_pct;
+        if (g_cli_thread_id[0]) {
+            snprintf(rctx.compact_session_id, sizeof(rctx.compact_session_id), "%s", g_cli_thread_id);
+        }
         if (scfg.has_subagents_enabled && !scfg.subagents_enabled) {
             snprintf(rctx.disallowed_tools,
                      sizeof(rctx.disallowed_tools),
@@ -1180,6 +1220,7 @@ run_single_turn(const char*                  workspace_root,
         .on_approval_request = cli_on_approval_request,
         .on_file_diff = cli_on_file_diff,
         .on_plan_update = cli_on_plan_update,
+        .on_compact = cli_on_compact,
     };
 
     g_cli_cancel = false;
@@ -2044,6 +2085,7 @@ run_interactive_with_opts(cli_opts_t* opts)
     ai_approval_policy_t cur_approval = opts->approval;
     bool                 cur_thinking = opts->enable_thinking;
     int                  total_tokens = 0;
+    int                  last_prompt_tokens = 0;
     int                  total_tool_calls = 0;
     double               total_cost = 0.0;
 
@@ -2082,6 +2124,7 @@ run_interactive_with_opts(cli_opts_t* opts)
                     snprintf(cur_provider, sizeof(cur_provider), "%s", loaded.provider);
                 }
                 total_tokens = loaded.total_tokens;
+                last_prompt_tokens = loaded.last_prompt_tokens;
                 total_cost = loaded.total_cost;
             }
         }
@@ -2208,6 +2251,7 @@ run_interactive_with_opts(cli_opts_t* opts)
         } else if (strcmp(line, "/clear") == 0) {
             csilk_json_free(history);
             history = csilk_json_array();
+            last_prompt_tokens = 0;
             ai_approval_session_cache_clear(&cache);
             pico_undo_stack_clear(&undo_stack);
             pico_cli_session_generate_id(session_id, sizeof(session_id));
@@ -2347,30 +2391,49 @@ run_interactive_with_opts(cli_opts_t* opts)
                 printf("Nothing to undo.\n");
             }
         } else if (strcmp(line, "/compact") == 0 || strncmp(line, "/compact ", 9) == 0) {
-            size_t before = pico_cli_estimate_history_tokens(history);
-            bool   used_llm = false;
-            pico_cli_compact_history(&history,
-                                     strncmp(line, "/compact ", 9) == 0 ? line + 9 : NULL,
-                                     cur_provider,
-                                     cur_model,
-                                     true,
-                                     &used_llm);
-            size_t after = pico_cli_estimate_history_tokens(history);
-            if (!opts->ephemeral) {
-                plain_save_session(session_id,
-                                   ws_real,
-                                   cur_provider,
-                                   cur_model,
-                                   cur_sandbox,
-                                   cur_approval,
-                                   total_tokens,
-                                   total_cost,
-                                   history);
+            char touched[2048] = {0};
+            pico_undo_format_touched_files(&undo_stack, touched, sizeof(touched));
+            coding_compact_options_t copts;
+            coding_compact_options_init(&copts);
+            copts.trigger = CODING_COMPACT_TRIGGER_MANUAL;
+            copts.focus = (strncmp(line, "/compact ", 9) == 0 && line[9]) ? line + 9 : NULL;
+            copts.provider = cur_provider;
+            copts.model = cur_model;
+            copts.workspace_root = ws_real;
+            copts.session_id = session_id;
+            copts.modified_files_summary = touched;
+            copts.context_window = cfg.context_window;
+            copts.keep_min_messages = 4;
+            copts.allow_llm = true;
+            copts.run_hooks = true;
+
+            coding_compact_result_t cres;
+            if (coding_compact_history(&history, &copts, &cres) == 0 && cres.compacted) {
+                last_prompt_tokens = 0;
+                if (!opts->ephemeral) {
+                    plain_save_session(session_id,
+                                       ws_real,
+                                       cur_provider,
+                                       cur_model,
+                                       cur_sandbox,
+                                       cur_approval,
+                                       total_tokens,
+                                       total_cost,
+                                       history);
+                }
+                printf("Compacted %zu message(s) (%s) (~%zu -> ~%zu est. tokens).\n",
+                       cres.messages_compacted,
+                       cres.strategy_name,
+                       cres.tokens_before,
+                       cres.tokens_after);
+            } else if (cres.blocked_by_hook) {
+                printf("Compaction blocked by PreCompact hook: %s\n", cres.block_reason);
+            } else {
+                printf("Nothing to compact yet (%zu messages, ~%zu est. tokens).\n",
+                       cres.messages_before,
+                       coding_compact_effective_context_tokens(cres.tokens_before, last_prompt_tokens));
             }
-            printf("Compacted history%s (~%zu -> ~%zu est. tokens).\n",
-                   used_llm ? " (LLM)" : " (heuristic)",
-                   before,
-                   after);
+            coding_compact_result_free(&cres);
         } else if (strcmp(line, "/fork") == 0) {
             pico_cli_session_generate_id(session_id, sizeof(session_id));
             if (!opts->ephemeral) {
@@ -2517,8 +2580,44 @@ run_interactive_with_opts(cli_opts_t* opts)
                 }
                 prompt_to_run = last_failed_prompt;
             }
+            int ac_pct = coding_compact_resolve_threshold_pct(cfg.auto_compact_pct);
+            if (ac_pct > 0 && history && csilk_json_array_size(history) > 4) {
+                int    eff_cw = coding_compact_resolve_context_window(cfg.context_window);
+                size_t est_tok = coding_compact_estimate_history_tokens(history);
+                size_t eff_tok = coding_compact_effective_context_tokens(est_tok, last_prompt_tokens);
+                if ((int)((eff_tok * 100) / (size_t)eff_cw) >= ac_pct) {
+                    char touched[2048] = {0};
+                    pico_undo_format_touched_files(&undo_stack, touched, sizeof(touched));
+                    coding_compact_options_t copts;
+                    coding_compact_options_init(&copts);
+                    copts.trigger = CODING_COMPACT_TRIGGER_AUTO;
+                    copts.provider = cur_provider;
+                    copts.model = cur_model;
+                    copts.workspace_root = ws_real;
+                    copts.session_id = session_id;
+                    copts.modified_files_summary = touched;
+                    copts.context_window = cfg.context_window;
+                    copts.auto_compact_pct = ac_pct;
+                    copts.keep_min_messages = 4;
+                    copts.allow_llm = true;
+                    copts.run_hooks = true;
+                    coding_compact_result_t cres;
+                    if (coding_compact_history(&history, &copts, &cres) == 0 && cres.compacted) {
+                        last_prompt_tokens = 0;
+                        printf("[auto-compact] %zu message(s) compacted (%s) (~%zu -> ~%zu est. tokens).\n",
+                               cres.messages_compacted,
+                               cres.strategy_name,
+                               cres.tokens_before,
+                               cres.tokens_after);
+                    } else if (cres.blocked_by_hook) {
+                        printf("[auto-compact] blocked by PreCompact hook: %s\n", cres.block_reason);
+                    }
+                    coding_compact_result_free(&cres);
+                }
+            }
             ai_runtime_stats_t st;
             memset(&st, 0, sizeof(st));
+            snprintf(g_cli_thread_id, sizeof(g_cli_thread_id), "%s", session_id);
             int trc = run_single_turn(ws_real,
                                       opts->extra_writable_dirs,
                                       opts->extra_writable_dir_count,
@@ -2551,6 +2650,9 @@ run_interactive_with_opts(cli_opts_t* opts)
                 printf("Tip: run /retry to retry the failed request.\n");
             }
             total_tokens += st.total_tokens;
+            if (st.last_prompt_tokens > 0) {
+                last_prompt_tokens = st.last_prompt_tokens;
+            }
             total_tool_calls += st.tool_calls_count;
             total_cost += st.total_cost;
             coding_hooks_run_stop(ws_real, session_id, trc == 0 ? "ok" : "error", st.total_tokens, "");

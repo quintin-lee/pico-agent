@@ -18,6 +18,7 @@ typedef struct {
 typedef struct {
     int     iterations_done;   /**< 已完成轮数 */
     int     prompt_tokens;     /**< 累计输入 Token */
+    int     last_prompt_tokens; /**< 最近一次 API 调用的输入 Token（用于真实上下文水位） */
     int     completion_tokens; /**< 累计输出 Token */
     int     total_tokens;      /**< 累计总 Token */
     int     tool_calls_count;  /**< 累计工具调用次数 */

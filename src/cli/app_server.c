@@ -5,6 +5,7 @@
 
 #include "application/ai/config_provider.h"
 #include "services/ai/coding/coding_bg_proc.h"
+#include "services/ai/coding/coding_compact.h"
 #include "services/ai/coding/coding_context.h"
 #include "services/ai/coding/coding_hooks.h"
 #include "services/ai/coding/coding_local_mcp.h"
@@ -79,6 +80,9 @@ struct app_server_s {
     pthread_t            turn_thread;
     volatile bool        turn_cancel;
     csilk_json_t*        history;
+    int                  last_prompt_tokens;
+    int                  compact_count;
+    char                 active_plan_json[4096];
     pico_undo_stack_t    undo_stack;
     ai_approval_session_cache_t approval_cache;
     pending_approval_t   approvals[APP_MAX_PENDING_APPROVALS];
@@ -273,9 +277,76 @@ srv_on_file_diff(const char* call_id, const char* path, const char* diff_text, v
 }
 
 static void
+emit_session_compacted(app_server_t* srv,
+                       const char*   session_id,
+                       const char*   trigger,
+                       const char*   strategy,
+                       size_t        msgs_compacted,
+                       size_t        tok_before,
+                       size_t        tok_after,
+                       const char*   summary)
+{
+    int ctx_win = 128000;
+    int last_pt = 0;
+    pthread_mutex_lock(&srv->state_lock);
+    ctx_win = coding_compact_resolve_context_window(srv->coding_cfg.context_window);
+    last_pt = srv->last_prompt_tokens;
+    pthread_mutex_unlock(&srv->state_lock);
+
+    size_t eff_tok = coding_compact_effective_context_tokens(tok_after, last_pt);
+    int    ctx_pct = (int)((eff_tok * 100) / (size_t)ctx_win);
+    if (ctx_pct > 100) {
+        ctx_pct = 100;
+    }
+
+    csilk_json_t* p = csilk_json_object();
+    csilk_json_add_string(p, "session_id", (session_id && session_id[0]) ? session_id : "default");
+    csilk_json_add_string(p, "trigger", (trigger && trigger[0]) ? trigger : "manual");
+    csilk_json_add_string(p, "strategy", (strategy && strategy[0]) ? strategy : "heuristic");
+    csilk_json_add_number(p, "messages_compacted", (double)msgs_compacted);
+    csilk_json_add_number(p, "tokens_before", (double)tok_before);
+    csilk_json_add_number(p, "tokens_after", (double)tok_after);
+    csilk_json_add_number(p, "context_tokens", (double)eff_tok);
+    csilk_json_add_int(p, "context_window", ctx_win);
+    csilk_json_add_int(p, "context_pct", ctx_pct);
+    if (summary && summary[0]) {
+        csilk_json_add_string(p, "summary", summary);
+    }
+    send_notification(srv, "session/compacted", p);
+}
+
+static void
+srv_on_compact(const char* trigger,
+               const char* strategy,
+               size_t      messages_compacted,
+               size_t      tokens_before,
+               size_t      tokens_after,
+               const char* summary,
+               void*       udata)
+{
+    turn_job_t*   job = (turn_job_t*)udata;
+    app_server_t* srv = job->srv;
+    pthread_mutex_lock(&srv->state_lock);
+    srv->compact_count++;
+    if (strategy && strcmp(strategy, "micro") == 0) {
+        srv->last_prompt_tokens =
+            coding_compact_adjust_prompt_tokens(srv->last_prompt_tokens, tokens_before, tokens_after);
+    } else {
+        srv->last_prompt_tokens = 0;
+    }
+    pthread_mutex_unlock(&srv->state_lock);
+    emit_session_compacted(srv, job->session_id, trigger, strategy, messages_compacted, tokens_before, tokens_after, summary);
+}
+
+static void
 srv_on_plan_update(const char* call_id, const char* plan_json, void* udata)
 {
     turn_job_t* job = (turn_job_t*)udata;
+    if (plan_json && plan_json[0]) {
+        pthread_mutex_lock(&job->srv->state_lock);
+        snprintf(job->srv->active_plan_json, sizeof(job->srv->active_plan_json), "%s", plan_json);
+        pthread_mutex_unlock(&job->srv->state_lock);
+    }
     csilk_json_t* p = csilk_json_object();
     csilk_json_add_string(p, "session_id", job->session_id);
     csilk_json_add_string(p, "tool_call_id", call_id ? call_id : "");
@@ -497,15 +568,37 @@ srv_on_error(const ai_runtime_status_t* status, void* udata)
 static void
 srv_on_done(const ai_runtime_stats_t* stats, void* udata)
 {
-    turn_job_t* job = (turn_job_t*)udata;
+    turn_job_t*   job = (turn_job_t*)udata;
+    app_server_t* srv = job->srv;
+    int           last_pt = 0;
+    int           ctx_win = 128000;
+    size_t        est_tok = 0;
+    pthread_mutex_lock(&srv->state_lock);
+    if (stats && stats->last_prompt_tokens > 0) {
+        srv->last_prompt_tokens = stats->last_prompt_tokens;
+    }
+    last_pt = srv->last_prompt_tokens;
+    ctx_win = coding_compact_resolve_context_window(srv->coding_cfg.context_window);
+    est_tok = coding_compact_estimate_history_tokens(srv->history);
+    pthread_mutex_unlock(&srv->state_lock);
+    size_t eff_tok = coding_compact_effective_context_tokens(est_tok, last_pt);
+    int    ctx_pct = (int)((eff_tok * 100) / (size_t)ctx_win);
+    if (ctx_pct > 100) {
+        ctx_pct = 100;
+    }
+
     csilk_json_t* p = csilk_json_object();
     csilk_json_add_string(p, "session_id", job->session_id);
     csilk_json_add_string(p, "finish_reason", stats ? stats->finish_reason : "stop");
     csilk_json_add_number(p, "iterations", stats ? (double)stats->iterations_done : 0);
     csilk_json_add_number(p, "tool_calls", stats ? (double)stats->tool_calls_count : 0);
     csilk_json_add_number(p, "total_tokens", stats ? (double)stats->total_tokens : 0);
+    csilk_json_add_int(p, "last_prompt_tokens", last_pt);
+    csilk_json_add_number(p, "context_tokens", (double)eff_tok);
+    csilk_json_add_int(p, "context_window", ctx_win);
+    csilk_json_add_int(p, "context_pct", ctx_pct);
     csilk_json_add_number(p, "elapsed_ms", stats ? (double)stats->elapsed_ms : 0);
-    send_notification(job->srv, "turn/done", p);
+    send_notification(srv, "turn/done", p);
 }
 
 static void*
@@ -528,7 +621,67 @@ turn_worker_thread(void* arg)
     pthread_mutex_lock(&srv->state_lock);
     bool sa_on =
         !srv->coding_cfg.has_subagents_enabled || srv->coding_cfg.subagents_enabled;
+    int    cfg_cw = srv->coding_cfg.context_window;
+    int    cfg_ac_pct = srv->coding_cfg.auto_compact_pct;
+    int    last_pt = srv->last_prompt_tokens;
+    char   plan_copy[4096];
+    char   touched_copy[2048];
+    snprintf(plan_copy, sizeof(plan_copy), "%s", srv->active_plan_json);
+    pico_undo_format_touched_files(&srv->undo_stack, touched_copy, sizeof(touched_copy));
+    csilk_json_t* pre_hcopy = NULL;
+    int ac_th = coding_compact_resolve_threshold_pct(cfg_ac_pct);
+    int eff_cw = coding_compact_resolve_context_window(cfg_cw);
+    if (ac_th > 0 && srv->history && csilk_json_array_size(srv->history) > 4) {
+        size_t est_tok = coding_compact_estimate_history_tokens(srv->history);
+        size_t eff_tok = coding_compact_effective_context_tokens(est_tok, last_pt);
+        if ((int)((eff_tok * 100) / (size_t)eff_cw) >= ac_th) {
+            pre_hcopy = csilk_json_copy(srv->history);
+        }
+    }
     pthread_mutex_unlock(&srv->state_lock);
+
+    if (pre_hcopy) {
+        coding_compact_options_t copts;
+        coding_compact_options_init(&copts);
+        copts.trigger = CODING_COMPACT_TRIGGER_AUTO;
+        copts.provider = job->provider;
+        copts.model = job->model;
+        copts.workspace_root = job->workspace_root;
+        copts.session_id = job->session_id;
+        copts.active_plan_json = plan_copy;
+        copts.modified_files_summary = touched_copy;
+        copts.context_window = eff_cw;
+        copts.auto_compact_pct = ac_th;
+        copts.keep_min_messages = 4;
+        copts.allow_llm = true;
+        copts.run_hooks = true;
+        copts.cancel_token = &srv->turn_cancel;
+        coding_compact_result_t cres;
+        if (coding_compact_history(&pre_hcopy, &copts, &cres) == 0 && cres.compacted) {
+            pthread_mutex_lock(&srv->state_lock);
+            csilk_json_free(srv->history);
+            srv->history = pre_hcopy;
+            srv->compact_count++;
+            srv->last_prompt_tokens = 0;
+            pthread_mutex_unlock(&srv->state_lock);
+            emit_session_compacted(srv,
+                                   job->session_id,
+                                   cres.trigger_name,
+                                   cres.strategy_name,
+                                   cres.messages_compacted,
+                                   cres.tokens_before,
+                                   cres.tokens_after,
+                                   cres.summary);
+            pre_hcopy = NULL;
+        }
+        coding_compact_result_free(&cres);
+        csilk_json_free(pre_hcopy);
+    }
+
+    rctx.context_window = eff_cw;
+    rctx.auto_compact_pct = cfg_ac_pct;
+    snprintf(rctx.compact_session_id, sizeof(rctx.compact_session_id), "%s", job->session_id);
+    snprintf(rctx.active_plan_json, sizeof(rctx.active_plan_json), "%s", plan_copy);
     if (!sa_on) {
         snprintf(rctx.disallowed_tools,
                  sizeof(rctx.disallowed_tools),
@@ -589,6 +742,7 @@ turn_worker_thread(void* arg)
         .on_plan_update = srv_on_plan_update,
         .on_user_input_request = srv_on_user_input_request,
         .on_steer_poll = srv_on_steer_poll,
+        .on_compact = srv_on_compact,
     };
 
     ai_runtime_status_t status = ai_runtime_execute_stream(NULL, &rctx, &cbs, job);
@@ -641,6 +795,8 @@ turn_worker_thread(void* arg)
         smeta.approval = srv->approval;
         smeta.updated_at = (int64_t)time(NULL);
         smeta.total_tokens = rctx.stats.total_tokens;
+        smeta.compact_count = srv->compact_count;
+        smeta.last_prompt_tokens = srv->last_prompt_tokens;
         smeta.total_cost = rctx.stats.total_cost;
         pico_cli_session_save(&smeta, srv->history);
     }
@@ -722,6 +878,20 @@ handle_initialize(app_server_t* srv, const csilk_json_t* id_node)
     csilk_json_add_string(res, "personality", srv->coding_cfg.personality[0] ? srv->coding_cfg.personality : "pragmatic");
     csilk_json_add_bool(res, "web_search", srv->enable_web_search);
     csilk_json_add_int(res, "hooks_count", (int64_t)coding_hooks_total_count());
+    {
+        int    eff_cw = coding_compact_resolve_context_window(srv->coding_cfg.context_window);
+        int    ac_pct = srv->coding_cfg.auto_compact_pct == 0 ? 80 : (srv->coding_cfg.auto_compact_pct < 0 ? 0 : srv->coding_cfg.auto_compact_pct);
+        size_t est_tok = coding_compact_estimate_history_tokens(srv->history);
+        size_t eff_tok = coding_compact_effective_context_tokens(est_tok, srv->last_prompt_tokens);
+        int    ctx_pct = (int)((eff_tok * 100) / (size_t)eff_cw);
+        if (ctx_pct > 100) {
+            ctx_pct = 100;
+        }
+        csilk_json_add_int(res, "context_window", eff_cw);
+        csilk_json_add_int(res, "auto_compact_pct", ac_pct);
+        csilk_json_add_number(res, "context_tokens", (double)eff_tok);
+        csilk_json_add_int(res, "context_pct", ctx_pct);
+    }
     csilk_json_add_object(res, "features", build_features_json_locked(srv));
     csilk_json_add_string(res, "trust_level", trust_lvl[0] ? trust_lvl : "unset");
     csilk_json_add_bool(res, "bwrap_available", coding_bwrap_available());
@@ -1003,6 +1173,9 @@ handle_session_reset(app_server_t* srv, const csilk_json_t* id_node)
     pthread_mutex_lock(&srv->state_lock);
     csilk_json_free(srv->history);
     srv->history = csilk_json_array();
+    srv->last_prompt_tokens = 0;
+    srv->compact_count = 0;
+    srv->active_plan_json[0] = '\0';
     ai_approval_session_cache_clear(&srv->approval_cache);
     pthread_mutex_unlock(&srv->state_lock);
     coding_subagent_shutdown_all();
@@ -1055,14 +1228,28 @@ handle_session_resume(app_server_t* srv, const csilk_json_t* id_node, const csil
     pthread_mutex_lock(&srv->state_lock);
     csilk_json_free(srv->history);
     srv->history = hist;
+    srv->last_prompt_tokens = meta.last_prompt_tokens;
+    srv->compact_count = meta.compact_count;
+    srv->active_plan_json[0] = '\0';
     snprintf(srv->session_id, sizeof(srv->session_id), "%s", meta.id);
     snprintf(srv->session_title, sizeof(srv->session_title), "%s", meta.title);
     size_t mc = csilk_json_array_size(srv->history);
+    int    eff_cw = coding_compact_resolve_context_window(srv->coding_cfg.context_window);
+    size_t est_tok = coding_compact_estimate_history_tokens(srv->history);
+    size_t eff_tok = coding_compact_effective_context_tokens(est_tok, srv->last_prompt_tokens);
+    int    ctx_pct = (int)((eff_tok * 100) / (size_t)eff_cw);
+    if (ctx_pct > 100) {
+        ctx_pct = 100;
+    }
     pthread_mutex_unlock(&srv->state_lock);
 
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_string(res, "id", meta.id);
     csilk_json_add_number(res, "message_count", (double)mc);
+    csilk_json_add_number(res, "context_tokens", (double)eff_tok);
+    csilk_json_add_int(res, "context_window", eff_cw);
+    csilk_json_add_int(res, "context_pct", ctx_pct);
+    csilk_json_add_int(res, "compact_count", meta.compact_count);
     send_result_with_id(srv, id_node, res);
 }
 
@@ -1819,6 +2006,8 @@ handle_hooks_list(app_server_t* srv, const csilk_json_t* id_node)
     csilk_json_t* pre = csilk_json_array();
     csilk_json_t* post = csilk_json_array();
     csilk_json_t* stop = csilk_json_array();
+    csilk_json_t* pre_compact = csilk_json_array();
+    csilk_json_t* post_compact = csilk_json_array();
     for (size_t i = 0; i < hk.pre_tool_use_count; i++) {
         csilk_json_array_append(pre, csilk_json_string_new(hk.pre_tool_use[i]));
     }
@@ -1828,11 +2017,19 @@ handle_hooks_list(app_server_t* srv, const csilk_json_t* id_node)
     for (size_t i = 0; i < hk.stop_count; i++) {
         csilk_json_array_append(stop, csilk_json_string_new(hk.stop[i]));
     }
+    for (size_t i = 0; i < hk.pre_compact_count; i++) {
+        csilk_json_array_append(pre_compact, csilk_json_string_new(hk.pre_compact[i]));
+    }
+    for (size_t i = 0; i < hk.post_compact_count; i++) {
+        csilk_json_array_append(post_compact, csilk_json_string_new(hk.post_compact[i]));
+    }
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_bool(res, "enabled", coding_hooks_is_enabled());
     csilk_json_add_array(res, "pre_tool_use", pre);
     csilk_json_add_array(res, "post_tool_use", post);
     csilk_json_add_array(res, "stop", stop);
+    csilk_json_add_array(res, "pre_compact", pre_compact);
+    csilk_json_add_array(res, "post_compact", post_compact);
     send_result_with_id(srv, id_node, res);
 }
 
@@ -1848,28 +2045,111 @@ handle_session_compact(app_server_t* srv, const csilk_json_t* id_node, const csi
     csilk_json_t* hcopy = csilk_json_copy(srv->history);
     char          prov[64];
     char          mod[128];
+    char          ws[PATH_MAX];
+    char          sid[64];
+    char          plan_json[4096];
+    char          touched[2048];
+    int           cfg_cw = srv->coding_cfg.context_window;
     snprintf(prov, sizeof(prov), "%s", srv->coding_cfg.provider);
     snprintf(mod, sizeof(mod), "%s", srv->coding_cfg.model);
+    snprintf(ws, sizeof(ws), "%s", srv->workspace_root);
+    snprintf(sid, sizeof(sid), "%s", srv->session_id);
+    snprintf(plan_json, sizeof(plan_json), "%s", srv->active_plan_json);
+    pico_undo_format_touched_files(&srv->undo_stack, touched, sizeof(touched));
     pthread_mutex_unlock(&srv->state_lock);
 
-    const char* focus = params ? csilk_json_get_string(params, "focus") : NULL;
-    bool        use_llm = params ? csilk_json_as_bool(csilk_json_get(params, "use_llm"), false) : false;
-    bool        used_llm = false;
+    const char*         focus = params ? csilk_json_get_string(params, "focus") : NULL;
+    const csilk_json_t* llm_node = params ? csilk_json_get(params, "use_llm") : NULL;
+    bool                use_llm = llm_node ? csilk_json_as_bool(llm_node, true) : true;
+
+    coding_compact_options_t copts;
+    coding_compact_options_init(&copts);
+    copts.trigger = CODING_COMPACT_TRIGGER_MANUAL;
+    copts.focus = (focus && focus[0]) ? focus : NULL;
+    copts.provider = prov;
+    copts.model = mod;
+    copts.workspace_root = ws;
+    copts.session_id = sid;
+    copts.active_plan_json = plan_json;
+    copts.modified_files_summary = touched;
+    copts.context_window = cfg_cw;
+    copts.keep_min_messages = 4;
+    copts.allow_llm = use_llm;
+    copts.run_hooks = true;
+
+    coding_compact_result_t cres;
+    memset(&cres, 0, sizeof(cres));
     if (hcopy) {
-        pico_cli_compact_history(&hcopy, focus, prov, mod, use_llm, &used_llm);
+        (void)coding_compact_history(&hcopy, &copts, &cres);
     }
 
+    int    eff_cw = coding_compact_resolve_context_window(cfg_cw);
+    size_t mc = 0;
+    size_t est_tok = 0;
+    int    last_pt = 0;
     pthread_mutex_lock(&srv->state_lock);
-    if (hcopy) {
+    if (cres.compacted && hcopy) {
         csilk_json_free(srv->history);
         srv->history = hcopy;
+        hcopy = NULL;
+        srv->compact_count++;
+        srv->last_prompt_tokens = 0;
+        pico_cli_session_meta_t smeta;
+        memset(&smeta, 0, sizeof(smeta));
+        snprintf(smeta.id, sizeof(smeta.id), "%s", srv->session_id);
+        snprintf(smeta.title, sizeof(smeta.title), "%s", srv->session_title);
+        snprintf(smeta.workspace_root, sizeof(smeta.workspace_root), "%s", srv->workspace_root);
+        snprintf(smeta.provider, sizeof(smeta.provider), "%s", srv->coding_cfg.provider);
+        snprintf(smeta.model, sizeof(smeta.model), "%s", srv->coding_cfg.model);
+        snprintf(smeta.reasoning_effort, sizeof(smeta.reasoning_effort), "%s", srv->coding_cfg.reasoning_effort);
+        smeta.sandbox = srv->sandbox;
+        smeta.approval = srv->approval;
+        smeta.updated_at = (int64_t)time(NULL);
+        smeta.compact_count = srv->compact_count;
+        smeta.last_prompt_tokens = srv->last_prompt_tokens;
+        pico_cli_session_save(&smeta, srv->history);
     }
-    size_t mc = srv->history ? csilk_json_array_size(srv->history) : 0;
+    mc = srv->history ? csilk_json_array_size(srv->history) : 0;
+    est_tok = coding_compact_estimate_history_tokens(srv->history);
+    last_pt = srv->last_prompt_tokens;
     pthread_mutex_unlock(&srv->state_lock);
+    csilk_json_free(hcopy);
+
+    size_t eff_tok = coding_compact_effective_context_tokens(est_tok, last_pt);
+    int    ctx_pct = (int)((eff_tok * 100) / (size_t)eff_cw);
+    if (ctx_pct > 100) {
+        ctx_pct = 100;
+    }
+
+    if (cres.compacted) {
+        emit_session_compacted(srv,
+                               sid,
+                               cres.trigger_name,
+                               cres.strategy_name,
+                               cres.messages_compacted,
+                               cres.tokens_before,
+                               cres.tokens_after,
+                               cres.summary);
+    }
 
     csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "compacted", cres.compacted);
+    csilk_json_add_bool(res, "blocked_by_hook", cres.blocked_by_hook);
+    csilk_json_add_string(res, "block_reason", cres.block_reason);
+    csilk_json_add_string(res, "trigger", cres.trigger_name[0] ? cres.trigger_name : "manual");
+    csilk_json_add_string(res, "strategy", cres.strategy_name[0] ? cres.strategy_name : "none");
     csilk_json_add_number(res, "message_count", (double)mc);
-    csilk_json_add_bool(res, "used_llm", used_llm);
+    csilk_json_add_number(res, "messages_before", (double)cres.messages_before);
+    csilk_json_add_number(res, "messages_compacted", (double)cres.messages_compacted);
+    csilk_json_add_number(res, "tokens_before", (double)cres.tokens_before);
+    csilk_json_add_number(res, "tokens_after", (double)cres.tokens_after);
+    csilk_json_add_int(res, "context_window", eff_cw);
+    csilk_json_add_int(res, "context_pct", ctx_pct);
+    csilk_json_add_bool(res, "used_llm", cres.strategy == CODING_COMPACT_STRATEGY_LLM);
+    if (cres.summary && cres.summary[0]) {
+        csilk_json_add_string(res, "summary", cres.summary);
+    }
+    coding_compact_result_free(&cres);
     send_result_with_id(srv, id_node, res);
 }
 

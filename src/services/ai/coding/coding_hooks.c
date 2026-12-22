@@ -71,7 +71,8 @@ size_t
 coding_hooks_total_count(void)
 {
     pthread_mutex_lock(&s_hooks_lock);
-    size_t n = s_hooks.pre_tool_use_count + s_hooks.post_tool_use_count + s_hooks.stop_count;
+    size_t n = s_hooks.pre_tool_use_count + s_hooks.post_tool_use_count + s_hooks.stop_count +
+               s_hooks.pre_compact_count + s_hooks.post_compact_count;
     pthread_mutex_unlock(&s_hooks_lock);
     return n;
 }
@@ -499,6 +500,114 @@ coding_hooks_run_stop(const char* workspace_root,
     for (size_t i = 0; i < snap.stop_count; i++) {
         char msg[256] = {0};
         (void)run_single_hook(workspace_root, snap.stop[i], json_str, msg, sizeof(msg));
+    }
+    free(json_str);
+}
+
+bool
+coding_hooks_run_pre_compact(const char* workspace_root,
+                             const char* session_id,
+                             const char* trigger,
+                             size_t      message_count,
+                             size_t      estimated_tokens,
+                             const char* focus,
+                             char*       out_block_reason,
+                             size_t      reason_cap)
+{
+    if (out_block_reason && reason_cap > 0) {
+        out_block_reason[0] = '\0';
+    }
+    if (!atomic_load(&s_hooks_enabled)) {
+        return true;
+    }
+    ai_coding_hooks_t snap;
+    pthread_mutex_lock(&s_hooks_lock);
+    snap = s_hooks;
+    pthread_mutex_unlock(&s_hooks_lock);
+    if (snap.pre_compact_count == 0) {
+        return true;
+    }
+
+    csilk_json_t* payload = csilk_json_object();
+    csilk_json_add_string(payload, "event", "PreCompact");
+    csilk_json_add_string(payload, "workspace_root", workspace_root ? workspace_root : "");
+    csilk_json_add_string(payload, "session_id", session_id ? session_id : "");
+    csilk_json_add_string(payload, "trigger", trigger ? trigger : "manual");
+    csilk_json_add_number(payload, "message_count", (double)message_count);
+    csilk_json_add_number(payload, "estimated_tokens", (double)estimated_tokens);
+    csilk_json_add_string(payload, "focus", focus ? focus : "");
+    char* json_str = csilk_json_serialize(payload, NULL);
+    csilk_json_free(payload);
+
+    bool allowed = true;
+    for (size_t i = 0; i < snap.pre_compact_count; i++) {
+        char msg[512] = {0};
+        int  rc = run_single_hook(workspace_root, snap.pre_compact[i], json_str, msg, sizeof(msg));
+        if (rc == 2) {
+            allowed = false;
+            if (out_block_reason && reason_cap > 0) {
+                snprintf(out_block_reason,
+                         reason_cap,
+                         "%s",
+                         msg[0] ? msg : "Blocked by PreCompact hook (exit 2)");
+            }
+            break;
+        }
+    }
+    free(json_str);
+    return allowed;
+}
+
+void
+coding_hooks_run_post_compact(const char* workspace_root,
+                              const char* session_id,
+                              const char* trigger,
+                              const char* strategy,
+                              size_t      messages_compacted,
+                              size_t      tokens_before,
+                              size_t      tokens_after,
+                              const char* summary_preview)
+{
+    if (!atomic_load(&s_hooks_enabled)) {
+        return;
+    }
+    ai_coding_hooks_t snap;
+    pthread_mutex_lock(&s_hooks_lock);
+    snap = s_hooks;
+    pthread_mutex_unlock(&s_hooks_lock);
+    if (snap.post_compact_count == 0) {
+        return;
+    }
+
+    csilk_json_t* payload = csilk_json_object();
+    csilk_json_add_string(payload, "event", "PostCompact");
+    csilk_json_add_string(payload, "workspace_root", workspace_root ? workspace_root : "");
+    csilk_json_add_string(payload, "session_id", session_id ? session_id : "");
+    csilk_json_add_string(payload, "trigger", trigger ? trigger : "manual");
+    csilk_json_add_string(payload, "strategy", strategy ? strategy : "heuristic");
+    csilk_json_add_number(payload, "messages_compacted", (double)messages_compacted);
+    csilk_json_add_number(payload, "tokens_before", (double)tokens_before);
+    csilk_json_add_number(payload, "tokens_after", (double)tokens_after);
+    if (summary_preview && summary_preview[0]) {
+        size_t slen = strlen(summary_preview);
+        if (slen > 4096) {
+            char* trunc = (char*)malloc(4097);
+            if (trunc) {
+                memcpy(trunc, summary_preview, 4096);
+                trunc[4096] = '\0';
+                csilk_json_add_string(payload, "summary_preview", trunc);
+                free(trunc);
+            }
+        } else {
+            csilk_json_add_string(payload, "summary_preview", summary_preview);
+        }
+    }
+    char* json_str = csilk_json_serialize(payload, NULL);
+    csilk_json_free(payload);
+
+    for (size_t i = 0; i < snap.post_compact_count; i++) {
+        char msg[256] = {0};
+        (void)run_single_hook(workspace_root, snap.post_compact[i], json_str, msg, sizeof(msg));
     }
     free(json_str);
 }

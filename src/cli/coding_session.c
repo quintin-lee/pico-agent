@@ -2,6 +2,7 @@
 
 #include "application/ai/config_provider.h"
 #include "common/db.h"
+#include "services/ai/coding/coding_compact.h"
 #include "services/ai/coding/coding_context.h"
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai/model/provider.h"
@@ -288,6 +289,12 @@ derive_session_title(const csilk_json_t* history, char* out, size_t cap)
         csilk_json_t* m = csilk_json_array_get(history, i);
         const char*   role = m ? csilk_json_get_string(m, "role") : NULL;
         const char*   content = m ? csilk_json_get_string(m, "content") : NULL;
+        if (m && csilk_json_get_object(m, "pico_compact") != NULL) {
+            continue;
+        }
+        if (content && strncmp(content, "[Compacted conversation summary", 31) == 0) {
+            continue;
+        }
         if (role && strcmp(role, "user") == 0 && content && content[0]) {
             size_t pos = 0;
             for (const char* p = content; *p && pos + 1 < cap; p++) {
@@ -379,6 +386,8 @@ pico_cli_session_save(const pico_cli_session_meta_t* meta, const csilk_json_t* h
     csilk_json_add_number(root, "updated_at", (double)ts);
     csilk_json_add_number(root, "message_count", (double)msg_count);
     csilk_json_add_number(root, "total_tokens", (double)meta->total_tokens);
+    csilk_json_add_number(root, "compact_count", (double)meta->compact_count);
+    csilk_json_add_number(root, "last_prompt_tokens", (double)meta->last_prompt_tokens);
     csilk_json_add_number(root, "total_cost", meta->total_cost);
     csilk_json_t* hcopy = clone_json_array_mutable(history);
     csilk_json_add_array(root, "messages", hcopy);
@@ -425,6 +434,8 @@ parse_session_meta(const csilk_json_t* root, pico_cli_session_meta_t* out_meta)
     out_meta->updated_at = db_get_int(root, "updated_at");
     out_meta->message_count = (int)db_get_int(root, "message_count");
     out_meta->total_tokens = (int)db_get_int(root, "total_tokens");
+    out_meta->compact_count = (int)db_get_int(root, "compact_count");
+    out_meta->last_prompt_tokens = (int)db_get_int(root, "last_prompt_tokens");
     csilk_json_t* cost_v = csilk_json_get(root, "total_cost");
     out_meta->total_cost = (cost_v && csilk_json_is_number(cost_v)) ? csilk_json_number_value(cost_v) : 0.0;
 }
@@ -561,48 +572,6 @@ pico_cli_session_rename(const char* id_or_prefix, const char* new_title)
     return rc;
 }
 
-static void
-build_heuristic_compact_summary(const csilk_json_t* old,
-                                size_t              summarize_end,
-                                const char*         focus,
-                                char*               summary,
-                                size_t              cap)
-{
-    size_t pos = 0;
-    pos += (size_t)snprintf(
-        summary + pos,
-        cap - pos,
-        "[Compacted conversation summary: %zu earlier messages condensed%s%s]\n",
-        summarize_end,
-        (focus && focus[0]) ? "; focus: " : "",
-        (focus && focus[0]) ? focus : "");
-    for (size_t i = 0; i < summarize_end && pos + 180 < cap; i++) {
-        csilk_json_t* m = csilk_json_array_get(old, i);
-        const char*   role = m ? csilk_json_get_string(m, "role") : "";
-        const char*   content = m ? csilk_json_get_string(m, "content") : "";
-        if (!content || !content[0]) {
-            continue;
-        }
-        char   snip[160];
-        size_t clen = strlen(content);
-        size_t take = clen < 140 ? clen : 140;
-        while (take > 0 && ((unsigned char)content[take] & 0xC0) == 0x80) {
-            take--;
-        }
-        size_t sp = 0;
-        for (size_t k = 0; k < take && sp + 1 < sizeof(snip); k++) {
-            snip[sp++] = (content[k] == '\n' || content[k] == '\r') ? ' ' : content[k];
-        }
-        snip[sp] = '\0';
-        pos += (size_t)snprintf(summary + pos,
-                                cap - pos,
-                                "- %s: %s%s\n",
-                                role ? role : "msg",
-                                snip,
-                                clen > take ? "..." : "");
-    }
-}
-
 int
 pico_cli_compact_history(csilk_json_t** history_ptr,
                          const char*    focus,
@@ -614,122 +583,23 @@ pico_cli_compact_history(csilk_json_t** history_ptr,
     if (out_used_llm) {
         *out_used_llm = false;
     }
-    if (!history_ptr || !*history_ptr || !csilk_json_is_array(*history_ptr)) {
-        return -1;
+    coding_compact_options_t opts;
+    coding_compact_options_init(&opts);
+    opts.trigger = CODING_COMPACT_TRIGGER_MANUAL;
+    opts.focus = focus;
+    opts.provider = provider;
+    opts.model = model;
+    opts.keep_min_messages = 4;
+    opts.allow_llm = use_llm;
+    opts.run_hooks = false;
+
+    coding_compact_result_t res;
+    int                     rc = coding_compact_history(history_ptr, &opts, &res);
+    if (out_used_llm && res.strategy == CODING_COMPACT_STRATEGY_LLM) {
+        *out_used_llm = true;
     }
-    csilk_json_t* old = *history_ptr;
-    size_t        n = csilk_json_array_size(old);
-    if (n <= 4) {
-        return 0;
-    }
-    size_t keep_tail = 4;
-    size_t summarize_end = n - keep_tail;
-
-    char* final_summary = NULL;
-    if (use_llm) {
-        cs_buf_t transcript = {0};
-        cs_buf_append(&transcript,
-                      "Summarize the following earlier software engineering conversation "
-                      "into a concise, factual handoff note covering: user goals, files modified, "
-                      "key decisions, verification results, and open items.\n");
-        if (focus && focus[0]) {
-            cs_buf_append(&transcript, "Focus especially on: ");
-            cs_buf_append(&transcript, focus);
-            cs_buf_append(&transcript, "\n");
-        }
-        cs_buf_append(&transcript, "\nTranscript:\n");
-        for (size_t i = 0; i < summarize_end && transcript.len < 20000; i++) {
-            csilk_json_t* m = csilk_json_array_get(old, i);
-            const char*   role = m ? csilk_json_get_string(m, "role") : "msg";
-            const char*   content = m ? csilk_json_get_string(m, "content") : "";
-            if (!content || !content[0]) {
-                continue;
-            }
-            cs_buf_append(&transcript, "[");
-            cs_buf_append(&transcript, role ? role : "msg");
-            cs_buf_append(&transcript, "]: ");
-            size_t rem = 20000 > transcript.len ? (20000 - transcript.len) : 0;
-            size_t clen = strlen(content);
-            size_t take = clen < rem ? clen : rem;
-            while (take > 0 && ((unsigned char)content[take] & 0xC0) == 0x80) {
-                take--;
-            }
-            cs_buf_append_n(&transcript, content, take);
-            cs_buf_append(&transcript, "\n");
-        }
-
-        ai_runtime_context_t rctx;
-        ai_runtime_context_init(&rctx);
-        rctx.user_id = 1;
-        rctx.disable_tools = true;
-        rctx.disable_stream = true;
-        rctx.enable_coding_tools = false;
-        rctx.limits.max_iterations = 1;
-        if (provider && provider[0]) {
-            snprintf(rctx.provider_id, sizeof(rctx.provider_id), "%s", provider);
-        }
-        if (model && model[0]) {
-            snprintf(rctx.model_name, sizeof(rctx.model_name), "%s", model);
-        }
-        csilk_json_t* sys_m = csilk_json_object();
-        csilk_json_add_string(sys_m, "role", "system");
-        csilk_json_add_string(sys_m, "content", "You produce concise engineering context summaries.");
-        csilk_json_array_append(rctx.messages, sys_m);
-        csilk_json_t* usr_m = csilk_json_object();
-        csilk_json_add_string(usr_m, "role", "user");
-        csilk_json_add_string(usr_m, "content", transcript.data ? transcript.data : "");
-        csilk_json_array_append(rctx.messages, usr_m);
-        free(transcript.data);
-
-        ai_runtime_result_t res = ai_runtime_execute(NULL, &rctx, NULL);
-        if (res.status.code == AI_RUNTIME_ERR_OK && res.final_content && res.final_content[0]) {
-            static const char* k_hdr = "[Compacted conversation summary (LLM)]\n";
-            size_t             flen = strlen(k_hdr) + strlen(res.final_content) + 1;
-            final_summary = (char*)malloc(flen);
-            if (final_summary) {
-                snprintf(final_summary, flen, "%s%s", k_hdr, res.final_content);
-                if (out_used_llm) {
-                    *out_used_llm = true;
-                }
-            }
-        }
-        free(res.final_content);
-        ai_runtime_context_free(&rctx);
-    }
-
-    char fallback[4096];
-    if (!final_summary) {
-        build_heuristic_compact_summary(old, summarize_end, focus, fallback, sizeof(fallback));
-    }
-
-    csilk_json_t* next = csilk_json_array();
-    csilk_json_t* sum_msg = csilk_json_object();
-    csilk_json_add_string(sum_msg, "role", "user");
-    csilk_json_add_string(sum_msg, "content", final_summary ? final_summary : fallback);
-    csilk_json_array_append(next, sum_msg);
-    free(final_summary);
-
-    for (size_t i = summarize_end; i < n; i++) {
-        csilk_json_t* item = csilk_json_array_get(old, i);
-        if (!item) {
-            continue;
-        }
-        csilk_json_t* cp = csilk_json_copy(item);
-        if (!cp) {
-            size_t sl = 0;
-            char*  ss = csilk_json_serialize(item, &sl);
-            if (ss) {
-                cp = csilk_json_parse(ss);
-                free(ss);
-            }
-        }
-        if (cp) {
-            csilk_json_array_append(next, cp);
-        }
-    }
-    csilk_json_free(old);
-    *history_ptr = next;
-    return 0;
+    coding_compact_result_free(&res);
+    return rc;
 }
 
 static int
@@ -1199,6 +1069,58 @@ pico_undo_rewind_to(pico_undo_stack_t* st,
     }
     free(sb.data);
     return total_restored;
+}
+
+void
+pico_undo_format_touched_files(const pico_undo_stack_t* st, char* out, size_t cap)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (!st || st->turn_count == 0) {
+        return;
+    }
+    size_t pos = 0;
+    for (size_t t = 0; t < st->turn_count; t++) {
+        const pico_undo_turn_t* turn = &st->turns[t];
+        for (size_t f = 0; f < turn->count; f++) {
+            const char* rp = turn->files[f].rel_path;
+            if (!rp || !rp[0]) {
+                continue;
+            }
+            /* Skip duplicates */
+            bool dup = false;
+            const char* p = out;
+            size_t rlen = strlen(rp);
+            while (*p) {
+                while (*p == ',' || *p == ' ') {
+                    p++;
+                }
+                const char* sep = strchr(p, ',');
+                size_t      tok_len = sep ? (size_t)(sep - p) : strlen(p);
+                if (tok_len == rlen && strncmp(p, rp, rlen) == 0) {
+                    dup = true;
+                    break;
+                }
+                p = sep ? sep + 1 : p + tok_len;
+            }
+            if (dup) {
+                continue;
+            }
+            size_t need = (pos > 0 ? 2 : 0) + rlen;
+            if (pos + need + 1 >= cap) {
+                return;
+            }
+            if (pos > 0) {
+                out[pos++] = ',';
+                out[pos++] = ' ';
+            }
+            memcpy(out + pos, rp, rlen);
+            pos += rlen;
+            out[pos] = '\0';
+        }
+    }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2246,19 +2168,7 @@ pico_cli_osc52_copy(const char* text, size_t len)
 size_t
 pico_cli_estimate_history_tokens(const csilk_json_t* history)
 {
-    if (!history || !csilk_json_is_array(history)) {
-        return 0;
-    }
-    size_t total_bytes = 0;
-    size_t n = csilk_json_array_size(history);
-    for (size_t i = 0; i < n; i++) {
-        csilk_json_t* m = csilk_json_array_get(history, i);
-        const char*   c = m ? csilk_json_get_string(m, "content") : NULL;
-        if (c) {
-            total_bytes += strlen(c);
-        }
-    }
-    return total_bytes / 3;
+    return coding_compact_estimate_history_tokens(history);
 }
 
 void

@@ -1,0 +1,120 @@
+#pragma once
+
+#include "csilk/csilk.h"
+#include "csilk/drivers/ai.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    CODING_COMPACT_TRIGGER_MANUAL = 0,
+    CODING_COMPACT_TRIGGER_AUTO = 1,
+    CODING_COMPACT_TRIGGER_MID_TURN = 2,
+    CODING_COMPACT_TRIGGER_OVERFLOW = 3
+} coding_compact_trigger_t;
+
+typedef enum {
+    CODING_COMPACT_STRATEGY_NONE = 0,
+    CODING_COMPACT_STRATEGY_MICRO = 1,
+    CODING_COMPACT_STRATEGY_LLM = 2,
+    CODING_COMPACT_STRATEGY_HEURISTIC = 3
+} coding_compact_strategy_t;
+
+typedef struct {
+    coding_compact_trigger_t trigger;
+    const char*              focus;
+    const char*              provider;
+    const char*              model;
+    const char*              workspace_root;
+    const char*              session_id;
+    const char*              active_plan_json;
+    const char*              modified_files_summary;
+    int                      context_window;
+    int                      auto_compact_pct;
+    size_t                   keep_recent_tokens;
+    size_t                   keep_min_messages;
+    bool                     allow_llm;
+    bool                     run_hooks;
+    volatile bool*           cancel_token;
+} coding_compact_options_t;
+
+typedef struct {
+    coding_compact_strategy_t strategy;
+    bool                      compacted;
+    bool                      blocked_by_hook;
+    char                      block_reason[256];
+    size_t                    messages_before;
+    size_t                    messages_after;
+    size_t                    messages_compacted;
+    size_t                    tool_outputs_pruned;
+    size_t                    tokens_before;
+    size_t                    tokens_after;
+    char*                     summary;
+    char                      trigger_name[24];
+    char                      strategy_name[24];
+} coding_compact_result_t;
+
+void        coding_compact_options_init(coding_compact_options_t* opts);
+void        coding_compact_result_free(coding_compact_result_t* res);
+const char* coding_compact_trigger_to_string(coding_compact_trigger_t t);
+const char* coding_compact_strategy_to_string(coding_compact_strategy_t s);
+
+int coding_compact_resolve_context_window(int configured_window);
+int coding_compact_resolve_threshold_pct(int configured_pct);
+
+size_t coding_compact_estimate_text_tokens(const char* text);
+size_t coding_compact_estimate_json_msg_tokens(const csilk_json_t* msg);
+size_t coding_compact_estimate_history_tokens(const csilk_json_t* history);
+size_t coding_compact_estimate_ai_messages_tokens(const csilk_ai_message_t* msgs, size_t mc);
+size_t coding_compact_effective_context_tokens(size_t est_tokens, int last_api_prompt_tokens);
+int    coding_compact_adjust_prompt_tokens(int old_prompt_tokens, size_t est_before, size_t est_after);
+
+/**
+ * @brief Tier 1 micro-compaction on a live heap-owned csilk_ai_message_t array.
+ *        Shrinks older tool outputs exceeding min_bytes_to_prune to compact previews.
+ * @return Number of tool outputs pruned.
+ */
+size_t coding_compact_micro_ai_messages(csilk_ai_message_t* msgs,
+                                        size_t              mc,
+                                        size_t              keep_recent_msgs,
+                                        size_t              min_bytes_to_prune,
+                                        size_t*             out_bytes_saved);
+
+/**
+ * @brief Tier 1 micro-compaction on a mutable JSON message history array.
+ *        Replaces *history_ptr if any tool outputs were pruned.
+ * @return Number of tool outputs pruned.
+ */
+size_t coding_compact_micro_history(csilk_json_t** history_ptr,
+                                    size_t         keep_recent_msgs,
+                                    size_t         min_bytes_to_prune,
+                                    size_t*        out_bytes_saved);
+
+/**
+ * @brief Tier 2/3 full compaction on a JSON message history array.
+ *        Protects tool_calls/tool pairs, preserves leading system messages,
+ *        injects pico_compact boundary metadata, and fires PreCompact/PostCompact hooks.
+ * @return 0 on success (including no-op or hook-blocked; inspect out_res), -1 on fatal error.
+ */
+int coding_compact_history(csilk_json_t**                  history_ptr,
+                           const coding_compact_options_t* opts,
+                           coding_compact_result_t*        out_res);
+
+/**
+ * @brief Tier 2/3 full compaction on a live heap-owned csilk_ai_message_t array.
+ *        All messages in (*msgs_ptr)[0..*mc_ptr-1] MUST have heap-owned content/tool_call_id/tool_calls.
+ * @return 0 on success (including no-op or hook-blocked; inspect out_res), -1 on fatal error.
+ */
+int coding_compact_ai_messages(csilk_ai_message_t**            msgs_pptr,
+                               size_t*                         mc_ptr,
+                               const coding_compact_options_t* opts,
+                               coding_compact_result_t*        out_res);
+
+#ifdef __cplusplus
+}
+#endif

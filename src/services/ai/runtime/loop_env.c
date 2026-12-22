@@ -286,6 +286,24 @@ loop_build_skills_l1_prompt(csilk_db_pool_t* pool, int64_t user_id)
     return buf;
 }
 
+static const char*
+loop_norm_role(const char* r)
+{
+    if (!r) {
+        return "user";
+    }
+    if (strcmp(r, "system") == 0) {
+        return "system";
+    }
+    if (strcmp(r, "assistant") == 0) {
+        return "assistant";
+    }
+    if (strcmp(r, "tool") == 0) {
+        return "tool";
+    }
+    return "user";
+}
+
 /* -------------------------------------------------------------------------- */
 /* 环境准备 / 清理                                                              */
 /* -------------------------------------------------------------------------- */
@@ -592,9 +610,12 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
             }
             for (size_t i = 0; i < env->mc; i++) {
                 csilk_json_t* item = csilk_json_array_get(ctx->messages, i);
+                const char*   rc = item ? csilk_json_get_string(item, "content") : NULL;
+                const char*   tcid = item ? csilk_json_get_string(item, "tool_call_id") : NULL;
                 env->msgs[i] = (csilk_ai_message_t){
-                    .role = csilk_json_get_string(item, "role"),
-                    .content = csilk_json_get_string(item, "content"),
+                    .role = loop_norm_role(item ? csilk_json_get_string(item, "role") : NULL),
+                    .content = rc ? strdup(rc) : strdup(""),
+                    .tool_call_id = (tcid && tcid[0]) ? strdup(tcid) : NULL,
                 };
             }
             if (env->msgs[0].content) {
@@ -629,8 +650,8 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
                                  sk_block,
                                  ws_block,
                                  sa_block);
+                        free((void*)env->msgs[0].content);
                         env->msgs[0].content = combined;
-                        env->owner_sys_prompt = combined;
                     }
                 }
             }
@@ -641,6 +662,7 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
                 env->mc = 0;
                 free(skills_l1);
                 free(ws_prompt);
+                free(subagents_l1);
                 loop_cleanup_env(env);
                 ai_runtime_status_set(&status,
                                       AI_RUNTIME_ERR_MODEL,
@@ -675,18 +697,20 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
                     .role = "system",
                     .content = sys_full,
                 };
-                env->owner_sys_prompt = sys_full;
             } else {
                 env->msgs[0] = (csilk_ai_message_t){
                     .role = "system",
-                    .content = base_prompt,
+                    .content = strdup(base_prompt),
                 };
             }
             for (size_t i = 0; i < json_msg_count; i++) {
                 csilk_json_t* item = csilk_json_array_get(ctx->messages, i);
+                const char*   rc = item ? csilk_json_get_string(item, "content") : NULL;
+                const char*   tcid = item ? csilk_json_get_string(item, "tool_call_id") : NULL;
                 env->msgs[i + 1] = (csilk_ai_message_t){
-                    .role = csilk_json_get_string(item, "role"),
-                    .content = csilk_json_get_string(item, "content"),
+                    .role = loop_norm_role(item ? csilk_json_get_string(item, "role") : NULL),
+                    .content = rc ? strdup(rc) : strdup(""),
+                    .tool_call_id = (tcid && tcid[0]) ? strdup(tcid) : NULL,
                 };
             }
         }
@@ -732,11 +756,10 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
                 .role = "system",
                 .content = sys_full,
             };
-            env->owner_sys_prompt = sys_full;
         } else {
             env->msgs[0] = (csilk_ai_message_t){
                 .role = "system",
-                .content = base_prompt,
+                .content = strdup(base_prompt),
             };
         }
     }
@@ -805,7 +828,7 @@ loop_cleanup_env(loop_exec_env_t* env)
         env->tools = NULL;
     }
     if (env->msgs) {
-        for (size_t i = env->initial_mc; i < env->mc; i++) {
+        for (size_t i = 0; i < env->mc; i++) {
             if (env->msgs[i].content) {
                 free((void*)env->msgs[i].content);
             }

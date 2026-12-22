@@ -556,16 +556,31 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
         if (restricted) {
             cfg->workspace_trust_restricted = true;
         } else {
-            static const char* const k_ev_names[3] = {"pre_tool_use", "post_tool_use", "stop"};
-            for (int e = 0; e < 3; e++) {
+            static const char* const k_ev_names[5] = {
+                "pre_tool_use", "post_tool_use", "stop", "pre_compact", "post_compact"};
+            for (int e = 0; e < 5; e++) {
                 const csilk_json_t* node = csilk_json_get(hooks_obj, k_ev_names[e]);
                 if (!node) {
                     continue;
                 }
-                char (*dst)[512] = (e == 0) ? cfg->hooks.pre_tool_use
-                                   : ((e == 1) ? cfg->hooks.post_tool_use : cfg->hooks.stop);
-                size_t* dst_cnt = (e == 0) ? &cfg->hooks.pre_tool_use_count
-                                  : ((e == 1) ? &cfg->hooks.post_tool_use_count : &cfg->hooks.stop_count);
+                char (*dst)[512] = NULL;
+                size_t* dst_cnt = NULL;
+                if (e == 0) {
+                    dst = cfg->hooks.pre_tool_use;
+                    dst_cnt = &cfg->hooks.pre_tool_use_count;
+                } else if (e == 1) {
+                    dst = cfg->hooks.post_tool_use;
+                    dst_cnt = &cfg->hooks.post_tool_use_count;
+                } else if (e == 2) {
+                    dst = cfg->hooks.stop;
+                    dst_cnt = &cfg->hooks.stop_count;
+                } else if (e == 3) {
+                    dst = cfg->hooks.pre_compact;
+                    dst_cnt = &cfg->hooks.pre_compact_count;
+                } else {
+                    dst = cfg->hooks.post_compact;
+                    dst_cnt = &cfg->hooks.post_compact_count;
+                }
                 if (csilk_json_is_string(node)) {
                     const char* cs = csilk_json_string_value(node);
                     if (cs && cs[0] && *dst_cnt < AI_MAX_HOOK_CMDS) {
