@@ -8,6 +8,7 @@
 #include "services/ai/coding/coding_hooks.h"
 #include "services/ai/coding/coding_image.h"
 #include "services/ai/coding/coding_local_mcp.h"
+#include "services/ai/coding/coding_subagent.h"
 #include "services/ai/coding/coding_prompts.h"
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai/coding/coding_skills.h"
@@ -623,6 +624,7 @@ static const slash_cmd_t k_slash_cmds[] = {
     {"/search", "Toggle web_search / fetch_webpage (/search on|off)"},
     {"/image ", "Attach image file for next turn (/image clear)"},
     {"/ps", "List or stop background shell processes"},
+    {"/agents", "Manage subagents (/agents defs|inspect <id>|stop <id|all>)"},
     {"/add-dir ", "Add extra writable directory to sandbox"},
     {"/config", "Show effective runtime configuration"},
     {"/debug-config", "Inspect config layers, rules, docs & trust"},
@@ -827,6 +829,7 @@ typedef struct {
     time_t        turn_start_sec;
     int64_t       turn_started_ms;
     bool          enable_web_search;
+    bool          enable_subagents;
     int           auto_compact_pct;
     bool          enable_bell;
     bool          mouse_scroll_enabled;
@@ -1922,6 +1925,14 @@ tui_turn_worker(void* arg)
     rctx.session_id = 0;
     rctx.enable_coding_tools = true;
     rctx.enable_web_search = ws_enabled;
+    pthread_mutex_lock(&app->state_lock);
+    bool sa_enabled = app->enable_subagents;
+    pthread_mutex_unlock(&app->state_lock);
+    if (!sa_enabled) {
+        snprintf(rctx.disallowed_tools,
+                 sizeof(rctx.disallowed_tools),
+                 "delegate_task,spawn_agent,send_to_agent,wait_agent,list_agents,close_agent");
+    }
     snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", app->workspace_root);
     for (size_t ei = 0;
          ei < app->extra_writable_dir_count && ei < AI_MAX_EXTRA_WRITABLE_DIRS;
@@ -2798,15 +2809,51 @@ tui_modal_open_personality(tui_app_t* app)
 }
 
 static void
+tui_on_subagent_event(const char*                   event_type,
+                      const coding_subagent_info_t* info,
+                      const char*                   detail,
+                      void*                         udata)
+{
+    tui_app_t* app = (tui_app_t*)udata;
+    if (!app || !event_type || !info) {
+        return;
+    }
+    if (strcmp(event_type, "tool_call") == 0 || strcmp(event_type, "started") == 0 ||
+        strcmp(event_type, "completed") == 0 || strcmp(event_type, "failed") == 0 ||
+        strcmp(event_type, "cancelled") == 0 || strcmp(event_type, "steered") == 0) {
+        pthread_mutex_lock(&app->state_lock);
+        if (strcmp(event_type, "tool_call") == 0) {
+            snprintf(app->active_status_text,
+                     sizeof(app->active_status_text),
+                     "subagent %s/%s -> %s",
+                     info->agent_id,
+                     info->role,
+                     detail && detail[0] ? detail : "tool");
+        } else {
+            snprintf(app->active_status_text,
+                     sizeof(app->active_status_text),
+                     "subagent %s/%s %s",
+                     info->agent_id,
+                     info->role,
+                     event_type);
+        }
+        app->dirty = true;
+        pthread_mutex_unlock(&app->state_lock);
+        tui_wake(app);
+    }
+}
+
+static void
 tui_modal_fill_features(tui_app_t* app, int keep_sel)
 {
-    bool f_ws = false, f_ac = false, f_bl = false, f_th = false, f_ms = false;
+    bool f_ws = false, f_ac = false, f_bl = false, f_th = false, f_ms = false, f_sa = true;
     pthread_mutex_lock(&app->state_lock);
     f_ws = app->enable_web_search;
     f_ac = (app->auto_compact_pct >= 0);
     f_bl = app->enable_bell;
     f_th = app->enable_thinking;
     f_ms = app->mouse_scroll_enabled;
+    f_sa = app->enable_subagents;
     pthread_mutex_unlock(&app->state_lock);
     bool f_hk = coding_hooks_is_enabled();
     bool f_mp = coding_local_mcp_is_pool_enabled();
@@ -2852,6 +2899,12 @@ tui_modal_fill_features(tui_app_t* app, int keep_sel)
                    "thinking",
                    "",
                    f_th);
+    tui_modal_push(app,
+                   f_sa ? "[x] subagents" : "[ ] subagents",
+                   "Enable delegate_task & async subagent tools",
+                   "subagents",
+                   "",
+                   f_sa);
     tui_modal_push(app,
                    f_ms ? "[x] mouse_scroll" : "[ ] mouse_scroll",
                    "Mouse wheel scrolling (Alt+M to toggle for drag select)",
@@ -2980,6 +3033,11 @@ tui_toggle_feature_item(tui_app_t* app, const char* feat, int keep_sel)
         app->enable_thinking = !app->enable_thinking;
         app->show_thinking = app->enable_thinking;
         next_val = app->enable_thinking;
+        pthread_mutex_unlock(&app->state_lock);
+    } else if (strcmp(feat, "subagents") == 0) {
+        pthread_mutex_lock(&app->state_lock);
+        app->enable_subagents = !app->enable_subagents;
+        next_val = app->enable_subagents;
         pthread_mutex_unlock(&app->state_lock);
     } else if (strcmp(feat, "mouse_scroll") == 0) {
         pthread_mutex_lock(&app->state_lock);
@@ -3374,7 +3432,7 @@ is_exact_slash_cmd(const char* line)
         "/help",     "/mode",      "/approvals", "/permissions", "/effort",
         "/plan",     "/personality", "/features", "/experimental", "/hooks",
         "/review",   "/cwd",       "/sandbox",   "/approval",    "/model",
-        "/provider", "/thinking",  "/mouse",     "/retry",       "/search",    "/image",       "/ps",
+        "/provider", "/thinking",  "/mouse",     "/retry",       "/search",    "/image",       "/ps",       "/agents",
         "/add-dir",  "/config",    "/debug-config", "/diff",      "/undo",        "/compact",
         "/status",   "/stats",     "/cost",      "/sessions",    "/resume",
         "/fork",     "/skills",    "/mcp",       "/export",      "/copy",
@@ -3477,6 +3535,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
         app->history = csilk_json_array();
         ai_approval_session_cache_clear(&app->approval_cache);
         pico_undo_stack_clear(&app->undo_stack);
+        coding_subagent_close("all", NULL, 0);
         pico_cli_session_generate_id(app->session_id, sizeof(app->session_id));
         app->session_prompt_tokens = 0;
         app->session_completion_tokens = 0;
@@ -3831,6 +3890,113 @@ tui_handle_slash(tui_app_t* app, const char* line)
                           infos[i].command);
             }
             sb_append(&b, "Use /ps stop <id|all> to terminate.");
+            tui_add_system_msg(app, b.data ? b.data : "");
+            sb_free(&b);
+        }
+        return;
+    }
+    if (strcmp(line, "/agents") == 0 || strncmp(line, "/agents ", 8) == 0) {
+        const char* arg = (strncmp(line, "/agents ", 8) == 0) ? line + 8 : "";
+        while (*arg == ' ') {
+            arg++;
+        }
+        if (strcmp(arg, "defs") == 0) {
+            char ws_copy[PATH_MAX];
+            pthread_mutex_lock(&app->state_lock);
+            snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
+            pthread_mutex_unlock(&app->state_lock);
+            coding_subagent_def_t defs[32];
+            size_t                dn = coding_subagent_discover_defs(ws_copy, defs, 32);
+            sbuf_t                b = {0};
+            sb_printf(&b, "Available agent definitions (%zu):\n", dn);
+            for (size_t i = 0; i < dn; i++) {
+                sb_printf(&b,
+                          "  %-12s [%s, %s] %s\n",
+                          defs[i].name,
+                          defs[i].source,
+                          ai_sandbox_mode_to_string(defs[i].mode),
+                          defs[i].description);
+            }
+            tui_add_system_msg(app, b.data ? b.data : "");
+            sb_free(&b);
+            return;
+        }
+        if (strncmp(arg, "stop ", 5) == 0) {
+            const char* target = arg + 5;
+            while (*target == ' ') {
+                target++;
+            }
+            char serr[256] = {0};
+            if (coding_subagent_close(target, serr, sizeof(serr)) == 0) {
+                char msg[160];
+                snprintf(msg, sizeof(msg), "Closed subagent(s): %s", target);
+                tui_add_system_msg(app, msg);
+            } else {
+                tui_add_error_msg(app, serr[0] ? serr : "Failed to close subagent.");
+            }
+            return;
+        }
+        if (strncmp(arg, "inspect ", 8) == 0) {
+            const char* target = arg + 8;
+            while (*target == ' ') {
+                target++;
+            }
+            coding_subagent_info_t info;
+            char*                  summary = NULL;
+            char*                  log = NULL;
+            if (coding_subagent_get(target, &info, &summary, &log) != 0) {
+                tui_add_error_msg(app, "Subagent not found.");
+                return;
+            }
+            sbuf_t b = {0};
+            sb_printf(&b,
+                      "Agent:   %s (%s, %s, %s)\n"
+                      "Task:    %s\n"
+                      "Stats:   %d turn(s), %d iter(s), %d tool(s), %d tok\n",
+                      info.agent_id,
+                      info.role,
+                      coding_subagent_status_to_string(info.status),
+                      ai_sandbox_mode_to_string(info.sandbox_mode),
+                      info.task_preview,
+                      info.turns_completed,
+                      info.iterations_done,
+                      info.tool_calls_count,
+                      info.total_tokens);
+            if (info.error[0]) {
+                sb_printf(&b, "Error:   %s\n", info.error);
+            }
+            if (summary && summary[0]) {
+                sb_printf(&b, "\nSummary:\n%s\n", summary);
+            }
+            if (log && log[0]) {
+                sb_printf(&b, "\nLog:\n%s", log);
+            }
+            tui_add_system_msg(app, b.data ? b.data : "");
+            sb_free(&b);
+            free(summary);
+            free(log);
+            return;
+        }
+        coding_subagent_info_t infos[CODING_SUBAGENT_MAX_SLOTS];
+        size_t                 n = coding_subagent_list(infos, CODING_SUBAGENT_MAX_SLOTS);
+        if (n == 0) {
+            tui_add_system_msg(app, "No active or recent subagents. Use /agents defs to view available roles.");
+        } else {
+            sbuf_t b = {0};
+            sb_printf(&b, "Subagents (%zu):\n", n);
+            for (size_t i = 0; i < n; i++) {
+                sb_printf(&b,
+                          "  %s  %-10s  %-9s  %dT/%dI/%dtok  %s%s\n",
+                          infos[i].agent_id,
+                          infos[i].role,
+                          coding_subagent_status_to_string(infos[i].status),
+                          infos[i].turns_completed,
+                          infos[i].iterations_done,
+                          infos[i].total_tokens,
+                          infos[i].current_tool[0] ? "-> " : "",
+                          infos[i].current_tool[0] ? infos[i].current_tool : infos[i].task_preview);
+            }
+            sb_append(&b, "Use /agents inspect <id>, /agents stop <id|all>, or /agents defs.");
             tui_add_system_msg(app, b.data ? b.data : "");
             sb_free(&b);
         }
@@ -4424,9 +4590,19 @@ tui_handle_slash(tui_app_t* app, const char* line)
         pico_coding_config_get_trust(ws_copy, trust_lvl, sizeof(trust_lvl));
         coding_bg_proc_info_t bg_tmp[8];
         size_t                bg_cnt = coding_bg_proc_list(bg_tmp, 8);
+        coding_subagent_info_t sa_tmp[CODING_SUBAGENT_MAX_SLOTS];
+        size_t                 sa_cnt = coding_subagent_list(sa_tmp, CODING_SUBAGENT_MAX_SLOTS);
+        size_t                 sa_run = 0;
+        for (size_t si = 0; si < sa_cnt; si++) {
+            if (sa_tmp[si].status == CODING_SUBAGENT_RUNNING) {
+                sa_run++;
+            }
+        }
+        coding_subagent_def_t sa_defs[32];
+        size_t                sa_def_cnt = coding_subagent_discover_defs(ws_copy, sa_defs, 32);
 
         size_t hook_cnt = coding_hooks_total_count();
-        char msg[PATH_MAX + 1280];
+        char msg[PATH_MAX + 1344];
         pthread_mutex_lock(&app->state_lock);
         snprintf(msg,
                  sizeof(msg),
@@ -4435,7 +4611,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
                  "Mode:      %s / %s (%s)\n"
                  "Model:     %s%s%s (effort: %s, personality: %s)\n"
                  "Context:   %zu AGENTS.md | Skills: %zu | Prompts: %zu | MCP: %zu | Rules: %zu | Add-dirs: %zu\n"
-                 "Runtime:   Web search: %s | Hooks: %zu (%s) | MCP pool: %s | Bg: %zu | Undo: %zu | Compact: %d%%\n"
+                 "Runtime:   Web search: %s | Hooks: %zu (%s) | MCP pool: %s | Bg: %zu | Subagents: %zu/%zu (%zu defs) | Undo: %zu | Compact: %d%%\n"
                  "Messages:  %zu (~%zu est. ctx tokens)\n"
                  "Usage:     %d turns, %d tools, %d tok (%d in / %d out), $%.4f",
                  app->session_id,
@@ -4463,6 +4639,9 @@ tui_handle_slash(tui_app_t* app, const char* line)
                  coding_hooks_is_enabled() ? "on" : "off",
                  coding_local_mcp_is_pool_enabled() ? "on" : "off",
                  bg_cnt,
+                 sa_run,
+                 sa_cnt,
+                 sa_def_cnt,
                  app->undo_stack.turn_count,
                  app->auto_compact_pct > 0 ? app->auto_compact_pct : 0,
                  app->history ? csilk_json_array_size(app->history) : 0,
@@ -8281,6 +8460,14 @@ pico_tui_run(const pico_tui_options_t* opts)
     app.enable_thinking = opts->enable_thinking;
     app.show_thinking = opts->enable_thinking;
     app.enable_web_search = opts->enable_web_search;
+    {
+        pico_coding_config_t scfg;
+        pico_coding_config_load(app.workspace_root, NULL, &scfg);
+        app.enable_subagents = scfg.has_subagents_enabled ? scfg.subagents_enabled : true;
+        coding_subagent_set_limits(scfg.subagent_max_concurrent,
+                                   scfg.subagent_max_depth,
+                                   scfg.subagent_default_max_turns);
+    }
     app.auto_compact_pct = (opts->auto_compact_pct == 0) ? 80 : opts->auto_compact_pct;
     app.enable_bell = opts->enable_bell;
     app.mouse_scroll_enabled = opts->enable_mouse_scroll;
@@ -8333,6 +8520,7 @@ pico_tui_run(const pico_tui_options_t* opts)
         }
         g_wake_write_fd = app.wake_pipe[1];
     }
+    coding_subagent_set_event_callback(tui_on_subagent_event, &app);
 
     atexit(tui_restore_terminal);
     app.hist_count = app.history_disabled
@@ -8565,6 +8753,8 @@ pico_tui_run(const pico_tui_options_t* opts)
     sb_free(&app.feedback_input);
     sb_free(&app.modal_filter);
     free(app.modal_items);
+    coding_subagent_set_event_callback(NULL, NULL);
+    coding_subagent_shutdown_all();
     csilk_json_free(app.history);
     pico_undo_stack_free(&app.undo_stack);
     ai_approval_session_cache_free(&app.approval_cache);

@@ -199,6 +199,9 @@ main(int argc, char** argv)
         if (strcmp(argv[1], "doctor") == 0) {
             return pico_cli_run_doctor(argc - 2, argv + 2);
         }
+        if (strcmp(argv[1], "agents") == 0) {
+            return pico_cli_run_agents(argc - 2, argv + 2);
+        }
         if (strcmp(argv[1], "app-server") == 0) {
             return pico_app_server_run(argc - 2, argv + 2);
         }
@@ -257,6 +260,7 @@ main(int argc, char** argv)
                    "  pico-agent auth status [--json]\n"
                    "  pico-agent features [list|enable|disable] [options]\n"
                    "  pico-agent doctor [-C <dir>] [-p <profile>] [--config <path>] [--json]\n"
+                   "  pico-agent agents [list|show <name>|create <name>] [-C <dir>] [--workspace] [--json]\n"
                    "  pico-agent app-server [options]\n"
                    "  pico-agent runner --server <url> [options]\n"
                    "  pico-agent --version\n");

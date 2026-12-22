@@ -31,6 +31,7 @@ typedef struct {
     bool                     closing;
     pthread_t                thread;
     atomic_bool              cancel_flag;
+    volatile bool            cancel_requested;
     char                     agent_id[32];
     char                     role[64];
     char                     parent_agent_id[32];
@@ -157,13 +158,19 @@ void
 coding_subagent_set_limits(int max_concurrent, int max_depth, int default_max_turns)
 {
     pthread_mutex_lock(&s_sub_lock);
-    if (max_concurrent >= 1 && max_concurrent <= 8) {
+    if (max_concurrent == 0) {
+        s_max_concurrent = CODING_SUBAGENT_DEFAULT_MAX_CONCURRENT;
+    } else if (max_concurrent >= 1 && max_concurrent <= 8) {
         s_max_concurrent = max_concurrent;
     }
-    if (max_depth >= 1 && max_depth <= 3) {
+    if (max_depth == 0) {
+        s_max_depth = CODING_SUBAGENT_DEFAULT_MAX_DEPTH;
+    } else if (max_depth >= 1 && max_depth <= 3) {
         s_max_depth = max_depth;
     }
-    if (default_max_turns >= 1 && default_max_turns <= 30) {
+    if (default_max_turns == 0) {
+        s_default_max_turns = CODING_SUBAGENT_DEFAULT_MAX_TURNS;
+    } else if (default_max_turns >= 1 && default_max_turns <= 30) {
         s_default_max_turns = default_max_turns;
     }
     pthread_mutex_unlock(&s_sub_lock);
@@ -1003,6 +1010,7 @@ sa_on_tool_call(const char* id, const char* name, const char* args_json, void* u
     if (s->used && s->generation == bc->generation) {
         if (bc->is_sync && bc->sync_cancel_token && *bc->sync_cancel_token) {
             atomic_store(&s->cancel_flag, true);
+            s->cancel_requested = true;
         }
         snprintf(s->current_tool, sizeof(s->current_tool), "%s", name ? name : "");
         s->updated_at = now_unix();
@@ -1048,6 +1056,7 @@ sa_on_tool_result(const char* id, const char* name, const char* result_json, voi
     if (s->used && s->generation == bc->generation) {
         if (bc->is_sync && bc->sync_cancel_token && *bc->sync_cancel_token) {
             atomic_store(&s->cancel_flag, true);
+            s->cancel_requested = true;
         }
         s->current_tool[0] = '\0';
         s->updated_at = now_unix();
@@ -1081,6 +1090,7 @@ sa_on_steer_poll(char* out_msg, size_t cap, void* udata)
     if (s->used && s->generation == bc->generation) {
         if (bc->is_sync && bc->sync_cancel_token && *bc->sync_cancel_token) {
             atomic_store(&s->cancel_flag, true);
+            s->cancel_requested = true;
         }
         if (s->has_pending_steer && s->pending_steer[0]) {
             snprintf(out_msg, cap, "%s", s->pending_steer);
@@ -1168,13 +1178,8 @@ run_subagent_turn(int                  slot_idx,
             csilk_json_free(sub.messages);
             sub.messages = csilk_json_copy(s->history);
         }
-        /* For async threads, bind only to slot's persistent atomic_bool cancel_flag. */
-        if (is_sync && sync_cancel_token) {
-            /* Bridge cancellation safely via polling or direct read on sync call */
-            cancel_ptr = (volatile bool*)&s->cancel_flag;
-        } else {
-            cancel_ptr = (volatile bool*)&s->cancel_flag;
-        }
+        /* Bind cancel_token to slot's persistent volatile bool flag (no atomic_bool cast). */
+        cancel_ptr = &s->cancel_requested;
         sub.cancel_token = cancel_ptr;
 
         char tline[128];
@@ -1193,7 +1198,12 @@ run_subagent_turn(int                  slot_idx,
     }
 
     if (is_sync && sync_cancel_token && *sync_cancel_token) {
-        atomic_store(&s_slots[slot_idx].cancel_flag, true);
+        pthread_mutex_lock(&s_sub_lock);
+        if (s_slots[slot_idx].used && s_slots[slot_idx].generation == gen) {
+            atomic_store(&s_slots[slot_idx].cancel_flag, true);
+            s_slots[slot_idx].cancel_requested = true;
+        }
+        pthread_mutex_unlock(&s_sub_lock);
     }
 
     emit_event("started", &start_info, start_info.role);
@@ -1503,6 +1513,8 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
         eff_model = opts->model_name;
     } else if (found_def && def.model[0]) {
         eff_model = def.model;
+    } else if (opts->parent_model_name && opts->parent_model_name[0]) {
+        eff_model = opts->parent_model_name;
     }
 
     const char* eff_effort = NULL;
@@ -1561,6 +1573,7 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
     s->generation = s_next_gen++;
     gen = s->generation;
     atomic_init(&s->cancel_flag, false);
+    s->cancel_requested = false;
     snprintf(s->agent_id, sizeof(s->agent_id), "sa_%u", s_next_seq++);
     snprintf(s->role, sizeof(s->role), "%s", found_def ? def.name : req_role);
     snprintf(s->parent_agent_id,
@@ -1834,6 +1847,7 @@ coding_subagent_send(const char*             agent_id,
     }
 
     atomic_store(&s->cancel_flag, false);
+    s->cancel_requested = false;
     s->thread_exited = false;
     s->status = CODING_SUBAGENT_RUNNING;
     s->error[0] = '\0';
@@ -2066,6 +2080,7 @@ coding_subagent_cancel(const char* agent_id_or_all, char* err_buf, size_t err_ca
         }
         matched++;
         atomic_store(&s_slots[i].cancel_flag, true);
+        s_slots[i].cancel_requested = true;
         pthread_cond_broadcast(&s_sub_cond);
     }
     pthread_mutex_unlock(&s_sub_lock);
@@ -2101,6 +2116,7 @@ coding_subagent_close(const char* agent_id_or_all, char* err_buf, size_t err_cap
         }
         s_slots[i].closing = true;
         atomic_store(&s_slots[i].cancel_flag, true);
+        s_slots[i].cancel_requested = true;
         idxs[cnt] = i;
         gens[cnt] = s_slots[i].generation;
         slot_snapshot_info_locked(&s_slots[i], &closed_infos[cnt]);

@@ -86,6 +86,7 @@ typedef struct {
     int                  max_turns;
     const char*          provider_id;
     const char*          model_name;
+    const char*          parent_model_name;
     const char*          reasoning_effort;
     const char*          tools_override;
     bool                 enable_web_search;

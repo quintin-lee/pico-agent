@@ -15,6 +15,55 @@ export interface FeatureFlags {
   auto_compact: boolean;
   bell: boolean;
   thinking: boolean;
+  subagents?: boolean;
+}
+
+export interface SubagentInfo {
+  agent_id: string;
+  role: string;
+  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  mode: SandboxMode;
+  task_preview: string;
+  model?: string;
+  current_tool?: string;
+  depth: number;
+  max_turns: number;
+  turns_completed: number;
+  iterations: number;
+  tool_calls: number;
+  total_tokens: number;
+  error?: string;
+  downgraded?: boolean;
+  started_at: number;
+  finished_at: number;
+}
+
+export interface SubagentDef {
+  name: string;
+  source: string;
+  mode: SandboxMode;
+  description: string;
+  tools?: string;
+  model?: string;
+  max_turns: number;
+}
+
+export interface SubagentLimits {
+  max_concurrent: number;
+  max_depth: number;
+  default_max_turns: number;
+}
+
+export interface SubagentListResult {
+  agents: SubagentInfo[];
+  defs: SubagentDef[];
+  limits: SubagentLimits;
+}
+
+export interface SubagentDetailResult {
+  agent: SubagentInfo;
+  summary: string;
+  log: string;
 }
 
 export interface CheckpointInfo {
@@ -146,6 +195,7 @@ export interface DoctorReport {
   skills: number;
   prompts: number;
   mcp_servers: number;
+  subagent_defs?: number;
   exec_policy_rules: number;
   hooks: number;
   sandbox_network_access: boolean;

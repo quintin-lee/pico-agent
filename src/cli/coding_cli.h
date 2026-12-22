@@ -98,6 +98,11 @@ int pico_cli_run_features(int argc, char** argv);
 int pico_cli_run_doctor(int argc, char** argv);
 
 /**
+ * @brief Inspect and scaffold built-in/custom subagent definitions.
+ */
+int pico_cli_run_agents(int argc, char** argv);
+
+/**
  * @brief Validate text (optionally wrapped in markdown code fences) against a JSON Schema subset.
  */
 bool pico_cli_validate_json_schema(const char*         text,

@@ -2414,10 +2414,8 @@ exec_subagent_spawn_common(const ai_tool_context_t* ctx,
         .max_depth_override = ctx->subagent_max_depth,
         .max_turns = max_turns,
         .provider_id = ctx->provider_id,
-        .model_name = csilk_json_get_string(args, "model") &&
-                              csilk_json_get_string(args, "model")[0]
-                          ? csilk_json_get_string(args, "model")
-                          : ctx->model_name,
+        .model_name = csilk_json_get_string(args, "model"),
+        .parent_model_name = ctx->model_name,
         .reasoning_effort = csilk_json_get_string(args, "reasoning_effort"),
         .tools_override = csilk_json_get_string(args, "tools"),
         .enable_web_search = ctx->enable_web_search,

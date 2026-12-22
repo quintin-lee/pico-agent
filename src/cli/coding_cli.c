@@ -12,6 +12,7 @@
 #include "services/ai/coding/coding_prompts.h"
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai/coding/coding_skills.h"
+#include "services/ai/coding/coding_subagent.h"
 #include "services/ai/coding/coding_types.h"
 #include "services/ai/model/vision.h"
 #include "services/ai/policy/permission.h"
@@ -189,6 +190,7 @@ pico_local_runtime_init(const char* explicit_config_path, char* err_buf, size_t 
 void
 pico_local_runtime_shutdown(void)
 {
+    coding_subagent_shutdown_all();
     coding_bg_proc_stop_all();
     coding_local_mcp_invalidate_cache();
     coding_hooks_clear();
@@ -447,6 +449,9 @@ apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_coding_config_t
     if (out_cfg->has_mcp_pool) {
         coding_local_mcp_set_pool_enabled(out_cfg->mcp_pool);
     }
+    coding_subagent_set_limits(out_cfg->subagent_max_concurrent,
+                               out_cfg->subagent_max_depth,
+                               out_cfg->subagent_default_max_turns);
     coding_context_set_overrides(out_cfg->personality,
                                  out_cfg->developer_instructions,
                                  out_cfg->model_instructions_file);
@@ -1090,6 +1095,15 @@ run_single_turn(const char*                  workspace_root,
     rctx.session_id = 0;
     rctx.enable_coding_tools = true;
     rctx.enable_web_search = enable_web_search;
+    {
+        pico_coding_config_t scfg;
+        pico_coding_config_load(workspace_root, NULL, &scfg);
+        if (scfg.has_subagents_enabled && !scfg.subagents_enabled) {
+            snprintf(rctx.disallowed_tools,
+                     sizeof(rctx.disallowed_tools),
+                     "delegate_task,spawn_agent,send_to_agent,wait_agent,list_agents,close_agent");
+        }
+    }
     snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", workspace_root);
     for (size_t ei = 0;
          ei < extra_writable_dir_count && ei < AI_MAX_EXTRA_WRITABLE_DIRS;
@@ -4228,7 +4242,7 @@ pico_cli_run_completion(int argc, char** argv)
                "  local cur=\"${COMP_WORDS[COMP_CWORD]}\"\n"
                "  local sub=\"${COMP_WORDS[1]}\"\n"
                "  if [[ ${COMP_CWORD} -eq 1 ]]; then\n"
-               "    COMPREPLY=( $(compgen -W \"serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor app-server runner\" -- \"${cur}\") )\n"
+               "    COMPREPLY=( $(compgen -W \"serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor agents app-server runner\" -- \"${cur}\") )\n"
                "  elif [[ ${COMP_CWORD} -eq 2 ]]; then\n"
                "    case \"${sub}\" in\n"
                "      sessions) COMPREPLY=( $(compgen -W \"list search show rename delete export prune\" -- \"${cur}\") ) ;;\n"
@@ -4236,6 +4250,7 @@ pico_cli_run_completion(int argc, char** argv)
                "      config) COMPREPLY=( $(compgen -W \"show get set unset trust untrust rules profiles\" -- \"${cur}\") ) ;;\n"
                "      execpolicy) COMPREPLY=( $(compgen -W \"check validate test\" -- \"${cur}\") ) ;;\n"
                "      features) COMPREPLY=( $(compgen -W \"list enable disable\" -- \"${cur}\") ) ;;\n"
+               "      agents) COMPREPLY=( $(compgen -W \"list show create\" -- \"${cur}\") ) ;;\n"
                "      auth) COMPREPLY=( $(compgen -W \"status\" -- \"${cur}\") ) ;;\n"
                "      exec) COMPREPLY=( $(compgen -W \"resume --full-auto --auto --search --experimental-json --output-schema -o -C -m\" -- \"${cur}\") ) ;;\n"
                "      completion) COMPREPLY=( $(compgen -W \"bash zsh fish\" -- \"${cur}\") ) ;;\n"
@@ -4251,7 +4266,7 @@ pico_cli_run_completion(int argc, char** argv)
     if (strcmp(sh, "zsh") == 0) {
         printf("#compdef pico-agent\n"
                "_pico_agent() {\n"
-               "  local -a cmds=(serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor app-server runner)\n"
+               "  local -a cmds=(serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor agents app-server runner)\n"
                "  local -a flags=(-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --days --keep --all --env --header --bearer-env --with-api-key --base-url --rule --rules --rules-file --allow-network --ephemeral --json --experimental-json --codex-events --thinking --plain --version --help)\n"
                "  if (( CURRENT == 2 )); then\n"
                "    _describe 'command' cmds\n"
@@ -4262,6 +4277,7 @@ pico_cli_run_completion(int argc, char** argv)
                "      config) local -a sub=(show get set unset trust untrust rules profiles); _describe 'subcommand' sub ;;\n"
                "      execpolicy) local -a sub=(check validate test); _describe 'subcommand' sub ;;\n"
                "      features) local -a sub=(list enable disable); _describe 'subcommand' sub ;;\n"
+               "      agents) local -a sub=(list show create); _describe 'subcommand' sub ;;\n"
                "      auth) local -a sub=(status); _describe 'subcommand' sub ;;\n"
                "      completion) local -a sub=(bash zsh fish); _describe 'shell' sub ;;\n"
                "      exec) local -a sub=(resume); _describe 'subcommand' sub; _describe 'option' flags ;;\n"
@@ -4275,13 +4291,14 @@ pico_cli_run_completion(int argc, char** argv)
         return 0;
     }
     if (strcmp(sh, "fish") == 0) {
-        printf("set -l cmds serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor app-server runner\n"
+        printf("set -l cmds serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor agents app-server runner\n"
                "complete -c pico-agent -n \"not __fish_seen_subcommand_from $cmds\" -a \"$cmds\"\n"
                "complete -c pico-agent -n \"__fish_seen_subcommand_from sessions\" -a \"list search show rename delete export prune\"\n"
                "complete -c pico-agent -n \"__fish_seen_subcommand_from mcp\" -a \"list add get enable disable remove test tools resources read-resource\"\n"
                "complete -c pico-agent -n \"__fish_seen_subcommand_from config\" -a \"show get set unset trust untrust rules profiles\"\n"
                "complete -c pico-agent -n \"__fish_seen_subcommand_from execpolicy\" -a \"check validate test\"\n"
                "complete -c pico-agent -n \"__fish_seen_subcommand_from features\" -a \"list enable disable\"\n"
+               "complete -c pico-agent -n \"__fish_seen_subcommand_from agents\" -a \"list show create\"\n"
                "complete -c pico-agent -n \"__fish_seen_subcommand_from auth\" -a \"status\"\n"
                "complete -c pico-agent -n \"__fish_seen_subcommand_from exec\" -a \"resume\"\n"
                "complete -c pico-agent -l cwd -s C -d 'Workspace directory'\n"
@@ -4919,7 +4936,7 @@ pico_cli_run_features(int argc, char** argv)
                    "  pico-agent features [list] [-C <dir>] [--json]\n"
                    "  pico-agent features enable <name> [--workspace -C <dir>]\n"
                    "  pico-agent features disable <name> [--workspace -C <dir>]\n"
-                   "Features: web_search, hooks, mcp_pool, auto_compact, bell, thinking\n");
+                   "Features: web_search, hooks, mcp_pool, auto_compact, bell, thinking, subagents\n");
             return 0;
         } else if ((strcmp(a, "-C") == 0 || strcmp(a, "--cwd") == 0) && i + 1 < argc) {
             cwd = argv[++i];
@@ -4963,6 +4980,7 @@ pico_cli_run_features(int argc, char** argv)
     bool f_ac = (cfg.auto_compact_pct >= 0);
     bool f_bl = cfg.has_bell ? cfg.bell : false;
     bool f_th = cfg.has_thinking ? cfg.enable_thinking : false;
+    bool f_sa = cfg.has_subagents_enabled ? cfg.subagents_enabled : true;
 
     if (json_out) {
         csilk_json_t* o = csilk_json_object();
@@ -4972,6 +4990,7 @@ pico_cli_run_features(int argc, char** argv)
         csilk_json_add_bool(o, "auto_compact", f_ac);
         csilk_json_add_bool(o, "bell", f_bl);
         csilk_json_add_bool(o, "thinking", f_th);
+        csilk_json_add_bool(o, "subagents", f_sa);
         char* s = csilk_json_serialize(o, NULL);
         csilk_json_free(o);
         if (s) {
@@ -4986,6 +5005,7 @@ pico_cli_run_features(int argc, char** argv)
         printf("  auto_compact  %s  (Auto-compact history near context threshold)\n", f_ac ? "on " : "off");
         printf("  bell          %s  (Ring terminal bell on turn completion)\n", f_bl ? "on " : "off");
         printf("  thinking      %s  (Enable reasoning/thinking output by default)\n", f_th ? "on " : "off");
+        printf("  subagents     %s  (Enable delegate_task & async subagent tools)\n", f_sa ? "on " : "off");
     }
     return 0;
 }
@@ -5089,6 +5109,13 @@ pico_cli_run_doctor(int argc, char** argv)
 
     coding_local_mcp_server_info_t mcp_srvs[32];
     size_t                         mcp_cnt = coding_local_mcp_list_servers(ws_real, mcp_srvs, 32);
+    coding_subagent_def_t          sa_defs[32];
+    size_t                         sa_def_cnt = coding_subagent_discover_defs(ws_real, sa_defs, 32);
+    int                            sa_mc = 0, sa_md = 0, sa_mt = 0;
+    coding_subagent_set_limits(cfg.subagent_max_concurrent,
+                               cfg.subagent_max_depth,
+                               cfg.subagent_default_max_turns);
+    coding_subagent_get_limits(&sa_mc, &sa_md, &sa_mt);
 
     ai_sandbox_mode_t    sb = cfg.has_sandbox ? cfg.sandbox : AI_SANDBOX_WORKSPACE_WRITE;
     ai_approval_policy_t ap = cfg.has_approval ? cfg.approval : AI_APPROVAL_ON_REQUEST;
@@ -5127,6 +5154,13 @@ pico_cli_run_doctor(int argc, char** argv)
         csilk_json_add_number(o, "skills_count", (double)skill_cnt);
         csilk_json_add_number(o, "prompts_count", (double)prompt_cnt);
         csilk_json_add_number(o, "mcp_servers_count", (double)mcp_cnt);
+        csilk_json_add_number(o, "subagent_defs_count", (double)sa_def_cnt);
+        csilk_json_add_bool(o, "subagents_enabled", cfg.has_subagents_enabled ? cfg.subagents_enabled : true);
+        csilk_json_t* slim = csilk_json_object();
+        csilk_json_add_number(slim, "max_concurrent", (double)sa_mc);
+        csilk_json_add_number(slim, "max_depth", (double)sa_md);
+        csilk_json_add_number(slim, "default_max_turns", (double)sa_mt);
+        csilk_json_add_object(o, "subagent_limits", slim);
         char* s = csilk_json_serialize(o, NULL);
         csilk_json_free(o);
         if (s) {
@@ -5157,12 +5191,192 @@ pico_cli_run_doctor(int argc, char** argv)
                f_ws ? "on" : "off",
                f_hk ? "on" : "off",
                f_mp ? "on" : "off");
-        printf("  discovery:     instructions=%zu rules=%zu skills=%zu prompts=%zu mcp=%zu\n",
+        printf("  discovery:     instructions=%zu rules=%zu skills=%zu prompts=%zu mcp=%zu agents=%zu\n",
                instr_cnt,
                cfg.exec_rule_count,
                skill_cnt,
                prompt_cnt,
-               mcp_cnt);
+               mcp_cnt,
+               sa_def_cnt);
+    }
+    return 0;
+}
+
+int
+pico_cli_run_agents(int argc, char** argv)
+{
+    const char* sub = "list";
+    int         start = 0;
+    if (argc > 0 && argv[0][0] != '-') {
+        sub = argv[0];
+        start = 1;
+    }
+
+    const char*       cwd = ".";
+    const char*       target = NULL;
+    const char*       desc = NULL;
+    ai_sandbox_mode_t mode = AI_SANDBOX_READ_ONLY;
+    bool              workspace = false;
+    bool              json_out = false;
+
+    for (int i = start; i < argc; i++) {
+        const char* a = argv[i];
+        if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
+            printf("Usage:\n"
+                   "  pico-agent agents [list] [-C <dir>] [--json]\n"
+                   "  pico-agent agents show <name> [-C <dir>] [--json]\n"
+                   "  pico-agent agents create <name> [-C <dir>] [--workspace] [--mode read-only|workspace-write] [--description <text>]\n");
+            return 0;
+        } else if ((strcmp(a, "-C") == 0 || strcmp(a, "--cwd") == 0) && i + 1 < argc) {
+            cwd = argv[++i];
+        } else if (strcmp(a, "--workspace") == 0) {
+            workspace = true;
+        } else if (strcmp(a, "--mode") == 0 && i + 1 < argc) {
+            mode = ai_sandbox_mode_from_string(argv[++i]);
+        } else if (strcmp(a, "--description") == 0 && i + 1 < argc) {
+            desc = argv[++i];
+        } else if (strcmp(a, "--json") == 0) {
+            json_out = true;
+        } else if (!target) {
+            target = a;
+        } else {
+            fprintf(stderr, "Error: unknown option '%s'\n", a);
+            return 1;
+        }
+    }
+
+    char ws_real[PATH_MAX];
+    if (!realpath(cwd, ws_real)) {
+        snprintf(ws_real, sizeof(ws_real), "%s", cwd);
+    }
+
+    if (strcmp(sub, "create") == 0) {
+        if (!target || !target[0]) {
+            fprintf(stderr, "Error: agent name is required\n");
+            return 1;
+        }
+        char out_path[PATH_MAX] = {0};
+        char err[256] = {0};
+        if (coding_subagent_create_def_file(ws_real,
+                                            workspace,
+                                            target,
+                                            desc,
+                                            mode,
+                                            out_path,
+                                            sizeof(out_path),
+                                            err,
+                                            sizeof(err)) != 0) {
+            fprintf(stderr, "Error: %s\n", err[0] ? err : "failed to create agent definition");
+            return 1;
+        }
+        printf("Created agent definition: %s\n", out_path);
+        return 0;
+    }
+
+    if (strcmp(sub, "show") == 0) {
+        if (!target || !target[0]) {
+            fprintf(stderr, "Error: agent name is required\n");
+            return 1;
+        }
+        coding_subagent_def_t def;
+        if (!coding_subagent_find_def(ws_real, target, &def)) {
+            fprintf(stderr, "Error: agent definition '%s' not found\n", target);
+            return 1;
+        }
+        if (json_out) {
+            csilk_json_t* o = csilk_json_object();
+            csilk_json_add_string(o, "name", def.name);
+            csilk_json_add_string(o, "source", def.source);
+            csilk_json_add_string(o, "mode", ai_sandbox_mode_to_string(def.mode));
+            csilk_json_add_string(o, "description", def.description);
+            if (def.model[0]) {
+                csilk_json_add_string(o, "model", def.model);
+            }
+            if (def.reasoning_effort[0]) {
+                csilk_json_add_string(o, "reasoning_effort", def.reasoning_effort);
+            }
+            csilk_json_add_number(o, "max_turns", (double)def.max_turns);
+            if (def.tools[0]) {
+                csilk_json_add_string(o, "tools", def.tools);
+            }
+            if (def.disallowed_tools[0]) {
+                csilk_json_add_string(o, "disallowed_tools", def.disallowed_tools);
+            }
+            if (def.path[0]) {
+                csilk_json_add_string(o, "path", def.path);
+            }
+            csilk_json_add_string(o, "system_prompt", def.system_prompt);
+            char* s = csilk_json_serialize(o, NULL);
+            csilk_json_free(o);
+            if (s) {
+                printf("%s\n", s);
+                free(s);
+            }
+        } else {
+            printf("Name:        %s (%s)\n", def.name, def.source);
+            printf("Mode:        %s\n", ai_sandbox_mode_to_string(def.mode));
+            printf("Max turns:   %d\n", def.max_turns);
+            if (def.model[0]) {
+                printf("Model:       %s\n", def.model);
+            }
+            if (def.reasoning_effort[0]) {
+                printf("Effort:      %s\n", def.reasoning_effort);
+            }
+            if (def.tools[0]) {
+                printf("Tools:       %s\n", def.tools);
+            }
+            if (def.disallowed_tools[0]) {
+                printf("Disallowed:  %s\n", def.disallowed_tools);
+            }
+            if (def.path[0]) {
+                printf("Path:        %s\n", def.path);
+            }
+            printf("Description: %s\n\n%s\n", def.description, def.system_prompt);
+        }
+        return 0;
+    }
+
+    if (strcmp(sub, "list") != 0) {
+        fprintf(stderr, "Error: unknown agents subcommand '%s' (expected list|show|create)\n", sub);
+        return 1;
+    }
+
+    coding_subagent_def_t defs[32];
+    size_t                n = coding_subagent_discover_defs(ws_real, defs, 32);
+    if (json_out) {
+        csilk_json_t* arr = csilk_json_array();
+        for (size_t i = 0; i < n; i++) {
+            csilk_json_t* o = csilk_json_object();
+            csilk_json_add_string(o, "name", defs[i].name);
+            csilk_json_add_string(o, "source", defs[i].source);
+            csilk_json_add_string(o, "mode", ai_sandbox_mode_to_string(defs[i].mode));
+            csilk_json_add_string(o, "description", defs[i].description);
+            csilk_json_add_number(o, "max_turns", (double)defs[i].max_turns);
+            if (defs[i].tools[0]) {
+                csilk_json_add_string(o, "tools", defs[i].tools);
+            }
+            if (defs[i].path[0]) {
+                csilk_json_add_string(o, "path", defs[i].path);
+            }
+            csilk_json_array_append(arr, o);
+        }
+        csilk_json_t* res = csilk_json_object();
+        csilk_json_add_array(res, "agents", arr);
+        char* s = csilk_json_serialize(res, NULL);
+        csilk_json_free(res);
+        if (s) {
+            printf("%s\n", s);
+            free(s);
+        }
+    } else {
+        printf("Available subagent definitions (%zu):\n", n);
+        for (size_t i = 0; i < n; i++) {
+            printf("  %-14s  [%-9s]  %-15s  %s\n",
+                   defs[i].name,
+                   defs[i].source,
+                   ai_sandbox_mode_to_string(defs[i].mode),
+                   defs[i].description);
+        }
     }
     return 0;
 }
