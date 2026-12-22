@@ -645,7 +645,7 @@ static const slash_cmd_t k_slash_cmds[] = {
     {"/plan", "Switch to read-only PLAN mode (/plan <task>)"},
     {"/personality", "Set communication style (pragmatic|friendly|terse)"},
     {"/features", "Toggle feature flags interactively (/experimental)"},
-    {"/hooks", "Show configured PreToolUse/PostToolUse/Stop hooks"},
+    {"/hooks", "Show configured lifecycle hooks (SessionStart/PreToolUse/PostToolUse/Stop/...)"},
     {"/steer", "Steer active turn at next tool boundary"},
     {"/find", "Search transcript entries (Ctrl+F)"},
     {"/theme", "Switch TUI theme (codex|nord|mono)"},
@@ -807,6 +807,9 @@ typedef struct {
     bool                 enable_thinking;
     bool                 ephemeral;
     bool                 bwrap_ok;
+    bool                 landlock_ok;
+    int                  landlock_abi;
+    char*                session_start_hook_ctx;
     char                 extra_writable_dirs[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX];
     size_t               extra_writable_dir_count;
 
@@ -909,6 +912,9 @@ typedef struct {
     size_t          cursor;
     bool            in_paste;
     bool            paste_prev_cr;
+    sbuf_t          paste_buf;
+    char*           pasted_chunks[8];
+    size_t          pasted_count;
     char            in_buf[TUI_IN_BUF_CAP];
     size_t          in_len;
     bool            esc_pending;
@@ -1917,6 +1923,79 @@ tui_pop_trailing_user_locked(tui_app_t* app)
     }
 }
 
+static const char*
+tui_sandbox_backend_label(const tui_app_t* app)
+{
+    if (!app) {
+        return "direct";
+    }
+    if (app->sandbox == AI_SANDBOX_DANGER_FULL_ACCESS) {
+        return "danger-full-access";
+    }
+    if (app->bwrap_ok) {
+        return "bwrap";
+    }
+    if (app->landlock_ok) {
+        return "landlock";
+    }
+    return "direct";
+}
+
+static void
+tui_clear_pasted_chunks(tui_app_t* app)
+{
+    if (!app) {
+        return;
+    }
+    for (size_t i = 0; i < app->pasted_count && i < 8; i++) {
+        free(app->pasted_chunks[i]);
+        app->pasted_chunks[i] = NULL;
+    }
+    app->pasted_count = 0;
+}
+
+static char*
+tui_expand_paste_pills(tui_app_t* app, const char* raw)
+{
+    if (!raw) {
+        return NULL;
+    }
+    if (!app || app->pasted_count == 0 || strstr(raw, "[Pasted #") == NULL) {
+        return strdup(raw);
+    }
+    sbuf_t out = {0};
+    const char* p = raw;
+    while (*p) {
+        if (strncmp(p, "[Pasted #", 9) == 0) {
+            char* end = NULL;
+            long  idx = strtol(p + 9, &end, 10);
+            if (end && end != p + 9 && *end == ':' && idx >= 1 && (size_t)idx <= app->pasted_count) {
+                const char* close_b = strchr(end, ']');
+                if (close_b && app->pasted_chunks[idx - 1]) {
+                    sb_append(&out, app->pasted_chunks[idx - 1]);
+                    p = close_b + 1;
+                    continue;
+                }
+            }
+        }
+        sb_append_n(&out, p, 1);
+        p++;
+    }
+    return out.data ? out.data : strdup("");
+}
+
+static bool
+tui_is_exploration_tool_entry(const tui_entry_t* e)
+{
+    if (!e || e->kind != ENTRY_TOOL || !e->done || e->is_err) {
+        return false;
+    }
+    return (strcmp(e->title, "read_file") == 0 ||
+            strcmp(e->title, "list_dir") == 0 ||
+            strcmp(e->title, "search_files") == 0 ||
+            strcmp(e->title, "find_files") == 0);
+}
+
 static void*
 tui_turn_worker(void* arg)
 {
@@ -1924,6 +2003,7 @@ tui_turn_worker(void* arg)
 
     char   ws_copy[PATH_MAX];
     char*  raw_prompt = NULL;
+    char*  ss_hook_ctx = NULL;
     char   img_copies[AI_VISION_MAX_IMAGES][PATH_MAX];
     size_t img_cnt = 0;
     char   prov_copy[64] = {0};
@@ -1942,6 +2022,10 @@ tui_turn_worker(void* arg)
     snprintf(mod_copy, sizeof(mod_copy), "%s", app->model);
     snprintf(sid_copy_pre, sizeof(sid_copy_pre), "%s", app->session_id);
     snprintf(plan_copy_pre, sizeof(plan_copy_pre), "%s", app->active_plan_json);
+    if (app->session_start_hook_ctx) {
+        ss_hook_ctx = app->session_start_hook_ctx;
+        app->session_start_hook_ctx = NULL;
+    }
     pico_undo_format_touched_files(&app->undo_stack, touched_copy_pre, sizeof(touched_copy_pre));
     ac_pct = coding_compact_resolve_threshold_pct(app->auto_compact_pct);
     cfg_cw = app->context_window;
@@ -1954,7 +2038,7 @@ tui_turn_worker(void* arg)
     }
     app->pending_image_count = 0;
     if (ac_pct > 0 && app->history && csilk_json_array_size(app->history) > 4) {
-        int    eff_cw = coding_compact_resolve_context_window(cfg_cw);
+        int    eff_cw = coding_compact_resolve_context_window_for_model(cfg_cw, mod_copy);
         size_t est_tok = coding_compact_estimate_history_tokens(app->history);
         size_t eff_tok = coding_compact_effective_context_tokens(est_tok, last_pt);
         if ((int)((eff_tok * 100) / (size_t)eff_cw) >= ac_pct) {
@@ -2019,10 +2103,60 @@ tui_turn_worker(void* arg)
         tui_wake(app);
     }
 
+    char  ups_block[512] = {0};
+    char* prompt_hook_ctx = NULL;
+    if (!coding_hooks_run_user_prompt_submit(ws_copy,
+                                             sid_copy_pre,
+                                             raw_prompt ? raw_prompt : "",
+                                             &prompt_hook_ctx,
+                                             ups_block,
+                                             sizeof(ups_block))) {
+        char emsg[640];
+        snprintf(emsg,
+                 sizeof(emsg),
+                 "Prompt blocked by UserPromptSubmit hook: %s",
+                 ups_block[0] ? ups_block : "blocked");
+        free(raw_prompt);
+        free(ss_hook_ctx);
+        free(prompt_hook_ctx);
+        pthread_mutex_lock(&app->state_lock);
+        tui_add_entry_locked(app, ENTRY_ERROR, "", emsg);
+        app->turn_running = false;
+        app->shell_mode = false;
+        app->approval_pending = false;
+        app->has_active_asst = false;
+        app->has_active_think = false;
+        app->dirty = true;
+        pthread_mutex_unlock(&app->state_lock);
+        tui_wake(app);
+        return NULL;
+    }
+
     char  attached[512] = {0};
     char* prompt_for_retry = strdup(raw_prompt ? raw_prompt : "");
     char* expanded = pico_cli_expand_at_mentions(ws_copy, raw_prompt ? raw_prompt : "", attached, sizeof(attached));
     free(raw_prompt);
+    if ((ss_hook_ctx && ss_hook_ctx[0]) || (prompt_hook_ctx && prompt_hook_ctx[0])) {
+        size_t need = (expanded ? strlen(expanded) : 0) +
+                      (ss_hook_ctx ? strlen(ss_hook_ctx) + 32 : 0) +
+                      (prompt_hook_ctx ? strlen(prompt_hook_ctx) + 32 : 0) + 16;
+        char* with_hk = (char*)malloc(need);
+        if (with_hk) {
+            snprintf(with_hk, need, "%s", expanded ? expanded : "");
+            if (ss_hook_ctx && ss_hook_ctx[0]) {
+                strcat(with_hk, "\n\n[SESSION HOOK CONTEXT]\n");
+                strcat(with_hk, ss_hook_ctx);
+            }
+            if (prompt_hook_ctx && prompt_hook_ctx[0]) {
+                strcat(with_hk, "\n\n[PROMPT HOOK CONTEXT]\n");
+                strcat(with_hk, prompt_hook_ctx);
+            }
+            free(expanded);
+            expanded = with_hk;
+        }
+    }
+    free(ss_hook_ctx);
+    free(prompt_hook_ctx);
     char  sk_attached[256] = {0};
     char* expanded2 = coding_skills_expand_dollar_mentions(
         ws_copy, expanded ? expanded : "", sk_attached, sizeof(sk_attached));
@@ -2085,7 +2219,8 @@ tui_turn_worker(void* arg)
     rctx.session_id = 0;
     rctx.enable_coding_tools = true;
     rctx.enable_web_search = ws_enabled;
-    rctx.context_window = coding_compact_resolve_context_window(app->context_window);
+    rctx.context_window = coding_compact_resolve_context_window_for_model(
+        app->context_window, app->model);
     rctx.auto_compact_pct = app->auto_compact_pct;
     snprintf(rctx.compact_session_id, sizeof(rctx.compact_session_id), "%s", app->session_id);
     snprintf(rctx.active_plan_json, sizeof(rctx.active_plan_json), "%s", app->active_plan_json);
@@ -3791,6 +3926,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
         sb_clear(&app->last_failed_prompt);
         sb_clear(&app->last_failed_display_prompt);
         app->last_failed_image_count = 0;
+        tui_clear_pasted_chunks(app);
         char msg[160];
         snprintf(msg, sizeof(msg), "Conversation and session approvals cleared. New session: %s", app->session_id);
         tui_add_entry_locked(app, ENTRY_SYSTEM, "", msg);
@@ -4208,7 +4344,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
             ap_copy = app->approval;
             hcnt = app->history ? csilk_json_array_size(app->history) : 0;
             est_tok = app->history ? coding_compact_estimate_history_tokens(app->history) : 0;
-            cw = coding_compact_resolve_context_window(app->context_window);
+            cw = coding_compact_resolve_context_window_for_model(app->context_window, app->model);
             pthread_mutex_unlock(&app->state_lock);
 
             coding_subagent_route_input_t rin = {
@@ -4427,7 +4563,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
                  app->reasoning_effort[0] ? app->reasoning_effort : "auto",
                  ai_sandbox_mode_to_string(app->sandbox),
                  ai_approval_policy_to_string(app->approval),
-                 app->bwrap_ok ? "bwrap" : "direct",
+                 tui_sandbox_backend_label(app),
                  (cfg.has_sandbox_network && cfg.sandbox_network_access) ? "allow" : "blocked",
                  app->enable_web_search ? "on" : "off",
                  app->auto_compact_pct > 0 ? app->auto_compact_pct : 0,
@@ -4490,8 +4626,10 @@ tui_handle_slash(tui_app_t* app, const char* line)
         char                           inst_paths[34][PATH_MAX];
         size_t                         inst_cnt = coding_discover_instruction_files(ws_copy, inst_paths, 34);
         sb_printf(&b,
-                  "Policy:    net=%s | mouse=%s | history=%s | verbosity=%s | doc_max=%d\n"
+                  "Policy:    backend=%s (landlock abi=%d) | net=%s | mouse=%s | history=%s | verbosity=%s | doc_max=%d\n"
                   "Counts:    rules=%zu | hooks=%zu | mcp_servers=%zu | instructions=%zu\n",
+                  tui_sandbox_backend_label(app),
+                  app->landlock_abi,
                   (cfg.has_sandbox_network && cfg.sandbox_network_access) ? "allow" : "blocked",
                   cfg.tui_mouse_scroll ? "on" : "off",
                   cfg.history_disabled ? "none" : "save-all",
@@ -4895,23 +5033,39 @@ tui_handle_slash(tui_app_t* app, const char* line)
         bool   en = coding_hooks_is_enabled();
         sbuf_t b = {0};
         sb_printf(&b, "Lifecycle hooks: %s\n", en ? "enabled" : "disabled");
-        sb_printf(&b, "  PreToolUse  (%zu)\n", hk.pre_tool_use_count);
+        sb_printf(&b, "  SessionStart     (%zu)\n", hk.session_start_count);
+        for (size_t i = 0; i < hk.session_start_count; i++) {
+            sb_printf(&b, "    - %s\n", hk.session_start[i]);
+        }
+        sb_printf(&b, "  UserPromptSubmit (%zu)\n", hk.user_prompt_submit_count);
+        for (size_t i = 0; i < hk.user_prompt_submit_count; i++) {
+            sb_printf(&b, "    - %s\n", hk.user_prompt_submit[i]);
+        }
+        sb_printf(&b, "  PreToolUse       (%zu)\n", hk.pre_tool_use_count);
         for (size_t i = 0; i < hk.pre_tool_use_count; i++) {
-            sb_printf(&b, "    - %s\n", hk.pre_tool_use[i]);
+            if (hk.pre_tool_matchers[i][0]) {
+                sb_printf(&b, "    - [%s] %s\n", hk.pre_tool_matchers[i], hk.pre_tool_use[i]);
+            } else {
+                sb_printf(&b, "    - %s\n", hk.pre_tool_use[i]);
+            }
         }
-        sb_printf(&b, "  PostToolUse (%zu)\n", hk.post_tool_use_count);
+        sb_printf(&b, "  PostToolUse      (%zu)\n", hk.post_tool_use_count);
         for (size_t i = 0; i < hk.post_tool_use_count; i++) {
-            sb_printf(&b, "    - %s\n", hk.post_tool_use[i]);
+            if (hk.post_tool_matchers[i][0]) {
+                sb_printf(&b, "    - [%s] %s\n", hk.post_tool_matchers[i], hk.post_tool_use[i]);
+            } else {
+                sb_printf(&b, "    - %s\n", hk.post_tool_use[i]);
+            }
         }
-        sb_printf(&b, "  Stop        (%zu)\n", hk.stop_count);
+        sb_printf(&b, "  Stop             (%zu)\n", hk.stop_count);
         for (size_t i = 0; i < hk.stop_count; i++) {
             sb_printf(&b, "    - %s\n", hk.stop[i]);
         }
-        sb_printf(&b, "  PreCompact  (%zu)\n", hk.pre_compact_count);
+        sb_printf(&b, "  PreCompact       (%zu)\n", hk.pre_compact_count);
         for (size_t i = 0; i < hk.pre_compact_count; i++) {
             sb_printf(&b, "    - %s\n", hk.pre_compact[i]);
         }
-        sb_printf(&b, "  PostCompact (%zu)\n", hk.post_compact_count);
+        sb_printf(&b, "  PostCompact      (%zu)\n", hk.post_compact_count);
         for (size_t i = 0; i < hk.post_compact_count; i++) {
             sb_printf(&b, "    - %s\n", hk.post_compact[i]);
         }
@@ -4975,7 +5129,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
                  trust_lvl[0] ? trust_lvl : "unset",
                  ai_sandbox_mode_to_string(app->sandbox),
                  ai_approval_policy_to_string(app->approval),
-                 app->bwrap_ok ? "bwrap" : "direct",
+                 tui_sandbox_backend_label(app),
                  app->provider[0] ? app->provider : "default",
                  app->model[0] ? "/" : "",
                  app->model[0] ? app->model : "",
@@ -5001,7 +5155,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
                  coding_compact_effective_context_tokens(
                      coding_compact_estimate_history_tokens(app->history),
                      app->last_prompt_tokens),
-                 coding_compact_resolve_context_window(app->context_window),
+                 coding_compact_resolve_context_window_for_model(app->context_window, app->model),
                  app->compact_count,
                  app->turn_count,
                  app->session_tool_calls,
@@ -5028,13 +5182,24 @@ tui_handle_slash(tui_app_t* app, const char* line)
             sbuf_t b = {0};
             sb_printf(&b, "Saved sessions (%s):\n", all ? "all workspaces" : "this workspace");
             for (int i = 0; i < cnt; i++) {
-                sb_printf(&b,
-                          "  [%d] %s  (%d msgs, %d tok)  %s\n",
-                          i + 1,
-                          items[i].id,
-                          items[i].message_count,
-                          items[i].total_tokens,
-                          items[i].title[0] ? items[i].title : "(untitled)");
+                if (items[i].git_branch[0]) {
+                    sb_printf(&b,
+                              "  [%d] %s  [%s] (%d msgs, %d tok)  %s\n",
+                              i + 1,
+                              items[i].id,
+                              items[i].git_branch,
+                              items[i].message_count,
+                              items[i].total_tokens,
+                              items[i].title[0] ? items[i].title : "(untitled)");
+                } else {
+                    sb_printf(&b,
+                              "  [%d] %s  (%d msgs, %d tok)  %s\n",
+                              i + 1,
+                              items[i].id,
+                              items[i].message_count,
+                              items[i].total_tokens,
+                              items[i].title[0] ? items[i].title : "(untitled)");
+                }
             }
             sb_append(&b, "Use /resume <index|id> to switch.");
             tui_add_system_msg(app, b.data ? b.data : "");
@@ -5327,7 +5492,8 @@ tui_submit_input(tui_app_t* app)
     if (raw[0] == '\0') {
         return;
     }
-    char* copy = strdup(raw);
+    char* copy = tui_expand_paste_pills(app, raw);
+    tui_clear_pasted_chunks(app);
     if (!copy) {
         return;
     }
@@ -5451,7 +5617,7 @@ render_banner_card(vlines_t* vl, const tui_app_t* app, int max_cols)
              sizeof(mode_buf),
              "mode:  %s/%s · approval: %s · session: %s",
              ai_sandbox_mode_to_string(app->sandbox),
-             app->bwrap_ok ? "bwrap" : "direct",
+             tui_sandbox_backend_label(app),
              ai_approval_policy_to_string(app->approval),
              app->session_id);
 
@@ -6584,6 +6750,72 @@ tui_render_frame(tui_app_t* app)
     vlines_t vl = {0};
     for (size_t i = 0; i < app->entry_count; i++) {
         const tui_entry_t* e = &app->entries[i];
+        if (!expand && tui_is_exploration_tool_entry(e)) {
+            size_t j = i + 1;
+            while (j < app->entry_count && tui_is_exploration_tool_entry(&app->entries[j])) {
+                j++;
+            }
+            if (j - i >= 2) {
+                size_t  reads = 0;
+                size_t  lists = 0;
+                size_t  searches = 0;
+                int64_t total_ms = 0;
+                for (size_t k = i; k < j; k++) {
+                    const tui_entry_t* ke = &app->entries[k];
+                    if (strcmp(ke->title, "read_file") == 0) {
+                        reads++;
+                    } else if (strcmp(ke->title, "list_dir") == 0) {
+                        lists++;
+                    } else {
+                        searches++;
+                    }
+                    if (ke->elapsed_ms > 0) {
+                        total_ms += ke->elapsed_ms;
+                    }
+                }
+                char   sum[256];
+                size_t pos = 0;
+                pos += (size_t)snprintf(sum + pos, sizeof(sum) - pos, "✓ Explored ");
+                bool need_comma = false;
+                if (reads > 0 && pos < sizeof(sum)) {
+                    pos += (size_t)snprintf(
+                        sum + pos, sizeof(sum) - pos, "%zu %s", reads, reads == 1 ? "read" : "reads");
+                    need_comma = true;
+                }
+                if (lists > 0 && pos < sizeof(sum)) {
+                    pos += (size_t)snprintf(sum + pos,
+                                            sizeof(sum) - pos,
+                                            "%s%zu %s",
+                                            need_comma ? ", " : "",
+                                            lists,
+                                            lists == 1 ? "list" : "lists");
+                    need_comma = true;
+                }
+                if (searches > 0 && pos < sizeof(sum)) {
+                    pos += (size_t)snprintf(sum + pos,
+                                            sizeof(sum) - pos,
+                                            "%s%zu %s",
+                                            need_comma ? ", " : "",
+                                            searches,
+                                            searches == 1 ? "search" : "searches");
+                }
+                if (total_ms > 0 && pos < sizeof(sum)) {
+                    if (total_ms < 1000) {
+                        pos += (size_t)snprintf(
+                            sum + pos, sizeof(sum) - pos, " (%lldms)", (long long)total_ms);
+                    } else {
+                        pos += (size_t)snprintf(
+                            sum + pos, sizeof(sum) - pos, " (%.1fs)", (double)total_ms / 1000.0);
+                    }
+                }
+                if (pos < sizeof(sum)) {
+                    snprintf(sum + pos, sizeof(sum) - pos, " — Ctrl+O expand");
+                }
+                vl_push_wrapped(&vl, "  ", ANSI_DIM, sum, cols);
+                i = j - 1;
+                continue;
+            }
+        }
         switch (e->kind) {
         case ENTRY_BANNER:
             render_banner_card(&vl, app, cols);
@@ -6928,7 +7160,8 @@ tui_render_frame(tui_app_t* app)
         sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
         size_t est_tok = coding_compact_estimate_history_tokens(app->history);
         size_t ctx_tok = coding_compact_effective_context_tokens(est_tok, app->last_prompt_tokens);
-        long   ctx_win = (long)coding_compact_resolve_context_window(app->context_window);
+        long   ctx_win = (long)coding_compact_resolve_context_window_for_model(
+            app->context_window, app->model);
         int    ctx_pct = (int)((ctx_tok * 100) / (size_t)ctx_win);
         if (ctx_pct > 100) {
             ctx_pct = 100;
@@ -7971,27 +8204,55 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
     if (ev->kind == EV_PASTE_START) {
         app->in_paste = true;
         app->paste_prev_cr = false;
+        sb_clear(&app->paste_buf);
         return;
     }
     if (ev->kind == EV_PASTE_END) {
         app->in_paste = false;
         app->paste_prev_cr = false;
+        if (app->paste_buf.data && app->paste_buf.len > 0) {
+            size_t nl_cnt = 0;
+            for (size_t pi = 0; pi < app->paste_buf.len; pi++) {
+                if (app->paste_buf.data[pi] == '\n') {
+                    nl_cnt++;
+                }
+            }
+            if ((nl_cnt >= 3 || app->paste_buf.len >= 240) && app->pasted_count < 8) {
+                char* saved = strdup(app->paste_buf.data);
+                if (saved) {
+                    app->pasted_chunks[app->pasted_count++] = saved;
+                    char pill[64];
+                    snprintf(pill,
+                             sizeof(pill),
+                             "[Pasted #%zu: %zu lines, %zu chars]",
+                             app->pasted_count,
+                             nl_cnt + 1,
+                             app->paste_buf.len);
+                    tui_insert_bytes(app, pill, strlen(pill));
+                } else {
+                    tui_insert_bytes(app, app->paste_buf.data, app->paste_buf.len);
+                }
+            } else {
+                tui_insert_bytes(app, app->paste_buf.data, app->paste_buf.len);
+            }
+            sb_clear(&app->paste_buf);
+        }
         return;
     }
     if (app->in_paste) {
         if (ev->kind == EV_ENTER) {
-            tui_insert_bytes(app, "\n", 1);
+            sb_append_n(&app->paste_buf, "\n", 1);
             app->paste_prev_cr = true;
         } else if (ev->kind == EV_NEWLINE) {
             if (!app->paste_prev_cr) {
-                tui_insert_bytes(app, "\n", 1);
+                sb_append_n(&app->paste_buf, "\n", 1);
             }
             app->paste_prev_cr = false;
         } else if (ev->kind == EV_TAB) {
-            tui_insert_bytes(app, "\t", 1);
+            sb_append_n(&app->paste_buf, "\t", 1);
             app->paste_prev_cr = false;
         } else if (ev->kind == EV_CHAR && ev->utf8_len > 0) {
-            tui_insert_bytes(app, ev->utf8, ev->utf8_len);
+            sb_append_n(&app->paste_buf, ev->utf8, ev->utf8_len);
             app->paste_prev_cr = false;
         }
         return;
@@ -8844,6 +9105,12 @@ pico_tui_run(const pico_tui_options_t* opts)
                                    scfg.subagent_default_max_turns);
         coding_subagent_set_auto_mode(
             coding_subagent_auto_mode_from_string(app.subagent_auto_mode));
+        if (scfg.tui_theme[0]) {
+            const char* nc = getenv("NO_COLOR");
+            if (!(nc && nc[0])) {
+                snprintf(app.theme, sizeof(app.theme), "%.15s", scfg.tui_theme);
+            }
+        }
     }
     app.auto_compact_pct = (opts->auto_compact_pct == 0) ? 80 : opts->auto_compact_pct;
     app.enable_bell = opts->enable_bell;
@@ -8864,6 +9131,13 @@ pico_tui_run(const pico_tui_options_t* opts)
         }
     }
     app.bwrap_ok = coding_bwrap_available();
+    app.landlock_ok = coding_landlock_available();
+    app.landlock_abi = coding_landlock_abi_version();
+    coding_hooks_run_session_start(
+        app.workspace_root,
+        app.session_id,
+        (opts->resume_session_id || opts->continue_latest) ? "resume" : "tui",
+        &app.session_start_hook_ctx);
     char prov_eff[64] = {0};
     char model_eff[128] = {0};
     char prov_warn[256] = {0};
@@ -9118,6 +9392,10 @@ pico_tui_run(const pico_tui_options_t* opts)
         free(app.input_hist[i]);
     }
     tui_clear_at_cache(&app);
+    tui_clear_pasted_chunks(&app);
+    sb_free(&app.paste_buf);
+    free(app.session_start_hook_ctx);
+    app.session_start_hook_ctx = NULL;
     sb_free(&app.input);
     sb_free(&app.hist_draft);
     sb_free(&app.active_prompt);
