@@ -1,4 +1,5 @@
 #include "cli/coding_tui.h"
+#include "cli/coding_config.h"
 #include "cli/coding_session.h"
 
 #include "application/ai/config_provider.h"
@@ -6,6 +7,7 @@
 #include "services/ai/coding/coding_context.h"
 #include "services/ai/coding/coding_image.h"
 #include "services/ai/coding/coding_local_mcp.h"
+#include "services/ai/coding/coding_prompts.h"
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai/coding/coding_skills.h"
 #include "services/ai/coding/coding_types.h"
@@ -622,11 +624,15 @@ static const slash_cmd_t k_slash_cmds[] = {
     {"/config", "Show effective runtime configuration"},
     {"/diff", "Show git status and diff (/diff <file>)"},
     {"/undo", "Revert file edits from the last N turns"},
+    {"/rewind", "Interactive checkpoint rollback (or Esc Esc)"},
     {"/compact", "Compact older conversation history"},
     {"/status", "Show session, token, cost & mode summary"},
     {"/sessions", "List saved sessions (/sessions all)"},
     {"/resume", "Interactive session resume picker"},
+    {"/rename ", "Rename current session title"},
     {"/fork", "Fork current session into a new session ID"},
+    {"/prompts", "Browse custom prompt templates (/prompts:<name>)"},
+    {"/rules", "View/manage persistent exec_policy rules"},
     {"/skills", "Browse local SKILL.md entries and insert $skill"},
     {"/mcp", "Inspect configured local MCP servers"},
     {"/export", "Export conversation to Markdown"},
@@ -702,7 +708,8 @@ typedef enum {
     POPUP_NONE = 0,
     POPUP_SLASH,
     POPUP_AT_FILE,
-    POPUP_SKILL
+    POPUP_SKILL,
+    POPUP_PROMPT
 } popup_kind_t;
 
 typedef enum {
@@ -713,7 +720,9 @@ typedef enum {
     MODAL_EFFORT,
     MODAL_HIST_SEARCH,
     MODAL_SKILLS,
-    MODAL_MCP
+    MODAL_MCP,
+    MODAL_PROMPTS,
+    MODAL_REWIND
 } tui_modal_kind_t;
 
 typedef struct {
@@ -744,6 +753,7 @@ typedef struct {
 
     /* Workspace & runtime settings */
     char                 session_id[64];
+    char                 session_title[128];
     char                 workspace_root[PATH_MAX];
     char                 git_branch[128];
     int                  git_dirty_count;
@@ -829,6 +839,7 @@ typedef struct {
     size_t          in_len;
     bool            esc_pending;
     struct timespec esc_since;
+    int64_t         last_idle_esc_ms;
     char*           input_hist[TUI_MAX_INPUT_HIST];
     int             hist_count;
     int             hist_pos;
@@ -959,6 +970,9 @@ tui_save_session_locked(tui_app_t* app)
     pico_cli_session_meta_t meta;
     memset(&meta, 0, sizeof(meta));
     snprintf(meta.id, sizeof(meta.id), "%s", app->session_id);
+    if (app->session_title[0]) {
+        snprintf(meta.title, sizeof(meta.title), "%s", app->session_title);
+    }
     snprintf(meta.workspace_root, sizeof(meta.workspace_root), "%s", app->workspace_root);
     snprintf(meta.provider, sizeof(meta.provider), "%s", app->provider);
     snprintf(meta.model, sizeof(meta.model), "%s", app->model);
@@ -1151,6 +1165,31 @@ tui_update_popup(tui_app_t* app, int* out_indices, int* out_count)
                 *out_count = app->at_cache_count;
             }
             return POPUP_AT_FILE;
+        }
+    }
+    /* /prompts:<prefix> popup */
+    if (app->input.data && strncmp(app->input.data, "/prompts:", 9) == 0 &&
+        strchr(app->input.data + 9, ' ') == NULL) {
+        const char* pq = app->input.data + 9;
+        coding_prompt_meta_t pmetas[64];
+        size_t               pn = coding_prompts_discover(app->workspace_root, pmetas, 64);
+        int                  pcnt = 0;
+        for (size_t i = 0; i < pn && pcnt < TUI_MAX_POPUP_ITEMS; i++) {
+            if (!pq[0] || strcasestr(pmetas[i].name, pq) != NULL) {
+                snprintf(app->skill_cache_names[pcnt], 128, "%.127s", pmetas[i].name);
+                snprintf(app->skill_cache_descs[pcnt], 160, "%.159s", pmetas[i].description);
+                pcnt++;
+            }
+        }
+        app->skill_cache_count = pcnt;
+        if (pcnt > 0) {
+            if (app->popup_sel >= pcnt) {
+                app->popup_sel = 0;
+            }
+            if (out_count) {
+                *out_count = pcnt;
+            }
+            return POPUP_PROMPT;
         }
     }
     /* $skill popup */
@@ -1684,7 +1723,10 @@ tui_turn_worker(void* arg)
         rctx.enable_thinking = true;
     }
 
-    pico_undo_begin_turn(&app->undo_stack, csilk_json_array_size(app->history));
+    pico_undo_begin_turn_labeled(&app->undo_stack,
+                                 csilk_json_array_size(app->history),
+                                 app->active_display_prompt.data ? app->active_display_prompt.data
+                                                                 : app->active_prompt.data);
     app->turn_had_patch_success = false;
 
     csilk_json_t* umsg = csilk_json_object();
@@ -2393,6 +2435,147 @@ tui_modal_open_mcp(tui_app_t* app)
 }
 
 static void
+tui_modal_open_prompts(tui_app_t* app)
+{
+    char ws_copy[PATH_MAX];
+    pthread_mutex_lock(&app->state_lock);
+    snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
+    pthread_mutex_unlock(&app->state_lock);
+
+    coding_prompt_meta_t items[64];
+    size_t               cnt = coding_prompts_discover(ws_copy, items, 64);
+    if (cnt == 0) {
+        tui_add_system_msg(
+            app, "No custom prompt templates found (add ~/.pico-agent/prompts/<name>.md or .pico-agent/prompts/<name>.md).");
+        return;
+    }
+    tui_modal_close(app);
+    app->modal_kind = MODAL_PROMPTS;
+    app->modal_filterable = true;
+    snprintf(app->modal_title, sizeof(app->modal_title), "Custom Prompts (Enter to insert /prompts:<name>)");
+    for (size_t i = 0; i < cnt; i++) {
+        char desc[200];
+        snprintf(desc,
+                 sizeof(desc),
+                 "[%.16s] %.170s",
+                 items[i].source,
+                 items[i].description[0] ? items[i].description
+                                         : (items[i].argument_hint[0] ? items[i].argument_hint : "prompt template"));
+        tui_modal_push(app, items[i].name, desc, items[i].name, items[i].source, false);
+    }
+    app->dirty = true;
+}
+
+static void
+tui_modal_open_rewind(tui_app_t* app)
+{
+    if (tui_is_running(app)) {
+        tui_add_system_msg(app, "Cannot /rewind while a task is running.");
+        return;
+    }
+    pthread_mutex_lock(&app->state_lock);
+    size_t tc = app->undo_stack.turn_count;
+    if (tc == 0) {
+        pthread_mutex_unlock(&app->state_lock);
+        tui_add_system_msg(app, "No checkpoints available to rewind.");
+        return;
+    }
+    tui_modal_close(app);
+    app->modal_kind = MODAL_REWIND;
+    app->modal_filterable = false;
+    snprintf(app->modal_title, sizeof(app->modal_title), "Rewind Checkpoints (Enter to restore)");
+    for (size_t i = tc; i > 0; i--) {
+        const pico_undo_turn_t* t = &app->undo_stack.turns[i - 1];
+        char                    lbl[160];
+        char                    desc[200];
+        char                    val[32];
+        snprintf(lbl,
+                 sizeof(lbl),
+                 "#%zu  %.120s",
+                 i,
+                 t->label[0] ? t->label : "(file edits)");
+        const char* first_f = (t->count > 0 && t->files[0].rel_path) ? t->files[0].rel_path : "";
+        snprintf(desc,
+                 sizeof(desc),
+                 "%zu file(s)%s%.120s",
+                 t->count,
+                 first_f[0] ? ": " : "",
+                 first_f);
+        snprintf(val, sizeof(val), "%zu", i - 1);
+        tui_modal_push(app, lbl, desc, val, "", i == tc);
+    }
+    pthread_mutex_unlock(&app->state_lock);
+    app->dirty = true;
+}
+
+static void
+derive_exec_rule_prefix(const char* command, char* out, size_t cap)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (!command || !command[0]) {
+        return;
+    }
+    const char* p = command;
+    while (*p) {
+        while (*p && isspace((unsigned char)*p)) {
+            p++;
+        }
+        const char* eq = p;
+        while (*eq && (isalnum((unsigned char)*eq) || *eq == '_')) {
+            eq++;
+        }
+        if (eq > p && *eq == '=') {
+            p = eq + 1;
+            while (*p && !isspace((unsigned char)*p)) {
+                p++;
+            }
+            continue;
+        }
+        break;
+    }
+    const char* t1_s = p;
+    while (*p && !isspace((unsigned char)*p) && *p != '|' && *p != '&' && *p != ';') {
+        p++;
+    }
+    size_t t1_len = (size_t)(p - t1_s);
+    if (t1_len == 0) {
+        return;
+    }
+    while (*p == ' ' || *p == '\t') {
+        p++;
+    }
+    const char* t2_s = p;
+    size_t      t2_len = 0;
+    if (*p && *p != '-' && *p != '|' && *p != '&' && *p != ';' && *p != '\'' && *p != '"' &&
+        *p != '/' && *p != '.') {
+        while (*p && !isspace((unsigned char)*p) && *p != '|' && *p != '&' && *p != ';') {
+            p++;
+        }
+        t2_len = (size_t)(p - t2_s);
+    }
+    if (t2_len > 0 && t1_len + 1 + t2_len < cap) {
+        snprintf(out, cap, "%.*s %.*s", (int)t1_len, t1_s, (int)t2_len, t2_s);
+    } else {
+        snprintf(out, cap, "%.*s", (int)(t1_len < cap - 1 ? t1_len : cap - 1), t1_s);
+    }
+}
+
+static void
+reload_exec_policy_from_disk(tui_app_t* app)
+{
+    char ws_copy[PATH_MAX];
+    pthread_mutex_lock(&app->state_lock);
+    snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
+    pthread_mutex_unlock(&app->state_lock);
+    pico_coding_config_t cfg;
+    pico_coding_config_load(ws_copy, NULL, &cfg);
+    coding_exec_policy_set_rules(cfg.exec_rules, cfg.exec_rule_count);
+}
+
+static void
 tui_modal_apply_selected(tui_app_t* app)
 {
     int idx_map[256];
@@ -2527,6 +2710,46 @@ tui_modal_apply_selected(tui_app_t* app)
                      err[0] ? err : "connection failed");
             tui_add_error_msg(app, msg);
         }
+    } else if (kind == MODAL_PROMPTS) {
+        char   ins[160];
+        size_t ilen = (size_t)snprintf(ins, sizeof(ins), "/prompts:%.127s ", sel.value);
+        sb_clear(&app->input);
+        sb_append_n(&app->input, ins, ilen);
+        app->cursor = app->input.len;
+        app->popup_dismissed = true;
+        app->dirty = true;
+    } else if (kind == MODAL_REWIND) {
+        size_t target_count = (size_t)strtoul(sel.value, NULL, 10);
+        char   summary[512] = {0};
+        size_t hlen = 0;
+        int    restored = 0;
+        pthread_mutex_lock(&app->state_lock);
+        hlen = app->history ? csilk_json_array_size(app->history) : 0;
+        restored = pico_undo_rewind_to(
+            &app->undo_stack, target_count, summary, sizeof(summary), &hlen);
+        if (restored > 0 && app->history && hlen < csilk_json_array_size(app->history)) {
+            csilk_json_t* next = csilk_json_array();
+            for (size_t i = 0; i < hlen; i++) {
+                csilk_json_t* it = csilk_json_array_get(app->history, i);
+                if (it) {
+                    csilk_json_array_append(next, csilk_json_copy(it));
+                }
+            }
+            csilk_json_free(app->history);
+            app->history = next;
+        }
+        tui_save_session_locked(app);
+        char msg[768];
+        snprintf(msg,
+                 sizeof(msg),
+                 "Rewound to checkpoint #%zu (restored %d file(s): %.480s).",
+                 target_count + 1,
+                 restored,
+                 summary[0] ? summary : "none");
+        tui_add_entry_locked(app, ENTRY_SYSTEM, "", msg);
+        app->scroll_offset = 0;
+        pthread_mutex_unlock(&app->state_lock);
+        tui_refresh_git_summary(app);
     }
 }
 
@@ -3167,6 +3390,103 @@ tui_handle_slash(tui_app_t* app, const char* line)
         pthread_mutex_unlock(&app->state_lock);
         return;
     }
+    if (strcmp(line, "/rewind") == 0) {
+        tui_modal_open_rewind(app);
+        return;
+    }
+    if (strcmp(line, "/prompts") == 0) {
+        tui_modal_open_prompts(app);
+        return;
+    }
+    if (strncmp(line, "/rename ", 8) == 0) {
+        const char* title = line + 8;
+        while (*title == ' ') {
+            title++;
+        }
+        if (!title[0]) {
+            tui_add_error_msg(app, "Usage: /rename <title>");
+            return;
+        }
+        char msg[192];
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(app->session_title, sizeof(app->session_title), "%.127s", title);
+        tui_save_session_locked(app);
+        snprintf(msg, sizeof(msg), "Session renamed to: %s", app->session_title);
+        tui_add_entry_locked(app, ENTRY_SYSTEM, "", msg);
+        app->scroll_offset = 0;
+        pthread_mutex_unlock(&app->state_lock);
+        return;
+    }
+    if (strcmp(line, "/rules") == 0 || strncmp(line, "/rules ", 7) == 0) {
+        if (strcmp(line, "/rules") == 0 || strcmp(line, "/rules list") == 0) {
+            ai_exec_policy_rule_t rules[AI_MAX_EXEC_POLICY_RULES];
+            size_t rcnt = coding_exec_policy_get_rules(rules, AI_MAX_EXEC_POLICY_RULES);
+            if (rcnt == 0) {
+                tui_add_system_msg(app, "No exec_policy rules active. Use /rules allow|prompt|forbid <prefix>");
+            } else {
+                sbuf_t b = {0};
+                sb_append(&b, "Active exec_policy rules:\n");
+                for (size_t i = 0; i < rcnt; i++) {
+                    const char* a = rules[i].action == AI_EXEC_RULE_ALLOW ? "allow" :
+                                    (rules[i].action == AI_EXEC_RULE_FORBID ? "forbid" : "prompt");
+                    sb_printf(&b, "  %-8s %s\n", a, rules[i].prefix);
+                }
+                tui_add_system_msg(app, b.data ? b.data : "");
+                sb_free(&b);
+            }
+            return;
+        }
+        const char* arg = line + 7;
+        while (*arg == ' ') arg++;
+        const char* sp = strchr(arg, ' ');
+        if (!sp) {
+            tui_add_error_msg(app, "Usage: /rules [list | allow|prompt|forbid|remove <prefix>]");
+            return;
+        }
+        size_t alen = (size_t)(sp - arg);
+        char   act_s[32] = {0};
+        if (alen >= sizeof(act_s)) alen = sizeof(act_s) - 1;
+        memcpy(act_s, arg, alen);
+        const char* prefix = sp + 1;
+        while (*prefix == ' ') prefix++;
+        if (!prefix[0]) {
+            tui_add_error_msg(app, "Rule prefix cannot be empty.");
+            return;
+        }
+        char ws_copy[PATH_MAX];
+        char err[256] = {0};
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
+        pthread_mutex_unlock(&app->state_lock);
+        if (strcasecmp(act_s, "remove") == 0 || strcasecmp(act_s, "rm") == 0) {
+            if (pico_coding_config_remove_exec_rule(prefix, false, ws_copy, err, sizeof(err)) != 0) {
+                tui_add_error_msg(app, err[0] ? err : "Failed to remove rule.");
+            } else {
+                reload_exec_policy_from_disk(app);
+                char msg[256];
+                snprintf(msg, sizeof(msg), "Removed exec_policy rule: %s", prefix);
+                tui_add_system_msg(app, msg);
+            }
+            return;
+        }
+        ai_exec_rule_action_t act = AI_EXEC_RULE_NONE;
+        if (strcasecmp(act_s, "allow") == 0) act = AI_EXEC_RULE_ALLOW;
+        else if (strcasecmp(act_s, "prompt") == 0) act = AI_EXEC_RULE_PROMPT;
+        else if (strcasecmp(act_s, "forbid") == 0 || strcasecmp(act_s, "deny") == 0) act = AI_EXEC_RULE_FORBID;
+        if (act == AI_EXEC_RULE_NONE) {
+            tui_add_error_msg(app, "Invalid action (expected allow|prompt|forbid|remove).");
+            return;
+        }
+        if (pico_coding_config_persist_exec_rule(prefix, act, false, ws_copy, err, sizeof(err)) != 0) {
+            tui_add_error_msg(app, err[0] ? err : "Failed to save rule.");
+        } else {
+            reload_exec_policy_from_disk(app);
+            char msg[256];
+            snprintf(msg, sizeof(msg), "Saved exec_policy rule: %s %s", act_s, prefix);
+            tui_add_system_msg(app, msg);
+        }
+        return;
+    }
     if (strcmp(line, "/skills") == 0) {
         tui_modal_open_skills(app);
         return;
@@ -3185,25 +3505,34 @@ tui_handle_slash(tui_app_t* app, const char* line)
         pthread_mutex_unlock(&app->state_lock);
         size_t inst_cnt = coding_discover_instruction_files(ws_copy, inst_paths, 34);
         size_t sk_cnt = coding_skills_discover(ws_copy, sk_tmp, 64);
+        coding_prompt_meta_t pr_tmp[64];
+        size_t pr_cnt = coding_prompts_discover(ws_copy, pr_tmp, 64);
         size_t mcp_cnt = coding_local_mcp_list_servers(ws_copy, mcp_tmp, 32);
+        ai_exec_policy_rule_t r_tmp[AI_MAX_EXEC_POLICY_RULES];
+        size_t rule_cnt = coding_exec_policy_get_rules(r_tmp, AI_MAX_EXEC_POLICY_RULES);
+        char   trust_lvl[16] = {0};
+        pico_coding_config_get_trust(ws_copy, trust_lvl, sizeof(trust_lvl));
         coding_bg_proc_info_t bg_tmp[8];
         size_t                bg_cnt = coding_bg_proc_list(bg_tmp, 8);
 
-        char msg[PATH_MAX + 900];
+        char msg[PATH_MAX + 1100];
         pthread_mutex_lock(&app->state_lock);
         snprintf(msg,
                  sizeof(msg),
-                 "Session:   %s%s\n"
-                 "Workspace: %s\n"
+                 "Session:   %s%s%s%s\n"
+                 "Workspace: %s (trust: %s)\n"
                  "Mode:      %s / %s (%s)\n"
                  "Model:     %s%s%s (effort: %s)\n"
-                 "Context:   %zu AGENTS.md | Skills: %zu | MCP: %zu | Add-dirs: %zu\n"
+                 "Context:   %zu AGENTS.md | Skills: %zu | Prompts: %zu | MCP: %zu | Rules: %zu | Add-dirs: %zu\n"
                  "Runtime:   Web search: %s | Bg procs: %zu | Undo turns: %zu | Auto-compact: %d%%\n"
                  "Messages:  %zu (~%zu est. ctx tokens)\n"
-                 "Usage:     %d turns, %d tools, %d tok, $%.4f",
+                 "Usage:     %d turns, %d tools, %d tok (%d in / %d out), $%.4f",
                  app->session_id,
+                 app->session_title[0] ? " — " : "",
+                 app->session_title,
                  app->ephemeral ? " (ephemeral)" : "",
                  app->workspace_root,
+                 trust_lvl[0] ? trust_lvl : "unset",
                  ai_sandbox_mode_to_string(app->sandbox),
                  ai_approval_policy_to_string(app->approval),
                  app->bwrap_ok ? "bwrap" : "direct",
@@ -3213,7 +3542,9 @@ tui_handle_slash(tui_app_t* app, const char* line)
                  app->reasoning_effort[0] ? app->reasoning_effort : "auto",
                  inst_cnt,
                  sk_cnt,
+                 pr_cnt,
                  mcp_cnt,
+                 rule_cnt,
                  app->extra_writable_dir_count,
                  app->enable_web_search ? "on" : "off",
                  bg_cnt,
@@ -3224,6 +3555,8 @@ tui_handle_slash(tui_app_t* app, const char* line)
                  app->turn_count,
                  app->session_tool_calls,
                  app->session_total_tokens,
+                 app->session_prompt_tokens,
+                 app->session_completion_tokens,
                  app->session_cost);
         pthread_mutex_unlock(&app->state_lock);
         tui_add_system_msg(app, msg);
@@ -3474,7 +3807,33 @@ tui_submit_input(tui_app_t* app)
         return;
     }
     tui_push_history(app, copy);
-    if (copy[0] == '/') {
+    if (strncmp(copy, "/prompts:", 9) == 0) {
+        char  ws_copy[PATH_MAX];
+        char  pname[128] = {0};
+        char  perr[256] = {0};
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
+        pthread_mutex_unlock(&app->state_lock);
+        char* expanded = coding_prompts_expand(
+            ws_copy, copy, pname, sizeof(pname), perr, sizeof(perr));
+        if (!expanded) {
+            tui_add_error_msg(app, perr[0] ? perr : "Failed to expand prompt template.");
+        } else {
+            char note[192];
+            snprintf(note, sizeof(note), "[prompt] /prompts:%s", pname);
+            tui_add_system_msg(app, note);
+            if (tui_is_running(app)) {
+                if (app->queued_prompt.len > 0) {
+                    sb_append(&app->queued_prompt, "\n");
+                }
+                sb_append(&app->queued_prompt, expanded);
+                app->dirty = true;
+            } else {
+                tui_start_turn(app, expanded);
+            }
+            free(expanded);
+        }
+    } else if (copy[0] == '/') {
         tui_handle_slash(app, copy);
     } else if (copy[0] == '!') {
         const char* cmd = copy + 1;
@@ -4405,15 +4764,16 @@ tui_render_frame(tui_app_t* app)
             }
             vl_push_owned(&ap_lines, fb_line.data ? fb_line.data : strdup(""));
         } else {
-            static const char* const k_btns[4] = {
+            static const char* const k_btns[5] = {
                 " [a] Allow once ",
                 " [s] Session ",
                 " [d] Deny ",
                 " [f] Feedback ",
+                " [p] Always ",
             };
             sbuf_t bar = {0};
             int    used = 0;
-            for (int b = 0; b < 4; b++) {
+            for (int b = 0; b < 5; b++) {
                 int bw = (int)strlen(k_btns[b]);
                 if (b > 0 && used + 1 + bw > cols) {
                     break;
@@ -4808,6 +5168,12 @@ tui_render_frame(tui_app_t* app)
             sb_append(&frame, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
             sb_append_clipped(&frame, row_plain, cols);
             sb_append(&frame, ANSI_RESET);
+        } else if (pkind == POPUP_PROMPT && i < app->skill_cache_count) {
+            char row_plain[320];
+            snprintf(row_plain, sizeof(row_plain), "  /prompts:%-14s %s", app->skill_cache_names[i], app->skill_cache_descs[i]);
+            sb_append(&frame, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
+            sb_append_clipped(&frame, row_plain, cols);
+            sb_append(&frame, ANSI_RESET);
         }
     }
 
@@ -4932,7 +5298,7 @@ tui_render_frame(tui_app_t* app)
         if (app->ctrl_c_warned) {
             snprintf(footer, sizeof(footer), " Press Ctrl+C again or Ctrl+D to exit");
         } else if (ap_pending) {
-            snprintf(footer, sizeof(footer), " a/1: once  s/2: session  d/3: deny  f/4: feedback  PgUp/PgDn: scroll");
+            snprintf(footer, sizeof(footer), " a/1: once  s/2: session  d/3: deny  f/4: feedback  p/5: always");
         } else if (app->session_total_tokens > 0 || app->session_tool_calls > 0) {
             snprintf(footer,
                      sizeof(footer),
@@ -5232,6 +5598,14 @@ tui_accept_popup(tui_app_t* app)
             app->popup_sel = 0;
             app->dirty = true;
         }
+    } else if (pk == POPUP_PROMPT && cnt > 0) {
+        int         sel = (app->popup_sel >= 0 && app->popup_sel < cnt) ? app->popup_sel : 0;
+        const char* name = app->skill_cache_names[sel];
+        sb_clear(&app->input);
+        sb_printf(&app->input, "/prompts:%s ", name);
+        app->cursor = app->input.len;
+        app->popup_sel = 0;
+        app->dirty = true;
     }
 }
 
@@ -5943,15 +6317,35 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
                 sb_clear(&app->feedback_input);
                 app->dirty = true;
                 pthread_mutex_unlock(&app->state_lock);
+            } else if (ch == 'p' || ch == 'P' || ch == '5') {
+                char cmd_copy[1024] = {0};
+                char ws_copy[PATH_MAX] = {0};
+                char pfx[128] = {0};
+                pthread_mutex_lock(&app->state_lock);
+                snprintf(cmd_copy, sizeof(cmd_copy), "%s", app->approval_req.command);
+                snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
+                pthread_mutex_unlock(&app->state_lock);
+                derive_exec_rule_prefix(cmd_copy, pfx, sizeof(pfx));
+                if (pfx[0]) {
+                    char err[256] = {0};
+                    if (pico_coding_config_persist_exec_rule(
+                            pfx, AI_EXEC_RULE_ALLOW, false, ws_copy, err, sizeof(err)) == 0) {
+                        reload_exec_policy_from_disk(app);
+                        char nmsg[256];
+                        snprintf(nmsg, sizeof(nmsg), "Saved persistent allow rule: %s", pfx);
+                        tui_add_system_msg(app, nmsg);
+                    }
+                }
+                tui_resolve_approval(app, AI_APPROVAL_ALLOW_SESSION, "");
             }
         } else if (ev->kind == EV_TAB || ev->kind == EV_RIGHT) {
             pthread_mutex_lock(&app->state_lock);
-            app->approval_btn_idx = (ap_btn + 1) % 4;
+            app->approval_btn_idx = (ap_btn + 1) % 5;
             app->dirty = true;
             pthread_mutex_unlock(&app->state_lock);
         } else if (ev->kind == EV_LEFT) {
             pthread_mutex_lock(&app->state_lock);
-            app->approval_btn_idx = (ap_btn + 3) % 4;
+            app->approval_btn_idx = (ap_btn + 4) % 5;
             app->dirty = true;
             pthread_mutex_unlock(&app->state_lock);
         } else if (ev->kind == EV_ENTER) {
@@ -5961,6 +6355,26 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
                 sb_clear(&app->feedback_input);
                 app->dirty = true;
                 pthread_mutex_unlock(&app->state_lock);
+            } else if (ap_btn == 4) {
+                char cmd_copy[1024] = {0};
+                char ws_copy[PATH_MAX] = {0};
+                char pfx[128] = {0};
+                pthread_mutex_lock(&app->state_lock);
+                snprintf(cmd_copy, sizeof(cmd_copy), "%s", app->approval_req.command);
+                snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
+                pthread_mutex_unlock(&app->state_lock);
+                derive_exec_rule_prefix(cmd_copy, pfx, sizeof(pfx));
+                if (pfx[0]) {
+                    char err[256] = {0};
+                    if (pico_coding_config_persist_exec_rule(
+                            pfx, AI_EXEC_RULE_ALLOW, false, ws_copy, err, sizeof(err)) == 0) {
+                        reload_exec_policy_from_disk(app);
+                        char nmsg[256];
+                        snprintf(nmsg, sizeof(nmsg), "Saved persistent allow rule: %s", pfx);
+                        tui_add_system_msg(app, nmsg);
+                    }
+                }
+                tui_resolve_approval(app, AI_APPROVAL_ALLOW_SESSION, "");
             } else {
                 ai_approval_decision_t dec =
                     ap_btn == 0 ? AI_APPROVAL_ALLOW_ONCE
@@ -6026,6 +6440,16 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
             pthread_cond_broadcast(&app->approval_cond);
             tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Cancelling active task...");
             pthread_mutex_unlock(&app->state_lock);
+            app->last_idle_esc_ms = 0;
+        } else {
+            int64_t now_ms = tui_monotonic_ms();
+            if (app->last_idle_esc_ms > 0 && now_ms - app->last_idle_esc_ms <= 600 &&
+                app->undo_stack.turn_count > 0) {
+                app->last_idle_esc_ms = 0;
+                tui_modal_open_rewind(app);
+            } else {
+                app->last_idle_esc_ms = now_ms;
+            }
         }
         app->dirty = true;
         break;
@@ -6517,6 +6941,8 @@ pico_tui_run(const pico_tui_options_t* opts)
 
     if (opts->initial_prompt && opts->initial_prompt[0]) {
         tui_start_turn(&app, opts->initial_prompt);
+    } else if (opts->open_resume_picker) {
+        tui_modal_open_resume(&app);
     }
 
     tui_render_frame(&app);

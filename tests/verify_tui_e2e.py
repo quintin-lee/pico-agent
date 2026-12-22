@@ -513,6 +513,54 @@ def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
                 emit(b"data: [DONE]\n\n")
                 return
 
+            if scenario == "prompt_expand":
+                last_user = ""
+                for m in reversed(msgs):
+                    if m.get("role") == "user":
+                        last_user = m.get("content") or ""
+                        break
+                reply = "PROMPT_TUI_OK" if "TUI_PROMPT_BODY ARGVAL" in last_user else f"MISSING_PROMPT:{last_user[:40]}"
+                emit(make_sse_chunk({"content": reply}))
+                emit(make_sse_chunk({}, finish="stop"))
+                emit(b"data: [DONE]\n\n")
+                return
+
+            if scenario == "multifile_rewind_and_persist":
+                if len(tool_msgs) == 0:
+                    codex_p = (
+                        "*** Begin Patch\n"
+                        "*** Add File: rw_added.txt\n+added_line\n"
+                        "*** Update File: rw_upd.txt\n@@\n-rw_before\n+rw_after\n"
+                        "*** End Patch\n"
+                    )
+                    emit(make_sse_chunk({
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_mf_1",
+                            "type": "function",
+                            "function": {"name": "apply_patch", "arguments": json.dumps({"patch": codex_p})},
+                        }]
+                    }))
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                if len(tool_msgs) == 1:
+                    emit(make_sse_chunk({
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_sh_p",
+                            "type": "function",
+                            "function": {"name": "shell_exec", "arguments": json.dumps({"command": "touch persist_flag.txt"})},
+                        }]
+                    }))
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                emit(make_sse_chunk({"content": "MF_AND_PERSIST_DONE"}))
+                emit(make_sse_chunk({}, finish="stop"))
+                emit(b"data: [DONE]\n\n")
+                return
+
             emit(make_sse_chunk({"content": "DEFAULT_MOCK_REPLY"}))
             emit(make_sse_chunk({}, finish="stop"))
             emit(b"data: [DONE]\n\n")
@@ -1134,6 +1182,79 @@ def main() -> int:
             rc16, _ = s.close_wait()
             assert rc16 == 0
             print("[PASS] 16. Background shell lifecycle (shell_start/poll/stop) in TUI")
+
+            # ----------------------------------------------------------------
+            # 17. /prompts modal & expansion + /rename + /rules allow persistence
+            # ----------------------------------------------------------------
+            pr_dir = os.path.join(ws, ".pico-agent", "prompts")
+            os.makedirs(pr_dir, exist_ok=True)
+            with open(os.path.join(pr_dir, "hello.md"), "w", encoding="utf-8") as f:
+                f.write("---\ndescription: test tui prompt\n---\nTUI_PROMPT_BODY $1\n")
+            state.set_scenario("prompt_expand")
+            env17 = env.copy()
+            env17["PICO_AGENT_HOME"] = os.path.join(tmpdir, "home_17")
+            os.makedirs(env17["PICO_AGENT_HOME"], exist_ok=True)
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env17, rows=24, cols=80)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            p17 = s.mark()
+            s.write(b"/prompts\r")
+            s.wait_for("Custom Prompts", timeout=4, start_pos=p17)
+            s.write(b"\r")
+            s.wait_for("/prompts:hello ", timeout=4, start_pos=p17)
+            s.write(b"ARGVAL\r")
+            s.wait_for("PROMPT_TUI_OK", timeout=8, start_pos=p17)
+            s.write(b"/rename CustomTitle17\r")
+            s.wait_for("Session renamed to: CustomTitle17", timeout=4, start_pos=p17)
+            s.write(b"/rules allow printf\r")
+            s.wait_for("Saved exec_policy rule: allow printf", timeout=4, start_pos=p17)
+            s.write(b"/exit\r")
+            rc17, _ = s.close_wait()
+            assert rc17 == 0
+            cfg17 = json.load(open(os.path.join(env17["PICO_AGENT_HOME"], "config.json"), encoding="utf-8"))
+            assert any(r.get("prefix") == "printf" and r.get("action") == "allow" for r in cfg17.get("exec_policy", []))
+            print("[PASS] 17. /prompts modal & expansion + /rename + /rules persistence")
+
+            # ----------------------------------------------------------------
+            # 18. Multi-file Codex patch + [p] persistent approval + /rewind rollback
+            # ----------------------------------------------------------------
+            rw_upd = os.path.join(ws, "rw_upd.txt")
+            rw_added = os.path.join(ws, "rw_added.txt")
+            with open(rw_upd, "w", encoding="utf-8") as f:
+                f.write("rw_before\n")
+            if os.path.exists(rw_added):
+                os.unlink(rw_added)
+            env18 = env.copy()
+            env18["PICO_AGENT_HOME"] = os.path.join(tmpdir, "home_18")
+            os.makedirs(env18["PICO_AGENT_HOME"], exist_ok=True)
+            state.set_scenario("multifile_rewind_and_persist")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--sandbox", "workspace-write", "--approval", "on-request"], env18, rows=28, cols=88)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            p18 = s.mark()
+            s.write(b"apply multifile and run\r")
+            # First approval: apply_patch -> allow once ('a')
+            s.wait_for("[p] Always", timeout=6, start_pos=p18)
+            s.write(b"a")
+            # Second approval: shell_exec `touch persist_flag.txt` -> press 'p' to persist allow rule
+            p18b = s.mark()
+            s.wait_for("Command: touch persist_flag.txt", timeout=6, start_pos=p18b)
+            s.write(b"p")
+            s.wait_for("MF_AND_PERSIST_DONE", timeout=10, start_pos=p18)
+            assert os.path.exists(rw_added)
+            assert open(rw_upd, encoding="utf-8").read() == "rw_after\n"
+            cfg18 = json.load(open(os.path.join(env18["PICO_AGENT_HOME"], "config.json"), encoding="utf-8"))
+            assert any(r.get("prefix", "").startswith("touch") and r.get("action") == "allow" for r in cfg18.get("exec_policy", []))
+            # Open /rewind modal and roll back checkpoint #1
+            p18r = s.mark()
+            s.write(b"/rewind\r")
+            s.wait_for("Rewind Checkpoints", timeout=4, start_pos=p18r)
+            s.write(b"\r")
+            s.wait_for("Rewound to checkpoint", timeout=5, start_pos=p18r)
+            assert not os.path.exists(rw_added), "rw_added.txt was not removed by /rewind!"
+            assert open(rw_upd, encoding="utf-8").read() == "rw_before\n", "rw_upd.txt was not restored by /rewind!"
+            s.write(b"/exit\r")
+            rc18, _ = s.close_wait()
+            assert rc18 == 0
+            print("[PASS] 18. Multi-file Codex patch + [p] persistent rule + /rewind rollback")
 
         print("ALL E2E PTY + MOCK-LLM TUI TESTS PASSED.")
         return 0
