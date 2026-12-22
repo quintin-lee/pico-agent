@@ -37,6 +37,15 @@ int  pico_cli_session_save(const pico_cli_session_meta_t* meta, const csilk_json
 int  pico_cli_session_load(const char*              id_or_prefix,
                            pico_cli_session_meta_t* out_meta,
                            csilk_json_t**           out_history);
+int  pico_cli_session_fork(const char*              src_id_or_prefix,
+                           pico_cli_session_meta_t* out_meta,
+                           csilk_json_t**           out_history);
+int  pico_cli_compact_history(csilk_json_t** history_ptr,
+                              const char*    focus,
+                              const char*    provider,
+                              const char*    model,
+                              bool           use_llm,
+                              bool*          out_used_llm);
 int  pico_cli_session_find_latest(const char* workspace_root, char* out_id, size_t cap);
 int  pico_cli_session_list(const char*              workspace_root_filter,
                            pico_cli_session_meta_t* out_items,

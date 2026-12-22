@@ -1,10 +1,13 @@
 #include "cli/coding_cli.h"
+#include "cli/coding_config.h"
 #include "cli/coding_session.h"
 #include "cli/coding_tui.h"
 
 #include "application/ai/config_provider.h"
 #include "services/ai/coding/coding_context.h"
+#include "services/ai/coding/coding_local_mcp.h"
 #include "services/ai/coding/coding_sandbox.h"
+#include "services/ai/coding/coding_skills.h"
 #include "services/ai/coding/coding_types.h"
 #include "services/ai/policy/permission.h"
 #include "services/ai/runtime/loop.h"
@@ -147,6 +150,7 @@ pico_local_runtime_init(const char* explicit_config_path, char* err_buf, size_t 
 void
 pico_local_runtime_shutdown(void)
 {
+    coding_exec_policy_clear_rules();
     ai_config_provider_shutdown();
     curl_global_cleanup();
 }
@@ -154,40 +158,63 @@ pico_local_runtime_shutdown(void)
 typedef struct {
     const char*          cwd;
     ai_sandbox_mode_t    sandbox;
+    bool                 has_sandbox;
     ai_approval_policy_t approval;
+    bool                 has_approval;
     const char*          model;
     const char*          provider;
     const char*          reasoning_effort;
     const char*          config_path;
+    const char*          profile;
+    const char*          config_overrides[32];
+    size_t               config_override_count;
+    const char*          extra_writable_dirs[AI_MAX_EXTRA_WRITABLE_DIRS];
+    size_t               extra_writable_dir_count;
     const char*          resume_id;
     bool                 continue_latest;
+    bool                 fork_session;
+    bool                 ephemeral;
     int                  max_turns;
+    bool                 has_max_turns;
     bool                 json_output;
     bool                 enable_thinking;
+    bool                 has_thinking;
     bool                 plain;
     bool                 help;
+    const char*          output_last_message;
+    const char*          output_schema_path;
     const char*          prompt;
 } cli_opts_t;
 
 static void
 print_exec_usage(void)
 {
-    printf("Usage: pico-agent exec [options] <prompt>\n"
+    printf("Usage: pico-agent exec [resume --last|<id>] [options] <prompt>\n"
            "Options:\n"
-           "  --cwd <dir>         Workspace directory (default: .)\n"
-           "  --sandbox <mode>    read-only | workspace-write | danger-full-access\n"
-           "  --approval <policy> untrusted | on-request | on-failure | never\n"
-           "  --auto, --yolo      Shortcut: --sandbox workspace-write --approval never\n"
-           "  --plan              Shortcut: --sandbox read-only --approval on-request\n"
-           "  --model <name>      Override model name\n"
-           "  --provider <id>     Override provider id\n"
-           "  --effort <level>    Reasoning effort: auto | low | medium | high\n"
-           "  --max-turns <n>     Max agent iterations (default: 40)\n"
-           "  --config <path>     Path to ai.json config file\n"
-           "  --thinking          Enable reasoning/thinking output\n"
-           "  --json              Emit NDJSON events on stdout\n"
-           "  --help              Show this help message\n"
-           "Tips: Use @path in prompt to attach workspace files as context.\n");
+           "  -C, --cd, --cwd <dir>  Workspace directory (default: .)\n"
+           "  --add-dir <dir>        Add extra writable directory (repeatable)\n"
+           "  -s, --sandbox <mode>   read-only | workspace-write | danger-full-access\n"
+           "  -a, --approval <pol>   untrusted | on-request | on-failure | never\n"
+           "  --full-auto            Shortcut: --sandbox workspace-write --approval on-request\n"
+           "  --auto, --yolo         Shortcut: --sandbox workspace-write --approval never\n"
+           "  --dangerously-bypass-approvals-and-sandbox\n"
+           "                         Shortcut: --sandbox danger-full-access --approval never\n"
+           "  --plan                 Shortcut: --sandbox read-only --approval on-request\n"
+           "  -m, --model <name>     Override model name\n"
+           "  --provider <id>        Override provider id\n"
+           "  --effort <level>       Reasoning effort: auto | low | medium | high\n"
+           "  -p, --profile <name>   Load named profile from config.json\n"
+           "  -c <key=value>         Override config setting (repeatable)\n"
+           "  --max-turns <n>        Max agent iterations (default: 40)\n"
+           "  --config <path>        Path to ai.json config file\n"
+           "  --ephemeral            Do not persist session to disk\n"
+           "  -o, --output-last-message <file>\n"
+           "                         Write final assistant message to file\n"
+           "  --output-schema <file> Validate final response against JSON output requirement\n"
+           "  --thinking             Enable reasoning/thinking output\n"
+           "  --json                 Emit NDJSON events on stdout\n"
+           "  --help                 Show this help message\n"
+           "Tips: Use @path to attach files and $skill-name to invoke local SKILL.md.\n");
 }
 
 static void
@@ -195,26 +222,34 @@ print_cli_usage(void)
 {
     printf("Usage: pico-agent cli [options] [initial prompt]\n"
            "Options:\n"
-           "  --cwd <dir>         Workspace directory (default: .)\n"
-           "  --sandbox <mode>    read-only | workspace-write | danger-full-access\n"
-           "  --approval <policy> untrusted | on-request | on-failure | never\n"
-           "  --auto, --yolo      Shortcut: --sandbox workspace-write --approval never\n"
-           "  --plan              Shortcut: --sandbox read-only --approval on-request\n"
-           "  --model <name>      Override model name\n"
-           "  --provider <id>     Override provider id\n"
-           "  --effort <level>    Reasoning effort: auto | low | medium | high\n"
-           "  --max-turns <n>     Max agent iterations (default: 40)\n"
-           "  --config <path>     Path to ai.json config file\n"
-           "  --thinking          Enable reasoning/thinking output\n"
-           "  --continue, -c      Resume latest session for this workspace\n"
-           "  --resume <id>       Resume a specific session by ID or prefix\n"
-           "  --plain             Use line-oriented REPL instead of full-screen TUI\n"
-           "  --help              Show this help message\n"
+           "  -C, --cd, --cwd <dir>  Workspace directory (default: .)\n"
+           "  --add-dir <dir>        Add extra writable directory (repeatable)\n"
+           "  -s, --sandbox <mode>   read-only | workspace-write | danger-full-access\n"
+           "  -a, --approval <pol>   untrusted | on-request | on-failure | never\n"
+           "  --full-auto            Shortcut: --sandbox workspace-write --approval on-request\n"
+           "  --auto, --yolo         Shortcut: --sandbox workspace-write --approval never\n"
+           "  --dangerously-bypass-approvals-and-sandbox\n"
+           "                         Shortcut: --sandbox danger-full-access --approval never\n"
+           "  --plan                 Shortcut: --sandbox read-only --approval on-request\n"
+           "  -m, --model <name>     Override model name\n"
+           "  --provider <id>        Override provider id\n"
+           "  --effort <level>       Reasoning effort: auto | low | medium | high\n"
+           "  -p, --profile <name>   Load named profile from config.json\n"
+           "  -c <key=value>         Override config setting (repeatable)\n"
+           "  --max-turns <n>        Max agent iterations (default: 40)\n"
+           "  --config <path>        Path to ai.json config file\n"
+           "  --thinking             Enable reasoning/thinking output\n"
+           "  --continue, -c         Resume latest session for this workspace\n"
+           "  --resume <id>          Resume a specific session by ID or prefix\n"
+           "  --ephemeral            Do not persist session to disk\n"
+           "  --plain                Use line-oriented REPL instead of full-screen TUI\n"
+           "  --help                 Show this help message\n"
            "Commands:\n"
-           "  /help /mode /cwd /sandbox /approval /model /provider /thinking\n"
-           "  /diff /undo /compact /status /sessions /resume /export /copy /init /clear /exit\n"
-           "  !<cmd>              Run shell command directly in workspace\n"
-           "  @path               Attach file content into prompt context\n");
+           "  /help /mode /cwd /sandbox /approval /model /provider /effort /thinking\n"
+           "  /diff /undo /compact /status /sessions /resume /fork /skills /mcp\n"
+           "  /export /copy /init /clear /exit\n"
+           "  !<cmd>                 Run shell command directly in workspace\n"
+           "  @path / $skill         Attach file or local skill into prompt context\n");
 }
 
 static int
@@ -231,39 +266,81 @@ parse_cli_opts(int argc, char** argv, cli_opts_t* opts, bool allow_positional)
         if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
             opts->help = true;
             return 0;
-        } else if (strcmp(a, "--cwd") == 0 && i + 1 < argc) {
+        } else if ((strcmp(a, "--cwd") == 0 || strcmp(a, "--cd") == 0 || strcmp(a, "-C") == 0) &&
+                   i + 1 < argc) {
             opts->cwd = argv[++i];
-        } else if (strcmp(a, "--sandbox") == 0 && i + 1 < argc) {
+        } else if (strcmp(a, "--add-dir") == 0 && i + 1 < argc) {
+            if (opts->extra_writable_dir_count < AI_MAX_EXTRA_WRITABLE_DIRS) {
+                opts->extra_writable_dirs[opts->extra_writable_dir_count++] = argv[++i];
+            } else {
+                i++;
+            }
+        } else if ((strcmp(a, "--sandbox") == 0 || strcmp(a, "-s") == 0) && i + 1 < argc) {
             opts->sandbox = ai_sandbox_mode_from_string(argv[++i]);
-        } else if (strcmp(a, "--approval") == 0 && i + 1 < argc) {
+            opts->has_sandbox = true;
+        } else if ((strcmp(a, "--approval") == 0 || strcmp(a, "--ask-for-approval") == 0 ||
+                    strcmp(a, "-a") == 0) &&
+                   i + 1 < argc) {
             opts->approval = ai_approval_policy_from_string(argv[++i]);
+            opts->has_approval = true;
+        } else if (strcmp(a, "--full-auto") == 0) {
+            opts->sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+            opts->approval = AI_APPROVAL_ON_REQUEST;
+            opts->has_sandbox = true;
+            opts->has_approval = true;
         } else if (strcmp(a, "--auto") == 0 || strcmp(a, "--yolo") == 0) {
             opts->sandbox = AI_SANDBOX_WORKSPACE_WRITE;
             opts->approval = AI_APPROVAL_NEVER;
+            opts->has_sandbox = true;
+            opts->has_approval = true;
+        } else if (strcmp(a, "--dangerously-bypass-approvals-and-sandbox") == 0) {
+            opts->sandbox = AI_SANDBOX_DANGER_FULL_ACCESS;
+            opts->approval = AI_APPROVAL_NEVER;
+            opts->has_sandbox = true;
+            opts->has_approval = true;
         } else if (strcmp(a, "--plan") == 0) {
             opts->sandbox = AI_SANDBOX_READ_ONLY;
             opts->approval = AI_APPROVAL_ON_REQUEST;
-        } else if (strcmp(a, "--model") == 0 && i + 1 < argc) {
+            opts->has_sandbox = true;
+            opts->has_approval = true;
+        } else if ((strcmp(a, "--model") == 0 || strcmp(a, "-m") == 0) && i + 1 < argc) {
             opts->model = argv[++i];
         } else if (strcmp(a, "--provider") == 0 && i + 1 < argc) {
             opts->provider = argv[++i];
         } else if (strcmp(a, "--effort") == 0 && i + 1 < argc) {
             opts->reasoning_effort = argv[++i];
+        } else if ((strcmp(a, "--profile") == 0 || strcmp(a, "-p") == 0) && i + 1 < argc) {
+            opts->profile = argv[++i];
+        } else if (strcmp(a, "-c") == 0 && i + 1 < argc && strchr(argv[i + 1], '=') != NULL) {
+            if (opts->config_override_count < 32) {
+                opts->config_overrides[opts->config_override_count++] = argv[++i];
+            } else {
+                i++;
+            }
         } else if (strcmp(a, "--config") == 0 && i + 1 < argc) {
             opts->config_path = argv[++i];
-        } else if ((strcmp(a, "--continue") == 0 || strcmp(a, "-c") == 0)) {
+        } else if (strcmp(a, "--continue") == 0 || strcmp(a, "-c") == 0) {
             opts->continue_latest = true;
         } else if (strcmp(a, "--resume") == 0 && i + 1 < argc) {
             opts->resume_id = argv[++i];
+        } else if (strcmp(a, "--ephemeral") == 0) {
+            opts->ephemeral = true;
+        } else if ((strcmp(a, "--output-last-message") == 0 || strcmp(a, "-o") == 0) &&
+                   i + 1 < argc) {
+            opts->output_last_message = argv[++i];
+        } else if (strcmp(a, "--output-schema") == 0 && i + 1 < argc) {
+            opts->output_schema_path = argv[++i];
         } else if (strcmp(a, "--max-turns") == 0 && i + 1 < argc) {
             int mt = atoi(argv[++i]);
             if (mt > 0 && mt <= 200) {
                 opts->max_turns = mt;
+                opts->has_max_turns = true;
             }
         } else if (strcmp(a, "--json") == 0) {
             opts->json_output = true;
         } else if (strcmp(a, "--thinking") == 0) {
             opts->enable_thinking = true;
+            opts->has_thinking = true;
         } else if (strcmp(a, "--plain") == 0) {
             opts->plain = true;
         } else if (allow_positional && !opts->prompt) {
@@ -274,6 +351,46 @@ parse_cli_opts(int argc, char** argv, cli_opts_t* opts, bool allow_positional)
         }
     }
     return 0;
+}
+
+static void
+apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_coding_config_t* out_cfg)
+{
+    pico_coding_config_load(ws_real, opts->profile, out_cfg);
+    for (size_t i = 0; i < opts->config_override_count; i++) {
+        if (pico_coding_config_apply_override(out_cfg, opts->config_overrides[i]) != 0) {
+            fprintf(stderr, "WARN: ignored invalid -c override: %s\n", opts->config_overrides[i]);
+        }
+    }
+    coding_exec_policy_set_rules(out_cfg->exec_rules, out_cfg->exec_rule_count);
+
+    if (!opts->provider && out_cfg->provider[0]) {
+        opts->provider = out_cfg->provider;
+    }
+    if (!opts->model && out_cfg->model[0]) {
+        opts->model = out_cfg->model;
+    }
+    if (!opts->reasoning_effort && out_cfg->reasoning_effort[0]) {
+        opts->reasoning_effort = out_cfg->reasoning_effort;
+    }
+    if (!opts->has_sandbox && out_cfg->has_sandbox) {
+        opts->sandbox = out_cfg->sandbox;
+    }
+    if (!opts->has_approval && out_cfg->has_approval) {
+        opts->approval = out_cfg->approval;
+    }
+    if (!opts->has_max_turns && out_cfg->max_turns > 0) {
+        opts->max_turns = out_cfg->max_turns;
+    }
+    if (!opts->has_thinking && out_cfg->has_thinking) {
+        opts->enable_thinking = out_cfg->enable_thinking;
+    }
+    for (size_t i = 0;
+         i < out_cfg->extra_writable_dir_count &&
+         opts->extra_writable_dir_count < AI_MAX_EXTRA_WRITABLE_DIRS;
+         i++) {
+        opts->extra_writable_dirs[opts->extra_writable_dir_count++] = out_cfg->extra_writable_dirs[i];
+    }
 }
 
 typedef struct {
@@ -660,72 +777,10 @@ pop_trailing_user_msg(csilk_json_t** history_ptr)
     }
 }
 
-static void
-compact_history_inplace(csilk_json_t** history_ptr, const char* focus)
-{
-    if (!history_ptr || !*history_ptr || !csilk_json_is_array(*history_ptr)) {
-        return;
-    }
-    csilk_json_t* old = *history_ptr;
-    size_t        n = csilk_json_array_size(old);
-    if (n <= 4) {
-        return;
-    }
-    size_t keep_tail = 4;
-    size_t summarize_end = n - keep_tail;
-
-    char summary[4096];
-    size_t pos = 0;
-    pos += (size_t)snprintf(
-        summary + pos,
-        sizeof(summary) - pos,
-        "[Compacted conversation summary: %zu earlier messages condensed%s%s]\n",
-        summarize_end,
-        (focus && focus[0]) ? "; focus: " : "",
-        (focus && focus[0]) ? focus : "");
-    for (size_t i = 0; i < summarize_end && pos + 180 < sizeof(summary); i++) {
-        csilk_json_t* m = csilk_json_array_get(old, i);
-        const char*   role = m ? csilk_json_get_string(m, "role") : "";
-        const char*   content = m ? csilk_json_get_string(m, "content") : "";
-        if (!content || !content[0]) {
-            continue;
-        }
-        char snip[160];
-        size_t clen = strlen(content);
-        size_t take = clen < 140 ? clen : 140;
-        while (take > 0 && ((unsigned char)content[take] & 0xC0) == 0x80) {
-            take--;
-        }
-        size_t sp = 0;
-        for (size_t k = 0; k < take && sp + 1 < sizeof(snip); k++) {
-            snip[sp++] = (content[k] == '\n' || content[k] == '\r') ? ' ' : content[k];
-        }
-        snip[sp] = '\0';
-        pos += (size_t)snprintf(summary + pos,
-                                sizeof(summary) - pos,
-                                "- %s: %s%s\n",
-                                role ? role : "msg",
-                                snip,
-                                clen > take ? "..." : "");
-    }
-
-    csilk_json_t* next = csilk_json_array();
-    csilk_json_t* sum_msg = csilk_json_object();
-    csilk_json_add_string(sum_msg, "role", "user");
-    csilk_json_add_string(sum_msg, "content", summary);
-    csilk_json_array_append(next, sum_msg);
-    for (size_t i = summarize_end; i < n; i++) {
-        csilk_json_t* item = csilk_json_array_get(old, i);
-        if (item) {
-            csilk_json_array_append(next, csilk_json_copy(item));
-        }
-    }
-    csilk_json_free(old);
-    *history_ptr = next;
-}
-
 static int
 run_single_turn(const char*                  workspace_root,
+                const char* const*           extra_writable_dirs,
+                size_t                       extra_writable_dir_count,
                 ai_sandbox_mode_t            sandbox,
                 ai_approval_policy_t         approval,
                 const char*                  provider,
@@ -739,8 +794,12 @@ run_single_turn(const char*                  workspace_root,
                 csilk_json_t**               history_ptr,
                 const char*                  prompt,
                 bool                         interactive_tty,
-                ai_runtime_stats_t*          out_stats)
+                ai_runtime_stats_t*          out_stats,
+                char**                       out_last_message)
 {
+    if (out_last_message) {
+        *out_last_message = NULL;
+    }
     csilk_json_t* history = *history_ptr;
     char  attached[512] = {0};
     char* expanded_prompt =
@@ -748,8 +807,19 @@ run_single_turn(const char*                  workspace_root,
     if (!expanded_prompt) {
         expanded_prompt = strdup(prompt);
     }
+    char  sk_attached[256] = {0};
+    char* expanded_sk = coding_skills_expand_dollar_mentions(
+        workspace_root, expanded_prompt, sk_attached, sizeof(sk_attached));
+    if (expanded_sk) {
+        free(expanded_prompt);
+        expanded_prompt = expanded_sk;
+    }
     if (attached[0] && !json_output) {
         fprintf(stderr, "[context] attached: %s\n", attached);
+        fflush(stderr);
+    }
+    if (sk_attached[0] && !json_output) {
+        fprintf(stderr, "[skill] invoked: %s\n", sk_attached);
         fflush(stderr);
     }
 
@@ -759,6 +829,16 @@ run_single_turn(const char*                  workspace_root,
     rctx.session_id = 0;
     rctx.enable_coding_tools = true;
     snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", workspace_root);
+    for (size_t ei = 0;
+         ei < extra_writable_dir_count && ei < AI_MAX_EXTRA_WRITABLE_DIRS;
+         ei++) {
+        if (extra_writable_dirs && extra_writable_dirs[ei] && extra_writable_dirs[ei][0]) {
+            snprintf(rctx.extra_writable_dirs[rctx.extra_writable_dir_count++],
+                     sizeof(rctx.extra_writable_dirs[0]),
+                     "%s",
+                     extra_writable_dirs[ei]);
+        }
+    }
     rctx.sandbox_mode = sandbox;
     rctx.approval_policy = approval;
     rctx.approval_cache = approval_cache;
@@ -836,6 +916,9 @@ run_single_turn(const char*                  workspace_root,
         csilk_json_add_string(asst_msg, "role", "assistant");
         csilk_json_add_string(asst_msg, "content", st.accumulated);
         csilk_json_array_append(history, asst_msg);
+        if (out_last_message) {
+            *out_last_message = strdup(st.accumulated);
+        }
     } else if (status.code != AI_RUNTIME_ERR_OK) {
         pop_trailing_user_msg(history_ptr);
     }
@@ -889,14 +972,204 @@ plain_save_session(const char*          session_id,
     pico_cli_session_save(&meta, history);
 }
 
+static char*
+read_file_text_simple(const char* path)
+{
+    FILE* fp = fopen(path, "rb");
+    if (!fp) {
+        return NULL;
+    }
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (sz < 0 || sz > 1024 * 1024) {
+        fclose(fp);
+        return NULL;
+    }
+    char* buf = (char*)malloc((size_t)sz + 1);
+    if (!buf) {
+        fclose(fp);
+        return NULL;
+    }
+    size_t got = sz > 0 ? fread(buf, 1, (size_t)sz, fp) : 0;
+    fclose(fp);
+    buf[got] = '\0';
+    return buf;
+}
+
+static bool
+validate_json_output_text(const char* text)
+{
+    if (!text || !text[0]) {
+        return false;
+    }
+    const char* p = text;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+        p++;
+    }
+    char* trimmed = NULL;
+    if (strncmp(p, "```", 3) == 0) {
+        const char* nl = strchr(p, '\n');
+        if (nl) {
+            const char* start = nl + 1;
+            const char* end = strstr(start, "```");
+            if (end && end > start) {
+                size_t len = (size_t)(end - start);
+                trimmed = (char*)malloc(len + 1);
+                if (trimmed) {
+                    memcpy(trimmed, start, len);
+                    trimmed[len] = '\0';
+                    p = trimmed;
+                }
+            }
+        }
+    }
+    csilk_json_t* parsed = csilk_json_parse(p);
+    free(trimmed);
+    if (!parsed) {
+        return false;
+    }
+    csilk_json_free(parsed);
+    return true;
+}
+
+static int
+write_output_file_atomic(const char* path, const char* content)
+{
+    if (!path || !path[0]) {
+        return -1;
+    }
+    char tmp[PATH_MAX];
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp-%ld", path, (long)getpid()) >= (int)sizeof(tmp)) {
+        return -1;
+    }
+    FILE* fp = fopen(tmp, "wb");
+    if (!fp) {
+        return -1;
+    }
+    size_t len = content ? strlen(content) : 0;
+    size_t w = len > 0 ? fwrite(content, 1, len, fp) : 0;
+    if (fclose(fp) != 0 || w != len) {
+        unlink(tmp);
+        return -1;
+    }
+    if (rename(tmp, path) != 0) {
+        unlink(tmp);
+        return -1;
+    }
+    return 0;
+}
+
 int
 pico_cli_run_exec(int argc, char** argv)
 {
+    bool is_exec_resume = false;
+    if (argc > 0 && strcmp(argv[0], "resume") == 0) {
+        is_exec_resume = true;
+        argc--;
+        argv++;
+    }
+
     cli_opts_t opts;
-    if (parse_cli_opts(argc, argv, &opts, true) != 0) {
+    if (is_exec_resume) {
+        memset(&opts, 0, sizeof(opts));
+        opts.cwd = ".";
+        opts.sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+        opts.approval = AI_APPROVAL_ON_REQUEST;
+        opts.max_turns = 40;
+        const char* pos1 = NULL;
+        const char* pos2 = NULL;
+        for (int i = 0; i < argc; i++) {
+            const char* a = argv[i];
+            if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
+                opts.help = true;
+                break;
+            } else if (strcmp(a, "--last") == 0 || strcmp(a, "-l") == 0) {
+                opts.continue_latest = true;
+            } else if ((strcmp(a, "--cwd") == 0 || strcmp(a, "--cd") == 0 || strcmp(a, "-C") == 0) &&
+                       i + 1 < argc) {
+                opts.cwd = argv[++i];
+            } else if (strcmp(a, "--add-dir") == 0 && i + 1 < argc) {
+                if (opts.extra_writable_dir_count < AI_MAX_EXTRA_WRITABLE_DIRS) {
+                    opts.extra_writable_dirs[opts.extra_writable_dir_count++] = argv[++i];
+                } else {
+                    i++;
+                }
+            } else if ((strcmp(a, "--sandbox") == 0 || strcmp(a, "-s") == 0) && i + 1 < argc) {
+                opts.sandbox = ai_sandbox_mode_from_string(argv[++i]);
+                opts.has_sandbox = true;
+            } else if ((strcmp(a, "--approval") == 0 || strcmp(a, "--ask-for-approval") == 0 ||
+                        strcmp(a, "-a") == 0) &&
+                       i + 1 < argc) {
+                opts.approval = ai_approval_policy_from_string(argv[++i]);
+                opts.has_approval = true;
+            } else if (strcmp(a, "--full-auto") == 0) {
+                opts.sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+                opts.approval = AI_APPROVAL_ON_REQUEST;
+                opts.has_sandbox = true;
+                opts.has_approval = true;
+            } else if (strcmp(a, "--auto") == 0 || strcmp(a, "--yolo") == 0) {
+                opts.sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+                opts.approval = AI_APPROVAL_NEVER;
+                opts.has_sandbox = true;
+                opts.has_approval = true;
+            } else if (strcmp(a, "--dangerously-bypass-approvals-and-sandbox") == 0) {
+                opts.sandbox = AI_SANDBOX_DANGER_FULL_ACCESS;
+                opts.approval = AI_APPROVAL_NEVER;
+                opts.has_sandbox = true;
+                opts.has_approval = true;
+            } else if ((strcmp(a, "--model") == 0 || strcmp(a, "-m") == 0) && i + 1 < argc) {
+                opts.model = argv[++i];
+            } else if (strcmp(a, "--provider") == 0 && i + 1 < argc) {
+                opts.provider = argv[++i];
+            } else if (strcmp(a, "--effort") == 0 && i + 1 < argc) {
+                opts.reasoning_effort = argv[++i];
+            } else if ((strcmp(a, "--profile") == 0 || strcmp(a, "-p") == 0) && i + 1 < argc) {
+                opts.profile = argv[++i];
+            } else if (strcmp(a, "-c") == 0 && i + 1 < argc && strchr(argv[i + 1], '=') != NULL) {
+                if (opts.config_override_count < 32) {
+                    opts.config_overrides[opts.config_override_count++] = argv[++i];
+                } else {
+                    i++;
+                }
+            } else if (strcmp(a, "--config") == 0 && i + 1 < argc) {
+                opts.config_path = argv[++i];
+            } else if ((strcmp(a, "--output-last-message") == 0 || strcmp(a, "-o") == 0) &&
+                       i + 1 < argc) {
+                opts.output_last_message = argv[++i];
+            } else if (strcmp(a, "--output-schema") == 0 && i + 1 < argc) {
+                opts.output_schema_path = argv[++i];
+            } else if (strcmp(a, "--ephemeral") == 0) {
+                opts.ephemeral = true;
+            } else if (strcmp(a, "--json") == 0) {
+                opts.json_output = true;
+            } else if (strcmp(a, "--thinking") == 0) {
+                opts.enable_thinking = true;
+                opts.has_thinking = true;
+            } else if (!pos1) {
+                pos1 = a;
+            } else if (!pos2) {
+                pos2 = a;
+            } else {
+                fprintf(stderr, "Unknown option: %s\n", a);
+                print_exec_usage();
+                return 1;
+            }
+        }
+        if (opts.continue_latest) {
+            opts.prompt = pos1;
+        } else if (pos1 && pos2) {
+            opts.resume_id = pos1;
+            opts.prompt = pos2;
+        } else if (pos1) {
+            opts.continue_latest = true;
+            opts.prompt = pos1;
+        }
+    } else if (parse_cli_opts(argc, argv, &opts, true) != 0) {
         print_exec_usage();
         return 1;
     }
+
     if (opts.help) {
         print_exec_usage();
         return 0;
@@ -924,12 +1197,46 @@ pico_cli_run_exec(int argc, char** argv)
         return 1;
     }
 
+    char* schema_wrapped_prompt = NULL;
+    if (opts.output_schema_path && opts.output_schema_path[0]) {
+        char* schema_text = read_file_text_simple(opts.output_schema_path);
+        if (!schema_text) {
+            fprintf(stderr, "Error: cannot read --output-schema file: %s\n", opts.output_schema_path);
+            free(stdin_prompt);
+            return 1;
+        }
+        csilk_json_t* sp = csilk_json_parse(schema_text);
+        if (!sp) {
+            fprintf(stderr, "Error: invalid JSON in --output-schema file: %s\n", opts.output_schema_path);
+            free(schema_text);
+            free(stdin_prompt);
+            return 1;
+        }
+        csilk_json_free(sp);
+        size_t slen = strlen(prompt) + strlen(schema_text) + 256;
+        schema_wrapped_prompt = (char*)malloc(slen);
+        if (schema_wrapped_prompt) {
+            snprintf(schema_wrapped_prompt,
+                     slen,
+                     "%s\n\n[OUTPUT SCHEMA REQUIREMENT]\n"
+                     "Respond with ONLY valid JSON matching the following JSON Schema (no extra prose):\n%s\n",
+                     prompt,
+                     schema_text);
+            prompt = schema_wrapped_prompt;
+        }
+        free(schema_text);
+    }
+
     char err_buf[256] = {0};
     if (pico_local_runtime_init(opts.config_path, err_buf, sizeof(err_buf)) != 0) {
         fprintf(stderr, "FATAL: %s\n", err_buf[0] ? err_buf : "local runtime init failed");
+        free(schema_wrapped_prompt);
         free(stdin_prompt);
         return 1;
     }
+
+    pico_coding_config_t cfg;
+    apply_layered_config(ws_real, &opts, &cfg);
 
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -940,70 +1247,147 @@ pico_cli_run_exec(int argc, char** argv)
     ai_approval_session_cache_t cache;
     ai_approval_session_cache_init(&cache);
     csilk_json_t* history = csilk_json_array();
+    char          session_id[64] = {0};
+    pico_cli_session_generate_id(session_id, sizeof(session_id));
+    int    total_tokens = 0;
+    double total_cost = 0.0;
 
-    bool has_tty = (access("/dev/tty", R_OK | W_OK) == 0);
-    int  rc = run_single_turn(ws_real,
-                              opts.sandbox,
-                              opts.approval,
-                              opts.provider,
-                              opts.model,
-                              opts.reasoning_effort,
-                              opts.max_turns,
-                              opts.enable_thinking,
-                              opts.json_output,
-                              &cache,
-                              NULL,
-                              &history,
-                              prompt,
-                              has_tty && !opts.json_output,
-                              NULL);
+    if (opts.resume_id || opts.continue_latest) {
+        char target_id[64] = {0};
+        if (opts.resume_id) {
+            snprintf(target_id, sizeof(target_id), "%s", opts.resume_id);
+        } else if (pico_cli_session_find_latest(ws_real, target_id, sizeof(target_id)) != 0) {
+            target_id[0] = '\0';
+        }
+        if (target_id[0]) {
+            pico_cli_session_meta_t loaded;
+            csilk_json_t*           lhist = NULL;
+            if (pico_cli_session_load(target_id, &loaded, &lhist) == 0 && lhist) {
+                csilk_json_free(history);
+                history = lhist;
+                snprintf(session_id, sizeof(session_id), "%s", loaded.id);
+                total_tokens = loaded.total_tokens;
+                total_cost = loaded.total_cost;
+            } else {
+                fprintf(stderr, "Error: session not found: %s\n", target_id);
+                csilk_json_free(history);
+                ai_approval_session_cache_free(&cache);
+                pico_local_runtime_shutdown();
+                free(schema_wrapped_prompt);
+                free(stdin_prompt);
+                return 1;
+            }
+        } else if (is_exec_resume) {
+            fprintf(stderr, "Error: no previous session found for workspace %s\n", ws_real);
+            csilk_json_free(history);
+            ai_approval_session_cache_free(&cache);
+            pico_local_runtime_shutdown();
+            free(schema_wrapped_prompt);
+            free(stdin_prompt);
+            return 1;
+        }
+    }
 
+    bool               has_tty = (access("/dev/tty", R_OK | W_OK) == 0);
+    ai_runtime_stats_t stats;
+    memset(&stats, 0, sizeof(stats));
+    char* last_msg = NULL;
+    int   rc = run_single_turn(ws_real,
+                               opts.extra_writable_dirs,
+                               opts.extra_writable_dir_count,
+                               opts.sandbox,
+                               opts.approval,
+                               opts.provider,
+                               opts.model,
+                               opts.reasoning_effort,
+                               opts.max_turns,
+                               opts.enable_thinking,
+                               opts.json_output,
+                               &cache,
+                               NULL,
+                               &history,
+                               prompt,
+                               has_tty && !opts.json_output,
+                               &stats,
+                               &last_msg);
+
+    if (!opts.ephemeral && csilk_json_array_size(history) > 0) {
+        total_tokens += stats.total_tokens;
+        total_cost += stats.total_cost;
+        plain_save_session(session_id,
+                           ws_real,
+                           opts.provider,
+                           opts.model,
+                           opts.sandbox,
+                           opts.approval,
+                           total_tokens,
+                           total_cost,
+                           history);
+    }
+
+    if (opts.output_last_message && opts.output_last_message[0] && last_msg) {
+        if (write_output_file_atomic(opts.output_last_message, last_msg) != 0) {
+            fprintf(stderr, "Error: failed to write --output-last-message: %s\n", opts.output_last_message);
+            rc = 1;
+        }
+    }
+    if (rc == 0 && opts.output_schema_path && opts.output_schema_path[0]) {
+        if (!validate_json_output_text(last_msg)) {
+            fprintf(stderr, "Error: final output is not valid JSON matching --output-schema\n");
+            rc = 1;
+        }
+    }
+
+    free(last_msg);
     csilk_json_free(history);
     ai_approval_session_cache_free(&cache);
     pico_local_runtime_shutdown();
+    free(schema_wrapped_prompt);
     free(stdin_prompt);
     return rc;
 }
 
-int
-pico_cli_run_interactive(int argc, char** argv)
+static int
+run_interactive_with_opts(cli_opts_t* opts)
 {
-    cli_opts_t opts;
-    if (parse_cli_opts(argc, argv, &opts, true) != 0) {
-        print_cli_usage();
-        return 1;
-    }
-    if (opts.help) {
-        print_cli_usage();
-        return 0;
-    }
-
     char ws_real[PATH_MAX];
-    if (!realpath(opts.cwd, ws_real)) {
-        fprintf(stderr, "Error: workspace directory does not exist: %s\n", opts.cwd);
+    if (!realpath(opts->cwd, ws_real)) {
+        fprintf(stderr, "Error: workspace directory does not exist: %s\n", opts->cwd);
         return 1;
     }
 
     char err_buf[256] = {0};
-    if (pico_local_runtime_init(opts.config_path, err_buf, sizeof(err_buf)) != 0) {
+    if (pico_local_runtime_init(opts->config_path, err_buf, sizeof(err_buf)) != 0) {
         fprintf(stderr, "FATAL: %s\n", err_buf[0] ? err_buf : "local runtime init failed");
         return 1;
     }
 
-    if (!opts.plain && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
+    pico_coding_config_t cfg;
+    apply_layered_config(ws_real, opts, &cfg);
+
+    if (!opts->plain && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
         pico_tui_options_t tui_opts = {
             .workspace_root = ws_real,
-            .sandbox = opts.sandbox,
-            .approval = opts.approval,
-            .provider = opts.provider,
-            .model = opts.model,
-            .reasoning_effort = opts.reasoning_effort,
-            .max_turns = opts.max_turns,
-            .enable_thinking = opts.enable_thinking,
-            .resume_session_id = opts.resume_id,
-            .continue_latest = opts.continue_latest,
-            .initial_prompt = opts.prompt,
+            .sandbox = opts->sandbox,
+            .approval = opts->approval,
+            .provider = opts->provider,
+            .model = opts->model,
+            .reasoning_effort = opts->reasoning_effort,
+            .max_turns = opts->max_turns,
+            .enable_thinking = opts->enable_thinking,
+            .resume_session_id = opts->resume_id,
+            .continue_latest = opts->continue_latest,
+            .fork_session = opts->fork_session,
+            .ephemeral = opts->ephemeral,
+            .context_window = cfg.context_window,
+            .initial_prompt = opts->prompt,
         };
+        for (size_t ei = 0;
+             ei < opts->extra_writable_dir_count && ei < AI_MAX_EXTRA_WRITABLE_DIRS;
+             ei++) {
+            tui_opts.extra_writable_dirs[ei] = opts->extra_writable_dirs[ei];
+        }
+        tui_opts.extra_writable_dir_count = opts->extra_writable_dir_count;
         int trc = pico_tui_run(&tui_opts);
         pico_local_runtime_shutdown();
         return trc;
@@ -1026,27 +1410,27 @@ pico_cli_run_interactive(int argc, char** argv)
     char                 cur_model[128] = {0};
     char                 cur_provider[64] = {0};
     char                 cur_effort[16] = {0};
-    ai_sandbox_mode_t    cur_sandbox = opts.sandbox;
-    ai_approval_policy_t cur_approval = opts.approval;
-    bool                 cur_thinking = opts.enable_thinking;
+    ai_sandbox_mode_t    cur_sandbox = opts->sandbox;
+    ai_approval_policy_t cur_approval = opts->approval;
+    bool                 cur_thinking = opts->enable_thinking;
     int                  total_tokens = 0;
     int                  total_tool_calls = 0;
     double               total_cost = 0.0;
 
-    if (opts.model) {
-        snprintf(cur_model, sizeof(cur_model), "%s", opts.model);
+    if (opts->model) {
+        snprintf(cur_model, sizeof(cur_model), "%s", opts->model);
     }
-    if (opts.provider) {
-        snprintf(cur_provider, sizeof(cur_provider), "%s", opts.provider);
+    if (opts->provider) {
+        snprintf(cur_provider, sizeof(cur_provider), "%s", opts->provider);
     }
-    if (opts.reasoning_effort && strcmp(opts.reasoning_effort, "auto") != 0) {
-        snprintf(cur_effort, sizeof(cur_effort), "%s", opts.reasoning_effort);
+    if (opts->reasoning_effort && strcmp(opts->reasoning_effort, "auto") != 0) {
+        snprintf(cur_effort, sizeof(cur_effort), "%s", opts->reasoning_effort);
     }
 
-    if (opts.resume_id || opts.continue_latest) {
+    if (opts->resume_id || opts->continue_latest) {
         char target_id[64] = {0};
-        if (opts.resume_id) {
-            snprintf(target_id, sizeof(target_id), "%s", opts.resume_id);
+        if (opts->resume_id) {
+            snprintf(target_id, sizeof(target_id), "%s", opts->resume_id);
         } else if (pico_cli_session_find_latest(ws_real, target_id, sizeof(target_id)) != 0) {
             target_id[0] = '\0';
         }
@@ -1056,11 +1440,15 @@ pico_cli_run_interactive(int argc, char** argv)
             if (pico_cli_session_load(target_id, &loaded, &lhist) == 0 && lhist) {
                 csilk_json_free(history);
                 history = lhist;
-                snprintf(session_id, sizeof(session_id), "%s", loaded.id);
-                if (!opts.model && loaded.model[0]) {
+                if (opts->fork_session) {
+                    pico_cli_session_generate_id(session_id, sizeof(session_id));
+                } else {
+                    snprintf(session_id, sizeof(session_id), "%s", loaded.id);
+                }
+                if (!opts->model && loaded.model[0]) {
                     snprintf(cur_model, sizeof(cur_model), "%s", loaded.model);
                 }
-                if (!opts.provider && loaded.provider[0]) {
+                if (!opts->provider && loaded.provider[0]) {
                     snprintf(cur_provider, sizeof(cur_provider), "%s", loaded.provider);
                 }
                 total_tokens = loaded.total_tokens;
@@ -1082,12 +1470,12 @@ pico_cli_run_interactive(int argc, char** argv)
     if (dirty > 0) {
         printf("  dirty:     %d file(s)\n", dirty);
     }
-    printf("  session:   %s\n", session_id);
+    printf("  session:   %s%s\n", session_id, opts->ephemeral ? " (ephemeral)" : "");
     printf("  sandbox:   %s (%s)\n",
            ai_sandbox_mode_to_string(cur_sandbox),
            coding_bwrap_available() ? "bwrap" : "direct");
     printf("  approval:  %s\n", ai_approval_policy_to_string(cur_approval));
-    printf("  commands:  /help /mode /cwd /sandbox /approval /model /diff /undo /compact /status /sessions /resume /export /init /clear /exit\n\n");
+    printf("  commands:  /help /mode /cwd /sandbox /approval /model /effort /diff /undo /compact /status /sessions /resume /fork /skills /mcp /export /init /clear /exit\n\n");
 
     char warn_buf[256] = {0};
     if (!pico_cli_check_provider_ready(
@@ -1096,36 +1484,41 @@ pico_cli_run_interactive(int argc, char** argv)
         fprintf(stderr, "WARN: %s\n", warn_buf);
     }
 
-    if (opts.prompt && opts.prompt[0]) {
+    if (opts->prompt && opts->prompt[0]) {
         ai_runtime_stats_t st;
         memset(&st, 0, sizeof(st));
         run_single_turn(ws_real,
+                        opts->extra_writable_dirs,
+                        opts->extra_writable_dir_count,
                         cur_sandbox,
                         cur_approval,
                         cur_provider,
                         cur_model,
                         cur_effort,
-                        opts.max_turns,
+                        opts->max_turns,
                         cur_thinking,
                         false,
                         &cache,
                         &undo_stack,
                         &history,
-                        opts.prompt,
+                        opts->prompt,
                         true,
-                        &st);
+                        &st,
+                        NULL);
         total_tokens += st.total_tokens;
         total_tool_calls += st.tool_calls_count;
         total_cost += st.total_cost;
-        plain_save_session(session_id,
-                           ws_real,
-                           cur_provider,
-                           cur_model,
-                           cur_sandbox,
-                           cur_approval,
-                           total_tokens,
-                           total_cost,
-                           history);
+        if (!opts->ephemeral) {
+            plain_save_session(session_id,
+                               ws_real,
+                               cur_provider,
+                               cur_model,
+                               cur_sandbox,
+                               cur_approval,
+                               total_tokens,
+                               total_cost,
+                               history);
+        }
     }
 
     char*  line = NULL;
@@ -1319,18 +1712,70 @@ pico_cli_run_interactive(int argc, char** argv)
             }
         } else if (strcmp(line, "/compact") == 0 || strncmp(line, "/compact ", 9) == 0) {
             size_t before = pico_cli_estimate_history_tokens(history);
-            compact_history_inplace(&history, strncmp(line, "/compact ", 9) == 0 ? line + 9 : NULL);
+            bool   used_llm = false;
+            pico_cli_compact_history(&history,
+                                     strncmp(line, "/compact ", 9) == 0 ? line + 9 : NULL,
+                                     cur_provider,
+                                     cur_model,
+                                     true,
+                                     &used_llm);
             size_t after = pico_cli_estimate_history_tokens(history);
-            plain_save_session(session_id,
-                               ws_real,
-                               cur_provider,
-                               cur_model,
-                               cur_sandbox,
-                               cur_approval,
-                               total_tokens,
-                               total_cost,
-                               history);
-            printf("Compacted history (~%zu -> ~%zu est. tokens).\n", before, after);
+            if (!opts->ephemeral) {
+                plain_save_session(session_id,
+                                   ws_real,
+                                   cur_provider,
+                                   cur_model,
+                                   cur_sandbox,
+                                   cur_approval,
+                                   total_tokens,
+                                   total_cost,
+                                   history);
+            }
+            printf("Compacted history%s (~%zu -> ~%zu est. tokens).\n",
+                   used_llm ? " (LLM)" : " (heuristic)",
+                   before,
+                   after);
+        } else if (strcmp(line, "/fork") == 0) {
+            pico_cli_session_generate_id(session_id, sizeof(session_id));
+            if (!opts->ephemeral) {
+                plain_save_session(session_id,
+                                   ws_real,
+                                   cur_provider,
+                                   cur_model,
+                                   cur_sandbox,
+                                   cur_approval,
+                                   total_tokens,
+                                   total_cost,
+                                   history);
+            }
+            printf("Forked current session into %s\n", session_id);
+        } else if (strcmp(line, "/skills") == 0) {
+            coding_skill_meta_t sk[32];
+            size_t              cnt = coding_skills_discover(ws_real, sk, 32);
+            if (cnt == 0) {
+                printf("No local SKILL.md entries found.\n");
+            } else {
+                for (size_t i = 0; i < cnt; i++) {
+                    printf("  - %s [%s]: %s\n",
+                           sk[i].name,
+                           sk[i].source,
+                           sk[i].description[0] ? sk[i].description : "(no description)");
+                }
+            }
+        } else if (strcmp(line, "/mcp") == 0) {
+            coding_local_mcp_server_info_t srvs[32];
+            size_t                         cnt = coding_local_mcp_list_servers(ws_real, srvs, 32);
+            if (cnt == 0) {
+                printf("No local MCP servers configured.\n");
+            } else {
+                for (size_t i = 0; i < cnt; i++) {
+                    printf("  - %s [%s%s]: %s\n",
+                           srvs[i].name,
+                           srvs[i].transport,
+                           srvs[i].enabled ? "" : ", disabled",
+                           srvs[i].target);
+                }
+            }
         } else if (strcmp(line, "/status") == 0 || strcmp(line, "/stats") == 0 ||
                    strcmp(line, "/cost") == 0) {
             printf("Session:  %s\n"
@@ -1430,12 +1875,14 @@ pico_cli_run_interactive(int argc, char** argv)
             ai_runtime_stats_t st;
             memset(&st, 0, sizeof(st));
             run_single_turn(ws_real,
+                            opts->extra_writable_dirs,
+                            opts->extra_writable_dir_count,
                             cur_sandbox,
                             cur_approval,
                             cur_provider,
                             cur_model,
                             cur_effort,
-                            opts.max_turns,
+                            opts->max_turns,
                             cur_thinking,
                             false,
                             &cache,
@@ -1443,19 +1890,22 @@ pico_cli_run_interactive(int argc, char** argv)
                             &history,
                             line,
                             true,
-                            &st);
+                            &st,
+                            NULL);
             total_tokens += st.total_tokens;
             total_tool_calls += st.tool_calls_count;
             total_cost += st.total_cost;
-            plain_save_session(session_id,
-                               ws_real,
-                               cur_provider,
-                               cur_model,
-                               cur_sandbox,
-                               cur_approval,
-                               total_tokens,
-                               total_cost,
-                               history);
+            if (!opts->ephemeral) {
+                plain_save_session(session_id,
+                                   ws_real,
+                                   cur_provider,
+                                   cur_model,
+                                   cur_sandbox,
+                                   cur_approval,
+                                   total_tokens,
+                                   total_cost,
+                                   history);
+            }
         }
     }
 
@@ -1465,4 +1915,432 @@ pico_cli_run_interactive(int argc, char** argv)
     ai_approval_session_cache_free(&cache);
     pico_local_runtime_shutdown();
     return 0;
+}
+
+int
+pico_cli_run_interactive(int argc, char** argv)
+{
+    cli_opts_t opts;
+    if (parse_cli_opts(argc, argv, &opts, true) != 0) {
+        print_cli_usage();
+        return 1;
+    }
+    if (opts.help) {
+        print_cli_usage();
+        return 0;
+    }
+    return run_interactive_with_opts(&opts);
+}
+
+static int
+run_resume_or_fork(int argc, char** argv, bool is_fork)
+{
+    cli_opts_t opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.cwd = ".";
+    opts.sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+    opts.approval = AI_APPROVAL_ON_REQUEST;
+    opts.max_turns = 40;
+    opts.fork_session = is_fork;
+
+    for (int i = 0; i < argc; i++) {
+        const char* a = argv[i];
+        if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
+            printf("Usage: pico-agent %s [--last | -l | <session-id>] [options]\n"
+                   "Options:\n"
+                   "  -C, --cd, --cwd <dir>  Workspace directory (default: .)\n"
+                   "  --last, -l             %s the latest session for this workspace\n"
+                   "  --add-dir <dir>        Add extra writable directory (repeatable)\n"
+                   "  -s, --sandbox <mode>   read-only | workspace-write | danger-full-access\n"
+                   "  -a, --approval <pol>   untrusted | on-request | on-failure | never\n"
+                   "  --full-auto            Shortcut: workspace-write + on-request\n"
+                   "  --auto, --yolo         Shortcut: workspace-write + never\n"
+                   "  -m, --model <name>     Override model name\n"
+                   "  --provider <id>        Override provider id\n"
+                   "  --effort <level>       Reasoning effort: auto | low | medium | high\n"
+                   "  -p, --profile <name>   Load named profile from config.json\n"
+                   "  -c <key=value>         Override config setting (repeatable)\n"
+                   "  --config <path>        Path to ai.json config file\n"
+                   "  --plain                Use line-oriented REPL instead of TUI\n",
+                   is_fork ? "fork" : "resume",
+                   is_fork ? "Fork" : "Resume");
+            return 0;
+        } else if (strcmp(a, "--last") == 0 || strcmp(a, "-l") == 0) {
+            opts.continue_latest = true;
+        } else if ((strcmp(a, "--cwd") == 0 || strcmp(a, "--cd") == 0 || strcmp(a, "-C") == 0) &&
+                   i + 1 < argc) {
+            opts.cwd = argv[++i];
+        } else if (strcmp(a, "--add-dir") == 0 && i + 1 < argc) {
+            if (opts.extra_writable_dir_count < AI_MAX_EXTRA_WRITABLE_DIRS) {
+                opts.extra_writable_dirs[opts.extra_writable_dir_count++] = argv[++i];
+            } else {
+                i++;
+            }
+        } else if ((strcmp(a, "--sandbox") == 0 || strcmp(a, "-s") == 0) && i + 1 < argc) {
+            opts.sandbox = ai_sandbox_mode_from_string(argv[++i]);
+            opts.has_sandbox = true;
+        } else if ((strcmp(a, "--approval") == 0 || strcmp(a, "--ask-for-approval") == 0 ||
+                    strcmp(a, "-a") == 0) &&
+                   i + 1 < argc) {
+            opts.approval = ai_approval_policy_from_string(argv[++i]);
+            opts.has_approval = true;
+        } else if (strcmp(a, "--full-auto") == 0) {
+            opts.sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+            opts.approval = AI_APPROVAL_ON_REQUEST;
+            opts.has_sandbox = true;
+            opts.has_approval = true;
+        } else if (strcmp(a, "--auto") == 0 || strcmp(a, "--yolo") == 0) {
+            opts.sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+            opts.approval = AI_APPROVAL_NEVER;
+            opts.has_sandbox = true;
+            opts.has_approval = true;
+        } else if ((strcmp(a, "--model") == 0 || strcmp(a, "-m") == 0) && i + 1 < argc) {
+            opts.model = argv[++i];
+        } else if (strcmp(a, "--provider") == 0 && i + 1 < argc) {
+            opts.provider = argv[++i];
+        } else if (strcmp(a, "--effort") == 0 && i + 1 < argc) {
+            opts.reasoning_effort = argv[++i];
+        } else if ((strcmp(a, "--profile") == 0 || strcmp(a, "-p") == 0) && i + 1 < argc) {
+            opts.profile = argv[++i];
+        } else if (strcmp(a, "-c") == 0 && i + 1 < argc && strchr(argv[i + 1], '=') != NULL) {
+            if (opts.config_override_count < 32) {
+                opts.config_overrides[opts.config_override_count++] = argv[++i];
+            } else {
+                i++;
+            }
+        } else if (strcmp(a, "--config") == 0 && i + 1 < argc) {
+            opts.config_path = argv[++i];
+        } else if (strcmp(a, "--plain") == 0) {
+            opts.plain = true;
+        } else if (strcmp(a, "--ephemeral") == 0) {
+            opts.ephemeral = true;
+        } else if (!opts.resume_id && a[0] != '-') {
+            opts.resume_id = a;
+        } else {
+            fprintf(stderr, "Unknown option: %s\n", a);
+            return 1;
+        }
+    }
+    if (!opts.resume_id && !opts.continue_latest) {
+        opts.continue_latest = true;
+    }
+    return run_interactive_with_opts(&opts);
+}
+
+int
+pico_cli_run_resume(int argc, char** argv)
+{
+    return run_resume_or_fork(argc, argv, false);
+}
+
+int
+pico_cli_run_fork(int argc, char** argv)
+{
+    return run_resume_or_fork(argc, argv, true);
+}
+
+int
+pico_cli_run_review(int argc, char** argv)
+{
+    cli_opts_t opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.cwd = ".";
+    opts.sandbox = AI_SANDBOX_READ_ONLY;
+    opts.approval = AI_APPROVAL_ON_REQUEST;
+    opts.has_sandbox = true;
+    opts.has_approval = true;
+    opts.max_turns = 20;
+
+    const char* base_ref = NULL;
+    const char* commit_sha = NULL;
+    bool        uncommitted = false;
+    const char* custom_note = NULL;
+
+    for (int i = 0; i < argc; i++) {
+        const char* a = argv[i];
+        if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
+            printf("Usage: pico-agent review [--uncommitted | --base <ref> | --commit <sha>] [options] [instructions]\n"
+                   "Options:\n"
+                   "  --uncommitted          Review staged, unstaged, and untracked changes (default)\n"
+                   "  --base <ref>           Review changes against a base branch/ref\n"
+                   "  --commit <sha>         Review changes introduced by a single commit\n"
+                   "  -C, --cd, --cwd <dir>  Workspace directory (default: .)\n"
+                   "  -m, --model <name>     Override model name\n"
+                   "  --provider <id>        Override provider id\n"
+                   "  --effort <level>       Reasoning effort: auto | low | medium | high\n"
+                   "  -p, --profile <name>   Load named profile from config.json\n"
+                   "  -c <key=value>         Override config setting (repeatable)\n"
+                   "  --config <path>        Path to ai.json config file\n"
+                   "  -o, --output-last-message <file>\n"
+                   "                         Write final review report to file\n"
+                   "  --thinking             Enable reasoning/thinking output\n"
+                   "  --json                 Emit NDJSON events on stdout\n"
+                   "  --max-turns <n>        Max agent iterations (default: 20)\n");
+            return 0;
+        } else if (strcmp(a, "--base") == 0 && i + 1 < argc) {
+            base_ref = argv[++i];
+        } else if (strcmp(a, "--commit") == 0 && i + 1 < argc) {
+            commit_sha = argv[++i];
+        } else if (strcmp(a, "--uncommitted") == 0) {
+            uncommitted = true;
+        } else if ((strcmp(a, "--cwd") == 0 || strcmp(a, "--cd") == 0 || strcmp(a, "-C") == 0) &&
+                   i + 1 < argc) {
+            opts.cwd = argv[++i];
+        } else if ((strcmp(a, "--model") == 0 || strcmp(a, "-m") == 0) && i + 1 < argc) {
+            opts.model = argv[++i];
+        } else if (strcmp(a, "--provider") == 0 && i + 1 < argc) {
+            opts.provider = argv[++i];
+        } else if (strcmp(a, "--effort") == 0 && i + 1 < argc) {
+            opts.reasoning_effort = argv[++i];
+        } else if ((strcmp(a, "--profile") == 0 || strcmp(a, "-p") == 0) && i + 1 < argc) {
+            opts.profile = argv[++i];
+        } else if (strcmp(a, "-c") == 0 && i + 1 < argc && strchr(argv[i + 1], '=') != NULL) {
+            if (opts.config_override_count < 32) {
+                opts.config_overrides[opts.config_override_count++] = argv[++i];
+            } else {
+                i++;
+            }
+        } else if (strcmp(a, "--config") == 0 && i + 1 < argc) {
+            opts.config_path = argv[++i];
+        } else if ((strcmp(a, "--output-last-message") == 0 || strcmp(a, "-o") == 0) &&
+                   i + 1 < argc) {
+            opts.output_last_message = argv[++i];
+        } else if (strcmp(a, "--max-turns") == 0 && i + 1 < argc) {
+            int mt = atoi(argv[++i]);
+            if (mt > 0 && mt <= 200) {
+                opts.max_turns = mt;
+                opts.has_max_turns = true;
+            }
+        } else if (strcmp(a, "--json") == 0) {
+            opts.json_output = true;
+        } else if (strcmp(a, "--thinking") == 0) {
+            opts.enable_thinking = true;
+            opts.has_thinking = true;
+        } else if (!custom_note && a[0] != '-') {
+            custom_note = a;
+        } else {
+            fprintf(stderr, "Unknown option: %s\n", a);
+            return 1;
+        }
+    }
+    (void)uncommitted;
+
+    char ws_real[PATH_MAX];
+    if (!realpath(opts.cwd, ws_real)) {
+        fprintf(stderr, "Error: workspace directory does not exist: %s\n", opts.cwd);
+        return 1;
+    }
+
+    char err_buf[256] = {0};
+    if (pico_local_runtime_init(opts.config_path, err_buf, sizeof(err_buf)) != 0) {
+        fprintf(stderr, "FATAL: %s\n", err_buf[0] ? err_buf : "local runtime init failed");
+        return 1;
+    }
+
+    pico_coding_config_t cfg;
+    apply_layered_config(ws_real, &opts, &cfg);
+    /* Force read-only sandbox for code review */
+    opts.sandbox = AI_SANDBOX_READ_ONLY;
+
+    char git_cmd[PATH_MAX + 128];
+    char escaped[PATH_MAX];
+    if (commit_sha && commit_sha[0]) {
+        if (!shell_escape_single_quoted(commit_sha, escaped, sizeof(escaped))) {
+            pico_local_runtime_shutdown();
+            return 1;
+        }
+        snprintf(git_cmd, sizeof(git_cmd), "git show --stat --patch %s", escaped);
+    } else if (base_ref && base_ref[0]) {
+        if (!shell_escape_single_quoted(base_ref, escaped, sizeof(escaped))) {
+            pico_local_runtime_shutdown();
+            return 1;
+        }
+        snprintf(git_cmd, sizeof(git_cmd), "git diff --stat %s...HEAD && git diff %s...HEAD", escaped, escaped);
+    } else {
+        snprintf(git_cmd, sizeof(git_cmd), "git status --short && git diff HEAD");
+    }
+
+    coding_shell_result_t sres;
+    coding_shell_run(ws_real, NULL, git_cmd, AI_SANDBOX_READ_ONLY, false, 8000, NULL, NULL, NULL, &sres);
+    const char* diff_text = (sres.stdout_buf && sres.stdout_buf[0]) ? sres.stdout_buf : "(empty diff)";
+    size_t      dlen = strlen(diff_text);
+    if (dlen > 16000) {
+        dlen = 16000;
+    }
+    size_t pcap = dlen + 1024;
+    char*  prompt = (char*)malloc(pcap);
+    if (!prompt) {
+        coding_shell_result_free(&sres);
+        pico_local_runtime_shutdown();
+        return 1;
+    }
+    snprintf(prompt,
+             pcap,
+             "Perform a thorough, high-signal code review of the changes below.\n"
+             "Focus on correctness bugs, security issues, edge cases, regressions, and missing tests.\n"
+             "Cite concrete file paths and line numbers. Do NOT modify any files.\n%s%s\n"
+             "Git diff:\n```diff\n%.*s\n```\n",
+             custom_note ? "\nAdditional instructions: " : "",
+             custom_note ? custom_note : "",
+             (int)dlen,
+             diff_text);
+    coding_shell_result_free(&sres);
+
+    ai_approval_session_cache_t cache;
+    ai_approval_session_cache_init(&cache);
+    csilk_json_t* history = csilk_json_array();
+    char*         last_msg = NULL;
+    int           rc = run_single_turn(ws_real,
+                                       NULL,
+                                       0,
+                                       AI_SANDBOX_READ_ONLY,
+                                       AI_APPROVAL_ON_REQUEST,
+                                       opts.provider,
+                                       opts.model,
+                                       opts.reasoning_effort,
+                                       opts.max_turns,
+                                       opts.enable_thinking,
+                                       opts.json_output,
+                                       &cache,
+                                       NULL,
+                                       &history,
+                                       prompt,
+                                       false,
+                                       NULL,
+                                       &last_msg);
+    if (opts.output_last_message && opts.output_last_message[0] && last_msg) {
+        if (write_output_file_atomic(opts.output_last_message, last_msg) != 0) {
+            fprintf(stderr, "Error: failed to write --output-last-message: %s\n", opts.output_last_message);
+            rc = 1;
+        }
+    }
+    free(last_msg);
+    free(prompt);
+    csilk_json_free(history);
+    ai_approval_session_cache_free(&cache);
+    pico_local_runtime_shutdown();
+    return rc;
+}
+
+int
+pico_cli_run_mcp(int argc, char** argv)
+{
+    if (argc > 0 && (strcmp(argv[0], "--help") == 0 || strcmp(argv[0], "-h") == 0)) {
+        printf("Usage:\n"
+               "  pico-agent mcp [list] [--cwd <dir>]\n"
+               "  pico-agent mcp add <name> --url <url>\n"
+               "  pico-agent mcp add <name> [--] <command> [args...]\n"
+               "  pico-agent mcp remove <name>\n"
+               "  pico-agent mcp test <name> [--cwd <dir>]\n");
+        return 0;
+    }
+
+    const char* sub = (argc > 0) ? argv[0] : "list";
+    if (strcmp(sub, "list") == 0) {
+        const char* cwd = ".";
+        for (int i = 1; i < argc; i++) {
+            if ((strcmp(argv[i], "--cwd") == 0 || strcmp(argv[i], "-C") == 0) && i + 1 < argc) {
+                cwd = argv[++i];
+            }
+        }
+        char ws_real[PATH_MAX];
+        if (!realpath(cwd, ws_real)) {
+            snprintf(ws_real, sizeof(ws_real), "%s", cwd);
+        }
+        coding_local_mcp_server_info_t items[32];
+        size_t                         n = coding_local_mcp_list_servers(ws_real, items, 32);
+        if (n == 0) {
+            printf("No local MCP servers configured.\n");
+            return 0;
+        }
+        for (size_t i = 0; i < n; i++) {
+            printf("%-18s %-6s %-8s %s\n",
+                   items[i].name,
+                   items[i].transport,
+                   items[i].enabled ? "enabled" : "disabled",
+                   items[i].target);
+        }
+        return 0;
+    }
+
+    if (strcmp(sub, "add") == 0) {
+        if (argc < 3) {
+            fprintf(stderr, "Usage: pico-agent mcp add <name> (--url <url> | <command> [args...])\n");
+            return 1;
+        }
+        const char* name = argv[1];
+        char        err_buf[256] = {0};
+        if (strcmp(argv[2], "--url") == 0) {
+            if (argc < 4) {
+                fprintf(stderr, "Error: --url requires a URL value\n");
+                return 1;
+            }
+            if (coding_local_mcp_add_server(name, argv[3], NULL, 0, true, err_buf, sizeof(err_buf)) != 0) {
+                fprintf(stderr, "Error: %s\n", err_buf[0] ? err_buf : "failed to add MCP server");
+                return 1;
+            }
+            printf("Added HTTP MCP server '%s' (%s)\n", name, argv[3]);
+            return 0;
+        }
+        int cmd_idx = 2;
+        if (strcmp(argv[cmd_idx], "--") == 0) {
+            cmd_idx++;
+        }
+        if (cmd_idx >= argc) {
+            fprintf(stderr, "Error: command is required\n");
+            return 1;
+        }
+        const char*        cmd = argv[cmd_idx];
+        const char* const* args = (cmd_idx + 1 < argc) ? (const char* const*)(argv + cmd_idx + 1) : NULL;
+        size_t             arg_cnt = (cmd_idx + 1 < argc) ? (size_t)(argc - (cmd_idx + 1)) : 0;
+        if (coding_local_mcp_add_server(name, cmd, args, arg_cnt, false, err_buf, sizeof(err_buf)) != 0) {
+            fprintf(stderr, "Error: %s\n", err_buf[0] ? err_buf : "failed to add MCP server");
+            return 1;
+        }
+        printf("Added stdio MCP server '%s' (%s)\n", name, cmd);
+        return 0;
+    }
+
+    if (strcmp(sub, "remove") == 0 || strcmp(sub, "rm") == 0) {
+        if (argc < 2) {
+            fprintf(stderr, "Usage: pico-agent mcp remove <name>\n");
+            return 1;
+        }
+        char err_buf[256] = {0};
+        if (coding_local_mcp_remove_server(argv[1], err_buf, sizeof(err_buf)) != 0) {
+            fprintf(stderr, "Error: %s\n", err_buf[0] ? err_buf : "failed to remove MCP server");
+            return 1;
+        }
+        printf("Removed MCP server '%s'\n", argv[1]);
+        return 0;
+    }
+
+    if (strcmp(sub, "test") == 0) {
+        if (argc < 2) {
+            fprintf(stderr, "Usage: pico-agent mcp test <name> [--cwd <dir>]\n");
+            return 1;
+        }
+        const char* name = argv[1];
+        const char* cwd = ".";
+        for (int i = 2; i < argc; i++) {
+            if ((strcmp(argv[i], "--cwd") == 0 || strcmp(argv[i], "-C") == 0) && i + 1 < argc) {
+                cwd = argv[++i];
+            }
+        }
+        char ws_real[PATH_MAX];
+        if (!realpath(cwd, ws_real)) {
+            snprintf(ws_real, sizeof(ws_real), "%s", cwd);
+        }
+        size_t tcnt = 0;
+        char   err_buf[256] = {0};
+        if (coding_local_mcp_test_server(ws_real, name, &tcnt, err_buf, sizeof(err_buf)) != 0) {
+            fprintf(stderr, "Error: %s\n", err_buf[0] ? err_buf : "MCP test failed");
+            return 1;
+        }
+        printf("MCP server '%s' OK (%zu tool(s) discovered)\n", name, tcnt);
+        return 0;
+    }
+
+    fprintf(stderr, "Unknown mcp subcommand: %s\n", sub);
+    return 1;
 }

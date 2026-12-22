@@ -279,6 +279,41 @@ main(void)
     unsetenv("AI_API_KEY");
     assert(ai_provider_resolve_api_key(&placeholder_prov, resolved_key, sizeof(resolved_key)) != 0);
 
+    /* 8. Session fork & offline compact_history fallback */
+    pico_cli_session_meta_t src_meta;
+    memset(&src_meta, 0, sizeof(src_meta));
+    pico_cli_session_generate_id(src_meta.id, sizeof(src_meta.id));
+    snprintf(src_meta.workspace_root, sizeof(src_meta.workspace_root), "%s", ws);
+    csilk_json_t* src_hist = csilk_json_array();
+    for (int i = 0; i < 6; i++) {
+        csilk_json_t* m = csilk_json_object();
+        csilk_json_add_string(m, "role", (i % 2 == 0) ? "user" : "assistant");
+        char txt[64];
+        snprintf(txt, sizeof(txt), "fork_msg_%d", i);
+        csilk_json_add_string(m, "content", txt);
+        csilk_json_array_append(src_hist, m);
+    }
+    assert(pico_cli_session_save(&src_meta, src_hist) == 0);
+    pico_cli_session_meta_t forked_meta;
+    csilk_json_t*           forked_hist = NULL;
+    assert(pico_cli_session_fork(src_meta.id, &forked_meta, &forked_hist) == 0);
+    assert(strcmp(forked_meta.id, src_meta.id) != 0);
+    assert(forked_hist && csilk_json_array_size(forked_hist) == 6);
+    bool used_llm = true;
+    assert(pico_cli_compact_history(&forked_hist, "tests", NULL, NULL, false, &used_llm) == 0);
+    assert(!used_llm);
+    assert(csilk_json_array_size(forked_hist) == 5);
+    const char* sum_txt = csilk_json_get_string(csilk_json_array_get(forked_hist, 0), "content");
+    assert(sum_txt && strstr(sum_txt, "Compacted conversation summary") != NULL &&
+           strstr(sum_txt, "focus: tests") != NULL);
+    /* Verify source session untouched */
+    csilk_json_t* src_reload = NULL;
+    assert(pico_cli_session_load(src_meta.id, NULL, &src_reload) == 0);
+    assert(csilk_json_array_size(src_reload) == 6);
+    csilk_json_free(src_reload);
+    csilk_json_free(forked_hist);
+    csilk_json_free(src_hist);
+
     /* Cleanup */
     char cmd[600];
     snprintf(cmd, sizeof(cmd), "rm -rf %s %s", ws, sess_dir);

@@ -18,6 +18,11 @@ typedef struct {
     bool                 enable_thinking;
     const char*          resume_session_id;
     bool                 continue_latest;
+    bool                 fork_session;
+    bool                 ephemeral;
+    const char*          extra_writable_dirs[AI_MAX_EXTRA_WRITABLE_DIRS];
+    size_t               extra_writable_dir_count;
+    int                  context_window;
     const char*          initial_prompt;
 } pico_tui_options_t;
 

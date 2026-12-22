@@ -4,6 +4,7 @@
 #include "application/ai/config_provider.h"
 #include "services/ai/coding/coding_context.h"
 #include "services/ai/coding/coding_sandbox.h"
+#include "services/ai/coding/coding_skills.h"
 #include "services/ai/coding/coding_types.h"
 #include "services/ai/model/provider.h"
 #include "services/ai/runtime/loop.h"
@@ -736,8 +737,12 @@ typedef struct {
     ai_sandbox_mode_t    sandbox;
     ai_approval_policy_t approval;
     int                  max_turns;
+    int                  context_window;
     bool                 enable_thinking;
+    bool                 ephemeral;
     bool                 bwrap_ok;
+    char                 extra_writable_dirs[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX];
+    size_t               extra_writable_dir_count;
 
     ai_approval_session_cache_t approval_cache;
     pico_undo_stack_t           undo_stack;
@@ -921,7 +926,7 @@ tui_refresh_git_summary(tui_app_t* app)
 static void
 tui_save_session_locked(tui_app_t* app)
 {
-    if (!app->history || csilk_json_array_size(app->history) == 0) {
+    if (app->ephemeral || !app->history || csilk_json_array_size(app->history) == 0) {
         return;
     }
     pico_cli_session_meta_t meta;
@@ -1432,9 +1437,21 @@ tui_turn_worker(void* arg)
     char  attached[512] = {0};
     char* expanded = pico_cli_expand_at_mentions(ws_copy, raw_prompt ? raw_prompt : "", attached, sizeof(attached));
     free(raw_prompt);
+    char  sk_attached[256] = {0};
+    char* expanded2 = coding_skills_expand_dollar_mentions(
+        ws_copy, expanded ? expanded : "", sk_attached, sizeof(sk_attached));
+    if (expanded2) {
+        free(expanded);
+        expanded = expanded2;
+    }
     if (attached[0]) {
         char info[640];
         snprintf(info, sizeof(info), "Attached context: %s", attached);
+        tui_add_system_msg(app, info);
+    }
+    if (sk_attached[0]) {
+        char info[320];
+        snprintf(info, sizeof(info), "Invoked skill: %s", sk_attached);
         tui_add_system_msg(app, info);
     }
 
@@ -1445,6 +1462,15 @@ tui_turn_worker(void* arg)
     rctx.session_id = 0;
     rctx.enable_coding_tools = true;
     snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", app->workspace_root);
+    for (size_t ei = 0;
+         ei < app->extra_writable_dir_count && ei < AI_MAX_EXTRA_WRITABLE_DIRS;
+         ei++) {
+        snprintf(rctx.extra_writable_dirs[ei],
+                 sizeof(rctx.extra_writable_dirs[ei]),
+                 "%s",
+                 app->extra_writable_dirs[ei]);
+    }
+    rctx.extra_writable_dir_count = app->extra_writable_dir_count;
     rctx.sandbox_mode = app->sandbox;
     rctx.approval_policy = app->approval;
     rctx.approval_cache = &app->approval_cache;
@@ -4093,7 +4119,7 @@ tui_render_frame(tui_app_t* app)
     if (footer_rows && cur_row <= rows) {
         sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
         size_t      ctx_tok = pico_cli_estimate_history_tokens(app->history);
-        long        ctx_win = 128000;
+        long        ctx_win = (app->context_window >= 4096) ? app->context_window : 128000;
         const char* env_cw = getenv("PICO_AGENT_CTX_WINDOW");
         if (env_cw && env_cw[0]) {
             long v = atol(env_cw);
@@ -5531,6 +5557,19 @@ pico_tui_run(const pico_tui_options_t* opts)
     app.sandbox = opts->sandbox;
     app.approval = opts->approval;
     app.max_turns = opts->max_turns > 0 ? opts->max_turns : 40;
+    app.context_window = opts->context_window;
+    app.ephemeral = opts->ephemeral;
+    app.extra_writable_dir_count = 0;
+    for (size_t ei = 0;
+         ei < opts->extra_writable_dir_count && ei < AI_MAX_EXTRA_WRITABLE_DIRS;
+         ei++) {
+        if (opts->extra_writable_dirs[ei] && opts->extra_writable_dirs[ei][0]) {
+            snprintf(app.extra_writable_dirs[app.extra_writable_dir_count++],
+                     PATH_MAX,
+                     "%s",
+                     opts->extra_writable_dirs[ei]);
+        }
+    }
     app.enable_thinking = opts->enable_thinking;
     app.show_thinking = opts->enable_thinking;
     app.bwrap_ok = coding_bwrap_available();
@@ -5613,7 +5652,11 @@ pico_tui_run(const pico_tui_options_t* opts)
                 pthread_mutex_lock(&app.state_lock);
                 csilk_json_free(app.history);
                 app.history = lhist;
-                snprintf(app.session_id, sizeof(app.session_id), "%s", loaded.id);
+                if (opts->fork_session) {
+                    pico_cli_session_generate_id(app.session_id, sizeof(app.session_id));
+                } else {
+                    snprintf(app.session_id, sizeof(app.session_id), "%s", loaded.id);
+                }
                 if (!opts->model && loaded.model[0]) {
                     snprintf(app.model, sizeof(app.model), "%s", loaded.model);
                 }
@@ -5623,10 +5666,11 @@ pico_tui_run(const pico_tui_options_t* opts)
                 app.session_total_tokens = loaded.total_tokens;
                 app.session_cost = loaded.total_cost;
                 tui_rebuild_transcript_from_history_locked(&app);
-                char rmsg[160];
+                char rmsg[180];
                 snprintf(rmsg,
                          sizeof(rmsg),
-                         "Resumed session %s (%zu messages).",
+                         "%s session %s (%zu messages).",
+                         opts->fork_session ? "Forked" : "Resumed",
                          app.session_id,
                          csilk_json_array_size(app.history));
                 tui_add_entry_locked(&app, ENTRY_SYSTEM, "", rmsg);

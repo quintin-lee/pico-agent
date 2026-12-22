@@ -269,9 +269,125 @@ echo "[4/6] Testing explicit --plain flag..."
 OUT_FLAG="$(printf '/help\n/exit\n' | ./build/pico-agent cli --cwd "$ROOT" --plain)"
 echo "$OUT_FLAG" | grep -q "pico-agent cli"
 
-echo "[5/6] Testing exec/cli --help flags..."
+echo "[5/6] Testing exec/cli/resume/fork/review/mcp --help, mcp CRUD, and exec automation..."
 ./build/pico-agent cli --help | grep -q -- "--continue"
-./build/pico-agent exec --help | grep -q -- "--auto"
+./build/pico-agent exec --help | grep -q -- "--output-schema"
+./build/pico-agent resume --help | grep -q -- "--last"
+./build/pico-agent fork --help | grep -q -- "--last"
+./build/pico-agent review --help | grep -q -- "--uncommitted"
+./build/pico-agent mcp --help | grep -q -- "add"
+
+python3 - "$ROOT" <<'PY'
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+root = sys.argv[1]
+bin_path = f"{root}/build/pico-agent"
+
+with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
+    env = os.environ.copy()
+    env["PICO_AGENT_HOME"] = os.path.join(td, "home")
+    env["PICO_AGENT_SESSION_DIR"] = os.path.join(td, "sessions")
+    env["MINEFOLIO_AI_ALLOW_LOCAL"] = "1"
+
+    # mcp add / list / remove
+    r = subprocess.run([bin_path, "mcp", "add", "demo", "--url", "http://127.0.0.1:9999/mcp"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    r = subprocess.run([bin_path, "mcp", "list"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and "demo" in r.stdout and "http" in r.stdout, r.stdout
+    r = subprocess.run([bin_path, "mcp", "remove", "demo"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    r = subprocess.run([bin_path, "mcp", "list"], env=env, capture_output=True, text=True)
+    assert "No local MCP servers" in r.stdout, r.stdout
+
+    # Local mock OpenAI server for exec -o / --output-schema / exec resume --last / review
+    seen_msgs = []
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(ln).decode("utf-8"))
+            seen_msgs.append(body.get("messages", []))
+            if len(seen_msgs) == 1:
+                text = '{"status":"ok","count":2}'
+            elif len(seen_msgs) == 2:
+                text = "RESUMED_TURN_OK"
+            else:
+                text = "REVIEW_FINDINGS_OK"
+            if body.get("stream"):
+                ev = {
+                    "id": "cmpl-1",
+                    "object": "chat.completion.chunk",
+                    "choices": [{"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": None}],
+                }
+                done_ev = {
+                    "id": "cmpl-1",
+                    "object": "chat.completion.chunk",
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                }
+                raw = (f"data: {json.dumps(ev)}\n\ndata: {json.dumps(done_ev)}\n\ndata: [DONE]\n\n").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            resp = {
+                "id": "cmpl-1",
+                "object": "chat.completion",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            }
+            raw = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        ai_cfg = os.path.join(td, "ai.json")
+        with open(ai_cfg, "w") as f:
+            json.dump({
+                "default_provider": "mock",
+                "default_model": "mock-m",
+                "providers": [{"id": "mock", "driver": "openai", "api_key": "sk-mock", "base_url": f"http://127.0.0.1:{port}/v1", "models": ["mock-m"]}],
+            }, f)
+        ws = os.path.join(td, "ws")
+        os.makedirs(ws, exist_ok=True)
+        schema = os.path.join(td, "schema.json")
+        with open(schema, "w") as f:
+            json.dump({"type": "object", "required": ["status", "count"]}, f)
+        out1 = os.path.join(td, "out1.txt")
+        r = subprocess.run([bin_path, "exec", "-C", ws, "--config", ai_cfg, "-o", out1, "--output-schema", schema, "return json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, f"exec schema failed: {r.stderr}\n{r.stdout}"
+        assert json.loads(open(out1).read())["status"] == "ok"
+
+        out2 = os.path.join(td, "out2.txt")
+        r = subprocess.run([bin_path, "exec", "resume", "--last", "-C", ws, "--config", ai_cfg, "-o", out2, "follow up"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, f"exec resume failed: {r.stderr}\n{r.stdout}"
+        assert "RESUMED_TURN_OK" in open(out2).read()
+        assert any("return json" in (m.get("content") or "") for m in seen_msgs[1]), "exec resume did not carry prior history!"
+
+        out3 = os.path.join(td, "out3.txt")
+        r = subprocess.run([bin_path, "review", "--uncommitted", "-C", ws, "--config", ai_cfg, "-o", out3], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, f"review failed: {r.stderr}\n{r.stdout}"
+        assert "REVIEW_FINDINGS_OK" in open(out3).read()
+        print("Codex CLI subcommands & exec automation PASSED.")
+    finally:
+        srv.shutdown()
+PY
 
 echo "[6/6] Running E2E real-PTY + mock-LLM TUI suite..."
 python3 "$ROOT/tests/verify_tui_e2e.py" "$ROOT"

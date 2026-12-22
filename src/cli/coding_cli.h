@@ -28,6 +28,26 @@ int pico_cli_run_exec(int argc, char** argv);
  */
 int pico_cli_run_interactive(int argc, char** argv);
 
+/**
+ * @brief Resume an existing coding session: `pico-agent resume [--last|<id>] [options]`
+ */
+int pico_cli_run_resume(int argc, char** argv);
+
+/**
+ * @brief Fork an existing coding session: `pico-agent fork [--last|<id>] [options]`
+ */
+int pico_cli_run_fork(int argc, char** argv);
+
+/**
+ * @brief Run a read-only code review: `pico-agent review [--base <ref>|--uncommitted|--commit <sha>]`
+ */
+int pico_cli_run_review(int argc, char** argv);
+
+/**
+ * @brief Manage local MCP servers: `pico-agent mcp [list|add|remove|test]`
+ */
+int pico_cli_run_mcp(int argc, char** argv);
+
 #ifdef __cplusplus
 }
 #endif

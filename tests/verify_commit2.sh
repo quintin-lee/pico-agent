@@ -46,7 +46,20 @@ assert "branch" in diff_res and "status" in diff_res and "diff" in diff_res
 reset_res = rpc(4, "session/reset")
 assert reset_res["ok"] is True
 
-shut_res = rpc(5, "shutdown")
+slist_res = rpc(5, "session/list")
+assert isinstance(slist_res["sessions"], list)
+
+sk_res = rpc(6, "skills/list")
+assert isinstance(sk_res["skills"], list)
+
+mcp_res = rpc(7, "mcp/list")
+assert isinstance(mcp_res["servers"], list)
+
+cfg_res = rpc(8, "config/read")
+assert cfg_res["sandbox_mode"] == "workspace-write"
+assert isinstance(cfg_res["instruction_files"], list)
+
+shut_res = rpc(9, "shutdown")
 assert shut_res["ok"] is True
 
 rc = proc.wait(timeout=5)

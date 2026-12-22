@@ -146,6 +146,18 @@ main(int argc, char** argv)
         if (strcmp(argv[1], "cli") == 0) {
             return pico_cli_run_interactive(argc - 2, argv + 2);
         }
+        if (strcmp(argv[1], "resume") == 0) {
+            return pico_cli_run_resume(argc - 2, argv + 2);
+        }
+        if (strcmp(argv[1], "fork") == 0) {
+            return pico_cli_run_fork(argc - 2, argv + 2);
+        }
+        if (strcmp(argv[1], "review") == 0) {
+            return pico_cli_run_review(argc - 2, argv + 2);
+        }
+        if (strcmp(argv[1], "mcp") == 0) {
+            return pico_cli_run_mcp(argc - 2, argv + 2);
+        }
         if (strcmp(argv[1], "app-server") == 0) {
             return pico_app_server_run(argc - 2, argv + 2);
         }
@@ -186,8 +198,12 @@ main(int argc, char** argv)
         } else if (strcmp(argv[i], "--help") == 0) {
             printf("Usage:\n"
                    "  pico-agent [serve] [--port N] [--workers N] [--loopback-only]\n"
-                   "  pico-agent exec [options] <prompt>\n"
+                   "  pico-agent exec [resume --last|<id>] [options] <prompt>\n"
                    "  pico-agent cli [options] [initial prompt]\n"
+                   "  pico-agent resume [--last|<id>] [options]\n"
+                   "  pico-agent fork [--last|<id>] [options]\n"
+                   "  pico-agent review [--base <ref>|--uncommitted|--commit <sha>] [options]\n"
+                   "  pico-agent mcp [list|add|remove|test] [options]\n"
                    "  pico-agent app-server [options]\n"
                    "  pico-agent runner --server <url> [options]\n");
             return 0;
