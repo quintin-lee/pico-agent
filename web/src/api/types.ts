@@ -47,7 +47,22 @@ export interface ToolCallRecord {
   name: string;
   arguments: string;
   result?: string;
+  output?: string;
+  diff?: string;
+  diffPath?: string;
   status?: 'running' | 'done';
+}
+
+export interface RunnerInfo {
+  runner_id: string;
+  name: string;
+  hostname: string;
+  os: string;
+  workspace_root: string;
+  sandbox_mode: string;
+  approval_policy: string;
+  online: boolean;
+  last_seen_at: number;
 }
 
 export interface MemoryRefItem {

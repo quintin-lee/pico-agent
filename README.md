@@ -134,3 +134,27 @@ cd desktop/src-tauri && cargo tauri dev
 - `GET /api/auth/devices` / `DELETE /api/auth/devices/:id` 管理与单独吊销设备会话；
 - `GET /api/ai/sessions/sync?since=<unix秒>` 与
   `GET /api/ai/sessions/:id/messages/sync?after_id=<消息ID>` 做增量同步（对话历史按 `user_id` 天然跨端共享）。
+
+## Codex 类 Coding Agent 三种运行形态
+
+`pico-agent` 内置 5 个正交 Coding 工具（`read_file` / `list_dir` / `search_files` / `apply_patch` / `shell_exec`），支持路径逃逸与 `.git` 保护、Linux `bwrap` 沙箱（不可用时自动降级并保留进程组超时/取消）、`AGENTS.md` 上下文自动注入、ExecPolicy 与循环内阻塞式审批、以及长程消息压缩。默认远程 HTTP 对话**不暴露**宿主机 Coding 工具，仅在以下三种显式模式下启用：
+
+1. **终端 CLI / 无头执行（`cli` / `exec`）**：无需 `JWT_SECRET` 或 SQLite，读取 `config/ai.json` 或 `~/.pico-agent/ai.json`。
+   ```bash
+   ./build/pico-agent exec --cwd /path/to/repo --sandbox workspace-write --approval on-request "排查并修复构建错误"
+   ./build/pico-agent cli --cwd /path/to/repo
+   ```
+2. **Tauri 桌面本地代码工作台（`app-server` JSON-RPC sidecar）**：
+   ```bash
+   ./build/pico-agent app-server --cwd /path/to/repo --sandbox workspace-write --approval on-request
+   ```
+   桌面端可直接从登录页或主界面点击「本地工作台」，支持目录切换、沙箱/审批策略调整、实时终端输出、Diff 审阅抽屉与内联审批卡片。
+3. **云端服务 + 本地 Runner（`serve` + `runner`）**：
+   ```bash
+   # 云端启动 HTTP/SSE 服务
+   JWT_SECRET='your-strong-random-secret' ./build/pico-agent serve --port 8080
+
+   # 开发机启动本地执行器（绑定当前账号，工具仅在本地工作区内执行）
+   ./build/pico-agent runner --server http://your-server:8080 --token "$JWT" --cwd /path/to/repo --sandbox workspace-write --approval on-request
+   ```
+   在 Web / 桌面端聊天页顶栏「本地执行器」下拉框选择在线 Runner 即可驱动本机代码库，并在对话流中实时查看终端输出、Diff 与进行在线审批。

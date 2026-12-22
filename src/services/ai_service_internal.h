@@ -24,6 +24,7 @@
 #include "services/ai/runtime/fast_json.h"
 #include "services/ai/tools/mcp/mcp_stdio_pool.h"
 #include "services/ai/tools/mask.h"
+#include "services/ai/coding/coding_types.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -40,6 +41,8 @@ typedef struct {
     int             sse_initialized;
     ai_trace_t*     trace;
     csilk_arena_t*  arena;
+    int64_t         user_id;
+    int64_t         session_id;
     /** 客户端断开协作取消标志：任一 SSE 写失败即置位，Runtime 据此停止后续轮次 */
     volatile bool* cancel_token;
 } sse_bridge_t;
@@ -55,6 +58,19 @@ void mf_ai_sse_bridge_tool_result(const char* id,
 void mf_ai_sse_bridge_error(const ai_runtime_status_t* status, void* udata);
 void mf_ai_sse_bridge_done(const ai_runtime_stats_t* stats, void* udata);
 void mf_ai_sse_bridge_message_persisted(const char* role, int64_t message_id, void* udata);
+void mf_ai_sse_bridge_tool_output(const char* call_id,
+                                  const char* stream,
+                                  const char* chunk,
+                                  void*       udata);
+void mf_ai_sse_bridge_file_diff(const char* call_id,
+                                const char* path,
+                                const char* diff_text,
+                                void*       udata);
+int mf_ai_sse_bridge_approval_request(const ai_approval_request_t* req,
+                                      ai_approval_decision_t*      out_decision,
+                                      char*                        out_feedback,
+                                      size_t                       feedback_cap,
+                                      void*                        udata);
 
 bool mf_ai_history_tail_matches_user(const csilk_json_t* history, const char* content);
 void mf_ai_trace_populate_input_messages(ai_trace_t*         trace,

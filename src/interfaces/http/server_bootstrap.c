@@ -26,8 +26,10 @@
 #include "interfaces/http/controllers/ai_trace_controller.h"
 #include "interfaces/http/controllers/auth_controller.h"
 #include "interfaces/http/controllers/mcp_server_controller.h"
+#include "interfaces/http/controllers/runner_controller.h"
 #include "interfaces/http/controllers/skill_controller.h"
 #include "interfaces/http/controllers/task_controller.h"
+#include "services/ai/runner/runner_broker.h"
 
 #include "csilk/app/app.h"
 #include "csilk/core/ctx/response.h"
@@ -161,6 +163,7 @@ pico_server_create(const pico_server_options_t* opts,
         goto fail;
     }
     task_ready = true;
+    runner_broker_init();
     printf("pico-agent: RSA-2048 key pair initialized.\n");
 
     app = csilk_app_new(NULL);
@@ -207,6 +210,7 @@ pico_server_create(const pico_server_options_t* opts,
     register_skill_routes(app);
     register_task_routes(app);
     register_mcp_server_routes(app);
+    register_runner_routes(app);
 
     srv = calloc(1, sizeof(*srv));
     if (!srv) {
@@ -264,6 +268,7 @@ pico_server_stop(pico_server_t* srv)
         return;
     }
     mf_sse_async_request_stop();
+    runner_broker_shutdown();
     csilk_server_t* server = csilk_app_server(srv->app);
     if (server) {
         csilk_server_stop(server);
@@ -277,6 +282,7 @@ pico_server_destroy(pico_server_t* srv)
         return;
     }
     mf_sse_async_pool_shutdown();
+    runner_broker_shutdown();
     task_controller_shutdown();
     if (srv->app) {
         csilk_app_free(srv->app);

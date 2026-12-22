@@ -5,16 +5,23 @@ import {
   type ClipboardEvent,
   type DragEvent,
 } from 'react';
-import { api, chatStream } from '../api/client';
+import { api, chatStream, listRunners, respondApproval } from '../api/client';
 import type {
   MemoryRefItem,
   Message,
   MessageStats,
   Paginated,
   ProviderModels,
+  RunnerInfo,
   Session,
   ToolCallRecord,
 } from '../api/types';
+import {
+  ApprovalCard,
+  type ApprovalDecision,
+  type ApprovalRequestData,
+} from '../coding/ApprovalCard';
+import { DiffViewer } from '../coding/DiffViewer';
 import { copyText } from '../platform';
 import { Markdown } from './Markdown';
 
@@ -179,6 +186,27 @@ export function Chat({
   const [editingMsgId, setEditingMsgId] = useState<number | null>(null);
   const [editingContent, setEditingContent] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [runners, setRunners] = useState<RunnerInfo[]>([]);
+  const [selectedRunnerId, setSelectedRunnerId] = useState('');
+  const [pendingApproval, setPendingApproval] = useState<ApprovalRequestData | null>(null);
+  const [approvalBusy, setApprovalBusy] = useState(false);
+
+  const refreshRunners = async () => {
+    try {
+      const list = await listRunners();
+      const online = Array.isArray(list) ? list.filter((r) => r.online) : [];
+      setRunners(online);
+      setSelectedRunnerId((prev) =>
+        prev && online.some((r) => r.runner_id === prev) ? prev : '',
+      );
+    } catch {
+      // Ignore transient runner fetch errors.
+    }
+  };
+
+  useEffect(() => {
+    void refreshRunners();
+  }, []);
 
   const abortRef = useRef<AbortController | null>(null);
   const activeSessionRef = useRef<number | null>(sessionId);
@@ -521,6 +549,7 @@ export function Chat({
     };
     if (selectedModel) payload.model = selectedModel;
     if (selectedProvider) payload.provider = selectedProvider;
+    if (selectedRunnerId) payload.runner_id = selectedRunnerId;
     if (opts.images && opts.images.length > 0) payload.images = opts.images;
     if (opts.regenerate) payload.regenerate = true;
     if (opts.truncateFromId && opts.truncateFromId > 0) {
@@ -621,6 +650,46 @@ export function Chat({
               return { ...m, _toolCalls: list };
             });
           }
+        } else if (frame.event === 'tool_output') {
+          const data = parseJsonSafe<{
+            tool_call_id?: string;
+            chunk?: string;
+          }>(frame.data);
+          if (data?.chunk) {
+            updateAssistant((m) => {
+              const list = [...(m._toolCalls || [])];
+              const idx = data.tool_call_id
+                ? list.findIndex((t) => t.id === data.tool_call_id)
+                : list.length - 1;
+              if (idx >= 0) {
+                list[idx] = { ...list[idx], output: (list[idx].output || '') + data.chunk };
+              }
+              return { ...m, _toolCalls: list };
+            });
+          }
+        } else if (frame.event === 'tool_diff') {
+          const data = parseJsonSafe<{
+            tool_call_id?: string;
+            path?: string;
+            diff?: string;
+          }>(frame.data);
+          if (data?.diff) {
+            updateAssistant((m) => {
+              const list = [...(m._toolCalls || [])];
+              const idx = data.tool_call_id
+                ? list.findIndex((t) => t.id === data.tool_call_id)
+                : list.length - 1;
+              if (idx >= 0) {
+                list[idx] = { ...list[idx], diff: data.diff, diffPath: data.path };
+              }
+              return { ...m, _toolCalls: list };
+            });
+          }
+        } else if (frame.event === 'approval_request') {
+          const data = parseJsonSafe<ApprovalRequestData>(frame.data);
+          if (data?.request_id) {
+            setPendingApproval(data);
+          }
         } else if (frame.event === 'memory_context') {
           const data = parseJsonSafe<{ items?: MemoryRefItem[] }>(frame.data);
           if (Array.isArray(data?.items) && data.items.length > 0) {
@@ -633,6 +702,7 @@ export function Chat({
             _streaming: false,
             _stats: stats ?? m._stats,
           }));
+          setPendingApproval(null);
           onSessionUpdated();
         } else if (frame.event === 'error') {
           const errObj = parseJsonSafe<{ message?: string }>(frame.data);
@@ -777,6 +847,29 @@ export function Chat({
           )}
         </div>
       </header>
+
+      <div className="runner-bar">
+        <span className="muted">本地执行器:</span>
+        <select
+          aria-label="选择本地 Runner"
+          value={selectedRunnerId}
+          onChange={(e) => setSelectedRunnerId(e.target.value)}
+        >
+          <option value="">无（仅云端对话）</option>
+          {runners.map((r) => (
+            <option key={r.runner_id} value={r.runner_id}>
+              {r.name} · {r.workspace_root} ({r.sandbox_mode})
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="btn-secondary btn-sm"
+          onClick={() => void refreshRunners()}
+        >
+          刷新
+        </button>
+      </div>
 
       <div
         className="messages-wrap"
@@ -928,6 +1021,12 @@ export function Chat({
                                         <pre>{formatPrettyJson(tc.arguments)}</pre>
                                       </div>
                                     )}
+                                    {tc.output && (
+                                      <pre className="terminal-output">{tc.output}</pre>
+                                    )}
+                                    {tc.diff && (
+                                      <DiffViewer diff={tc.diff} title={tc.diffPath || 'Diff'} />
+                                    )}
                                     {tc.result !== undefined && (
                                       <div>
                                         <span className="tool-label">结果</span>
@@ -1034,6 +1133,22 @@ export function Chat({
       )}
 
       <div className="composer-area">
+        {pendingApproval && (
+          <ApprovalCard
+            request={pendingApproval}
+            busy={approvalBusy}
+            onRespond={(decision: ApprovalDecision, feedback: string) => {
+              setApprovalBusy(true);
+              void respondApproval(pendingApproval.request_id, decision, feedback)
+                .then(() => setPendingApproval(null))
+                .catch((err) =>
+                  onToast('error', err instanceof Error ? err.message : '审批提交失败'),
+                )
+                .finally(() => setApprovalBusy(false));
+            }}
+          />
+        )}
+
         {error && (
           <div className="composer-error">
             <span>{error}</span>

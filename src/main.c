@@ -10,6 +10,7 @@
 
 #include "cli/app_server.h"
 #include "cli/coding_cli.h"
+#include "cli/runner_client.h"
 #include "config/secret.h"
 #include "interfaces/http/server_bootstrap.h"
 
@@ -148,6 +149,9 @@ main(int argc, char** argv)
         if (strcmp(argv[1], "app-server") == 0) {
             return pico_app_server_run(argc - 2, argv + 2);
         }
+        if (strcmp(argv[1], "runner") == 0) {
+            return pico_runner_run(argc - 2, argv + 2);
+        }
         if (strcmp(argv[1], "serve") == 0) {
             arg_start = 2;
         }
@@ -184,7 +188,8 @@ main(int argc, char** argv)
                    "  pico-agent [serve] [--port N] [--workers N] [--loopback-only]\n"
                    "  pico-agent exec [options] <prompt>\n"
                    "  pico-agent cli [options]\n"
-                   "  pico-agent app-server [options]\n");
+                   "  pico-agent app-server [options]\n"
+                   "  pico-agent runner --server <url> [options]\n");
             return 0;
         }
     }

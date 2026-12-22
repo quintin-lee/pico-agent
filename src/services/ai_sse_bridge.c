@@ -1,4 +1,5 @@
 #include "services/ai_service_internal.h"
+#include "services/ai/runner/runner_broker.h"
 #include "services/ai/memory/user_memory.h"
 #include "services/ai/model/provider.h"
 #include "common/http_safety.h"
@@ -355,4 +356,97 @@ mf_ai_sse_bridge_message_persisted(const char* role, int64_t message_id, void* u
         mf_sse_send(b->ctx,
                     strcmp(role, "user") == 0 ? "user_message_id" : "assistant_message_id",
                     payload));
+}
+
+void
+mf_ai_sse_bridge_tool_output(const char* call_id,
+                             const char* stream,
+                             const char* chunk,
+                             void*       udata)
+{
+    sse_bridge_t* b = (sse_bridge_t*)udata;
+    if (!b || !b->ctx || !chunk || !chunk[0]) {
+        return;
+    }
+    if (!b->sse_initialized) {
+        mf_sse_init(b->ctx);
+        b->sse_initialized = 1;
+    }
+    csilk_json_t* evt = csilk_json_object();
+    csilk_json_add_string(evt, "tool_call_id", call_id ? call_id : "");
+    csilk_json_add_string(evt, "stream", stream ? stream : "stdout");
+    csilk_json_add_string(evt, "chunk", chunk);
+    size_t len = 0;
+    char*  s = csilk_json_serialize(evt, &len);
+    sse_note_send_result(b, mf_sse_send(b->ctx, "tool_output", s ? s : ""));
+    free(s);
+    csilk_json_free(evt);
+}
+
+void
+mf_ai_sse_bridge_file_diff(const char* call_id,
+                           const char* path,
+                           const char* diff_text,
+                           void*       udata)
+{
+    sse_bridge_t* b = (sse_bridge_t*)udata;
+    if (!b || !b->ctx || !diff_text || !diff_text[0]) {
+        return;
+    }
+    if (!b->sse_initialized) {
+        mf_sse_init(b->ctx);
+        b->sse_initialized = 1;
+    }
+    csilk_json_t* evt = csilk_json_object();
+    csilk_json_add_string(evt, "tool_call_id", call_id ? call_id : "");
+    csilk_json_add_string(evt, "path", path ? path : "");
+    csilk_json_add_string(evt, "diff", diff_text);
+    size_t len = 0;
+    char*  s = csilk_json_serialize(evt, &len);
+    sse_note_send_result(b, mf_sse_send(b->ctx, "tool_diff", s ? s : ""));
+    free(s);
+    csilk_json_free(evt);
+}
+
+int
+mf_ai_sse_bridge_approval_request(const ai_approval_request_t* req,
+                                  ai_approval_decision_t*      out_decision,
+                                  char*                        out_feedback,
+                                  size_t                       feedback_cap,
+                                  void*                        udata)
+{
+    sse_bridge_t* b = (sse_bridge_t*)udata;
+    if (!b || !b->ctx || !req || !out_decision) {
+        return -1;
+    }
+    if (!b->sse_initialized) {
+        mf_sse_init(b->ctx);
+        b->sse_initialized = 1;
+    }
+    csilk_json_t* evt = csilk_json_object();
+    csilk_json_add_string(evt, "request_id", req->request_id);
+    csilk_json_add_string(evt, "tool_name", req->tool_name);
+    csilk_json_add_string(evt, "summary", req->summary);
+    csilk_json_add_string(evt, "command", req->command);
+    csilk_json_add_string(evt, "path", req->path);
+    csilk_json_add_string(evt, "reason", req->reason);
+    csilk_json_add_string(evt, "diff_preview", req->diff_preview);
+    size_t len = 0;
+    char*  s = csilk_json_serialize(evt, &len);
+    int    send_rc = mf_sse_send(b->ctx, "approval_request", s ? s : "");
+    sse_note_send_result(b, send_rc);
+    free(s);
+    csilk_json_free(evt);
+    if (send_rc < 0) {
+        *out_decision = AI_APPROVAL_DENY;
+        return -1;
+    }
+    return runner_approval_wait(b->user_id,
+                                b->session_id,
+                                req,
+                                b->cancel_token,
+                                120000,
+                                out_decision,
+                                out_feedback,
+                                feedback_cap);
 }

@@ -4,6 +4,7 @@
 #include "services/ai/tools/tool_helpers.h"
 #include "services/ai/tools/validation.h"
 #include "services/ai/tools/mcp/mcp_bridge.h"
+#include "services/ai/runner/runner_broker.h"
 #include "services/ai/policy/policy.h"
 #include "services/ai/policy/permission.h"
 #include "services/ai/policy/audit.h"
@@ -347,9 +348,26 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
     /* 6. 参数规范化 (Normalize Args) */
     csilk_json_t* normalized = ai_tool_normalize_args(tool->parameters_schema, args);
 
-    /* 7. 执行器调用 (Execution) */
+    /* 7. 执行器调用 (Execution) — 若绑定了远程 Runner，Coding 工具一律转发至本地 Runner 执行，绝不在云端宿主机执行 */
     char* result = NULL;
-    if (tool->execute) {
+    if (tool->is_coding_tool && ctx->runner_id[0] != '\0') {
+        size_t      alen = 0;
+        const char* args_src = NULL;
+        char*       args_ser = csilk_json_serialize(normalized ? normalized : args, &alen);
+        args_src = args_ser ? args_ser : "{}";
+        runner_broker_dispatch_tool(ctx->user_id,
+                                    ctx->runner_id,
+                                    ctx->tool_call_id,
+                                    tool_name,
+                                    args_src,
+                                    ctx->cancel_token,
+                                    60000,
+                                    ctx->on_output_chunk,
+                                    ctx->on_file_diff,
+                                    ctx->callback_udata,
+                                    &result);
+        free(args_ser);
+    } else if (tool->execute) {
         result = tool->execute(tool, ctx, normalized);
     } else {
         result = strdup("{\"error\":\"tool executor not implemented\"}");

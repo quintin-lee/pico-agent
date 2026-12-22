@@ -2,6 +2,7 @@
 #include "common/sse_async.h"
 #include "services/ai/memory/memory_distill.h"
 #include "services/ai/memory/memory_sync.h"
+#include "services/ai/runner/runner_broker.h"
 #include <strings.h>
 
 static char*
@@ -142,6 +143,7 @@ typedef struct {
     int               image_count;
     const char*       image_urls[AI_VISION_MAX_IMAGES];
     const char*       effective_content;
+    char              runner_id[64];
 } ai_chat_async_job_t;
 
 static void
@@ -182,6 +184,14 @@ ai_chat_handler(csilk_ctx_t* c)
     const char* content = csilk_json_get_string(body, "content");
     const char* model_override = csilk_json_get_string(body, "model");
     const char* provider_override = csilk_json_get_string(body, "provider");
+    const char* runner_id_req = csilk_json_get_string(body, "runner_id");
+    if (runner_id_req && runner_id_req[0]) {
+        if (runner_broker_get(user_id, runner_id_req, NULL) != 0) {
+            csilk_json_free(body);
+            respond_error(c, 404, "指定的本地 Runner 不存在或已离线");
+            return;
+        }
+    }
     int         regenerate = csilk_json_get_bool(body, "regenerate");
     /* 编辑重发：截断该消息（含）之后的历史后再落库新内容；缺省 0 表示不截断 */
     int64_t truncate_from_id = db_get_int(body, "truncate_from_id");
@@ -389,6 +399,9 @@ ai_chat_handler(csilk_ctx_t* c)
         job->image_urls[i] = image_urls[i];
     }
     job->effective_content = effective_content;
+    if (runner_id_req && runner_id_req[0]) {
+        snprintf(job->runner_id, sizeof(job->runner_id), "%s", runner_id_req);
+    }
 
     /* SSE init 必须在所属 I/O 事件循环线程执行，以锁定 chunked 响应头与加密上下文 */
     mf_sse_init(c);
@@ -676,6 +689,27 @@ ai_chat_async_run(csilk_ctx_t* c, void* raw)
     rctx.trace = &trace;
     rctx.cancel_token = &client_gone;
 
+    ai_approval_session_cache_t approval_cache;
+    bool                        has_approval_cache = false;
+    if (job->runner_id[0]) {
+        runner_info_t* rinfo = (runner_info_t*)calloc(1, sizeof(*rinfo));
+        if (rinfo && runner_broker_get(user_id, job->runner_id, rinfo) == 0) {
+            rctx.enable_coding_tools = true;
+            snprintf(rctx.runner_id, sizeof(rctx.runner_id), "%s", rinfo->runner_id);
+            snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", rinfo->workspace_root);
+            snprintf(rctx.runner_context, sizeof(rctx.runner_context), "%s", rinfo->workspace_context);
+            rctx.sandbox_mode = rinfo->sandbox_mode;
+            rctx.approval_policy = rinfo->approval_policy;
+            ai_approval_session_cache_init(&approval_cache);
+            rctx.approval_cache = &approval_cache;
+            has_approval_cache = true;
+            if (rctx.limits.max_iterations <= 10) {
+                rctx.limits.max_iterations = 40;
+            }
+        }
+        free(rinfo);
+    }
+
     csilk_arena_t* arena = csilk_arena_new(16384);
     sse_bridge_t   sse_bridge = {
           .ctx = c,
@@ -683,6 +717,8 @@ ai_chat_async_run(csilk_ctx_t* c, void* raw)
           .sse_initialized = 1,
           .trace = &trace,
           .arena = arena,
+          .user_id = user_id,
+          .session_id = sid,
           .cancel_token = &client_gone,
     };
     clock_gettime(CLOCK_MONOTONIC, &sse_bridge.last_send_time);
@@ -695,10 +731,17 @@ ai_chat_async_run(csilk_ctx_t* c, void* raw)
         .on_error = mf_ai_sse_bridge_error,
         .on_done = mf_ai_sse_bridge_done,
         .on_message_persisted = mf_ai_sse_bridge_message_persisted,
+        .on_tool_output_chunk = mf_ai_sse_bridge_tool_output,
+        .on_file_diff = mf_ai_sse_bridge_file_diff,
+        .on_approval_request = mf_ai_sse_bridge_approval_request,
     };
 
     /* 委托 AI Runtime 执行 Agent 循环 */
     ai_runtime_execute_stream(pool, &rctx, &cbs, &sse_bridge);
+
+    if (has_approval_cache) {
+        ai_approval_session_cache_free(&approval_cache);
+    }
 
     /* 结束 chunked SSE 流：写 "0\r\n\r\n" 并按 Connection: close 安全收尾 */
     mf_sse_end(c);

@@ -1,5 +1,5 @@
 import { clearAuth, loadAuth, saveAuth, type AuthTokens } from '../auth/store';
-import type { ChatStreamEvent, Envelope } from './types';
+import type { ChatStreamEvent, Envelope, RunnerInfo } from './types';
 
 const DEFAULT_API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080').replace(
   /\/+$/,
@@ -292,4 +292,23 @@ export async function* chatStream(
     data += (data ? '\n' : '') + buffer.trim().slice(5).trimStart();
   }
   yield* emit();
+}
+
+export async function listRunners(): Promise<RunnerInfo[]> {
+  return api<RunnerInfo[]>('/api/runners');
+}
+
+export async function deleteRunner(runnerId: string): Promise<void> {
+  await api(`/api/runners/${encodeURIComponent(runnerId)}`, { method: 'DELETE' });
+}
+
+export async function respondApproval(
+  requestId: string,
+  decision: 'allow_once' | 'allow_session' | 'deny',
+  feedback = '',
+): Promise<void> {
+  await api(`/api/ai/approvals/${encodeURIComponent(requestId)}/respond`, {
+    method: 'POST',
+    body: JSON.stringify({ decision, feedback }),
+  });
 }
