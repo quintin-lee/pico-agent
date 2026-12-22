@@ -1136,7 +1136,8 @@ run_single_turn(const char*                  workspace_root,
     {
         pico_coding_config_t scfg;
         pico_coding_config_load(workspace_root, NULL, &scfg);
-        rctx.context_window = coding_compact_resolve_context_window(scfg.context_window);
+        rctx.context_window = coding_compact_resolve_context_window_for_model(
+            scfg.context_window, (model && model[0]) ? model : scfg.model);
         rctx.auto_compact_pct = scfg.auto_compact_pct;
         if (g_cli_thread_id[0]) {
             snprintf(rctx.compact_session_id, sizeof(rctx.compact_session_id), "%s", g_cli_thread_id);
@@ -1864,6 +1865,50 @@ pico_cli_run_exec(int argc, char** argv)
     bool               has_tty = (access("/dev/tty", R_OK | W_OK) == 0);
     ai_runtime_stats_t stats;
     memset(&stats, 0, sizeof(stats));
+    char* session_hook_ctx = NULL;
+    char* prompt_hook_ctx = NULL;
+    char* effective_prompt = NULL;
+    const char* turn_prompt = prompt;
+    coding_hooks_run_session_start(
+        ws_real, session_id, is_exec_resume ? "resume" : "exec", &session_hook_ctx);
+    {
+        char ups_block[512] = {0};
+        if (!coding_hooks_run_user_prompt_submit(
+                ws_real, session_id, prompt, &prompt_hook_ctx, ups_block, sizeof(ups_block))) {
+            fprintf(stderr,
+                    "Error: prompt blocked by UserPromptSubmit hook: %s\n",
+                    ups_block[0] ? ups_block : "blocked");
+            free(session_hook_ctx);
+            free(prompt_hook_ctx);
+            csilk_json_free(history);
+            ai_approval_session_cache_free(&cache);
+            pico_local_runtime_shutdown();
+            csilk_json_free(parsed_output_schema);
+            free(schema_wrapped_prompt);
+            free(stdin_prompt);
+            return 2;
+        }
+    }
+    if ((session_hook_ctx && session_hook_ctx[0]) || (prompt_hook_ctx && prompt_hook_ctx[0])) {
+        size_t need = strlen(prompt) +
+                      (session_hook_ctx ? strlen(session_hook_ctx) + 32 : 0) +
+                      (prompt_hook_ctx ? strlen(prompt_hook_ctx) + 32 : 0) + 16;
+        effective_prompt = (char*)malloc(need);
+        if (effective_prompt) {
+            snprintf(effective_prompt, need, "%s", prompt);
+            if (session_hook_ctx && session_hook_ctx[0]) {
+                strcat(effective_prompt, "\n\n[SESSION HOOK CONTEXT]\n");
+                strcat(effective_prompt, session_hook_ctx);
+            }
+            if (prompt_hook_ctx && prompt_hook_ctx[0]) {
+                strcat(effective_prompt, "\n\n[PROMPT HOOK CONTEXT]\n");
+                strcat(effective_prompt, prompt_hook_ctx);
+            }
+            turn_prompt = effective_prompt;
+        }
+    }
+    free(session_hook_ctx);
+    free(prompt_hook_ctx);
     char* last_msg = NULL;
     int   rc = run_single_turn(ws_real,
                                opts.extra_writable_dirs,
@@ -1882,10 +1927,11 @@ pico_cli_run_exec(int argc, char** argv)
                                &cache,
                                NULL,
                                &history,
-                               prompt,
+                               turn_prompt,
                                has_tty && !opts.json_output,
                                &stats,
                                &last_msg);
+    free(effective_prompt);
 
     coding_hooks_run_stop(ws_real,
                           session_id,
@@ -2837,11 +2883,14 @@ pico_cli_run_sessions(int argc, char** argv)
 
     if (strcmp(sub, "list") == 0) {
         const char* cwd = ".";
+        const char* branch_filter = NULL;
         bool        show_all = false;
         bool        as_json = false;
         for (int i = arg_i; i < argc; i++) {
             if ((strcmp(argv[i], "-C") == 0 || strcmp(argv[i], "--cwd") == 0) && i + 1 < argc) {
                 cwd = argv[++i];
+            } else if (strcmp(argv[i], "--branch") == 0 && i + 1 < argc) {
+                branch_filter = argv[++i];
             } else if (strcmp(argv[i], "--all") == 0 || strcmp(argv[i], "-a") == 0) {
                 show_all = true;
             } else if (strcmp(argv[i], "--json") == 0) {
@@ -2857,6 +2906,18 @@ pico_cli_run_sessions(int argc, char** argv)
         if (n < 0) {
             n = 0;
         }
+        if (branch_filter && branch_filter[0]) {
+            int kept = 0;
+            for (int i = 0; i < n; i++) {
+                if (strcmp(items[i].git_branch, branch_filter) == 0) {
+                    if (kept != i) {
+                        items[kept] = items[i];
+                    }
+                    kept++;
+                }
+            }
+            n = kept;
+        }
         if (as_json) {
             csilk_json_t* arr = csilk_json_array();
             for (int i = 0; i < n; i++) {
@@ -2865,8 +2926,18 @@ pico_cli_run_sessions(int argc, char** argv)
                 csilk_json_add_string(o, "title", items[i].title);
                 csilk_json_add_string(o, "workspace_root", items[i].workspace_root);
                 csilk_json_add_string(o, "model", items[i].model);
+                if (items[i].git_branch[0]) {
+                    csilk_json_add_string(o, "git_branch", items[i].git_branch);
+                }
+                if (items[i].git_commit[0]) {
+                    csilk_json_add_string(o, "git_commit", items[i].git_commit);
+                }
+                if (items[i].forked_from[0]) {
+                    csilk_json_add_string(o, "forked_from", items[i].forked_from);
+                }
                 csilk_json_add_int(o, "message_count", items[i].message_count);
                 csilk_json_add_int(o, "total_tokens", items[i].total_tokens);
+                csilk_json_add_int(o, "created_at", items[i].created_at);
                 csilk_json_add_int(o, "updated_at", items[i].updated_at);
                 csilk_json_array_append(arr, o);
             }
@@ -2883,11 +2954,20 @@ pico_cli_run_sessions(int argc, char** argv)
             return 0;
         }
         for (int i = 0; i < n; i++) {
-            printf("%-22s  msgs=%-3d  tok=%-7d  %s\n",
-                   items[i].id,
-                   items[i].message_count,
-                   items[i].total_tokens,
-                   items[i].title[0] ? items[i].title : "(untitled)");
+            if (items[i].git_branch[0]) {
+                printf("%-22s  msgs=%-3d  tok=%-7d  [%-12s]  %s\n",
+                       items[i].id,
+                       items[i].message_count,
+                       items[i].total_tokens,
+                       items[i].git_branch,
+                       items[i].title[0] ? items[i].title : "(untitled)");
+            } else {
+                printf("%-22s  msgs=%-3d  tok=%-7d  %s\n",
+                       items[i].id,
+                       items[i].message_count,
+                       items[i].total_tokens,
+                       items[i].title[0] ? items[i].title : "(untitled)");
+            }
         }
         return 0;
     }
@@ -5205,9 +5285,18 @@ pico_cli_run_doctor(int argc, char** argv)
     int  dirty = 0;
     pico_cli_git_summary(ws_real, branch, sizeof(branch), &dirty);
 
-    bool bwrap_ok = coding_bwrap_available();
-    bool bwrap_pid = bwrap_ok && coding_bwrap_unshare_pid_available();
-    bool rg_ok = binary_on_path("rg");
+    bool        bwrap_ok = coding_bwrap_available();
+    bool        bwrap_pid = bwrap_ok && coding_bwrap_unshare_pid_available();
+    bool        landlock_ok = coding_landlock_available();
+    int         landlock_abi = coding_landlock_abi_version();
+    bool        rg_ok = binary_on_path("rg");
+    const char* eff_model = cfg.model[0] ? cfg.model : model;
+    int         eff_ctx_win = coding_compact_resolve_context_window_for_model(
+        cfg.context_window, eff_model);
+    size_t      hooks_count = cfg.hooks.pre_tool_use_count + cfg.hooks.post_tool_use_count +
+                              cfg.hooks.stop_count + cfg.hooks.pre_compact_count +
+                              cfg.hooks.post_compact_count + cfg.hooks.session_start_count +
+                              cfg.hooks.user_prompt_submit_count;
 
     char   instr_files[16][PATH_MAX];
     size_t instr_cnt = coding_discover_instruction_files(ws_real, instr_files, 16);
@@ -5234,6 +5323,9 @@ pico_cli_run_doctor(int argc, char** argv)
 
     ai_sandbox_mode_t    sb = cfg.has_sandbox ? cfg.sandbox : AI_SANDBOX_WORKSPACE_WRITE;
     ai_approval_policy_t ap = cfg.has_approval ? cfg.approval : AI_APPROVAL_ON_REQUEST;
+    const char*          sb_backend = (sb == AI_SANDBOX_DANGER_FULL_ACCESS)
+                                          ? "danger-full-access"
+                                          : (bwrap_ok ? "bwrap" : (landlock_ok ? "landlock" : "direct"));
     const char*          pers = cfg.personality[0] ? cfg.personality : "pragmatic";
     bool                 f_ws = cfg.has_web_search ? cfg.web_search : false;
     bool                 f_hk = cfg.has_hooks_enabled ? cfg.hooks_enabled : true;
@@ -5247,10 +5339,15 @@ pico_cli_run_doctor(int argc, char** argv)
         csilk_json_add_number(o, "git_dirty_count", (double)dirty);
         csilk_json_add_bool(o, "bwrap_available", bwrap_ok);
         csilk_json_add_bool(o, "bwrap_unshare_pid", bwrap_pid);
+        csilk_json_add_bool(o, "landlock_available", landlock_ok);
+        csilk_json_add_number(o, "landlock_abi", (double)landlock_abi);
+        csilk_json_add_string(o, "sandbox_backend", sb_backend);
+        csilk_json_add_number(o, "context_window", (double)eff_ctx_win);
+        csilk_json_add_number(o, "hooks_count", (double)hooks_count);
         csilk_json_add_bool(o, "ripgrep_available", rg_ok);
         csilk_json_add_bool(o, "runtime_ok", runtime_ok);
         csilk_json_add_string(o, "provider", prov[0] ? prov : cfg.provider);
-        csilk_json_add_string(o, "model", cfg.model[0] ? cfg.model : model);
+        csilk_json_add_string(o, "model", eff_model);
         csilk_json_add_bool(o, "provider_ready", prov_ready);
         csilk_json_add_string(o, "provider_warning", pwarn);
         csilk_json_add_string(o, "trust_level", cfg.workspace_trust_level);
@@ -5291,22 +5388,27 @@ pico_cli_run_doctor(int argc, char** argv)
         } else {
             printf("  workspace:     %s\n", ws_real);
         }
-        printf("  sandbox:       %s (bwrap=%s, unshare_pid=%s)\n",
+        printf("  sandbox:       %s (backend=%s, bwrap=%s, unshare_pid=%s, landlock=%s/abi=%d)\n",
                ai_sandbox_mode_to_string(sb),
+               sb_backend,
                bwrap_ok ? "yes" : "no",
-               bwrap_pid ? "yes" : "no");
+               bwrap_pid ? "yes" : "no",
+               landlock_ok ? "yes" : "no",
+               landlock_abi);
         printf("  approval:      %s (trust=%s)\n",
                ai_approval_policy_to_string(ap),
                cfg.workspace_trust_level);
         printf("  ripgrep (rg):  %s\n", rg_ok ? "yes" : "no");
-        printf("  provider:      %s / %s (%s)\n",
+        printf("  provider:      %s / %s (ctx=%d, %s)\n",
                (prov[0] ? prov : (cfg.provider[0] ? cfg.provider : "none")),
-               (cfg.model[0] ? cfg.model : (model[0] ? model : "none")),
+               (eff_model[0] ? eff_model : "none"),
+               eff_ctx_win,
                prov_ready ? "ready" : (pwarn[0] ? pwarn : "not ready"));
-        printf("  personality:   %s (web_search=%s, hooks=%s, mcp_pool=%s)\n",
+        printf("  personality:   %s (web_search=%s, hooks=%s/%zu, mcp_pool=%s)\n",
                pers,
                f_ws ? "on" : "off",
                f_hk ? "on" : "off",
+               hooks_count,
                f_mp ? "on" : "off");
         printf("  discovery:     instructions=%zu rules=%zu skills=%zu prompts=%zu mcp=%zu agents=%zu (auto_mode=%s)\n",
                instr_cnt,

@@ -312,9 +312,54 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
         cfg->enable_thinking = csilk_json_bool_value(th);
     }
     const csilk_json_t* ws = csilk_json_get(obj, "web_search");
-    if (ws && csilk_json_is_bool(ws)) {
-        cfg->has_web_search = true;
-        cfg->web_search = csilk_json_bool_value(ws);
+    if (ws) {
+        if (csilk_json_is_bool(ws)) {
+            cfg->has_web_search = true;
+            cfg->web_search = csilk_json_bool_value(ws);
+            snprintf(cfg->web_search_mode,
+                     sizeof(cfg->web_search_mode),
+                     "%s",
+                     cfg->web_search ? "live" : "disabled");
+        } else if (csilk_json_is_string(ws)) {
+            const char* wms = csilk_json_string_value(ws);
+            if (wms && (strcasecmp(wms, "live") == 0 || strcasecmp(wms, "cached") == 0)) {
+                cfg->has_web_search = true;
+                cfg->web_search = true;
+                snprintf(cfg->web_search_mode,
+                         sizeof(cfg->web_search_mode),
+                         "%s",
+                         strcasecmp(wms, "cached") == 0 ? "cached" : "live");
+            } else if (wms && (strcasecmp(wms, "disabled") == 0 || strcasecmp(wms, "off") == 0 ||
+                               strcasecmp(wms, "false") == 0)) {
+                cfg->has_web_search = true;
+                cfg->web_search = false;
+                snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "disabled");
+            }
+        }
+    }
+    const csilk_json_t* tui_obj = csilk_json_get_object(obj, "tui");
+    if (tui_obj && csilk_json_is_object(tui_obj)) {
+        const csilk_json_t* tv = csilk_json_get(tui_obj, "mouse_scroll");
+        if (tv && csilk_json_is_bool(tv)) {
+            cfg->tui_mouse_scroll = csilk_json_bool_value(tv);
+        }
+        tv = csilk_json_get(tui_obj, "bell");
+        if (!tv) {
+            tv = csilk_json_get(tui_obj, "notifications");
+        }
+        if (tv && csilk_json_is_bool(tv)) {
+            cfg->has_bell = true;
+            cfg->bell = csilk_json_bool_value(tv);
+        }
+        const char* thm = csilk_json_get_string(tui_obj, "theme");
+        if (thm && (strcasecmp(thm, "codex") == 0 || strcasecmp(thm, "nord") == 0 ||
+                    strcasecmp(thm, "mono") == 0)) {
+            snprintf(cfg->tui_theme,
+                     sizeof(cfg->tui_theme),
+                     "%s",
+                     strcasecmp(thm, "nord") == 0 ? "nord"
+                                                  : (strcasecmp(thm, "mono") == 0 ? "mono" : "codex"));
+        }
     }
     const csilk_json_t* acp = csilk_json_get(obj, "auto_compact_pct");
     if (acp && csilk_json_is_number(acp)) {
@@ -556,20 +601,30 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
         if (restricted) {
             cfg->workspace_trust_restricted = true;
         } else {
-            static const char* const k_ev_names[5] = {
-                "pre_tool_use", "post_tool_use", "stop", "pre_compact", "post_compact"};
-            for (int e = 0; e < 5; e++) {
-                const csilk_json_t* node = csilk_json_get(hooks_obj, k_ev_names[e]);
+            static const char* const k_ev_snake[7] = {
+                "pre_tool_use", "post_tool_use", "stop", "pre_compact", "post_compact",
+                "session_start", "user_prompt_submit"};
+            static const char* const k_ev_pascal[7] = {
+                "PreToolUse", "PostToolUse", "Stop", "PreCompact", "PostCompact",
+                "SessionStart", "UserPromptSubmit"};
+            for (int e = 0; e < 7; e++) {
+                const csilk_json_t* node = csilk_json_get(hooks_obj, k_ev_snake[e]);
+                if (!node) {
+                    node = csilk_json_get(hooks_obj, k_ev_pascal[e]);
+                }
                 if (!node) {
                     continue;
                 }
                 char (*dst)[512] = NULL;
+                char (*dst_m)[128] = NULL;
                 size_t* dst_cnt = NULL;
                 if (e == 0) {
                     dst = cfg->hooks.pre_tool_use;
+                    dst_m = cfg->hooks.pre_tool_matchers;
                     dst_cnt = &cfg->hooks.pre_tool_use_count;
                 } else if (e == 1) {
                     dst = cfg->hooks.post_tool_use;
+                    dst_m = cfg->hooks.post_tool_matchers;
                     dst_cnt = &cfg->hooks.post_tool_use_count;
                 } else if (e == 2) {
                     dst = cfg->hooks.stop;
@@ -577,21 +632,62 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
                 } else if (e == 3) {
                     dst = cfg->hooks.pre_compact;
                     dst_cnt = &cfg->hooks.pre_compact_count;
-                } else {
+                } else if (e == 4) {
                     dst = cfg->hooks.post_compact;
                     dst_cnt = &cfg->hooks.post_compact_count;
+                } else if (e == 5) {
+                    dst = cfg->hooks.session_start;
+                    dst_cnt = &cfg->hooks.session_start_count;
+                } else {
+                    dst = cfg->hooks.user_prompt_submit;
+                    dst_cnt = &cfg->hooks.user_prompt_submit_count;
                 }
                 if (csilk_json_is_string(node)) {
                     const char* cs = csilk_json_string_value(node);
                     if (cs && cs[0] && *dst_cnt < AI_MAX_HOOK_CMDS) {
+                        if (dst_m) dst_m[*dst_cnt][0] = '\0';
                         snprintf(dst[(*dst_cnt)++], 512, "%s", cs);
                     }
                 } else if (csilk_json_is_array(node)) {
                     size_t hn = csilk_json_array_size(node);
                     for (size_t hi = 0; hi < hn && *dst_cnt < AI_MAX_HOOK_CMDS; hi++) {
-                        const char* cs = csilk_json_string_value(csilk_json_array_get(node, hi));
-                        if (cs && cs[0]) {
-                            snprintf(dst[(*dst_cnt)++], 512, "%s", cs);
+                        const csilk_json_t* item = csilk_json_array_get(node, hi);
+                        if (csilk_json_is_string(item)) {
+                            const char* cs = csilk_json_string_value(item);
+                            if (cs && cs[0]) {
+                                if (dst_m) dst_m[*dst_cnt][0] = '\0';
+                                snprintf(dst[(*dst_cnt)++], 512, "%s", cs);
+                            }
+                        } else if (csilk_json_is_object(item)) {
+                            const char* matcher = csilk_json_get_string(item, "matcher");
+                            const char* direct_cmd = csilk_json_get_string(item, "command");
+                            if (direct_cmd && direct_cmd[0]) {
+                                if (dst_m) {
+                                    snprintf(dst_m[*dst_cnt], 128, "%s", matcher ? matcher : "");
+                                }
+                                snprintf(dst[(*dst_cnt)++], 512, "%s", direct_cmd);
+                            }
+                            const csilk_json_t* sub_hooks = csilk_json_get_array(item, "hooks");
+                            if (sub_hooks && csilk_json_is_array(sub_hooks)) {
+                                size_t sn = csilk_json_array_size(sub_hooks);
+                                for (size_t si = 0; si < sn && *dst_cnt < AI_MAX_HOOK_CMDS; si++) {
+                                    const csilk_json_t* sh = csilk_json_array_get(sub_hooks, si);
+                                    const char* scmd = csilk_json_is_string(sh)
+                                                           ? csilk_json_string_value(sh)
+                                                           : (csilk_json_is_object(sh)
+                                                                  ? csilk_json_get_string(sh, "command")
+                                                                  : NULL);
+                                    if (scmd && scmd[0]) {
+                                        if (dst_m) {
+                                            snprintf(dst_m[*dst_cnt],
+                                                     128,
+                                                     "%s",
+                                                     matcher ? matcher : "");
+                                        }
+                                        snprintf(dst[(*dst_cnt)++], 512, "%s", scmd);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -641,8 +737,17 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
     }
 
     const csilk_json_t* sa_obj = csilk_json_get_object(obj, "subagents");
-    if (sa_obj && csilk_json_is_object(sa_obj)) {
-        const csilk_json_t* sv = csilk_json_get(sa_obj, "max_concurrent");
+    const csilk_json_t* ag_obj = csilk_json_get_object(obj, "agents");
+    const csilk_json_t* sa_sources[2] = {ag_obj, sa_obj};
+    for (int src_i = 0; src_i < 2; src_i++) {
+        const csilk_json_t* cur_sa = sa_sources[src_i];
+        if (!cur_sa || !csilk_json_is_object(cur_sa)) {
+            continue;
+        }
+        const csilk_json_t* sv = csilk_json_get(cur_sa, "max_concurrent");
+        if (!sv) {
+            sv = csilk_json_get(cur_sa, "max_threads");
+        }
         if (sv && csilk_json_is_number(sv)) {
             int v = (int)csilk_json_int_value(sv);
             if (v >= 1 && v <= 8) {
@@ -653,7 +758,7 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
                 cfg->subagent_max_concurrent = v;
             }
         }
-        sv = csilk_json_get(sa_obj, "max_depth");
+        sv = csilk_json_get(cur_sa, "max_depth");
         if (sv && csilk_json_is_number(sv)) {
             int v = (int)csilk_json_int_value(sv);
             if (v >= 1 && v <= 3) {
@@ -664,14 +769,14 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
                 cfg->subagent_max_depth = v;
             }
         }
-        sv = csilk_json_get(sa_obj, "default_max_turns");
+        sv = csilk_json_get(cur_sa, "default_max_turns");
         if (sv && csilk_json_is_number(sv)) {
             int v = (int)csilk_json_int_value(sv);
             if (v >= 1 && v <= 30) {
                 cfg->subagent_default_max_turns = v;
             }
         }
-        const char* am = csilk_json_get_string(sa_obj, "auto_mode");
+        const char* am = csilk_json_get_string(cur_sa, "auto_mode");
         if (am && am[0]) {
             if (strcasecmp(am, "off") == 0 || strcasecmp(am, "manual") == 0 ||
                 strcasecmp(am, "false") == 0 || strcmp(am, "0") == 0) {
@@ -1679,7 +1784,7 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
         }
         return -1;
     }
-    if (strcmp(key, "tui_mouse_scroll") == 0) {
+    if (strcmp(key, "tui_mouse_scroll") == 0 || strcmp(key, "tui.mouse_scroll") == 0) {
         if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0) {
             cfg->tui_mouse_scroll = true;
             return 0;
@@ -1689,6 +1794,52 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
             return 0;
         }
         return -1;
+    }
+    if (strcmp(key, "tui.theme") == 0 || strcmp(key, "tui_theme") == 0) {
+        if (strcasecmp(val, "codex") == 0 || strcasecmp(val, "nord") == 0 ||
+            strcasecmp(val, "mono") == 0) {
+            snprintf(cfg->tui_theme,
+                     sizeof(cfg->tui_theme),
+                     "%s",
+                     strcasecmp(val, "nord") == 0 ? "nord"
+                                                  : (strcasecmp(val, "mono") == 0 ? "mono" : "codex"));
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "web_search_mode") == 0) {
+        if (strcasecmp(val, "live") == 0 || strcasecmp(val, "cached") == 0) {
+            cfg->has_web_search = true;
+            cfg->web_search = true;
+            snprintf(cfg->web_search_mode,
+                     sizeof(cfg->web_search_mode),
+                     "%s",
+                     strcasecmp(val, "cached") == 0 ? "cached" : "live");
+            return 0;
+        }
+        if (strcasecmp(val, "disabled") == 0 || strcasecmp(val, "off") == 0) {
+            cfg->has_web_search = true;
+            cfg->web_search = false;
+            snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "disabled");
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "agents.max_threads") == 0 || strcmp(key, "agents.max_concurrent") == 0) {
+        int v = atoi(val);
+        if (v < 1 || v > 8) {
+            return -1;
+        }
+        cfg->subagent_max_concurrent = v;
+        return 0;
+    }
+    if (strcmp(key, "agents.max_depth") == 0) {
+        int v = atoi(val);
+        if (v < 1 || v > 3) {
+            return -1;
+        }
+        cfg->subagent_max_depth = v;
+        return 0;
     }
     if (strcmp(key, "sandbox_workspace_write.network_access") == 0 ||
         strcmp(key, "sandbox_network_access") == 0) {

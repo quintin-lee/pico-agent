@@ -477,7 +477,8 @@ loop_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
     if (pct_th < 0) {
         return;
     }
-    int    ctx_win = coding_compact_resolve_context_window(ctx->context_window);
+    int    ctx_win = coding_compact_resolve_context_window_for_model(
+        ctx->context_window, env->model ? env->model : ctx->model_name);
     size_t est_tok = coding_compact_estimate_ai_messages_tokens(env->msgs, env->mc);
     size_t eff_tok = coding_compact_effective_context_tokens(est_tok, ctx->stats.last_prompt_tokens);
 

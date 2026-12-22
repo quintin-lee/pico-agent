@@ -9,6 +9,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
+#include <time.h>
 
 static pthread_mutex_t s_ctx_ovr_lock = PTHREAD_MUTEX_INITIALIZER;
 static char            s_personality[24] = "pragmatic";
@@ -244,6 +245,18 @@ coding_discover_instruction_files(const char* workspace_root,
             }
         }
         if (!picked) {
+            static const char* const k_dot_agents[] = {
+                ".agents/AGENTS.override.md", ".agents/AGENTS.md"};
+            for (size_t ak = 0; ak < 2 && count < max_paths; ak++) {
+                char cand[PATH_MAX];
+                if (snprintf(cand, sizeof(cand), "%s/%s", dir, k_dot_agents[ak]) < (int)sizeof(cand) &&
+                    push_unique_regular_file(cand, out_paths, &count, max_paths)) {
+                    picked = true;
+                    break;
+                }
+            }
+        }
+        if (!picked) {
             for (size_t fi = 0; fi < fb_count && count < max_paths; fi++) {
                 char cand[PATH_MAX];
                 if (snprintf(cand, sizeof(cand), "%s/%s", dir, fb_names[fi]) < (int)sizeof(cand) &&
@@ -462,13 +475,31 @@ coding_build_workspace_prompt(const char*          workspace_root,
     sb_append(&sb, "\n\n[WORKSPACE CONTEXT]\n");
     bool net_enabled = (sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS) ||
                        coding_sandbox_get_default_network_access();
+    const char* sb_backend = "direct";
+    if (sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS) {
+        sb_backend = "danger-full-access";
+    } else if (coding_bwrap_available()) {
+        sb_backend = "bwrap";
+    } else if (coding_landlock_available()) {
+        sb_backend = "landlock";
+    }
+    char date_buf[32] = "unknown";
+    {
+        time_t    now_t = time(NULL);
+        struct tm tm_buf;
+        if (localtime_r(&now_t, &tm_buf) != NULL) {
+            strftime(date_buf, sizeof(date_buf), "%Y-%m-%d", &tm_buf);
+        }
+    }
     snprintf(line,
              sizeof(line),
-             "- workspace_root: %s\n- sandbox_mode: %s\n- sandbox_network_access: %s\n- approval_policy: %s\n- platform: %s (%s)\n",
+             "- workspace_root: %s\n- sandbox_mode: %s\n- sandbox_backend: %s\n- sandbox_network_access: %s\n- approval_policy: %s\n- date: %s\n- platform: %s (%s)\n",
              workspace_root,
              ai_sandbox_mode_to_string(sandbox_mode),
+             sb_backend,
              net_enabled ? "enabled" : "disabled",
              ai_approval_policy_to_string(approval_policy),
+             date_buf,
              os_str,
              arch_str);
     sb_append(&sb, line);

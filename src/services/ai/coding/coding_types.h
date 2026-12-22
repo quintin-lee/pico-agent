@@ -71,8 +71,10 @@ typedef enum {
 
 typedef struct {
     char   pre_tool_use[AI_MAX_HOOK_CMDS][512];
+    char   pre_tool_matchers[AI_MAX_HOOK_CMDS][128];
     size_t pre_tool_use_count;
     char   post_tool_use[AI_MAX_HOOK_CMDS][512];
+    char   post_tool_matchers[AI_MAX_HOOK_CMDS][128];
     size_t post_tool_use_count;
     char   stop[AI_MAX_HOOK_CMDS][512];
     size_t stop_count;
@@ -80,6 +82,10 @@ typedef struct {
     size_t pre_compact_count;
     char   post_compact[AI_MAX_HOOK_CMDS][512];
     size_t post_compact_count;
+    char   session_start[AI_MAX_HOOK_CMDS][512];
+    size_t session_start_count;
+    char   user_prompt_submit[AI_MAX_HOOK_CMDS][512];
+    size_t user_prompt_submit_count;
 } ai_coding_hooks_t;
 
 typedef struct {

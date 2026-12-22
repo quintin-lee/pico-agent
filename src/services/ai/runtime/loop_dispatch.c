@@ -778,12 +778,15 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                         result_str = strdup("{\"error\":\"exec_policy_forbidden\",\"reason\":\"Command blocked by configured exec_policy rule\"}");
                         executed = 0;
                     } else {
-                    char hook_block[512] = {0};
-                    if (!coding_hooks_run_pre_tool(ctx->workspace_root,
-                                                   tc->name,
-                                                   tc->arguments,
-                                                   hook_block,
-                                                   sizeof(hook_block))) {
+                    char  hook_block[512] = {0};
+                    char* hook_updated_args = NULL;
+                    if (!coding_hooks_run_pre_tool_ex(ctx->workspace_root,
+                                                      tc->name,
+                                                      tc->arguments,
+                                                      &hook_updated_args,
+                                                      hook_block,
+                                                      sizeof(hook_block))) {
+                        free(hook_updated_args);
                         csilk_json_t* err_obj = csilk_json_object();
                         csilk_json_add_string(err_obj, "error", "blocked_by_hook");
                         csilk_json_add_string(err_obj,
@@ -794,6 +797,16 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                         csilk_json_free(err_obj);
                         executed = 0;
                     } else {
+                    if (hook_updated_args) {
+                        csilk_json_t* rep_args = csilk_json_parse(hook_updated_args);
+                        if (rep_args && csilk_json_is_object(rep_args)) {
+                            csilk_json_free(args);
+                            args = rep_args;
+                        } else if (rep_args) {
+                            csilk_json_free(rep_args);
+                        }
+                        free(hook_updated_args);
+                    }
                     char prefix_key[AI_APPROVAL_KEY_LEN] = {0};
                     char reason[256] = {0};
                     bool need_approval = coding_exec_policy_needs_approval(tc->name,

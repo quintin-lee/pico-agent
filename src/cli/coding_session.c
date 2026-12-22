@@ -371,6 +371,19 @@ pico_cli_session_save(const pico_cli_session_meta_t* meta, const csilk_json_t* h
         msg_count = (int)csilk_json_array_size(history);
     }
 
+    char git_branch_buf[128] = {0};
+    char git_commit_buf[48] = {0};
+    if (meta->git_branch[0]) {
+        snprintf(git_branch_buf, sizeof(git_branch_buf), "%s", meta->git_branch);
+    } else if (meta->workspace_root[0]) {
+        pico_cli_git_summary(meta->workspace_root, git_branch_buf, sizeof(git_branch_buf), NULL);
+    }
+    if (meta->git_commit[0]) {
+        snprintf(git_commit_buf, sizeof(git_commit_buf), "%s", meta->git_commit);
+    } else if (meta->workspace_root[0]) {
+        pico_cli_git_head_short(meta->workspace_root, git_commit_buf, sizeof(git_commit_buf));
+    }
+
     csilk_json_t* root = csilk_json_object();
     csilk_json_add_string(root, "id", meta->id);
     csilk_json_add_string(root, "title", title_buf);
@@ -380,9 +393,20 @@ pico_cli_session_save(const pico_cli_session_meta_t* meta, const csilk_json_t* h
     if (meta->reasoning_effort[0]) {
         csilk_json_add_string(root, "reasoning_effort", meta->reasoning_effort);
     }
+    if (git_branch_buf[0]) {
+        csilk_json_add_string(root, "git_branch", git_branch_buf);
+    }
+    if (git_commit_buf[0]) {
+        csilk_json_add_string(root, "git_commit", git_commit_buf);
+    }
+    if (meta->forked_from[0]) {
+        csilk_json_add_string(root, "forked_from", meta->forked_from);
+    }
     csilk_json_add_string(root, "sandbox", ai_sandbox_mode_to_string(meta->sandbox));
     csilk_json_add_string(root, "approval", ai_approval_policy_to_string(meta->approval));
     int64_t ts = meta->updated_at > 0 ? meta->updated_at : (int64_t)time(NULL);
+    int64_t cts = meta->created_at > 0 ? meta->created_at : ts;
+    csilk_json_add_number(root, "created_at", (double)cts);
     csilk_json_add_number(root, "updated_at", (double)ts);
     csilk_json_add_number(root, "message_count", (double)msg_count);
     csilk_json_add_number(root, "total_tokens", (double)meta->total_tokens);
@@ -427,11 +451,24 @@ parse_session_meta(const csilk_json_t* root, pico_cli_session_meta_t* out_meta)
     if ((s = csilk_json_get_string(root, "reasoning_effort")) != NULL) {
         snprintf(out_meta->reasoning_effort, sizeof(out_meta->reasoning_effort), "%s", s);
     }
+    if ((s = csilk_json_get_string(root, "git_branch")) != NULL) {
+        snprintf(out_meta->git_branch, sizeof(out_meta->git_branch), "%s", s);
+    }
+    if ((s = csilk_json_get_string(root, "git_commit")) != NULL) {
+        snprintf(out_meta->git_commit, sizeof(out_meta->git_commit), "%s", s);
+    }
+    if ((s = csilk_json_get_string(root, "forked_from")) != NULL) {
+        snprintf(out_meta->forked_from, sizeof(out_meta->forked_from), "%s", s);
+    }
     s = csilk_json_get_string(root, "sandbox");
     out_meta->sandbox = s ? ai_sandbox_mode_from_string(s) : AI_SANDBOX_WORKSPACE_WRITE;
     s = csilk_json_get_string(root, "approval");
     out_meta->approval = s ? ai_approval_policy_from_string(s) : AI_APPROVAL_ON_REQUEST;
     out_meta->updated_at = db_get_int(root, "updated_at");
+    out_meta->created_at = db_get_int(root, "created_at");
+    if (out_meta->created_at <= 0) {
+        out_meta->created_at = out_meta->updated_at;
+    }
     out_meta->message_count = (int)db_get_int(root, "message_count");
     out_meta->total_tokens = (int)db_get_int(root, "total_tokens");
     out_meta->compact_count = (int)db_get_int(root, "compact_count");
@@ -525,8 +562,12 @@ pico_cli_session_fork(const char*              src_id_or_prefix,
         csilk_json_free(hist);
         return -1;
     }
+    char src_id_copy[64];
+    snprintf(src_id_copy, sizeof(src_id_copy), "%s", meta.id);
     pico_cli_session_generate_id(meta.id, sizeof(meta.id));
+    snprintf(meta.forked_from, sizeof(meta.forked_from), "%s", src_id_copy);
     meta.updated_at = (int64_t)time(NULL);
+    meta.created_at = meta.updated_at;
     int rc = pico_cli_session_save(&meta, hist);
     if (rc != 0) {
         csilk_json_free(hist);
@@ -1788,6 +1829,61 @@ pico_cli_git_summary(const char* workspace_root,
     }
     free(br);
     free(st);
+}
+
+void
+pico_cli_git_head_short(const char* workspace_root, char* out_sha, size_t cap)
+{
+    if (out_sha && cap > 0) {
+        out_sha[0] = '\0';
+    }
+    if (!workspace_root || !workspace_root[0] || !out_sha || cap < 2) {
+        return;
+    }
+    int pfd[2] = {-1, -1};
+    if (pipe(pfd) != 0) {
+        return;
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(pfd[0]);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) {
+                close(devnull);
+            }
+        }
+        dup2(pfd[1], STDOUT_FILENO);
+        close(pfd[1]);
+        char* const argv[] = {(char*)"git",
+                              (char*)"-C",
+                              (char*)workspace_root,
+                              (char*)"rev-parse",
+                              (char*)"--short=12",
+                              (char*)"HEAD",
+                              NULL};
+        execvp("git", argv);
+        _exit(127);
+    }
+    close(pfd[1]);
+    if (pid > 0) {
+        char    buf[64] = {0};
+        ssize_t n = read(pfd[0], buf, sizeof(buf) - 1);
+        close(pfd[0]);
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+        }
+        if (n > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0) {
+            while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' ||
+                             buf[n - 1] == ' ' || buf[n - 1] == '\t')) {
+                buf[--n] = '\0';
+            }
+            snprintf(out_sha, cap, "%s", buf);
+        }
+    } else {
+        close(pfd[0]);
+    }
 }
 
 void

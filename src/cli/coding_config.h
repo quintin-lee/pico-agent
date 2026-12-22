@@ -27,10 +27,12 @@ typedef struct {
     bool                  enable_thinking;
     bool                  has_web_search;
     bool                  web_search;
+    char                  web_search_mode[16]; /* "" | "disabled" | "cached" | "live" */
     int                   auto_compact_pct; /* 0=unset(default 80), -1=disabled, 40..95=threshold */
     bool                  has_bell;
     bool                  bell;
     bool                  tui_mouse_scroll;
+    char                  tui_theme[24];       /* "" | "codex" | "nord" | "mono" */
     bool                  has_sandbox_network;
     bool                  sandbox_network_access;
     int                   project_doc_max_bytes; /* 0=default/env, 4096..131072 */

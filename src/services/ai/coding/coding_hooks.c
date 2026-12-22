@@ -5,6 +5,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <fnmatch.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -72,9 +73,46 @@ coding_hooks_total_count(void)
 {
     pthread_mutex_lock(&s_hooks_lock);
     size_t n = s_hooks.pre_tool_use_count + s_hooks.post_tool_use_count + s_hooks.stop_count +
-               s_hooks.pre_compact_count + s_hooks.post_compact_count;
+               s_hooks.pre_compact_count + s_hooks.post_compact_count +
+               s_hooks.session_start_count + s_hooks.user_prompt_submit_count;
     pthread_mutex_unlock(&s_hooks_lock);
     return n;
+}
+
+bool
+coding_hooks_matcher_matches(const char* matcher, const char* target)
+{
+    if (!matcher || !matcher[0] || strcmp(matcher, "*") == 0) {
+        return true;
+    }
+    if (!target || !target[0]) {
+        return false;
+    }
+    const char* p = matcher;
+    while (*p) {
+        const char* bar = strchr(p, '|');
+        size_t      len = bar ? (size_t)(bar - p) : strlen(p);
+        while (len > 0 && (*p == ' ' || *p == '\t')) {
+            p++;
+            len--;
+        }
+        while (len > 0 && (p[len - 1] == ' ' || p[len - 1] == '\t')) {
+            len--;
+        }
+        if (len > 0 && len < 128) {
+            char tok[128];
+            memcpy(tok, p, len);
+            tok[len] = '\0';
+            if (strcmp(tok, "*") == 0 || fnmatch(tok, target, 0) == 0) {
+                return true;
+            }
+        }
+        if (!bar) {
+            break;
+        }
+        p = bar + 1;
+    }
+    return false;
 }
 
 static int64_t
@@ -128,14 +166,19 @@ trim_ws_inplace(char* s)
 }
 
 static int
-run_single_hook(const char* workspace_root,
-                const char* cmd,
-                const char* stdin_json,
-                char*       out_msg,
-                size_t      msg_cap)
+run_single_hook_ex(const char* workspace_root,
+                   const char* cmd,
+                   const char* stdin_json,
+                   char*       out_stdout,
+                   size_t      stdout_cap,
+                   char*       out_stderr,
+                   size_t      stderr_cap)
 {
-    if (out_msg && msg_cap > 0) {
-        out_msg[0] = '\0';
+    if (out_stdout && stdout_cap > 0) {
+        out_stdout[0] = '\0';
+    }
+    if (out_stderr && stderr_cap > 0) {
+        out_stderr[0] = '\0';
     }
     if (!cmd || !cmd[0]) {
         return 0;
@@ -323,8 +366,8 @@ run_single_hook(const char* workspace_root,
             struct timespec ts = {.tv_sec = 0, .tv_nsec = 20000000L};
             nanosleep(&ts, NULL);
         }
-        if (out_msg && msg_cap > 0) {
-            snprintf(out_msg, msg_cap, "hook timed out");
+        if (out_stderr && stderr_cap > 0) {
+            snprintf(out_stderr, stderr_cap, "hook timed out");
         }
         return -1;
     }
@@ -334,9 +377,11 @@ run_single_hook(const char* workspace_root,
 
     trim_ws_inplace(stderr_buf);
     trim_ws_inplace(stdout_buf);
-    if (out_msg && msg_cap > 0) {
-        const char* pick = stderr_buf[0] ? stderr_buf : stdout_buf;
-        snprintf(out_msg, msg_cap, "%s", pick);
+    if (out_stdout && stdout_cap > 0) {
+        snprintf(out_stdout, stdout_cap, "%s", stdout_buf);
+    }
+    if (out_stderr && stderr_cap > 0) {
+        snprintf(out_stderr, stderr_cap, "%s", stderr_buf);
     }
 
     if (WIFEXITED(status)) {
@@ -345,13 +390,123 @@ run_single_hook(const char* workspace_root,
     return -1;
 }
 
-bool
-coding_hooks_run_pre_tool(const char* workspace_root,
-                          const char* tool_name,
-                          const char* args_json,
-                          char*       out_block_reason,
-                          size_t      reason_cap)
+static int
+run_single_hook(const char* workspace_root,
+                const char* cmd,
+                const char* stdin_json,
+                char*       out_msg,
+                size_t      msg_cap)
 {
+    char so[HOOK_MAX_OUTPUT_BYTES] = {0};
+    char se[HOOK_MAX_OUTPUT_BYTES] = {0};
+    int  rc = run_single_hook_ex(workspace_root, cmd, stdin_json, so, sizeof(so), se, sizeof(se));
+    if (out_msg && msg_cap > 0) {
+        snprintf(out_msg, msg_cap, "%s", se[0] ? se : so);
+    }
+    return rc;
+}
+
+static bool
+append_context_line(char** dst, const char* addition)
+{
+    if (!dst || !addition || !addition[0]) {
+        return false;
+    }
+    size_t alen = strlen(addition);
+    if (!*dst || !(*dst)[0]) {
+        free(*dst);
+        *dst = strdup(addition);
+        return (*dst != NULL);
+    }
+    size_t olen = strlen(*dst);
+    char*  nb = (char*)realloc(*dst, olen + 1 + alen + 1);
+    if (!nb) {
+        return false;
+    }
+    nb[olen] = '\n';
+    memcpy(nb + olen + 1, addition, alen + 1);
+    *dst = nb;
+    return true;
+}
+
+static bool
+parse_hook_json_stdout(const char* stdout_text,
+                       bool*       out_blocked,
+                       char*       reason_buf,
+                       size_t      reason_cap,
+                       char**      out_updated_input_json,
+                       char**      out_extra_context)
+{
+    if (out_blocked) {
+        *out_blocked = false;
+    }
+    if (!stdout_text || stdout_text[0] != '{') {
+        return false;
+    }
+    csilk_json_t* obj = csilk_json_parse(stdout_text);
+    if (!obj || !csilk_json_is_object(obj)) {
+        csilk_json_free(obj);
+        return false;
+    }
+
+    const char*         dec = csilk_json_get_string(obj, "decision");
+    const csilk_json_t* cont = csilk_json_get(obj, "continue");
+    bool                blocked = false;
+    if (dec && (strcasecmp(dec, "block") == 0 || strcasecmp(dec, "deny") == 0)) {
+        blocked = true;
+    }
+    if (cont && csilk_json_is_bool(cont) && !csilk_json_bool_value(cont)) {
+        blocked = true;
+    }
+    if (out_blocked) {
+        *out_blocked = blocked;
+    }
+    if (blocked && reason_buf && reason_cap > 0) {
+        const char* r = csilk_json_get_string(obj, "reason");
+        if (!r || !r[0]) {
+            r = csilk_json_get_string(obj, "stopReason");
+        }
+        if (r && r[0]) {
+            snprintf(reason_buf, reason_cap, "%s", r);
+        }
+    }
+
+    if (out_updated_input_json) {
+        const csilk_json_t* ui = csilk_json_get(obj, "updatedInput");
+        if (ui && csilk_json_is_object(ui)) {
+            char* serialized = csilk_json_serialize(ui, NULL);
+            if (serialized) {
+                free(*out_updated_input_json);
+                *out_updated_input_json = serialized;
+            }
+        }
+    }
+
+    if (out_extra_context) {
+        const char* ctx = csilk_json_get_string(obj, "additionalContext");
+        if (!ctx || !ctx[0]) {
+            ctx = csilk_json_get_string(obj, "systemMessage");
+        }
+        if (ctx && ctx[0]) {
+            (void)append_context_line(out_extra_context, ctx);
+        }
+    }
+
+    csilk_json_free(obj);
+    return true;
+}
+
+bool
+coding_hooks_run_pre_tool_ex(const char* workspace_root,
+                             const char* tool_name,
+                             const char* args_json,
+                             char**      out_updated_args_json,
+                             char*       out_block_reason,
+                             size_t      reason_cap)
+{
+    if (out_updated_args_json) {
+        *out_updated_args_json = NULL;
+    }
     if (out_block_reason && reason_cap > 0) {
         out_block_reason[0] = '\0';
     }
@@ -366,35 +521,218 @@ coding_hooks_run_pre_tool(const char* workspace_root,
         return true;
     }
 
-    csilk_json_t* payload = csilk_json_object();
-    csilk_json_add_string(payload, "event", "PreToolUse");
-    csilk_json_add_string(payload, "workspace_root", workspace_root ? workspace_root : "");
-    csilk_json_add_string(payload, "tool_name", tool_name ? tool_name : "");
-    csilk_json_t* parsed_args = (args_json && args_json[0]) ? csilk_json_parse(args_json) : NULL;
-    if (parsed_args) {
-        csilk_json_add_object(payload, "tool_input", parsed_args);
-    } else {
-        csilk_json_add_string(payload, "tool_input_raw", args_json ? args_json : "");
+    char* cur_args = strdup(args_json ? args_json : "");
+    if (!cur_args) {
+        return true;
     }
-    char* json_str = csilk_json_serialize(payload, NULL);
-    csilk_json_free(payload);
+    bool  allowed = true;
+    bool  was_updated = false;
 
-    bool allowed = true;
     for (size_t i = 0; i < snap.pre_tool_use_count; i++) {
-        char msg[512] = {0};
-        int  rc = run_single_hook(workspace_root, snap.pre_tool_use[i], json_str, msg, sizeof(msg));
+        if (!coding_hooks_matcher_matches(snap.pre_tool_matchers[i], tool_name)) {
+            continue;
+        }
+        csilk_json_t* payload = csilk_json_object();
+        csilk_json_add_string(payload, "event", "PreToolUse");
+        csilk_json_add_string(payload, "workspace_root", workspace_root ? workspace_root : "");
+        csilk_json_add_string(payload, "tool_name", tool_name ? tool_name : "");
+        csilk_json_t* parsed_args = cur_args[0] ? csilk_json_parse(cur_args) : NULL;
+        if (parsed_args) {
+            csilk_json_add_object(payload, "tool_input", parsed_args);
+        } else {
+            csilk_json_add_string(payload, "tool_input_raw", cur_args);
+        }
+        char* json_str = csilk_json_serialize(payload, NULL);
+        csilk_json_free(payload);
+
+        char so[HOOK_MAX_OUTPUT_BYTES] = {0};
+        char se[HOOK_MAX_OUTPUT_BYTES] = {0};
+        int  rc = run_single_hook_ex(
+            workspace_root, snap.pre_tool_use[i], json_str, so, sizeof(so), se, sizeof(se));
+        free(json_str);
+
         if (rc == 2) {
             allowed = false;
             if (out_block_reason && reason_cap > 0) {
+                const char* pick = se[0] ? se : so;
                 snprintf(out_block_reason,
                          reason_cap,
                          "%s",
-                         msg[0] ? msg : "Blocked by PreToolUse hook (exit 2)");
+                         pick[0] ? pick : "Blocked by PreToolUse hook (exit 2)");
             }
             break;
         }
+
+        if (so[0] == '{') {
+            bool  jblocked = false;
+            char  jreason[512] = {0};
+            char* updated = NULL;
+            if (parse_hook_json_stdout(so, &jblocked, jreason, sizeof(jreason), &updated, NULL)) {
+                if (jblocked) {
+                    free(updated);
+                    allowed = false;
+                    if (out_block_reason && reason_cap > 0) {
+                        snprintf(out_block_reason,
+                                 reason_cap,
+                                 "%s",
+                                 jreason[0] ? jreason : "Blocked by PreToolUse hook");
+                    }
+                    break;
+                }
+                if (updated) {
+                    free(cur_args);
+                    cur_args = updated;
+                    was_updated = true;
+                }
+            }
+        }
+    }
+
+    if (allowed && was_updated && out_updated_args_json) {
+        *out_updated_args_json = cur_args;
+    } else {
+        free(cur_args);
+    }
+    return allowed;
+}
+
+bool
+coding_hooks_run_pre_tool(const char* workspace_root,
+                          const char* tool_name,
+                          const char* args_json,
+                          char*       out_block_reason,
+                          size_t      reason_cap)
+{
+    return coding_hooks_run_pre_tool_ex(
+        workspace_root, tool_name, args_json, NULL, out_block_reason, reason_cap);
+}
+
+void
+coding_hooks_run_session_start(const char* workspace_root,
+                               const char* session_id,
+                               const char* source,
+                               char**      out_additional_context)
+{
+    if (out_additional_context) {
+        *out_additional_context = NULL;
+    }
+    if (!atomic_load(&s_hooks_enabled)) {
+        return;
+    }
+    ai_coding_hooks_t snap;
+    pthread_mutex_lock(&s_hooks_lock);
+    snap = s_hooks;
+    pthread_mutex_unlock(&s_hooks_lock);
+    if (snap.session_start_count == 0) {
+        return;
+    }
+
+    csilk_json_t* payload = csilk_json_object();
+    csilk_json_add_string(payload, "event", "SessionStart");
+    csilk_json_add_string(payload, "workspace_root", workspace_root ? workspace_root : "");
+    csilk_json_add_string(payload, "session_id", session_id ? session_id : "");
+    csilk_json_add_string(payload, "source", source ? source : "cli");
+    char* json_str = csilk_json_serialize(payload, NULL);
+    csilk_json_free(payload);
+
+    char* extra_ctx = NULL;
+    for (size_t i = 0; i < snap.session_start_count; i++) {
+        char so[HOOK_MAX_OUTPUT_BYTES] = {0};
+        char se[HOOK_MAX_OUTPUT_BYTES] = {0};
+        int  rc = run_single_hook_ex(
+            workspace_root, snap.session_start[i], json_str, so, sizeof(so), se, sizeof(se));
+        if (rc == 0 && so[0]) {
+            if (so[0] == '{') {
+                (void)parse_hook_json_stdout(so, NULL, NULL, 0, NULL, &extra_ctx);
+            } else {
+                (void)append_context_line(&extra_ctx, so);
+            }
+        }
     }
     free(json_str);
+    if (out_additional_context) {
+        *out_additional_context = extra_ctx;
+    } else {
+        free(extra_ctx);
+    }
+}
+
+bool
+coding_hooks_run_user_prompt_submit(const char* workspace_root,
+                                    const char* session_id,
+                                    const char* prompt,
+                                    char**      out_additional_context,
+                                    char*       out_block_reason,
+                                    size_t      reason_cap)
+{
+    if (out_additional_context) {
+        *out_additional_context = NULL;
+    }
+    if (out_block_reason && reason_cap > 0) {
+        out_block_reason[0] = '\0';
+    }
+    if (!atomic_load(&s_hooks_enabled)) {
+        return true;
+    }
+    ai_coding_hooks_t snap;
+    pthread_mutex_lock(&s_hooks_lock);
+    snap = s_hooks;
+    pthread_mutex_unlock(&s_hooks_lock);
+    if (snap.user_prompt_submit_count == 0) {
+        return true;
+    }
+
+    csilk_json_t* payload = csilk_json_object();
+    csilk_json_add_string(payload, "event", "UserPromptSubmit");
+    csilk_json_add_string(payload, "workspace_root", workspace_root ? workspace_root : "");
+    csilk_json_add_string(payload, "session_id", session_id ? session_id : "");
+    csilk_json_add_string(payload, "prompt", prompt ? prompt : "");
+    char* json_str = csilk_json_serialize(payload, NULL);
+    csilk_json_free(payload);
+
+    bool  allowed = true;
+    char* extra_ctx = NULL;
+    for (size_t i = 0; i < snap.user_prompt_submit_count; i++) {
+        char so[HOOK_MAX_OUTPUT_BYTES] = {0};
+        char se[HOOK_MAX_OUTPUT_BYTES] = {0};
+        int  rc = run_single_hook_ex(
+            workspace_root, snap.user_prompt_submit[i], json_str, so, sizeof(so), se, sizeof(se));
+        if (rc == 2) {
+            allowed = false;
+            if (out_block_reason && reason_cap > 0) {
+                const char* pick = se[0] ? se : so;
+                snprintf(out_block_reason,
+                         reason_cap,
+                         "%s",
+                         pick[0] ? pick : "Blocked by UserPromptSubmit hook (exit 2)");
+            }
+            break;
+        }
+        if (so[0] == '{') {
+            bool jblocked = false;
+            char jreason[512] = {0};
+            if (parse_hook_json_stdout(
+                    so, &jblocked, jreason, sizeof(jreason), NULL, &extra_ctx) &&
+                jblocked) {
+                allowed = false;
+                if (out_block_reason && reason_cap > 0) {
+                    snprintf(out_block_reason,
+                             reason_cap,
+                             "%s",
+                             jreason[0] ? jreason : "Blocked by UserPromptSubmit hook");
+                }
+                break;
+            }
+        } else if (rc == 0 && so[0]) {
+            (void)append_context_line(&extra_ctx, so);
+        }
+    }
+    free(json_str);
+    if (allowed && out_additional_context) {
+        *out_additional_context = extra_ctx;
+    } else {
+        free(extra_ctx);
+    }
     return allowed;
 }
 
@@ -450,6 +788,9 @@ coding_hooks_run_post_tool(const char* workspace_root,
     csilk_json_free(payload);
 
     for (size_t i = 0; i < snap.post_tool_use_count; i++) {
+        if (!coding_hooks_matcher_matches(snap.post_tool_matchers[i], tool_name)) {
+            continue;
+        }
         char msg[256] = {0};
         (void)run_single_hook(workspace_root, snap.post_tool_use[i], json_str, msg, sizeof(msg));
     }

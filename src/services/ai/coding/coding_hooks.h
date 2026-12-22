@@ -40,8 +40,27 @@ bool coding_hooks_is_enabled(void);
 size_t coding_hooks_total_count(void);
 
 /**
+ * @brief Match a pipe-delimited fnmatch pattern (e.g. "shell_exec|apply_patch" or "mcp__*")
+ *        against a tool name. Empty matcher or "*" matches everything.
+ */
+bool coding_hooks_matcher_matches(const char* matcher, const char* target);
+
+/**
+ * @brief Run PreToolUse hooks with matcher filtering, structured JSON stdout
+ *        decision/reason support, and optional updatedInput JSON rewriting.
+ *        If out_updated_args_json is non-NULL and a hook returns {"updatedInput":{...}},
+ *        *out_updated_args_json receives a heap-allocated JSON string (caller frees).
+ */
+bool coding_hooks_run_pre_tool_ex(const char* workspace_root,
+                                  const char* tool_name,
+                                  const char* args_json,
+                                  char**      out_updated_args_json,
+                                  char*       out_block_reason,
+                                  size_t      reason_cap);
+
+/**
  * @brief Run all PreToolUse hooks before executing a tool.
- *        If any hook exits with code 2, execution is blocked and out_block_reason is filled.
+ *        If any hook exits with code 2 (or returns JSON block/deny), execution is blocked.
  * @return true to allow tool execution, false if blocked by a hook.
  */
 bool coding_hooks_run_pre_tool(const char* workspace_root,
@@ -49,6 +68,28 @@ bool coding_hooks_run_pre_tool(const char* workspace_root,
                                const char* args_json,
                                char*       out_block_reason,
                                size_t      reason_cap);
+
+/**
+ * @brief Run SessionStart hooks (observational + optional additionalContext injection).
+ *        If out_additional_context is non-NULL and hooks emit context, returns a heap string.
+ */
+void coding_hooks_run_session_start(const char* workspace_root,
+                                    const char* session_id,
+                                    const char* source,
+                                    char**      out_additional_context);
+
+/**
+ * @brief Run UserPromptSubmit hooks before executing a user turn.
+ *        Exit code 2 or JSON {"decision":"block"|"deny"} / {"continue":false} blocks the turn.
+ *        Optional JSON {"additionalContext":"..."} or {"systemMessage":"..."} is returned in *out_additional_context.
+ * @return true to allow turn, false if blocked.
+ */
+bool coding_hooks_run_user_prompt_submit(const char* workspace_root,
+                                         const char* session_id,
+                                         const char* prompt,
+                                         char**      out_additional_context,
+                                         char*       out_block_reason,
+                                         size_t      reason_cap);
 
 /**
  * @brief Run all PostToolUse hooks after a tool finishes (observational, non-blocking).

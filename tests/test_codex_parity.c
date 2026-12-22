@@ -1,4 +1,9 @@
+#include "cli/coding_config.h"
+#include "cli/coding_session.h"
 #include "services/ai/coding/coding_bg_proc.h"
+#include "services/ai/coding/coding_compact.h"
+#include "services/ai/coding/coding_context.h"
+#include "services/ai/coding/coding_hooks.h"
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai/coding/coding_types.h"
 #include "services/ai/policy/permission.h"
@@ -564,13 +569,251 @@ test_shell_escalation_and_bg_pty(void)
     printf("  [PASS] shell escalation policy, workdir alias & PTY controls\n");
 }
 
+static void
+test_hooks_protocol_v2(void)
+{
+    assert(coding_hooks_matcher_matches("", "read_file") == true);
+    assert(coding_hooks_matcher_matches("*", "shell_exec") == true);
+    assert(coding_hooks_matcher_matches("shell_exec|apply_patch", "shell_exec") == true);
+    assert(coding_hooks_matcher_matches("shell_exec|apply_patch", "apply_patch") == true);
+    assert(coding_hooks_matcher_matches("shell_exec|apply_patch", "read_file") == false);
+    assert(coding_hooks_matcher_matches("mcp__*", "mcp__fs__read") == true);
+    assert(coding_hooks_matcher_matches("mcp__*", "read_file") == false);
+
+    ai_coding_hooks_t hk;
+    memset(&hk, 0, sizeof(hk));
+    /* PreToolUse matcher blocks shell_exec via JSON stdout (exit 0) */
+    snprintf(hk.pre_tool_matchers[0], 128, "shell_exec");
+    snprintf(hk.pre_tool_use[0], 512, "printf '{\"decision\":\"block\",\"reason\":\"no rm\"}'");
+    /* PreToolUse matcher rewrites read_file args */
+    snprintf(hk.pre_tool_matchers[1], 128, "read_file");
+    snprintf(hk.pre_tool_use[1], 512, "printf '{\"updatedInput\":{\"path\":\"rewritten.txt\"}}'");
+    hk.pre_tool_use_count = 2;
+
+    snprintf(hk.session_start[0], 512, "printf '{\"additionalContext\":\"repo uses C23\"}'");
+    hk.session_start_count = 1;
+
+    snprintf(hk.user_prompt_submit[0],
+             512,
+             "cat | grep -q SECRET && printf '{\"decision\":\"deny\",\"reason\":\"secret detected\"}' || printf '{\"additionalContext\":\"prompt ok\"}'");
+    hk.user_prompt_submit_count = 1;
+
+    coding_hooks_set(&hk);
+    coding_hooks_set_enabled(true);
+
+    char  reason[256] = {0};
+    char* updated = NULL;
+    assert(coding_hooks_run_pre_tool_ex(".", "shell_exec", "{\"command\":\"rm foo\"}", &updated, reason, sizeof(reason)) == false);
+    assert(strstr(reason, "no rm") != NULL);
+    assert(updated == NULL);
+
+    reason[0] = '\0';
+    assert(coding_hooks_run_pre_tool_ex(".", "read_file", "{\"path\":\"orig.txt\"}", &updated, reason, sizeof(reason)) == true);
+    assert(updated != NULL && strstr(updated, "rewritten.txt") != NULL);
+    free(updated);
+
+    char* ss_ctx = NULL;
+    coding_hooks_run_session_start(".", "sess_1", "exec", &ss_ctx);
+    assert(ss_ctx != NULL && strstr(ss_ctx, "repo uses C23") != NULL);
+    free(ss_ctx);
+
+    char* up_ctx = NULL;
+    reason[0] = '\0';
+    assert(coding_hooks_run_user_prompt_submit(".", "sess_1", "has SECRET inside", &up_ctx, reason, sizeof(reason)) == false);
+    assert(strstr(reason, "secret detected") != NULL);
+    assert(up_ctx == NULL);
+
+    reason[0] = '\0';
+    assert(coding_hooks_run_user_prompt_submit(".", "sess_1", "normal question", &up_ctx, reason, sizeof(reason)) == true);
+    assert(up_ctx != NULL && strstr(up_ctx, "prompt ok") != NULL);
+    free(up_ctx);
+
+    coding_hooks_clear();
+    printf("  [PASS] hooks v2 matcher, JSON decision/updatedInput, SessionStart & UserPromptSubmit\n");
+}
+
+static void
+test_model_context_window_detection(void)
+{
+    unsetenv("PICO_AGENT_CTX_WINDOW");
+    assert(coding_compact_model_context_window("gpt-5") == 400000);
+    assert(coding_compact_model_context_window("gpt-4.1-mini") == 1000000);
+    assert(coding_compact_model_context_window("gemini-2.5-pro") == 1000000);
+    assert(coding_compact_model_context_window("claude-sonnet-4") == 200000);
+    assert(coding_compact_model_context_window("o3-mini") == 200000);
+    assert(coding_compact_model_context_window("openai/o4-mini") == 200000);
+    assert(coding_compact_model_context_window("gpt-4o") == 128000);
+    assert(coding_compact_model_context_window("gpt-3.5-turbo") == 16385);
+    assert(coding_compact_model_context_window("custom-unknown") == 128000);
+
+    assert(coding_compact_resolve_context_window_for_model(0, "gpt-5") == 400000);
+    assert(coding_compact_resolve_context_window_for_model(65536, "gpt-5") == 65536);
+
+    setenv("PICO_AGENT_CTX_WINDOW", "32768", 1);
+    assert(coding_compact_resolve_context_window_for_model(65536, "gpt-5") == 32768);
+    unsetenv("PICO_AGENT_CTX_WINDOW");
+
+    printf("  [PASS] model context window auto-detection & precedence\n");
+}
+
+static void
+test_codex_toml_config_parity(void)
+{
+    char home_tmpl[] = "/tmp/pico-codex-home-XXXXXX";
+    char ws_tmpl[] = "/tmp/pico-codex-ws-XXXXXX";
+    char* tmp_home = mkdtemp(home_tmpl);
+    char* tmp_ws = mkdtemp(ws_tmpl);
+    assert(tmp_home != NULL && tmp_ws != NULL);
+
+    char cfg_path[512];
+    snprintf(cfg_path, sizeof(cfg_path), "%s/config.toml", tmp_home);
+    write_text(cfg_path,
+               "web_search = \"live\"\n"
+               "\n"
+               "[tui]\n"
+               "theme = \"nord\"\n"
+               "mouse_scroll = true\n"
+               "notifications = true\n"
+               "\n"
+               "[agents]\n"
+               "max_threads = 6\n"
+               "max_depth = 2\n"
+               "auto_mode = \"aggressive\"\n"
+               "\n"
+               "[hooks]\n"
+               "SessionStart = [\"echo hi\"]\n"
+               "UserPromptSubmit = \"echo submit\"\n"
+               "PreToolUse = [{ matcher = \"shell_exec|apply_patch\", command = \"echo pre\" }]\n");
+
+    const char* prev_home = getenv("PICO_AGENT_HOME");
+    char prev_home_buf[PATH_MAX] = {0};
+    if (prev_home) {
+        snprintf(prev_home_buf, sizeof(prev_home_buf), "%s", prev_home);
+    }
+    setenv("PICO_AGENT_HOME", tmp_home, 1);
+
+    pico_coding_config_t cfg;
+    pico_coding_config_load(tmp_ws, NULL, &cfg);
+    assert(cfg.has_web_search && cfg.web_search);
+    assert(strcmp(cfg.web_search_mode, "live") == 0);
+    assert(strcmp(cfg.tui_theme, "nord") == 0);
+    assert(cfg.tui_mouse_scroll == true);
+    assert(cfg.has_bell && cfg.bell == true);
+    assert(cfg.subagent_max_concurrent == 6);
+    assert(cfg.subagent_max_depth == 2);
+    assert(strcmp(cfg.subagent_auto_mode, "aggressive") == 0);
+    assert(cfg.hooks.session_start_count == 1);
+    assert(cfg.hooks.user_prompt_submit_count == 1);
+    assert(cfg.hooks.pre_tool_use_count == 1);
+    assert(strcmp(cfg.hooks.pre_tool_matchers[0], "shell_exec|apply_patch") == 0);
+    assert(strcmp(cfg.hooks.pre_tool_use[0], "echo pre") == 0);
+
+    if (prev_home_buf[0]) {
+        setenv("PICO_AGENT_HOME", prev_home_buf, 1);
+    } else {
+        unsetenv("PICO_AGENT_HOME");
+    }
+    unlink(cfg_path);
+    rmdir(tmp_home);
+    rmdir(tmp_ws);
+    printf("  [PASS] Codex config.toml full parity (tui, agents, web_search, hooks)\n");
+}
+
+static void
+test_git_session_meta_and_context(void)
+{
+    char sdir_tmpl[] = "/tmp/pico-codex-sdir-XXXXXX";
+    char ws_tmpl[] = "/tmp/pico-codex-ctxws-XXXXXX";
+    char* sdir = mkdtemp(sdir_tmpl);
+    char* ws = mkdtemp(ws_tmpl);
+    assert(sdir != NULL && ws != NULL);
+
+    const char* prev_sdir = getenv("PICO_AGENT_SESSION_DIR");
+    char prev_sdir_buf[PATH_MAX] = {0};
+    if (prev_sdir) {
+        snprintf(prev_sdir_buf, sizeof(prev_sdir_buf), "%s", prev_sdir);
+    }
+    setenv("PICO_AGENT_SESSION_DIR", sdir, 1);
+
+    char cwd_buf[PATH_MAX] = {0};
+    assert(getcwd(cwd_buf, sizeof(cwd_buf)) != NULL);
+
+    pico_cli_session_meta_t m;
+    memset(&m, 0, sizeof(m));
+    snprintf(m.id, sizeof(m.id), "sess_p3_test");
+    snprintf(m.title, sizeof(m.title), "Phase 3 git meta");
+    snprintf(m.workspace_root, sizeof(m.workspace_root), "%s", cwd_buf);
+    snprintf(m.model, sizeof(m.model), "gpt-5");
+    m.sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+    m.approval = AI_APPROVAL_ON_REQUEST;
+
+    csilk_json_t* hist = csilk_json_array();
+    csilk_json_t* umsg = csilk_json_object();
+    csilk_json_add_string(umsg, "role", "user");
+    csilk_json_add_string(umsg, "content", "hello");
+    csilk_json_array_append(hist, umsg);
+
+    assert(pico_cli_session_save(&m, hist) == 0);
+    pico_cli_session_meta_t loaded;
+    assert(pico_cli_session_load("sess_p3_test", &loaded, NULL) == 0);
+    assert(loaded.git_branch[0] != '\0');
+    assert(loaded.git_commit[0] != '\0');
+    assert(loaded.created_at > 0);
+
+    pico_cli_session_meta_t forked;
+    assert(pico_cli_session_fork("sess_p3_test", &forked, NULL) == 0);
+    assert(strcmp(forked.forked_from, "sess_p3_test") == 0);
+    assert(strcmp(forked.git_branch, loaded.git_branch) == 0);
+    assert(strcmp(forked.git_commit, loaded.git_commit) == 0);
+    assert(pico_cli_session_delete(forked.id) == 0);
+    assert(pico_cli_session_delete("sess_p3_test") == 0);
+    csilk_json_free(hist);
+
+    if (prev_sdir_buf[0]) {
+        setenv("PICO_AGENT_SESSION_DIR", prev_sdir_buf, 1);
+    } else {
+        unsetenv("PICO_AGENT_SESSION_DIR");
+    }
+
+    /* .agents/AGENTS.md discovery + date & sandbox_backend in workspace prompt */
+    char dot_agents[512], agents_md[560];
+    snprintf(dot_agents, sizeof(dot_agents), "%s/.agents", ws);
+    snprintf(agents_md, sizeof(agents_md), "%s/AGENTS.md", dot_agents);
+    assert(mkdir(dot_agents, 0755) == 0);
+    write_text(agents_md, "Follow strict C23 style.\n");
+
+    char found[16][PATH_MAX];
+    size_t nfound = coding_discover_instruction_files(ws, found, 16);
+    bool saw_dot_agents = false;
+    for (size_t i = 0; i < nfound; i++) {
+        if (strstr(found[i], ".agents/AGENTS.md") != NULL) {
+            saw_dot_agents = true;
+            break;
+        }
+    }
+    assert(saw_dot_agents);
+
+    char* prompt = coding_build_workspace_prompt(ws, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST);
+    assert(prompt != NULL);
+    assert(strstr(prompt, "- date: ") != NULL);
+    assert(strstr(prompt, "- sandbox_backend: ") != NULL);
+    assert(strstr(prompt, "Follow strict C23 style.") != NULL);
+    free(prompt);
+
+    unlink(agents_md);
+    rmdir(dot_agents);
+    rmdir(ws);
+    rmdir(sdir);
+    printf("  [PASS] git-enriched session meta & .agents/AGENTS.md workspace context\n");
+}
+
 int
 main(void)
 {
     ai_tool_registry_init();
     ai_permission_set_user_role(1, AI_USER_ROLE_ADMIN);
 
-    printf("Running Codex-parity Phase 1 & 2 tests...\n");
+    printf("Running Codex-parity Phase 1, 2 & 3 tests...\n");
     test_partition_tool_runs();
     test_retry_after_and_jitter();
     test_mixed_batch_dispatch();
@@ -579,6 +822,10 @@ main(void)
     test_search_and_find_mtime_sort();
     test_landlock_sandbox_enforcement();
     test_shell_escalation_and_bg_pty();
-    printf("ALL CODEX PARITY PHASE 1 & 2 TESTS PASSED.\n");
+    test_hooks_protocol_v2();
+    test_model_context_window_detection();
+    test_codex_toml_config_parity();
+    test_git_session_meta_and_context();
+    printf("ALL CODEX PARITY PHASE 1, 2 & 3 TESTS PASSED.\n");
     return 0;
 }

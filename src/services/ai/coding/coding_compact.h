@@ -64,6 +64,9 @@ void        coding_compact_result_free(coding_compact_result_t* res);
 const char* coding_compact_trigger_to_string(coding_compact_trigger_t t);
 const char* coding_compact_strategy_to_string(coding_compact_strategy_t s);
 
+int coding_compact_model_context_window(const char* model_name);
+int coding_compact_resolve_context_window_for_model(int         configured_window,
+                                                    const char* model_name);
 int coding_compact_resolve_context_window(int configured_window);
 int coding_compact_resolve_threshold_pct(int configured_pct);
 

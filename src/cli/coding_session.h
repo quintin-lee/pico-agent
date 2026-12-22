@@ -24,8 +24,12 @@ typedef struct {
     char                 provider[64];
     char                 model[128];
     char                 reasoning_effort[16];
+    char                 git_branch[128];
+    char                 git_commit[48];
+    char                 forked_from[64];
     ai_sandbox_mode_t    sandbox;
     ai_approval_policy_t approval;
+    int64_t              created_at;
     int64_t              updated_at;
     int                  message_count;
     int                  total_tokens;
@@ -140,6 +144,10 @@ void pico_cli_git_summary(const char* workspace_root,
                           char*       branch_out,
                           size_t      branch_cap,
                           int*        dirty_count_out);
+
+void pico_cli_git_head_short(const char* workspace_root,
+                             char*       out_sha,
+                             size_t      cap);
 
 void pico_cli_format_tool_call(const char* name,
                                const char* args_json,

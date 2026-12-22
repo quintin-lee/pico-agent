@@ -207,7 +207,57 @@ coding_compact_strategy_to_string(coding_compact_strategy_t s)
 }
 
 int
-coding_compact_resolve_context_window(int configured_window)
+coding_compact_model_context_window(const char* model_name)
+{
+    if (!model_name || !model_name[0]) {
+        return 128000;
+    }
+    const char* slash = strrchr(model_name, '/');
+    const char* base = (slash && slash[1]) ? (slash + 1) : model_name;
+
+    if (strcasestr(model_name, "gemini-2.5") != NULL ||
+        strcasestr(model_name, "gemini-3") != NULL ||
+        strcasestr(model_name, "gemini-1.5") != NULL ||
+        strcasestr(model_name, "gpt-4.1") != NULL) {
+        return 1000000;
+    }
+    if (strcasestr(model_name, "gpt-5") != NULL) {
+        return 400000;
+    }
+    if (strcasestr(model_name, "claude-4") != NULL ||
+        strcasestr(model_name, "claude-sonnet-4") != NULL ||
+        strcasestr(model_name, "claude-opus-4") != NULL ||
+        strcasestr(model_name, "claude-3.7") != NULL ||
+        strcasestr(model_name, "claude-3-7") != NULL ||
+        strcasestr(model_name, "claude-3.5") != NULL ||
+        strcasestr(model_name, "claude-3-5") != NULL ||
+        strcasestr(model_name, "claude-3-opus") != NULL ||
+        strcasestr(model_name, "claude-3-sonnet") != NULL ||
+        strcasestr(model_name, "claude-3-haiku") != NULL) {
+        return 200000;
+    }
+    if ((strncasecmp(base, "o1", 2) == 0 && (base[2] == '\0' || base[2] == '-')) ||
+        (strncasecmp(base, "o3", 2) == 0 && (base[2] == '\0' || base[2] == '-')) ||
+        (strncasecmp(base, "o4", 2) == 0 && (base[2] == '\0' || base[2] == '-'))) {
+        return 200000;
+    }
+    if (strcasestr(model_name, "gpt-3.5") != NULL) {
+        return 16385;
+    }
+    if (strcasestr(model_name, "gpt-4o") != NULL ||
+        strcasestr(model_name, "gpt-4-turbo") != NULL ||
+        strcasestr(model_name, "deepseek") != NULL ||
+        strcasestr(model_name, "qwen") != NULL ||
+        strcasestr(model_name, "glm-4") != NULL ||
+        strcasestr(model_name, "kimi") != NULL ||
+        strcasestr(model_name, "minimax") != NULL) {
+        return 128000;
+    }
+    return 128000;
+}
+
+int
+coding_compact_resolve_context_window_for_model(int configured_window, const char* model_name)
 {
     const char* env_cw = getenv("PICO_AGENT_CTX_WINDOW");
     if (env_cw && env_cw[0]) {
@@ -219,7 +269,13 @@ coding_compact_resolve_context_window(int configured_window)
     if (configured_window >= 4096) {
         return configured_window;
     }
-    return 128000;
+    return coding_compact_model_context_window(model_name);
+}
+
+int
+coding_compact_resolve_context_window(int configured_window)
+{
+    return coding_compact_resolve_context_window_for_model(configured_window, NULL);
 }
 
 int
