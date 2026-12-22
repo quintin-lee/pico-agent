@@ -15,7 +15,13 @@ import {
   pickWorkspaceDir,
   respondLocalApproval,
   type ApprovalPolicy,
+  type BgProcessInfo,
+  type PlanStep,
+  type PromptMeta,
+  type ReasoningEffort,
   type SandboxMode,
+  type SessionMeta,
+  type SkillMeta,
 } from './localAgent';
 
 interface CodingToolItem {
@@ -38,6 +44,8 @@ interface WorkbenchMsg {
   streaming?: boolean;
 }
 
+type SideDrawer = 'none' | 'diff' | 'sessions' | 'processes';
+
 interface Props {
   onBackToCloud?: () => void;
   onToast: (type: 'info' | 'success' | 'error', text: string) => void;
@@ -46,12 +54,45 @@ interface Props {
 let seq = 1;
 const nextKey = (p: string) => `${p}-${seq++}`;
 
+function parsePlanPayload(raw: unknown): { explanation: string; steps: PlanStep[] } {
+  let obj: Record<string, unknown> | null = null;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') obj = parsed as Record<string, unknown>;
+    } catch {
+      return { explanation: '', steps: [] };
+    }
+  } else if (raw && typeof raw === 'object') {
+    obj = raw as Record<string, unknown>;
+  }
+  if (!obj) return { explanation: '', steps: [] };
+  const explanation = typeof obj.explanation === 'string' ? obj.explanation : '';
+  const list = Array.isArray(obj.plan) ? obj.plan : [];
+  const steps: PlanStep[] = [];
+  for (const it of list) {
+    if (it && typeof it === 'object') {
+      const r = it as Record<string, unknown>;
+      const step = typeof r.step === 'string' ? r.step : '';
+      const status =
+        r.status === 'completed' || r.status === 'in_progress' || r.status === 'pending'
+          ? r.status
+          : 'pending';
+      if (step) steps.push({ step, status });
+    }
+  }
+  return { explanation, steps };
+}
+
 export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
   const [workspaceInput, setWorkspaceInput] = useState('.');
   const [workspaceRoot, setWorkspaceRoot] = useState('');
   const [gitBranch, setGitBranch] = useState('');
+  const [trustLevel, setTrustLevel] = useState('');
   const [sandbox, setSandbox] = useState<SandboxMode>('workspace-write');
   const [approval, setApproval] = useState<ApprovalPolicy>('on-request');
+  const [effort, setEffort] = useState<ReasoningEffort>('auto');
+  const [webSearch, setWebSearch] = useState(false);
   const [bwrapOk, setBwrapOk] = useState<boolean | undefined>(undefined);
   const [providers, setProviders] = useState<ProviderModels[]>([]);
   const [provider, setProvider] = useState('');
@@ -62,14 +103,22 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
   const [error, setError] = useState('');
 
   const [messages, setMessages] = useState<WorkbenchMsg[]>([]);
+  const [planSteps, setPlanSteps] = useState<PlanStep[]>([]);
+  const [planExplanation, setPlanExplanation] = useState('');
   const [pendingApproval, setPendingApproval] = useState<ApprovalRequestData | null>(null);
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [input, setInput] = useState('');
   const [running, setRunning] = useState(false);
 
-  const [diffOpen, setDiffOpen] = useState(false);
+  const [drawer, setDrawer] = useState<SideDrawer>('none');
   const [gitStatusText, setGitStatusText] = useState('');
   const [gitDiffText, setGitDiffText] = useState('');
+  const [sessions, setSessions] = useState<SessionMeta[]>([]);
+  const [processes, setProcesses] = useState<BgProcessInfo[]>([]);
+
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [prompts, setPrompts] = useState<PromptMeta[]>([]);
+  const [skills, setSkills] = useState<SkillMeta[]>([]);
 
   const activeAsstKeyRef = useRef<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -96,8 +145,11 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
         setWorkspaceRoot(init.workspace_root);
         setWorkspaceInput(init.workspace_root);
         setGitBranch(init.git_branch || '');
+        setTrustLevel(init.trust_level || '');
         setSandbox(init.sandbox_mode || 'workspace-write');
         setApproval(init.approval_policy || 'on-request');
+        if (init.reasoning_effort) setEffort(init.reasoning_effort);
+        if (typeof init.web_search === 'boolean') setWebSearch(init.web_search);
         setBwrapOk(init.bwrap_available);
         setProviders(init.providers || []);
         setProvider((prev) => prev || init.default_provider || init.providers?.[0]?.provider_id || '');
@@ -126,6 +178,13 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
         setEngineReady(false);
         setRunning(false);
         setPendingApproval(null);
+        return;
+      }
+
+      if (ev.method === 'plan/updated') {
+        const parsed = parsePlanPayload(p.plan);
+        setPlanExplanation(parsed.explanation);
+        setPlanSteps(parsed.steps);
         return;
       }
 
@@ -248,6 +307,15 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
     }
   }
 
+  async function updateRuntimeConfig(patch: { reasoning_effort?: ReasoningEffort; web_search?: boolean }) {
+    if (!engineReady) return;
+    try {
+      await localAgentRpc('config/update', patch);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function handlePickDir() {
     const dir = await pickWorkspaceDir();
     if (dir) {
@@ -257,7 +325,7 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
   }
 
   async function refreshDiff() {
-    setDiffOpen(true);
+    setDrawer('diff');
     try {
       const res = await localAgentRpc<{ branch?: string; status?: string; diff?: string }>(
         'workspace/git_diff',
@@ -270,10 +338,95 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
     }
   }
 
+  async function openSessionsDrawer() {
+    setDrawer('sessions');
+    try {
+      const res = await localAgentRpc<{ sessions?: SessionMeta[] }>('session/list');
+      setSessions(res.sessions || []);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function openProcessesDrawer() {
+    setDrawer('processes');
+    try {
+      const res = await localAgentRpc<{ processes?: BgProcessInfo[] }>('process/list');
+      setProcesses(res.processes || []);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function toggleQuickMenu() {
+    const next = !quickOpen;
+    setQuickOpen(next);
+    if (next && engineReady) {
+      try {
+        const [pr, sk] = await Promise.all([
+          localAgentRpc<{ prompts?: PromptMeta[] }>('prompts/list').catch(() => ({ prompts: [] })),
+          localAgentRpc<{ skills?: SkillMeta[] }>('skills/list').catch(() => ({ skills: [] })),
+        ]);
+        setPrompts(pr.prompts || []);
+        setSkills(sk.skills || []);
+      } catch {
+        // Ignore list errors.
+      }
+    }
+  }
+
+  async function handleUndo() {
+    if (!engineReady || running) return;
+    try {
+      const res = await localAgentRpc<{ restored?: number; summary?: string }>('session/undo');
+      if ((res.restored || 0) > 0) {
+        onToast('success', `已回滚 ${res.restored} 个文件: ${res.summary || ''}`);
+      } else {
+        onToast('info', '没有可回滚的检查点');
+      }
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleCompact() {
+    if (!engineReady || running) return;
+    try {
+      const res = await localAgentRpc<{ message_count?: number; used_llm?: boolean }>(
+        'session/compact',
+        { use_llm: true },
+      );
+      onToast('success', `上下文已压缩（剩余 ${res.message_count ?? 0} 条消息）`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleReview() {
+    if (!engineReady || running) return;
+    setError('');
+    setRunning(true);
+    const asstKey = nextKey('a');
+    activeAsstKeyRef.current = asstKey;
+    setMessages((prev) => [
+      ...prev,
+      { key: nextKey('u'), role: 'user', content: '/review --uncommitted', thinking: '', tools: [] },
+      { key: asstKey, role: 'assistant', content: '', thinking: '', tools: [], streaming: true },
+    ]);
+    try {
+      await localAgentRpc('review/start', { mode: 'uncommitted' });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setRunning(false);
+      activeAsstKeyRef.current = null;
+    }
+  }
+
   async function handleSend() {
     const prompt = input.trim();
     if (!prompt || running || !engineReady) return;
     setInput('');
+    setQuickOpen(false);
     setError('');
     setRunning(true);
 
@@ -302,6 +455,7 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
         prompt,
         provider: provider || undefined,
         model: model || undefined,
+        reasoning_effort: effort !== 'auto' ? effort : undefined,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -336,8 +490,51 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
     }
   }
 
+  async function handleResumeSession(id: string) {
+    try {
+      const res = await localAgentRpc<{ id: string; message_count: number }>('session/resume', {
+        session_id: id,
+      });
+      onToast('success', `已恢复会话 ${res.id}（${res.message_count} 条消息）`);
+      setDrawer('none');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleForkSession(id: string) {
+    try {
+      const res = await localAgentRpc<{ id: string }>('session/fork', { session_id: id });
+      onToast('success', `已分叉新会话 ${res.id}`);
+      await openSessionsDrawer();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleDeleteSession(id: string) {
+    try {
+      await localAgentRpc('session/delete', { session_id: id });
+      onToast('success', `已删除会话 ${id}`);
+      await openSessionsDrawer();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleStopProcess(procId: string) {
+    try {
+      await localAgentRpc('process/stop', { proc_id: procId });
+      await openProcessesDrawer();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function handleResetSession() {
     setMessages([]);
+    setPlanSteps([]);
+    setPlanExplanation('');
     setPendingApproval(null);
     setError('');
     if (engineReady) {
@@ -372,8 +569,26 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
           {bwrapOk !== undefined && (
             <span className="wb-badge muted">{bwrapOk ? 'bwrap 沙箱' : 'direct'}</span>
           )}
+          {trustLevel && trustLevel !== 'unset' && (
+            <span className="wb-badge muted">trust: {trustLevel}</span>
+          )}
         </div>
         <div className="workspace-bar-right">
+          <button type="button" className="btn-secondary btn-sm" disabled={!engineReady || running} onClick={() => void handleUndo()}>
+            Undo
+          </button>
+          <button type="button" className="btn-secondary btn-sm" disabled={!engineReady || running} onClick={() => void handleCompact()}>
+            Compact
+          </button>
+          <button type="button" className="btn-secondary btn-sm" disabled={!engineReady || running} onClick={() => void handleReview()}>
+            Review
+          </button>
+          <button type="button" className="btn-secondary btn-sm" onClick={() => void openSessionsDrawer()}>
+            会话
+          </button>
+          <button type="button" className="btn-secondary btn-sm" onClick={() => void openProcessesDrawer()}>
+            进程
+          </button>
           <button type="button" className="btn-secondary btn-sm" onClick={() => void refreshDiff()}>
             Git Diff
           </button>
@@ -435,6 +650,32 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
           <option value="on-failure">失败审批 (on-failure)</option>
           <option value="never">自动放行 (never)</option>
         </select>
+        <select
+          aria-label="推理强度"
+          value={effort}
+          onChange={(e) => {
+            const v = e.target.value as ReasoningEffort;
+            setEffort(v);
+            void updateRuntimeConfig({ reasoning_effort: v });
+          }}
+        >
+          <option value="auto">effort: auto</option>
+          <option value="low">effort: low</option>
+          <option value="medium">effort: medium</option>
+          <option value="high">effort: high</option>
+        </select>
+        <label className="wb-toggle">
+          <input
+            type="checkbox"
+            checked={webSearch}
+            onChange={(e) => {
+              const v = e.target.checked;
+              setWebSearch(v);
+              void updateRuntimeConfig({ web_search: v });
+            }}
+          />
+          联网搜索
+        </label>
         {modelOptions.length > 0 && (
           <select
             aria-label="模型"
@@ -454,6 +695,27 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
         )}
       </div>
 
+      {planSteps.length > 0 && (
+        <div className="wb-plan-bar">
+          <div className="wb-plan-head">
+            <strong>执行计划{planExplanation ? ` · ${planExplanation}` : ''}</strong>
+            <button type="button" className="icon-btn" onClick={() => setPlanSteps([])}>
+              ✕
+            </button>
+          </div>
+          <ul className="wb-plan-list">
+            {planSteps.map((st, idx) => (
+              <li key={`${idx}-${st.step}`} className={`wb-plan-item ${st.status}`}>
+                <span>
+                  {st.status === 'completed' ? '✔' : st.status === 'in_progress' ? '▶' : '○'}
+                </span>{' '}
+                {st.step}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="workbench-body">
         <div className="workbench-timeline" ref={scrollRef}>
           {messages.length === 0 && (
@@ -463,8 +725,9 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
                 当前目录：<code>{workspaceRoot || workspaceInput}</code>
               </p>
               <p className="muted">
-                内置工具：<code>read_file</code> · <code>list_dir</code> ·{' '}
-                <code>search_files</code> · <code>apply_patch</code> · <code>shell_exec</code>
+                内置工具：<code>read_file</code> · <code>find_files</code> ·{' '}
+                <code>search_files</code> · <code>apply_patch</code> · <code>shell_exec</code> ·{' '}
+                <code>shell_start</code> · <code>delegate_task</code> · <code>update_plan</code>
               </p>
             </div>
           )}
@@ -513,17 +776,15 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
           {error && <div className="wb-error">{error}</div>}
         </div>
 
-        {diffOpen && (
+        {drawer === 'diff' && (
           <aside className="wb-diff-drawer">
             <div className="wb-diff-drawer-head">
               <strong>Git 变更 ({gitBranch || 'HEAD'})</strong>
-              <button type="button" className="icon-btn" onClick={() => setDiffOpen(false)}>
+              <button type="button" className="icon-btn" onClick={() => setDrawer('none')}>
                 ✕
               </button>
             </div>
-            {gitStatusText && (
-              <pre className="terminal-output">{gitStatusText}</pre>
-            )}
+            {gitStatusText && <pre className="terminal-output">{gitStatusText}</pre>}
             {gitDiffText ? (
               <DiffViewer diff={gitDiffText} title="Working Tree Diff" defaultOpen />
             ) : (
@@ -531,36 +792,152 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
             )}
           </aside>
         )}
+
+        {drawer === 'sessions' && (
+          <aside className="wb-diff-drawer">
+            <div className="wb-diff-drawer-head">
+              <strong>历史会话 ({sessions.length})</strong>
+              <button type="button" className="icon-btn" onClick={() => setDrawer('none')}>
+                ✕
+              </button>
+            </div>
+            <div className="wb-drawer-list">
+              {sessions.length === 0 && <p className="muted">当前工作区暂无已保存会话</p>}
+              {sessions.map((s) => (
+                <div key={s.id} className="wb-drawer-item">
+                  <div className="wb-drawer-item-title">{s.title || s.id}</div>
+                  <div className="muted-mono">
+                    {s.message_count} msgs · {s.total_tokens} tok
+                  </div>
+                  <div className="wb-drawer-actions">
+                    <button type="button" className="btn-secondary btn-sm" onClick={() => void handleResumeSession(s.id)}>
+                      恢复
+                    </button>
+                    <button type="button" className="btn-secondary btn-sm" onClick={() => void handleForkSession(s.id)}>
+                      分叉
+                    </button>
+                    <button type="button" className="btn-secondary btn-sm" onClick={() => void handleDeleteSession(s.id)}>
+                      删除
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </aside>
+        )}
+
+        {drawer === 'processes' && (
+          <aside className="wb-diff-drawer">
+            <div className="wb-diff-drawer-head">
+              <strong>后台进程 ({processes.length})</strong>
+              <div className="wb-drawer-actions">
+                {processes.length > 0 && (
+                  <button type="button" className="btn-secondary btn-sm" onClick={() => void handleStopProcess('all')}>
+                    全部停止
+                  </button>
+                )}
+                <button type="button" className="icon-btn" onClick={() => setDrawer('none')}>
+                  ✕
+                </button>
+              </div>
+            </div>
+            <div className="wb-drawer-list">
+              {processes.length === 0 && <p className="muted">当前无后台进程</p>}
+              {processes.map((proc) => (
+                <div key={proc.proc_id} className="wb-drawer-item">
+                  <div className="wb-drawer-item-title">{proc.command}</div>
+                  <div className="muted-mono">
+                    {proc.proc_id} · pid={proc.pid} · {proc.running ? 'running' : `exit ${proc.exit_code}`}
+                  </div>
+                  {proc.running && (
+                    <div className="wb-drawer-actions">
+                      <button type="button" className="btn-secondary btn-sm" onClick={() => void handleStopProcess(proc.proc_id)}>
+                        停止
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </aside>
+        )}
       </div>
 
-      <div className="wb-composer">
-        <textarea
-          rows={2}
-          placeholder="输入编程任务（例如：查找并修复某个 Bug，或新增单元测试）…"
-          value={input}
-          disabled={!engineReady || running}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || !e.shiftKey)) {
-              e.preventDefault();
-              void handleSend();
-            }
-          }}
-        />
-        {running ? (
-          <button type="button" className="btn-danger" onClick={() => void handleCancel()}>
-            停止
-          </button>
-        ) : (
+      <div className="wb-composer-wrap">
+        {quickOpen && (
+          <div className="wb-quick-menu">
+            <div className="wb-quick-section">Prompts</div>
+            {prompts.length === 0 && <div className="muted" style={{ padding: '4px 6px' }}>无自定义模板</div>}
+            {prompts.map((pr) => (
+              <button
+                key={`p-${pr.name}`}
+                type="button"
+                className="wb-quick-item"
+                onClick={() => {
+                  setInput((prev) => `${prev ? prev + ' ' : ''}/prompts:${pr.name} `);
+                  setQuickOpen(false);
+                }}
+              >
+                <strong>/prompts:{pr.name}</strong>
+                {pr.description && <span className="muted">{pr.description}</span>}
+              </button>
+            ))}
+            <div className="wb-quick-section">Skills</div>
+            {skills.length === 0 && <div className="muted" style={{ padding: '4px 6px' }}>无本地 SKILL.md</div>}
+            {skills.map((sk) => (
+              <button
+                key={`s-${sk.name}`}
+                type="button"
+                className="wb-quick-item"
+                onClick={() => {
+                  setInput((prev) => `${prev ? prev + ' ' : ''}$${sk.name} `);
+                  setQuickOpen(false);
+                }}
+              >
+                <strong>${sk.name}</strong>
+                {sk.description && <span className="muted">{sk.description}</span>}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="wb-composer">
           <button
             type="button"
-            className="btn-primary"
-            disabled={!engineReady || !input.trim()}
-            onClick={() => void handleSend()}
+            className="btn-secondary btn-sm"
+            disabled={!engineReady}
+            title="插入 Prompt 模板或 Skill"
+            onClick={() => void toggleQuickMenu()}
           >
-            发送
+            / 模板
           </button>
-        )}
+          <textarea
+            rows={2}
+            placeholder="输入编程任务（支持 /prompts:<name>、$skill、@file）…"
+            value={input}
+            disabled={!engineReady || running}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || !e.shiftKey)) {
+                e.preventDefault();
+                void handleSend();
+              }
+            }}
+          />
+          {running ? (
+            <button type="button" className="btn-danger" onClick={() => void handleCancel()}>
+              停止
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={!engineReady || !input.trim()}
+              onClick={() => void handleSend()}
+            >
+              发送
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

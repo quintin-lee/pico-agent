@@ -5,6 +5,57 @@ import type { ApprovalDecision } from './ApprovalCard';
 
 export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access';
 export type ApprovalPolicy = 'untrusted' | 'on-request' | 'on-failure' | 'never';
+export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high';
+
+export interface PlanStep {
+  step: string;
+  status: 'pending' | 'in_progress' | 'completed';
+}
+
+export interface SessionMeta {
+  id: string;
+  title: string;
+  message_count: number;
+  updated_at: number;
+  total_tokens: number;
+}
+
+export interface BgProcessInfo {
+  proc_id: string;
+  pid: number;
+  command: string;
+  running: boolean;
+  exit_code: number;
+}
+
+export interface SkillMeta {
+  name: string;
+  description: string;
+  source: string;
+  path: string;
+}
+
+export interface PromptMeta {
+  name: string;
+  description: string;
+  argument_hint?: string;
+  source: string;
+  path: string;
+}
+
+export interface ConfigReadResult {
+  profile?: string;
+  provider?: string;
+  model?: string;
+  reasoning_effort?: string;
+  sandbox_mode: SandboxMode;
+  approval_policy: ApprovalPolicy;
+  web_search?: boolean;
+  auto_compact_pct?: number;
+  env_policy?: string;
+  add_dirs?: string[];
+  instruction_files?: string[];
+}
 
 export interface LocalAgentStatus {
   running: boolean;
@@ -17,9 +68,13 @@ export interface LocalAgentStatus {
 export interface LocalAgentInitResult {
   server: string;
   version: string;
+  session_id?: string;
   workspace_root: string;
   sandbox_mode: SandboxMode;
   approval_policy: ApprovalPolicy;
+  reasoning_effort?: ReasoningEffort;
+  web_search?: boolean;
+  trust_level?: string;
   bwrap_available?: boolean;
   git_branch?: string;
   git_status?: string;

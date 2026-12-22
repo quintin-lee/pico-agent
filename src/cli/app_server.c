@@ -7,6 +7,7 @@
 #include "services/ai/coding/coding_bg_proc.h"
 #include "services/ai/coding/coding_context.h"
 #include "services/ai/coding/coding_local_mcp.h"
+#include "services/ai/coding/coding_prompts.h"
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai/coding/coding_skills.h"
 #include "services/ai/coding/coding_types.h"
@@ -60,6 +61,8 @@ struct app_server_s {
     pthread_mutex_t state_lock;
     pthread_cond_t  approval_cond;
 
+    char                 session_id[64];
+    char                 session_title[128];
     char                 workspace_root[PATH_MAX];
     char                 extra_writable_dirs[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX];
     size_t               extra_writable_dir_count;
@@ -466,6 +469,22 @@ turn_worker_thread(void* arg)
         csilk_json_add_string(amsg, "content", job->accumulated);
         csilk_json_array_append(srv->history, amsg);
     }
+    if (srv->history && csilk_json_array_size(srv->history) > 0) {
+        pico_cli_session_meta_t smeta;
+        memset(&smeta, 0, sizeof(smeta));
+        snprintf(smeta.id, sizeof(smeta.id), "%s", srv->session_id);
+        snprintf(smeta.title, sizeof(smeta.title), "%s", srv->session_title);
+        snprintf(smeta.workspace_root, sizeof(smeta.workspace_root), "%s", srv->workspace_root);
+        snprintf(smeta.provider, sizeof(smeta.provider), "%s", job->provider[0] ? job->provider : srv->coding_cfg.provider);
+        snprintf(smeta.model, sizeof(smeta.model), "%s", job->model[0] ? job->model : srv->coding_cfg.model);
+        snprintf(smeta.reasoning_effort, sizeof(smeta.reasoning_effort), "%s", job->reasoning_effort[0] ? job->reasoning_effort : srv->coding_cfg.reasoning_effort);
+        smeta.sandbox = srv->sandbox;
+        smeta.approval = srv->approval;
+        smeta.updated_at = (int64_t)time(NULL);
+        smeta.total_tokens = rctx.stats.total_tokens;
+        smeta.total_cost = rctx.stats.total_cost;
+        pico_cli_session_save(&smeta, srv->history);
+    }
     srv->turn_running = false;
     pthread_mutex_unlock(&srv->state_lock);
 
@@ -514,10 +533,16 @@ handle_initialize(app_server_t* srv, const csilk_json_t* id_node)
     pthread_mutex_lock(&srv->state_lock);
     char* branch = NULL;
     char* status = NULL;
+    char  trust_lvl[16] = {0};
+    pico_coding_config_get_trust(srv->workspace_root, trust_lvl, sizeof(trust_lvl));
     coding_get_git_diff(srv->workspace_root, &branch, &status, NULL);
+    csilk_json_add_string(res, "session_id", srv->session_id);
     csilk_json_add_string(res, "workspace_root", srv->workspace_root);
     csilk_json_add_string(res, "sandbox_mode", ai_sandbox_mode_to_string(srv->sandbox));
     csilk_json_add_string(res, "approval_policy", ai_approval_policy_to_string(srv->approval));
+    csilk_json_add_string(res, "reasoning_effort", srv->coding_cfg.reasoning_effort[0] ? srv->coding_cfg.reasoning_effort : "auto");
+    csilk_json_add_bool(res, "web_search", srv->enable_web_search);
+    csilk_json_add_string(res, "trust_level", trust_lvl[0] ? trust_lvl : "unset");
     csilk_json_add_bool(res, "bwrap_available", coding_bwrap_available());
     csilk_json_add_string(res, "git_branch", branch ? branch : "");
     csilk_json_add_string(res, "git_status", status ? status : "");
@@ -577,6 +602,8 @@ handle_workspace_set(app_server_t* srv, const csilk_json_t* id_node, const csilk
     if (reset_session) {
         csilk_json_free(srv->history);
         srv->history = csilk_json_array();
+        pico_cli_session_generate_id(srv->session_id, sizeof(srv->session_id));
+        srv->session_title[0] = '\0';
         ai_approval_session_cache_clear(&srv->approval_cache);
     }
     char ws_copy[PATH_MAX];
@@ -660,6 +687,8 @@ handle_turn_start(app_server_t* srv, const csilk_json_t* id_node, const csilk_js
     }
     if (effort && effort[0]) {
         snprintf(job->reasoning_effort, sizeof(job->reasoning_effort), "%s", effort);
+    } else if (srv->coding_cfg.reasoning_effort[0]) {
+        snprintf(job->reasoning_effort, sizeof(job->reasoning_effort), "%s", srv->coding_cfg.reasoning_effort);
     }
     job->enable_thinking = (csilk_json_get_bool(params, "enable_thinking") != 0);
     job->enable_web_search = srv->enable_web_search;
@@ -801,6 +830,8 @@ handle_session_resume(app_server_t* srv, const csilk_json_t* id_node, const csil
     pthread_mutex_lock(&srv->state_lock);
     csilk_json_free(srv->history);
     srv->history = hist;
+    snprintf(srv->session_id, sizeof(srv->session_id), "%s", meta.id);
+    snprintf(srv->session_title, sizeof(srv->session_title), "%s", meta.title);
     size_t mc = csilk_json_array_size(srv->history);
     pthread_mutex_unlock(&srv->state_lock);
 
@@ -1092,6 +1123,182 @@ handle_process_stop(app_server_t* srv, const csilk_json_t* id_node, const csilk_
     send_result_with_id(srv, id_node, res);
 }
 
+static bool
+app_shell_escape_sq(const char* src, char* out, size_t cap)
+{
+    if (!out || cap < 3) {
+        return false;
+    }
+    size_t pos = 0;
+    out[pos++] = '\'';
+    for (const char* p = src ? src : ""; *p; p++) {
+        if (*p == '\'') {
+            if (pos + 4 >= cap) {
+                return false;
+            }
+            memcpy(out + pos, "'\\''", 4);
+            pos += 4;
+        } else {
+            if (pos + 2 >= cap) {
+                return false;
+            }
+            out[pos++] = *p;
+        }
+    }
+    if (pos + 2 > cap) {
+        return false;
+    }
+    out[pos++] = '\'';
+    out[pos] = '\0';
+    return true;
+}
+
+static void
+handle_prompts_list(app_server_t* srv, const csilk_json_t* id_node)
+{
+    pthread_mutex_lock(&srv->state_lock);
+    char ws_copy[PATH_MAX];
+    snprintf(ws_copy, sizeof(ws_copy), "%s", srv->workspace_root);
+    pthread_mutex_unlock(&srv->state_lock);
+
+    coding_prompt_meta_t items[64];
+    size_t               cnt = coding_prompts_discover(ws_copy, items, 64);
+    csilk_json_t*        arr = csilk_json_array();
+    for (size_t i = 0; i < cnt; i++) {
+        csilk_json_t* o = csilk_json_object();
+        csilk_json_add_string(o, "name", items[i].name);
+        csilk_json_add_string(o, "description", items[i].description);
+        csilk_json_add_string(o, "argument_hint", items[i].argument_hint);
+        csilk_json_add_string(o, "source", items[i].source);
+        csilk_json_add_string(o, "path", items[i].path);
+        csilk_json_array_append(arr, o);
+    }
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_array(res, "prompts", arr);
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_session_rename(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* title = params ? csilk_json_get_string(params, "title") : NULL;
+    if (!title || !title[0]) {
+        send_error_with_id(srv, id_node, -32602, "title is required");
+        return;
+    }
+    const char* sid = params ? csilk_json_get_string(params, "session_id") : NULL;
+    pthread_mutex_lock(&srv->state_lock);
+    char target_id[64];
+    snprintf(target_id, sizeof(target_id), "%s", (sid && sid[0]) ? sid : srv->session_id);
+    bool is_current = (strcmp(target_id, srv->session_id) == 0);
+    if (is_current) {
+        snprintf(srv->session_title, sizeof(srv->session_title), "%s", title);
+    }
+    pthread_mutex_unlock(&srv->state_lock);
+
+    if (pico_cli_session_rename(target_id, title) != 0 && !is_current) {
+        send_error_with_id(srv, id_node, -32004, "session not found");
+        return;
+    }
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", true);
+    csilk_json_add_string(res, "id", target_id);
+    csilk_json_add_string(res, "title", title);
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_session_delete(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* sid = params ? csilk_json_get_string(params, "session_id") : NULL;
+    if (!sid || !sid[0]) {
+        send_error_with_id(srv, id_node, -32602, "session_id is required");
+        return;
+    }
+    if (pico_cli_session_delete(sid) != 0) {
+        send_error_with_id(srv, id_node, -32004, "session not found");
+        return;
+    }
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", true);
+    csilk_json_add_string(res, "id", sid);
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_exec_policy_list(app_server_t* srv, const csilk_json_t* id_node)
+{
+    ai_exec_policy_rule_t rules[AI_MAX_EXEC_POLICY_RULES];
+    size_t                cnt = coding_exec_policy_get_rules(rules, AI_MAX_EXEC_POLICY_RULES);
+    csilk_json_t*         arr = csilk_json_array();
+    for (size_t i = 0; i < cnt; i++) {
+        csilk_json_t* o = csilk_json_object();
+        csilk_json_add_string(o, "prefix", rules[i].prefix);
+        const char* act = rules[i].action == AI_EXEC_RULE_ALLOW ? "allow" :
+                          (rules[i].action == AI_EXEC_RULE_FORBID ? "forbid" : "prompt");
+        csilk_json_add_string(o, "action", act);
+        csilk_json_array_append(arr, o);
+    }
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_array(res, "rules", arr);
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_exec_policy_add(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* prefix = params ? csilk_json_get_string(params, "prefix") : NULL;
+    const char* act_s = params ? csilk_json_get_string(params, "action") : NULL;
+    if (!prefix || !prefix[0] || !act_s || !act_s[0]) {
+        send_error_with_id(srv, id_node, -32602, "prefix and action are required");
+        return;
+    }
+    ai_exec_rule_action_t act = AI_EXEC_RULE_NONE;
+    if (strcasecmp(act_s, "allow") == 0) act = AI_EXEC_RULE_ALLOW;
+    else if (strcasecmp(act_s, "prompt") == 0) act = AI_EXEC_RULE_PROMPT;
+    else if (strcasecmp(act_s, "forbid") == 0 || strcasecmp(act_s, "deny") == 0) act = AI_EXEC_RULE_FORBID;
+    if (act == AI_EXEC_RULE_NONE) {
+        send_error_with_id(srv, id_node, -32602, "action must be allow, prompt, or forbid");
+        return;
+    }
+    char ws_copy[PATH_MAX];
+    char err[256] = {0};
+    pthread_mutex_lock(&srv->state_lock);
+    snprintf(ws_copy, sizeof(ws_copy), "%s", srv->workspace_root);
+    pthread_mutex_unlock(&srv->state_lock);
+    if (pico_coding_config_persist_exec_rule(prefix, act, false, ws_copy, err, sizeof(err)) != 0) {
+        send_error_with_id(srv, id_node, -32000, err[0] ? err : "failed to persist rule");
+        return;
+    }
+    pico_coding_config_t cfg;
+    pico_coding_config_load(ws_copy, NULL, &cfg);
+    coding_exec_policy_set_rules(cfg.exec_rules, cfg.exec_rule_count);
+    handle_exec_policy_list(srv, id_node);
+}
+
+static void
+handle_exec_policy_remove(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* prefix = params ? csilk_json_get_string(params, "prefix") : NULL;
+    if (!prefix || !prefix[0]) {
+        send_error_with_id(srv, id_node, -32602, "prefix is required");
+        return;
+    }
+    char ws_copy[PATH_MAX];
+    char err[256] = {0};
+    pthread_mutex_lock(&srv->state_lock);
+    snprintf(ws_copy, sizeof(ws_copy), "%s", srv->workspace_root);
+    pthread_mutex_unlock(&srv->state_lock);
+    if (pico_coding_config_remove_exec_rule(prefix, false, ws_copy, err, sizeof(err)) != 0) {
+        send_error_with_id(srv, id_node, -32004, err[0] ? err : "rule not found");
+        return;
+    }
+    pico_coding_config_t cfg;
+    pico_coding_config_load(ws_copy, NULL, &cfg);
+    coding_exec_policy_set_rules(cfg.exec_rules, cfg.exec_rule_count);
+    handle_exec_policy_list(srv, id_node);
+}
+
 static void
 handle_review_start(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
 {
@@ -1103,29 +1310,50 @@ handle_review_start(app_server_t* srv, const csilk_json_t* id_node, const csilk_
     snprintf(ws_copy, sizeof(ws_copy), "%s", srv->workspace_root);
     pthread_mutex_unlock(&srv->state_lock);
 
-    char cmd[PATH_MAX + 64];
+    char cmd[PATH_MAX * 2 + 128];
+    char esc_ref[PATH_MAX];
     if (mode && strcmp(mode, "commit") == 0 && ref && ref[0]) {
-        snprintf(cmd, sizeof(cmd), "git show --stat --patch -- '%s'", ref);
+        if (!app_shell_escape_sq(ref, esc_ref, sizeof(esc_ref))) {
+            send_error_with_id(srv, id_node, -32602, "invalid commit ref");
+            return;
+        }
+        snprintf(cmd, sizeof(cmd), "git show --stat --patch -- %s", esc_ref);
     } else if (mode && strcmp(mode, "base") == 0 && ref && ref[0]) {
-        snprintf(cmd, sizeof(cmd), "git diff -- '%s'...HEAD", ref);
+        if (!app_shell_escape_sq(ref, esc_ref, sizeof(esc_ref))) {
+            send_error_with_id(srv, id_node, -32602, "invalid base ref");
+            return;
+        }
+        snprintf(cmd, sizeof(cmd), "git diff --stat -- %s...HEAD && git diff -- %s...HEAD", esc_ref, esc_ref);
     } else {
         snprintf(cmd, sizeof(cmd), "git status --short && git diff HEAD");
     }
     coding_shell_result_t sres;
     coding_shell_run(ws_copy, NULL, cmd, AI_SANDBOX_READ_ONLY, false, 8000, NULL, NULL, NULL, &sres);
     const char* diff = (sres.stdout_buf && sres.stdout_buf[0]) ? sres.stdout_buf : "(empty diff)";
-    char        rprompt[16000];
+    size_t      full_len = strlen(diff);
+    bool        truncated = full_len > 48000;
+    size_t      take_len = truncated ? 48000 : full_len;
+    size_t      pcap = take_len + 1024;
+    char*       rprompt = (char*)malloc(pcap);
+    if (!rprompt) {
+        coding_shell_result_free(&sres);
+        send_error_with_id(srv, id_node, -32000, "out of memory");
+        return;
+    }
     snprintf(rprompt,
-             sizeof(rprompt),
-             "Perform a read-only code review of the changes below.%s%s\n```diff\n%.12000s\n```",
+             pcap,
+             "Perform a read-only code review of the changes below.%s%s\n```diff\n%.*s\n```%s",
              instr ? "\nNotes: " : "",
              instr ? instr : "",
-             diff);
+             (int)take_len,
+             diff,
+             truncated ? "\n[diff truncated at 48KB; use read_file / shell_exec to inspect remaining files]" : "");
     coding_shell_result_free(&sres);
 
     csilk_json_t* tp = csilk_json_object();
     csilk_json_add_string(tp, "prompt", rprompt);
     csilk_json_add_string(tp, "session_id", "review");
+    free(rprompt);
     handle_turn_start(srv, id_node, tp);
     csilk_json_free(tp);
 }
@@ -1185,6 +1413,7 @@ pico_app_server_run(int argc, char** argv)
     pthread_mutex_init(&srv.stdout_lock, NULL);
     pthread_mutex_init(&srv.state_lock, NULL);
     pthread_cond_init(&srv.approval_cond, NULL);
+    pico_cli_session_generate_id(srv.session_id, sizeof(srv.session_id));
     snprintf(srv.workspace_root, sizeof(srv.workspace_root), "%s", ws_real);
     pico_coding_config_load(ws_real, profile, &srv.coding_cfg);
     coding_exec_policy_set_rules(srv.coding_cfg.exec_rules, srv.coding_cfg.exec_rule_count);
@@ -1249,6 +1478,18 @@ pico_app_server_run(int argc, char** argv)
             handle_session_fork(&srv, id_node, params);
         } else if (strcmp(method, "skills/list") == 0) {
             handle_skills_list(&srv, id_node);
+        } else if (strcmp(method, "prompts/list") == 0) {
+            handle_prompts_list(&srv, id_node);
+        } else if (strcmp(method, "session/rename") == 0) {
+            handle_session_rename(&srv, id_node, params);
+        } else if (strcmp(method, "session/delete") == 0) {
+            handle_session_delete(&srv, id_node, params);
+        } else if (strcmp(method, "exec_policy/list") == 0) {
+            handle_exec_policy_list(&srv, id_node);
+        } else if (strcmp(method, "exec_policy/add") == 0) {
+            handle_exec_policy_add(&srv, id_node, params);
+        } else if (strcmp(method, "exec_policy/remove") == 0) {
+            handle_exec_policy_remove(&srv, id_node, params);
         } else if (strcmp(method, "mcp/list") == 0) {
             handle_mcp_list(&srv, id_node);
         } else if (strcmp(method, "config/read") == 0) {
