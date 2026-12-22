@@ -545,6 +545,24 @@ extern char** environ;
 
 static pthread_mutex_t       s_env_policy_lock = PTHREAD_MUTEX_INITIALIZER;
 static ai_shell_env_policy_t s_env_policy;
+static bool                  s_default_network_access = false;
+
+void
+coding_sandbox_set_default_network_access(bool allow_network)
+{
+    pthread_mutex_lock(&s_env_policy_lock);
+    s_default_network_access = allow_network;
+    pthread_mutex_unlock(&s_env_policy_lock);
+}
+
+bool
+coding_sandbox_get_default_network_access(void)
+{
+    pthread_mutex_lock(&s_env_policy_lock);
+    bool v = s_default_network_access;
+    pthread_mutex_unlock(&s_env_policy_lock);
+    return v;
+}
 
 void
 coding_shell_env_policy_set(const ai_shell_env_policy_t* policy)

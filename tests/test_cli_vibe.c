@@ -367,6 +367,68 @@ main(void)
     assert(pico_coding_config_apply_override(&ecfg, "tui_mouse_scroll=maybe") != 0);
     assert(pico_coding_config_apply_override(&ecfg, "env_policy=all") == 0 && ecfg.env_policy.mode == AI_ENV_POLICY_ALL);
     assert(pico_coding_config_apply_override(&ecfg, "auto_compact_pct=10") != 0);
+
+    /* 11. Codex config.toml sandbox_workspace_write, project_doc_*, verbosity, hide_agent_reasoning, history */
+    char toml_path[600];
+    snprintf(toml_path, sizeof(toml_path), "%s/config.toml", cfg_home);
+    char extra_dir[512];
+    snprintf(extra_dir, sizeof(extra_dir), "%s/extra_wroot", ws);
+    mkdir(extra_dir, 0700);
+    unlink(ext_cfg_path);
+    char toml_body[1024];
+    snprintf(toml_body,
+             sizeof(toml_body),
+             "model_verbosity = \"low\"\n"
+             "hide_agent_reasoning = true\n"
+             "project_doc_max_bytes = 8192\n"
+             "project_doc_fallback_filenames = [\"TEAM_GUIDE.md\"]\n"
+             "[sandbox_workspace_write]\n"
+             "writable_roots = [\"%s\"]\n"
+             "network_access = true\n"
+             "[history]\n"
+             "persistence = \"none\"\n",
+             extra_dir);
+    write_file(toml_path, toml_body, strlen(toml_body));
+    pico_coding_config_t tcfg;
+    pico_coding_config_load(ws, NULL, &tcfg);
+    assert(strcmp(tcfg.model_verbosity, "low") == 0);
+    assert(tcfg.has_thinking && !tcfg.enable_thinking);
+    assert(tcfg.project_doc_max_bytes == 8192);
+    assert(tcfg.project_doc_fallback_count == 1 &&
+           strcmp(tcfg.project_doc_fallback_filenames[0], "TEAM_GUIDE.md") == 0);
+    assert(tcfg.has_sandbox_network && tcfg.sandbox_network_access);
+    assert(tcfg.extra_writable_dir_count == 1);
+    assert(tcfg.history_disabled);
+    assert(pico_coding_config_apply_override(&tcfg, "model_verbosity=high") == 0 &&
+           strcmp(tcfg.model_verbosity, "high") == 0);
+    assert(pico_coding_config_apply_override(&tcfg, "model_verbosity=bad") != 0);
+    assert(pico_coding_config_apply_override(&tcfg, "project_doc_max_bytes=16384") == 0 &&
+           tcfg.project_doc_max_bytes == 16384);
+    assert(pico_coding_config_apply_override(&tcfg, "project_doc_max_bytes=100") != 0);
+    assert(pico_coding_config_apply_override(&tcfg, "sandbox_workspace_write.network_access=false") == 0 &&
+           !tcfg.sandbox_network_access);
+    assert(pico_coding_config_apply_override(&tcfg, "history.persistence=save-all") == 0 &&
+           !tcfg.history_disabled);
+    assert(pico_coding_config_apply_override(&tcfg, "hide_agent_reasoning=false") == 0 &&
+           tcfg.enable_thinking);
+
+    /* Untrusted workspace must restrict writable_roots and network_access = true */
+    char ws_codex_dir[512];
+    snprintf(ws_codex_dir, sizeof(ws_codex_dir), "%s/.codex", ws);
+    mkdir(ws_codex_dir, 0700);
+    char ws_toml_path[600];
+    snprintf(ws_toml_path, sizeof(ws_toml_path), "%s/config.toml", ws_codex_dir);
+    unlink(toml_path);
+    write_file(ws_toml_path, toml_body, strlen(toml_body));
+    char terr[256] = {0};
+    assert(pico_coding_config_set_trust(ws, false, terr, sizeof(terr)) == 0);
+    pico_coding_config_t ucfg;
+    pico_coding_config_load(ws, NULL, &ucfg);
+    assert(ucfg.workspace_trust_restricted);
+    assert(!ucfg.sandbox_network_access);
+    assert(ucfg.extra_writable_dir_count == 0);
+    unlink(ws_toml_path);
+    rmdir(ws_codex_dir);
     unsetenv("PICO_AGENT_HOME");
 
     /* Cleanup */

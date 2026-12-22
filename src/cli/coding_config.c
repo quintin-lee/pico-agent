@@ -334,6 +334,104 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
     if (tms && csilk_json_is_bool(tms)) {
         cfg->tui_mouse_scroll = csilk_json_bool_value(tms);
     }
+    const csilk_json_t* har = csilk_json_get(obj, "hide_agent_reasoning");
+    if (har && csilk_json_is_bool(har)) {
+        cfg->has_thinking = true;
+        cfg->enable_thinking = !csilk_json_bool_value(har);
+    }
+    s = csilk_json_get_string(obj, "model_verbosity");
+    if (s && s[0]) {
+        if (strcasecmp(s, "low") == 0) {
+            snprintf(cfg->model_verbosity, sizeof(cfg->model_verbosity), "low");
+        } else if (strcasecmp(s, "medium") == 0) {
+            snprintf(cfg->model_verbosity, sizeof(cfg->model_verbosity), "medium");
+        } else if (strcasecmp(s, "high") == 0) {
+            snprintf(cfg->model_verbosity, sizeof(cfg->model_verbosity), "high");
+        }
+    }
+    const csilk_json_t* pdmb = csilk_json_get(obj, "project_doc_max_bytes");
+    if (pdmb && csilk_json_is_number(pdmb)) {
+        int v = (int)csilk_json_as_int64(pdmb, 0);
+        if (v >= 4096 && v <= 131072) {
+            cfg->project_doc_max_bytes = v;
+        }
+    }
+    const csilk_json_t* pdfb = csilk_json_get_array(obj, "project_doc_fallback_filenames");
+    if (pdfb && csilk_json_is_array(pdfb)) {
+        size_t n = csilk_json_array_size(pdfb);
+        for (size_t i = 0; i < n && cfg->project_doc_fallback_count < AI_MAX_DOC_FALLBACK_NAMES; i++) {
+            const char* fn = csilk_json_string_value(csilk_json_array_get(pdfb, i));
+            if (!fn || !fn[0] || strlen(fn) >= 64 || strchr(fn, '/') != NULL ||
+                strstr(fn, "..") != NULL) {
+                continue;
+            }
+            bool exists = false;
+            for (size_t j = 0; j < cfg->project_doc_fallback_count; j++) {
+                if (strcmp(cfg->project_doc_fallback_filenames[j], fn) == 0) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                snprintf(cfg->project_doc_fallback_filenames[cfg->project_doc_fallback_count++],
+                         64,
+                         "%s",
+                         fn);
+            }
+        }
+    }
+    const csilk_json_t* sna_top = csilk_json_get(obj, "sandbox_network_access");
+    if (sna_top && csilk_json_is_bool(sna_top)) {
+        bool bv = csilk_json_bool_value(sna_top);
+        if (restricted && bv) {
+            cfg->workspace_trust_restricted = true;
+        } else {
+            cfg->has_sandbox_network = true;
+            cfg->sandbox_network_access = bv;
+        }
+    }
+    const csilk_json_t* sww = csilk_json_get_object(obj, "sandbox_workspace_write");
+    if (sww && csilk_json_is_object(sww)) {
+        const csilk_json_t* wr = csilk_json_get_array(sww, "writable_roots");
+        if (wr && csilk_json_is_array(wr)) {
+            if (restricted) {
+                if (csilk_json_array_size(wr) > 0) {
+                    cfg->workspace_trust_restricted = true;
+                }
+            } else {
+                size_t n = csilk_json_array_size(wr);
+                for (size_t i = 0; i < n; i++) {
+                    const char* ds = csilk_json_string_value(csilk_json_array_get(wr, i));
+                    if (ds && ds[0]) {
+                        add_extra_dir_unique(cfg, ds);
+                    }
+                }
+            }
+        }
+        const csilk_json_t* na = csilk_json_get(sww, "network_access");
+        if (na && csilk_json_is_bool(na)) {
+            bool bv = csilk_json_bool_value(na);
+            if (restricted && bv) {
+                cfg->workspace_trust_restricted = true;
+            } else {
+                cfg->has_sandbox_network = true;
+                cfg->sandbox_network_access = bv;
+            }
+        }
+    }
+    const csilk_json_t* hist_obj = csilk_json_get_object(obj, "history");
+    const char*         hist_pers = hist_obj ? csilk_json_get_string(hist_obj, "persistence") : NULL;
+    if (!hist_pers || !hist_pers[0]) {
+        hist_pers = csilk_json_get_string(obj, "history_persistence");
+    }
+    if (hist_pers && hist_pers[0]) {
+        if (strcasecmp(hist_pers, "none") == 0) {
+            cfg->history_disabled = true;
+        } else if (strcasecmp(hist_pers, "save-all") == 0 ||
+                   strcasecmp(hist_pers, "save_all") == 0) {
+            cfg->history_disabled = false;
+        }
+    }
     const csilk_json_t* notify_n = csilk_json_get(obj, "notify");
     if (notify_n && restricted) {
         cfg->workspace_trust_restricted = true;
@@ -1519,6 +1617,78 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
         }
         if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0) {
             cfg->tui_mouse_scroll = false;
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "sandbox_workspace_write.network_access") == 0 ||
+        strcmp(key, "sandbox_network_access") == 0) {
+        if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0) {
+            cfg->has_sandbox_network = true;
+            cfg->sandbox_network_access = true;
+            return 0;
+        }
+        if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0) {
+            cfg->has_sandbox_network = true;
+            cfg->sandbox_network_access = false;
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "sandbox_workspace_write.writable_roots") == 0) {
+        if (!val[0]) {
+            return -1;
+        }
+        add_extra_dir_unique(cfg, val);
+        return 0;
+    }
+    if (strcmp(key, "project_doc_max_bytes") == 0) {
+        int v = atoi(val);
+        if (v < 4096 || v > 131072) {
+            return -1;
+        }
+        cfg->project_doc_max_bytes = v;
+        return 0;
+    }
+    if (strcmp(key, "model_verbosity") == 0) {
+        if (strcasecmp(val, "low") == 0) {
+            snprintf(cfg->model_verbosity, sizeof(cfg->model_verbosity), "low");
+            return 0;
+        }
+        if (strcasecmp(val, "medium") == 0) {
+            snprintf(cfg->model_verbosity, sizeof(cfg->model_verbosity), "medium");
+            return 0;
+        }
+        if (strcasecmp(val, "high") == 0) {
+            snprintf(cfg->model_verbosity, sizeof(cfg->model_verbosity), "high");
+            return 0;
+        }
+        if (strcasecmp(val, "default") == 0 || strcasecmp(val, "auto") == 0) {
+            cfg->model_verbosity[0] = '\0';
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "hide_agent_reasoning") == 0) {
+        if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0) {
+            cfg->has_thinking = true;
+            cfg->enable_thinking = false;
+            return 0;
+        }
+        if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0) {
+            cfg->has_thinking = true;
+            cfg->enable_thinking = true;
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "history.persistence") == 0 || strcmp(key, "history_persistence") == 0) {
+        if (strcasecmp(val, "none") == 0) {
+            cfg->history_disabled = true;
+            return 0;
+        }
+        if (strcasecmp(val, "save-all") == 0 || strcasecmp(val, "save_all") == 0) {
+            cfg->history_disabled = false;
             return 0;
         }
         return -1;

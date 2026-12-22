@@ -543,6 +543,23 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
         r = subprocess.run([bin_path, "config", "get", "tui_mouse_scroll", "-C", ws], env=env, capture_output=True, text=True)
         assert r.returncode == 0 and r.stdout.strip() == "false", r.stdout
 
+        # Phase 2 Codex config keys: model_verbosity, project_doc_max_bytes, history_persistence, sandbox_network_access
+        for k, v in [("model_verbosity", "high"), ("project_doc_max_bytes", "16384"),
+                     ("history_persistence", "none"), ("sandbox_network_access", "true")]:
+            r = subprocess.run([bin_path, "config", "set", k, v], env=env, capture_output=True, text=True)
+            assert r.returncode == 0, f"{k}={v}: {r.stderr}"
+            r = subprocess.run([bin_path, "config", "get", k, "-C", ws], env=env, capture_output=True, text=True)
+            assert r.returncode == 0 and r.stdout.strip() == v, f"get {k}: {r.stdout}"
+        r = subprocess.run([bin_path, "config", "show", "-C", ws, "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        cj = json.loads(r.stdout)
+        assert cj["model_verbosity"] == "high" and cj["project_doc_max_bytes"] == 16384
+        assert cj["history_persistence"] == "none" and cj["sandbox_network_access"] is True
+        r = subprocess.run([bin_path, "config", "set", "sandbox_network_access", "false"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "config", "set", "history_persistence", "save-all"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+
         # apply subcommand (Codex *** Begin Patch)
         patch_text = "*** Begin Patch\n*** Add File: applied.txt\n+hello_from_apply\n*** End Patch\n"
         r = subprocess.run([bin_path, "apply", "-C", ws, "-"], input=patch_text, env=env, capture_output=True, text=True)

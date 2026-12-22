@@ -1819,7 +1819,9 @@ exec_shell_exec(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
     const char* command = csilk_json_get_string(args, "command");
     const char* cwd = csilk_json_get_string(args, "cwd");
     int         timeout_ms = (int)db_get_int(args, "timeout_ms");
-    bool        allow_net = (csilk_json_get_bool(args, "allow_network") != 0);
+    const csilk_json_t* an_node = csilk_json_get(args, "allow_network");
+    bool        allow_net = an_node ? csilk_json_as_bool(an_node, false)
+                                    : coding_sandbox_get_default_network_access();
     if (!command || !command[0]) {
         return ai_tool_json_error("command is required", 0);
     }
@@ -2162,7 +2164,9 @@ exec_shell_start(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
     (void)tool;
     const char* command = csilk_json_get_string(args, "command");
     const char* cwd = csilk_json_get_string(args, "cwd");
-    bool        allow_net = (csilk_json_get_bool(args, "allow_network") != 0);
+    const csilk_json_t* an_node = csilk_json_get(args, "allow_network");
+    bool        allow_net = an_node ? csilk_json_as_bool(an_node, false)
+                                    : coding_sandbox_get_default_network_access();
     bool        use_pty = (csilk_json_get_bool(args, "tty") != 0);
     int         wait_ms = (int)db_get_int(args, "wait_ms");
     if (!command || !command[0]) {

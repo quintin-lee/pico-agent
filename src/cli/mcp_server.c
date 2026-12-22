@@ -275,6 +275,15 @@ handle_tools_call(const mcp_srv_opts_t* opts,
     }
     coding_context_set_overrides(
         cfg.personality, cfg.developer_instructions, cfg.model_instructions_file);
+    coding_sandbox_set_default_network_access(cfg.has_sandbox_network
+                                                  ? cfg.sandbox_network_access
+                                                  : false);
+    coding_context_set_doc_config((size_t)(cfg.project_doc_max_bytes > 0
+                                               ? cfg.project_doc_max_bytes
+                                               : 0),
+                                  cfg.project_doc_fallback_filenames,
+                                  cfg.project_doc_fallback_count);
+    coding_context_set_verbosity(cfg.model_verbosity);
 
     ai_sandbox_mode_t eff_sb = meta.sandbox;
     if (!is_reply && cfg.has_sandbox && !opts->has_sandbox) {

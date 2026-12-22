@@ -1438,6 +1438,95 @@ main(void)
         free(rread);
         coding_local_mcp_invalidate_cache();
         (void)coding_local_mcp_remove_server("res_mock", merr, sizeof(merr));
+
+        /* Phase 2: doc fallback filenames, verbosity, default network access */
+        char fb_ws[PATH_MAX];
+        snprintf(fb_ws, sizeof(fb_ws), "%s/fb_ws", fake_home);
+        mkdir(fb_ws, 0700);
+        char tg_path[PATH_MAX + 32];
+        snprintf(tg_path, sizeof(tg_path), "%s/TEAM_GUIDE.md", fb_ws);
+        FILE* tgf = fopen(tg_path, "wb");
+        assert(tgf != NULL);
+        fputs("FALLBACK_DOC_MARKER\n", tgf);
+        fclose(tgf);
+        const char fbs[1][64] = {"TEAM_GUIDE.md"};
+        coding_context_set_doc_config(8192, fbs, 1);
+        coding_context_set_verbosity("low");
+        coding_sandbox_set_default_network_access(true);
+        char* wp = coding_build_workspace_prompt(fb_ws, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST);
+        assert(wp != NULL);
+        assert(strstr(wp, "FALLBACK_DOC_MARKER") != NULL);
+        assert(strstr(wp, "[VERBOSITY: low]") != NULL);
+        assert(strstr(wp, "sandbox_network_access: enabled") != NULL);
+        free(wp);
+        coding_context_set_doc_config(0, NULL, 0);
+        coding_context_set_verbosity("");
+        coding_sandbox_set_default_network_access(false);
+
+        /* Phase 2: MCP config.toml enabled_tools / disabled_tools / env_vars */
+        char fpy[PATH_MAX];
+        snprintf(fpy, sizeof(fpy), "%s/mock_filter_mcp.py", fake_home);
+        FILE* ffp = fopen(fpy, "wb");
+        assert(ffp != NULL);
+        fputs("import json, os, sys\n"
+              "for line in sys.stdin:\n"
+              "    line = line.strip()\n"
+              "    if not line: continue\n"
+              "    msg = json.loads(line)\n"
+              "    m = msg.get('method')\n"
+              "    mid = msg.get('id')\n"
+              "    if mid is None: continue\n"
+              "    if m == 'initialize':\n"
+              "        res = {'protocolVersion':'2024-11-05','capabilities':{'tools':{}},'serverInfo':{'name':'flt','version':'1.0'}}\n"
+              "    elif m == 'tools/list':\n"
+              "        res = {'tools':[\n"
+              "            {'name':'keep_me','description':'k','inputSchema':{'type':'object'}},\n"
+              "            {'name':'drop_me','description':'d','inputSchema':{'type':'object'}},\n"
+              "            {'name':'other_tool','description':'o','inputSchema':{'type':'object'}}\n"
+              "        ]}\n"
+              "    elif m == 'tools/call':\n"
+              "        res = {'content':[{'type':'text','text':'VAL=' + os.environ.get('PICO_FWD_TEST','')}]}\n"
+              "    else:\n"
+              "        res = {}\n"
+              "    sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':mid,'result':res}) + '\\n')\n"
+              "    sys.stdout.flush()\n", ffp);
+        fclose(ffp);
+
+        setenv("PICO_FWD_TEST", "ENV_VAR_OK", 1);
+        char mcp_toml[PATH_MAX];
+        snprintf(mcp_toml, sizeof(mcp_toml), "%s/config.toml", fake_home);
+        FILE* mtf = fopen(mcp_toml, "wb");
+        assert(mtf != NULL);
+        fprintf(mtf,
+                "[mcp_servers.flt_mock]\n"
+                "command = \"python3\"\n"
+                "args = [\"%s\"]\n"
+                "env_vars = [\"PICO_FWD_TEST\"]\n"
+                "enabled_tools = [\"keep_me\", \"drop_me\"]\n"
+                "disabled_tools = [\"drop_me\"]\n",
+                fpy);
+        fclose(mtf);
+        coding_local_mcp_invalidate_cache();
+        char ftnames[8][128];
+        size_t ftc = coding_local_mcp_list_server_tools(ws, "flt_mock", ftnames, 8);
+        assert(ftc == 1 && strcmp(ftnames[0], "keep_me") == 0);
+        size_t test_cnt = 0;
+        assert(coding_local_mcp_test_server(ws, "flt_mock", &test_cnt, merr, sizeof(merr)) == 0);
+        assert(test_cnt == 1);
+        csilk_json_t* fargs = csilk_json_object();
+        char* ok_call = coding_local_mcp_dispatch(ws, "mcp_local:flt_mock:keep_me", fargs);
+        assert(ok_call && strstr(ok_call, "VAL=ENV_VAR_OK") != NULL);
+        free(ok_call);
+        char* blk_call = coding_local_mcp_dispatch(ws, "mcp_local:flt_mock:drop_me", fargs);
+        assert(blk_call && strstr(blk_call, "disabled by server policy") != NULL);
+        free(blk_call);
+        char* blk_other = coding_local_mcp_dispatch(ws, "mcp_local:flt_mock:other_tool", fargs);
+        assert(blk_other && strstr(blk_other, "disabled by server policy") != NULL);
+        free(blk_other);
+        csilk_json_free(fargs);
+        coding_local_mcp_invalidate_cache();
+        unlink(mcp_toml);
+        unsetenv("PICO_FWD_TEST");
     }
 
     unsetenv("PICO_AGENT_HOME");

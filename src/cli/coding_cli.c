@@ -450,6 +450,15 @@ apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_coding_config_t
     coding_context_set_overrides(out_cfg->personality,
                                  out_cfg->developer_instructions,
                                  out_cfg->model_instructions_file);
+    coding_sandbox_set_default_network_access(out_cfg->has_sandbox_network
+                                                  ? out_cfg->sandbox_network_access
+                                                  : false);
+    coding_context_set_doc_config((size_t)(out_cfg->project_doc_max_bytes > 0
+                                               ? out_cfg->project_doc_max_bytes
+                                               : 0),
+                                  out_cfg->project_doc_fallback_filenames,
+                                  out_cfg->project_doc_fallback_count);
+    coding_context_set_verbosity(out_cfg->model_verbosity);
 
     if (!opts->provider && out_cfg->provider[0]) {
         opts->provider = out_cfg->provider;
@@ -1952,6 +1961,7 @@ run_interactive_with_opts(cli_opts_t* opts)
             .auto_compact_pct = cfg.auto_compact_pct,
             .enable_bell = cfg.has_bell ? cfg.bell : false,
             .enable_mouse_scroll = cfg.tui_mouse_scroll,
+            .history_disabled = cfg.history_disabled,
             .notify_cmd = cfg.notify_cmd,
             .image_count = opts->image_count,
             .resume_session_id = opts->resume_id,
@@ -3352,6 +3362,9 @@ pico_cli_run_sandbox(int argc, char** argv)
 
     pico_coding_config_t cfg;
     pico_coding_config_load(ws_real, NULL, &cfg);
+    if (!allow_network && cfg.has_sandbox_network && cfg.sandbox_network_access) {
+        allow_network = true;
+    }
     if (env_policy_s && env_policy_s[0]) {
         cfg.env_policy.mode = ai_env_policy_mode_from_string(env_policy_s);
     }
@@ -3455,6 +3468,16 @@ pico_cli_run_config(int argc, char** argv)
         else if (strcmp(key, "web_search") == 0) printf("%s\n", (cfg.has_web_search && cfg.web_search) ? "true" : "false");
         else if (strcmp(key, "bell") == 0) printf("%s\n", (cfg.has_bell && cfg.bell) ? "true" : "false");
         else if (strcmp(key, "tui_mouse_scroll") == 0) printf("%s\n", cfg.tui_mouse_scroll ? "true" : "false");
+        else if (strcmp(key, "sandbox_network_access") == 0 ||
+                 strcmp(key, "sandbox_workspace_write.network_access") == 0)
+            printf("%s\n", (cfg.has_sandbox_network && cfg.sandbox_network_access) ? "true" : "false");
+        else if (strcmp(key, "project_doc_max_bytes") == 0)
+            printf("%d\n", cfg.project_doc_max_bytes > 0 ? cfg.project_doc_max_bytes : 32768);
+        else if (strcmp(key, "model_verbosity") == 0)
+            printf("%s\n", cfg.model_verbosity[0] ? cfg.model_verbosity : "default");
+        else if (strcmp(key, "history_persistence") == 0 ||
+                 strcmp(key, "history.persistence") == 0)
+            printf("%s\n", cfg.history_disabled ? "none" : "save-all");
         else if (strcmp(key, "notify") == 0) printf("%s\n", cfg.notify_cmd);
         else if (strcmp(key, "max_turns") == 0) printf("%d\n", cfg.max_turns > 0 ? cfg.max_turns : 40);
         else if (strcmp(key, "context_window") == 0) printf("%d\n", cfg.context_window > 0 ? cfg.context_window : 128000);
@@ -3678,14 +3701,21 @@ pico_cli_run_config(int argc, char** argv)
         csilk_json_free(doc);
 
         if (strcmp(key, "max_turns") == 0 || strcmp(key, "context_window") == 0 ||
-            strcmp(key, "auto_compact_pct") == 0) {
+            strcmp(key, "auto_compact_pct") == 0 || strcmp(key, "project_doc_max_bytes") == 0) {
             csilk_json_add_int(next, key, atoi(val));
         } else if (strcmp(key, "web_search") == 0 || strcmp(key, "bell") == 0 ||
                    strcmp(key, "thinking") == 0 || strcmp(key, "enable_thinking") == 0 ||
-                   strcmp(key, "tui_mouse_scroll") == 0) {
+                   strcmp(key, "tui_mouse_scroll") == 0 ||
+                   strcmp(key, "sandbox_network_access") == 0 ||
+                   strcmp(key, "sandbox_workspace_write.network_access") == 0) {
             bool bv = (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 ||
                        strcasecmp(val, "on") == 0);
-            csilk_json_add_bool(next, key, bv);
+            const char* store_key = (strcmp(key, "sandbox_workspace_write.network_access") == 0)
+                                        ? "sandbox_network_access"
+                                        : key;
+            csilk_json_add_bool(next, store_key, bv);
+        } else if (strcmp(key, "history.persistence") == 0) {
+            csilk_json_add_string(next, "history_persistence", val);
         } else if (strcmp(key, "env_policy") == 0 || strcmp(key, "shell_environment_policy") == 0) {
             csilk_json_t* ep = csilk_json_object();
             csilk_json_add_string(ep, "inherit", ai_env_policy_mode_to_string(tmp.env_policy.mode));
@@ -3782,6 +3812,14 @@ pico_cli_run_config(int argc, char** argv)
         csilk_json_add_int(o, "auto_compact_pct", cfg.auto_compact_pct == 0 ? 80 : (cfg.auto_compact_pct < 0 ? 0 : cfg.auto_compact_pct));
         csilk_json_add_bool(o, "bell", cfg.has_bell ? cfg.bell : false);
         csilk_json_add_bool(o, "tui_mouse_scroll", cfg.tui_mouse_scroll);
+        csilk_json_add_bool(o, "sandbox_network_access",
+                            cfg.has_sandbox_network ? cfg.sandbox_network_access : false);
+        csilk_json_add_int(o, "project_doc_max_bytes",
+                           cfg.project_doc_max_bytes > 0 ? cfg.project_doc_max_bytes : 32768);
+        csilk_json_add_string(o, "model_verbosity",
+                              cfg.model_verbosity[0] ? cfg.model_verbosity : "default");
+        csilk_json_add_string(o, "history_persistence",
+                              cfg.history_disabled ? "none" : "save-all");
         csilk_json_add_string(o, "notify", cfg.notify_cmd);
         csilk_json_add_string(o, "env_policy", ai_env_policy_mode_to_string(cfg.env_policy.mode));
         csilk_json_add_int(o, "max_turns", cfg.max_turns > 0 ? cfg.max_turns : 40);
@@ -3815,6 +3853,10 @@ pico_cli_run_config(int argc, char** argv)
            cfg.auto_compact_pct == 0 ? 80 : (cfg.auto_compact_pct < 0 ? 0 : cfg.auto_compact_pct));
     printf("  bell:              %s\n", (cfg.has_bell && cfg.bell) ? "on" : "off");
     printf("  tui_mouse_scroll:  %s\n", cfg.tui_mouse_scroll ? "on" : "off");
+    printf("  sandbox_net:       %s\n", (cfg.has_sandbox_network && cfg.sandbox_network_access) ? "allow" : "blocked");
+    printf("  doc_max_bytes:     %d\n", cfg.project_doc_max_bytes > 0 ? cfg.project_doc_max_bytes : 32768);
+    printf("  model_verbosity:   %s\n", cfg.model_verbosity[0] ? cfg.model_verbosity : "default");
+    printf("  history:           %s\n", cfg.history_disabled ? "none" : "save-all");
     printf("  notify:            %s\n", cfg.notify_cmd[0] ? cfg.notify_cmd : "(none)");
     printf("  env_policy:        %s\n", ai_env_policy_mode_to_string(cfg.env_policy.mode));
     printf("  max_turns:         %d\n", cfg.max_turns > 0 ? cfg.max_turns : 40);

@@ -14,12 +14,47 @@
 #include <unistd.h>
 
 #define LOCAL_MCP_MAX_SERVERS 32
+#define LOCAL_MCP_MAX_TOOL_FILTERS 32
 
 typedef struct {
-    mf_mcp_server_t servers[LOCAL_MCP_MAX_SERVERS];
-    size_t          count;
-    char            fingerprint[512];
+    char   enabled_tools[LOCAL_MCP_MAX_TOOL_FILTERS][128];
+    size_t enabled_count;
+    char   disabled_tools[LOCAL_MCP_MAX_TOOL_FILTERS][128];
+    size_t disabled_count;
+} local_mcp_tool_filter_t;
+
+typedef struct {
+    mf_mcp_server_t         servers[LOCAL_MCP_MAX_SERVERS];
+    local_mcp_tool_filter_t filters[LOCAL_MCP_MAX_SERVERS];
+    size_t                  count;
+    char                    fingerprint[512];
 } local_mcp_cfg_t;
+
+static bool
+local_mcp_tool_is_allowed(const local_mcp_tool_filter_t* flt, const char* tool_name)
+{
+    if (!flt || !tool_name || !tool_name[0]) {
+        return true;
+    }
+    if (flt->enabled_count > 0) {
+        bool found = false;
+        for (size_t i = 0; i < flt->enabled_count; i++) {
+            if (strcmp(flt->enabled_tools[i], tool_name) == 0) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < flt->disabled_count; i++) {
+        if (strcmp(flt->disabled_tools[i], tool_name) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
 
 typedef struct {
     bool             valid;
@@ -237,33 +272,6 @@ expand_env_refs(const char* src, char* out, size_t cap)
 }
 
 static void
-serialize_expanded_string_map(const csilk_json_t* map, char* out, size_t cap)
-{
-    if (!out || cap == 0) {
-        return;
-    }
-    out[0] = '\0';
-    if (!map || !csilk_json_is_object(map)) {
-        return;
-    }
-    csilk_json_t* expanded = csilk_json_object();
-    size_t        n = csilk_json_object_size(map);
-    for (size_t i = 0; i < n; i++) {
-        const char*         k = csilk_json_object_key(map, i);
-        const csilk_json_t* v = csilk_json_object_val(map, i);
-        const char*         vs = v ? csilk_json_string_value(v) : NULL;
-        if (!k || !vs) {
-            continue;
-        }
-        char buf[1024];
-        expand_env_refs(vs, buf, sizeof(buf));
-        csilk_json_add_string(expanded, k, buf);
-    }
-    serialize_node_into(expanded, out, cap);
-    csilk_json_free(expanded);
-}
-
-static void
 merge_servers_object(const csilk_json_t* map, local_mcp_cfg_t* cfg)
 {
     if (!map || !csilk_json_is_object(map)) {
@@ -297,6 +305,7 @@ merge_servers_object(const csilk_json_t* map, local_mcp_cfg_t* cfg)
         }
         mf_mcp_server_t* s = &cfg->servers[slot];
         memset(s, 0, sizeof(*s));
+        memset(&cfg->filters[slot], 0, sizeof(cfg->filters[slot]));
         s->id = (int64_t)(slot + 1);
         s->user_id = 1;
         snprintf(s->name, sizeof(s->name), "%s", name);
@@ -311,9 +320,59 @@ merge_servers_object(const csilk_json_t* map, local_mcp_cfg_t* cfg)
         if (args_n) {
             serialize_node_into(args_n, s->args_json, sizeof(s->args_json));
         }
+        const csilk_json_t* env_vars_n = csilk_json_get_array(entry, "env_vars");
         const csilk_json_t* env_n = csilk_json_get_object(entry, "env");
-        if (env_n) {
-            serialize_expanded_string_map(env_n, s->env_json, sizeof(s->env_json));
+        if (env_vars_n || env_n) {
+            csilk_json_t* merged_env = csilk_json_object();
+            if (env_vars_n && csilk_json_is_array(env_vars_n)) {
+                size_t vn = csilk_json_array_size(env_vars_n);
+                for (size_t vi = 0; vi < vn; vi++) {
+                    const char* vname = csilk_json_string_value(csilk_json_array_get(env_vars_n, vi));
+                    if (!vname || !vname[0]) {
+                        continue;
+                    }
+                    const char* val = getenv(vname);
+                    if (val) {
+                        csilk_json_add_string(merged_env, vname, val);
+                    }
+                }
+            }
+            if (env_n && csilk_json_is_object(env_n)) {
+                size_t en_sz = csilk_json_object_size(env_n);
+                for (size_t ei = 0; ei < en_sz; ei++) {
+                    const char*         ek = csilk_json_object_key(env_n, ei);
+                    const csilk_json_t* ev = csilk_json_object_val(env_n, ei);
+                    const char*         evs = ev ? csilk_json_string_value(ev) : NULL;
+                    if (!ek || !evs) {
+                        continue;
+                    }
+                    char buf[1024];
+                    expand_env_refs(evs, buf, sizeof(buf));
+                    csilk_json_add_string(merged_env, ek, buf);
+                }
+            }
+            serialize_node_into(merged_env, s->env_json, sizeof(s->env_json));
+            csilk_json_free(merged_env);
+        }
+        const csilk_json_t* et_n = csilk_json_get_array(entry, "enabled_tools");
+        if (et_n && csilk_json_is_array(et_n)) {
+            size_t en_c = csilk_json_array_size(et_n);
+            for (size_t ei = 0; ei < en_c && cfg->filters[slot].enabled_count < LOCAL_MCP_MAX_TOOL_FILTERS; ei++) {
+                const char* tn = csilk_json_string_value(csilk_json_array_get(et_n, ei));
+                if (tn && tn[0]) {
+                    snprintf(cfg->filters[slot].enabled_tools[cfg->filters[slot].enabled_count++], 128, "%s", tn);
+                }
+            }
+        }
+        const csilk_json_t* dt_n = csilk_json_get_array(entry, "disabled_tools");
+        if (dt_n && csilk_json_is_array(dt_n)) {
+            size_t dn_c = csilk_json_array_size(dt_n);
+            for (size_t di = 0; di < dn_c && cfg->filters[slot].disabled_count < LOCAL_MCP_MAX_TOOL_FILTERS; di++) {
+                const char* tn = csilk_json_string_value(csilk_json_array_get(dt_n, di));
+                if (tn && tn[0]) {
+                    snprintf(cfg->filters[slot].disabled_tools[cfg->filters[slot].disabled_count++], 128, "%s", tn);
+                }
+            }
         }
         const csilk_json_t* hdr_n = csilk_json_get_object(entry, "headers");
         if (!hdr_n) {
@@ -930,10 +989,17 @@ coding_local_mcp_test_server(const char* workspace_root,
         mf_mcp_client_free(client);
         return -1;
     }
+    size_t filtered_cnt = 0;
+    size_t srv_idx = (size_t)(srv - cfg.servers);
+    for (size_t j = 0; j < tcnt; j++) {
+        if (local_mcp_tool_is_allowed(&cfg.filters[srv_idx], tools[j].tool_name)) {
+            filtered_cnt++;
+        }
+    }
     free(tools);
     mf_mcp_client_free(client);
     if (out_tool_count) {
-        *out_tool_count = tcnt;
+        *out_tool_count = filtered_cnt;
     }
     return 0;
 }
@@ -1091,6 +1157,9 @@ coding_local_mcp_build_tools(const char* workspace_root, size_t* out_count)
         if (nb) {
             built = nb;
             for (size_t j = 0; j < tcnt; j++) {
+                if (!local_mcp_tool_is_allowed(&cfg.filters[i], tools[j].tool_name)) {
+                    continue;
+                }
                 char qname[320];
                 snprintf(qname,
                          sizeof(qname),
@@ -1166,6 +1235,10 @@ coding_local_mcp_dispatch(const char*         workspace_root,
     const mf_mcp_server_t* srv = find_server_by_name(&cfg, server_name);
     if (!srv || !srv->enabled) {
         return strdup("{\"error\":\"local MCP server not found or disabled\"}");
+    }
+    size_t srv_idx = (size_t)(srv - cfg.servers);
+    if (!local_mcp_tool_is_allowed(&cfg.filters[srv_idx], tool_name)) {
+        return strdup("{\"error\":\"local MCP tool disabled by server policy\"}");
     }
 
     char* args_json = args ? csilk_json_serialize(args, NULL) : strdup("{}");

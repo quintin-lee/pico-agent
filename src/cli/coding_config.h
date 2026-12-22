@@ -11,6 +11,8 @@
 extern "C" {
 #endif
 
+#define AI_MAX_DOC_FALLBACK_NAMES 8
+
 typedef struct {
     char                  provider[64];
     char                  model[128];
@@ -29,6 +31,13 @@ typedef struct {
     bool                  has_bell;
     bool                  bell;
     bool                  tui_mouse_scroll;
+    bool                  has_sandbox_network;
+    bool                  sandbox_network_access;
+    int                   project_doc_max_bytes; /* 0=default/env, 4096..131072 */
+    char                  project_doc_fallback_filenames[AI_MAX_DOC_FALLBACK_NAMES][64];
+    size_t                project_doc_fallback_count;
+    char                  model_verbosity[16]; /* "" | "low" | "medium" | "high" */
+    bool                  history_disabled;    /* true when history.persistence == "none" */
     char                  notify_cmd[512];
     bool                  has_env_policy;
     ai_shell_env_policy_t env_policy;

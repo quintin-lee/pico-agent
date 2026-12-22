@@ -25,6 +25,19 @@ void coding_context_set_overrides(const char* personality,
                                   const char* model_instructions_file);
 
 /**
+ * @brief Configure instruction document budget and fallback filenames
+ *        (Codex `project_doc_max_bytes` / `project_doc_fallback_filenames`).
+ */
+void coding_context_set_doc_config(size_t max_bytes,
+                                   const char (*fallbacks)[64],
+                                   size_t fallback_count);
+
+/**
+ * @brief Set optional verbosity level ("low" | "medium" | "high" | "" to clear).
+ */
+void coding_context_set_verbosity(const char* verbosity);
+
+/**
  * @brief Copy active personality label into out.
  */
 void coding_context_get_personality(char* out, size_t cap);

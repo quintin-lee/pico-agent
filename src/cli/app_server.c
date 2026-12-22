@@ -1933,6 +1933,15 @@ pico_app_server_run(int argc, char** argv)
     coding_context_set_overrides(srv.coding_cfg.personality,
                                  srv.coding_cfg.developer_instructions,
                                  srv.coding_cfg.model_instructions_file);
+    coding_sandbox_set_default_network_access(srv.coding_cfg.has_sandbox_network
+                                                  ? srv.coding_cfg.sandbox_network_access
+                                                  : false);
+    coding_context_set_doc_config((size_t)(srv.coding_cfg.project_doc_max_bytes > 0
+                                               ? srv.coding_cfg.project_doc_max_bytes
+                                               : 0),
+                                  srv.coding_cfg.project_doc_fallback_filenames,
+                                  srv.coding_cfg.project_doc_fallback_count);
+    coding_context_set_verbosity(srv.coding_cfg.model_verbosity);
     if (profile && profile[0]) {
         snprintf(srv.profile, sizeof(srv.profile), "%s", profile);
     }

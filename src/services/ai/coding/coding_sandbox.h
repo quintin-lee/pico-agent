@@ -141,6 +141,8 @@ bool                  coding_resolve_git_dirs(const char* workspace_root,
 void   coding_shell_env_policy_set(const ai_shell_env_policy_t* policy);
 void   coding_shell_env_policy_get(ai_shell_env_policy_t* out);
 void   coding_shell_env_policy_reset(void);
+void   coding_sandbox_set_default_network_access(bool allow_network);
+bool   coding_sandbox_get_default_network_access(void);
 bool   coding_shell_env_is_secret_key(const char* key);
 char** coding_shell_build_child_env(ai_sandbox_mode_t sandbox_mode);
 void   coding_shell_free_child_env(char** envp);
