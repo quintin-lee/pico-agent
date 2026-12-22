@@ -1316,7 +1316,8 @@ tui_on_tool_call(const char* id, const char* name, const char* args_json, void* 
     pthread_mutex_lock(&app->state_lock);
     app->has_active_asst = false;
     app->has_active_think = false;
-    size_t idx = tui_add_entry_locked(app, ENTRY_TOOL, name ? name : "tool", "");
+    const char* display_name = (name && name[0]) ? name : "tool";
+    size_t idx = tui_add_entry_locked(app, ENTRY_TOOL, display_name, "");
     snprintf(app->entries[idx].tool_id, sizeof(app->entries[idx].tool_id), "%s", id ? id : "");
     snprintf(app->entries[idx].args, sizeof(app->entries[idx].args), "%s", summary);
     app->entries[idx].done = false;
@@ -1325,7 +1326,7 @@ tui_on_tool_call(const char* id, const char* name, const char* args_json, void* 
     snprintf(app->active_status_text,
              sizeof(app->active_status_text),
              "Running %s%s%.60s",
-             name ? name : "tool",
+             display_name,
              summary[0] ? ": " : "",
              summary);
     app->dirty = true;

@@ -244,6 +244,71 @@ def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
                 emit(b"data: [DONE]\n\n")
                 return
 
+            if scenario == "chunked_compat_tool_calls":
+                if len(tool_msgs) == 0:
+                    emit(
+                        make_sse_chunk(
+                            {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call_compat_1",
+                                        "type": "function",
+                                        "function": {"name": "list_dir", "arguments": ""},
+                                    }
+                                ]
+                            },
+                            usage={"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11},
+                        )
+                    )
+                    emit(
+                        make_sse_chunk(
+                            {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "",
+                                        "type": "function",
+                                        "function": {"name": "", "arguments": "{\"path\":"},
+                                    }
+                                ]
+                            },
+                            usage={"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
+                        )
+                    )
+                    emit(
+                        make_sse_chunk(
+                            {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "",
+                                        "type": "function",
+                                        "function": {"name": "", "arguments": "\".\"}"},
+                                    }
+                                ]
+                            },
+                            usage={"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14},
+                        )
+                    )
+                    emit(
+                        make_sse_chunk(
+                            {},
+                            finish="tool_calls",
+                            usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                        )
+                    )
+                    emit(b"data: [DONE]\n\n")
+                    return
+                tcontent = tool_msgs[0].get("content", "")
+                if "demo.txt" in tcontent and '"error"' not in tcontent:
+                    emit(make_sse_chunk({"content": "COMPAT_LIST_DIR_OK"}), 0.01)
+                else:
+                    emit(make_sse_chunk({"content": f"COMPAT_LIST_DIR_FAIL: {tcontent[:120]}"}), 0.01)
+                emit(make_sse_chunk({}, finish="stop", usage={"prompt_tokens": 15, "completion_tokens": 5, "total_tokens": 20}))
+                emit(b"data: [DONE]\n\n")
+                return
+
             if scenario == "tool_sanitize_diff":
                 if len(tool_msgs) == 0:
                     emit(make_sse_chunk({"content": "Inspecting workspace first."}), 0.01)
@@ -686,6 +751,29 @@ def main() -> int:
             rc, _ = s.close_wait()
             assert rc == 0, f"Test 2/4 rc={rc}"
             print("[PASS] 2. Tool calls + ANSI sanitization + diff + Ctrl+O + real /undo restore")
+
+            # ----------------------------------------------------------------
+            # 2b. Qwen3/SiliconFlow-style chunked tool calls (empty id/name + mid-stream usage)
+            # ----------------------------------------------------------------
+            state.set_scenario("chunked_compat_tool_calls")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env, rows=24, cols=80)
+            s.wait_for("mock-coder-1", timeout=5)
+            p = s.mark()
+            s.write(b"list project files\r")
+            s.wait_for("COMPAT_LIST_DIR_OK", timeout=8, start_pos=p)
+            compat_plain = strip_ansi(s.text_since(p))
+            assert "missing tool name" not in compat_plain, "Empty tool name error leaked!"
+            reqs_compat = state.get_requests()
+            assert len(reqs_compat) >= 2, f"Expected >=2 LLM requests, got {len(reqs_compat)}"
+            tool_resp_msgs = [m for m in reqs_compat[1].get("messages", []) if m.get("role") == "tool"]
+            assert tool_resp_msgs and "demo.txt" in tool_resp_msgs[0].get("content", ""), (
+                f"Expected valid list_dir result with demo.txt, got: {tool_resp_msgs!r}"
+            )
+            check_sync_frames(s.raw.decode("utf-8", errors="replace"), 24, 80)
+            s.write(b"/exit\r")
+            rc, _ = s.close_wait()
+            assert rc == 0, f"Test 2b rc={rc}"
+            print("[PASS] 2b. Compat chunked tool_calls (empty id/name deltas + per-chunk usage)")
 
             # ----------------------------------------------------------------
             # 3. Interactive approval overlay: anti-leakage + [a]/[s]/[f] + no undo pollution
