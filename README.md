@@ -81,18 +81,25 @@ Accessing `/api/*` without a token returns 401.
 | `PICO_AGENT_WORKERS` | Worker threads (1–16) | `4` |
 | `PICO_AGENT_DB_DRIVER` | Database driver | `sqlite` |
 | `PICO_AGENT_DB_DSN` | Database connection string | `./data/pico-agent.db` |
-| `PICO_AGENT_READ_TIMEOUT_MS` | SSE read timeout (0 = disabled, friendly to long connections) | `0` |
+| `PICO_AGENT_READ_TIMEOUT_MS` | SSE read timeout (`0` = disabled, suited for long connections) | `0` |
 | `RSA_KEY_PATH` | RSA private key path (auto-generated when empty) | none |
 | `CORS_ORIGIN` | Allowed CORS origins (empty = wildcard) | `*` |
 | `AI_CONFIG` | AI configuration file path | `config/ai.json` |
+| `AI_API_KEY` | API key fallback when `config/ai.json` is empty or uses the placeholder value | none |
+| `AI_API_ENDPOINT` / `OPENAI_BASE_URL` | Base URL override in CLI/TUI when auto-loading the default placeholder config | none |
+| `AI_MODEL` | Model override in CLI/TUI when auto-loading the default placeholder config | none |
+| `PICO_AGENT_SESSION_DIR` | Directory for persisted CLI/TUI sessions | `~/.pico-agent/sessions` |
+| `PICO_AGENT_HISTORY_FILE` | Path to persistent JSONL input history | `<session_dir>/history.jsonl` |
+| `PICO_AGENT_CTX_WINDOW` | Context window size used for the TUI `ctx %` gauge | `128000` |
+| `VISUAL` / `EDITOR` | External editor invoked by `Ctrl+G` in the TUI | `vi` |
 
-Secret reading also accepts the `MINEFOLIO_` prefix for reuse of existing deployment environments. Model provider configuration is in `config/ai.json`; tool routing rule examples are in `config/ai_tool_routing.sample.json`.
+Secret lookup also accepts the `MINEFOLIO_` prefix for compatibility with existing deployments. Model provider configuration lives in `config/ai.json`; example tool routing rules live in `config/ai_tool_routing.sample.json`.
 
 ---
 
-## Runtime Modes (Five)
+## Runtime Modes
 
-A single binary distinguishes runtime forms via subcommand:
+A single binary selects its runtime mode via subcommand:
 
 | Subcommand | Purpose | Typical scenario |
 |---|---|---|
@@ -105,18 +112,17 @@ A single binary distinguishes runtime forms via subcommand:
 ### Examples
 
 ```bash
-# Interactive TUI (full-screen: streamed rendering, scroll/PgUp/PgDn, colorized Diff,
-# / and @file tab completion, PLAN / EDIT / AUTO mode switching)
-./build/pico-agent cli --cwd /path/to/repo
+# Interactive full-screen TUI (with optional reasoning effort override)
+./build/pico-agent cli --cwd /path/to/repo --effort high
 
-# Non-TTY / pipe falls back to line-mode REPL
+# Non-TTY / piped fallback to line-oriented REPL
 ./build/pico-agent cli --cwd /path/to/repo --plain
 
-# Resume a session
+# Resume the latest session for the current workspace
 ./build/pico-agent cli --cwd /path/to/repo --continue
 
 # Non-interactive one-shot execution
-./build/pico-agent exec --cwd /path/to/repo --auto "investigate and fix build errors"
+./build/pico-agent exec --cwd /path/to/repo --auto --effort medium "investigate and fix build errors"
 
 # Desktop local workbench (JSON-RPC sidecar)
 ./build/pico-agent app-server --cwd /path/to/repo --sandbox workspace-write --approval on-request
@@ -127,7 +133,24 @@ JWT_SECRET='...' ./build/pico-agent serve --port 8080
   --cwd /path/to/repo --sandbox workspace-write --approval on-request
 ```
 
+### Interactive TUI Highlights
+
+- **Rendering:** Codex-style rounded welcome card, synchronized flicker-free frame rendering, row-positioned clear-first output (no last-column erasure), live working status row, context window gauge (`ctx %`), per-tool elapsed timers, colorized diffs with `(+N -M)` stats, and rich Markdown (code blocks, inline styles, links, aligned tables).
+- **Interactive modal pickers:** `/model` (with live filtering), `/resume` (with relative timestamps), `/approvals` (`/permissions`), `/effort`, and `Ctrl+R` persistent history search.
+- **Workflow commands:** `/review [ref]`, `/diff [file]`, `/undo`, `/compact`, `/export`, `/copy`, `/init`, `/new` (`/clear`), `!<cmd>` shell passthrough, and fuzzy `@file` Tab completion.
+- **Keybindings:** `Shift+Tab` (cycle `PLAN` / `EDIT` / `AUTO`), prompt queueing while a turn is running (`Alt+↑` to edit queued prompt), `Esc` to interrupt, `Ctrl+G` to compose in `$VISUAL` / `$EDITOR`, `Ctrl+O` to expand/collapse outputs & diffs, `Ctrl+T` to toggle thinking, word-wise navigation/deletion (`Ctrl+←/→`, `Alt+B/F/D/Backspace`), and `1`–`4` / `a`/`s`/`d`/`f` approval shortcuts.
+
 Five built-in orthogonal coding tools (`read_file` / `list_dir` / `search_files` / `apply_patch` / `shell_exec`), with path traversal and `.git` protection, Linux `bwrap` sandbox (auto-degraded while preserving process-group timeout/cancellation when unavailable), `AGENTS.md` context auto-injection, and long-message compression. Remote HTTP conversation **does not** expose host coding tools by default; they are only enabled in the four explicit modes: `cli`, `exec`, `app-server`, `runner`.
+
+### Verification
+
+```bash
+# Unit tests, real-PTY checks, and full 12-scenario mock-LLM E2E TUI suite
+./tests/verify_tui.sh
+
+# Coding core & sandbox verification
+./tests/verify_commit1.sh
+```
 
 ---
 
@@ -197,7 +220,7 @@ curl http://localhost:8080/healthz
 - Port: `HOST_PORT` (default 8080) mapped to container port 8080.
 - Data: SQLite database lives in the named volume `pico-agent-data` at `/app/data/pico-agent.db`.
 - Config: `config/ai.json` mounted read-only; edit model config on the host and restart the container to take effect.
-- Other environment variables see `.env.example`; authentication is retained in the container, `JWT_SECRET` is required.
+- See `.env.example` for additional environment variables; authentication remains enabled in the container and `JWT_SECRET` is required.
 - Health check: `GET /healthz`.
 
 ---
