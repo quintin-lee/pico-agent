@@ -1,6 +1,7 @@
 #pragma once
 
 #include "services/ai/coding/coding_types.h"
+#include "services/ai/model/vision.h"
 #include <stdbool.h>
 
 #ifdef __cplusplus
@@ -16,6 +17,12 @@ typedef struct {
     const char*          reasoning_effort;
     int                  max_turns;
     bool                 enable_thinking;
+    bool                 enable_web_search;
+    int                  auto_compact_pct; /* 0=default 80, -1=disabled, 40..95=threshold */
+    bool                 enable_bell;
+    const char*          notify_cmd;
+    const char*          image_paths[AI_VISION_MAX_IMAGES];
+    size_t               image_count;
     const char*          resume_session_id;
     bool                 continue_latest;
     bool                 fork_session;

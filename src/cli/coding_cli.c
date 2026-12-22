@@ -1723,6 +1723,11 @@ run_interactive_with_opts(cli_opts_t* opts)
             .reasoning_effort = opts->reasoning_effort,
             .max_turns = opts->max_turns,
             .enable_thinking = opts->enable_thinking,
+            .enable_web_search = opts->enable_web_search,
+            .auto_compact_pct = cfg.auto_compact_pct,
+            .enable_bell = cfg.has_bell ? cfg.bell : false,
+            .notify_cmd = cfg.notify_cmd,
+            .image_count = opts->image_count,
             .resume_session_id = opts->resume_id,
             .continue_latest = opts->continue_latest,
             .fork_session = opts->fork_session,
@@ -1736,6 +1741,9 @@ run_interactive_with_opts(cli_opts_t* opts)
             tui_opts.extra_writable_dirs[ei] = opts->extra_writable_dirs[ei];
         }
         tui_opts.extra_writable_dir_count = opts->extra_writable_dir_count;
+        for (size_t ii = 0; ii < opts->image_count && ii < AI_VISION_MAX_IMAGES; ii++) {
+            tui_opts.image_paths[ii] = opts->image_paths[ii];
+        }
         int trc = pico_tui_run(&tui_opts);
         pico_local_runtime_shutdown();
         return trc;

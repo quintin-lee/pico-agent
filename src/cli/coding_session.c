@@ -1569,6 +1569,33 @@ pico_cli_format_tool_call(const char* name,
     } else if (strcmp(nm, "shell_exec") == 0) {
         const char* cmd = csilk_json_get_string(args, "command");
         snprintf(out, cap, "$ %s", cmd ? cmd : "");
+    } else if (strcmp(nm, "shell_start") == 0) {
+        const char* cmd = csilk_json_get_string(args, "command");
+        snprintf(out, cap, "bg$ %s", cmd ? cmd : "");
+    } else if (strcmp(nm, "shell_poll") == 0) {
+        const char* pid = csilk_json_get_string(args, "proc_id");
+        const char* sin = csilk_json_get_string(args, "stdin_data");
+        if (sin && sin[0]) {
+            snprintf(out, cap, "%s (stdin)", pid ? pid : "");
+        } else {
+            snprintf(out, cap, "%s", pid ? pid : "");
+        }
+    } else if (strcmp(nm, "shell_stop") == 0) {
+        const char* pid = csilk_json_get_string(args, "proc_id");
+        snprintf(out, cap, "%s", pid ? pid : "");
+    } else if (strcmp(nm, "view_image") == 0) {
+        const char* path = csilk_json_get_string(args, "path");
+        snprintf(out, cap, "%s", path ? path : "");
+    } else if (strcmp(nm, "delegate_task") == 0) {
+        const char* task = csilk_json_get_string(args, "task");
+        const char* mode = csilk_json_get_string(args, "mode");
+        snprintf(out, cap, "[%s] %.120s", (mode && mode[0]) ? mode : "read-only", task ? task : "");
+    } else if (strcmp(nm, "web_search") == 0) {
+        const char* q = csilk_json_get_string(args, "query");
+        snprintf(out, cap, "\"%s\"", q ? q : "");
+    } else if (strcmp(nm, "fetch_webpage") == 0) {
+        const char* url = csilk_json_get_string(args, "url");
+        snprintf(out, cap, "%s", url ? url : "");
     } else {
         snprintf(out, cap, "%s", args_json ? args_json : "");
     }
@@ -1672,6 +1699,34 @@ pico_cli_format_tool_result(const char* name,
                  to ? " (timed out)" : "",
                  cn ? " (cancelled)" : "",
                  tr ? " (truncated)" : "");
+    } else if (strcmp(nm, "shell_start") == 0 || strcmp(nm, "shell_poll") == 0) {
+        const char* pid = csilk_json_get_string(obj, "proc_id");
+        bool        run = csilk_json_as_bool(csilk_json_get(obj, "running"), false);
+        int64_t     ec = db_get_int(obj, "exit_code");
+        const char* output = csilk_json_get_string(obj, "output");
+        if (run) {
+            snprintf(out, cap, "%s running (%zu B)", pid ? pid : "", output ? strlen(output) : 0);
+        } else {
+            snprintf(out, cap, "%s exit %lld (%zu B)", pid ? pid : "", (long long)ec, output ? strlen(output) : 0);
+        }
+    } else if (strcmp(nm, "shell_stop") == 0) {
+        const char* pid = csilk_json_get_string(obj, "proc_id");
+        snprintf(out, cap, "%s stopped", pid ? pid : "");
+    } else if (strcmp(nm, "view_image") == 0) {
+        const char* an = csilk_json_get_string(obj, "analysis");
+        snprintf(out, cap, "analyzed (%zu B)", an ? strlen(an) : 0);
+    } else if (strcmp(nm, "delegate_task") == 0) {
+        int64_t     it = db_get_int(obj, "iterations");
+        int64_t     tc = db_get_int(obj, "tool_calls");
+        const char* mode = csilk_json_get_string(obj, "mode");
+        snprintf(out, cap, "%s · %lld turns · %lld tools", mode ? mode : "read-only", (long long)it, (long long)tc);
+    } else if (strcmp(nm, "web_search") == 0) {
+        csilk_json_t* items = csilk_json_get(obj, "results");
+        size_t        cnt = (items && csilk_json_is_array(items)) ? csilk_json_array_size(items) : 0;
+        snprintf(out, cap, "%zu result(s)", cnt);
+    } else if (strcmp(nm, "fetch_webpage") == 0) {
+        const char* c = csilk_json_get_string(obj, "content");
+        snprintf(out, cap, "%zu chars fetched", c ? strlen(c) : 0);
     } else {
         snprintf(out, cap, "%zu bytes", strlen(result_json));
     }

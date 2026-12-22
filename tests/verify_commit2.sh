@@ -58,8 +58,23 @@ assert isinstance(mcp_res["servers"], list)
 cfg_res = rpc(8, "config/read")
 assert cfg_res["sandbox_mode"] == "workspace-write"
 assert isinstance(cfg_res["instruction_files"], list)
+assert "web_search" in cfg_res and "env_policy" in cfg_res
 
-shut_res = rpc(9, "shutdown")
+upd_res = rpc(9, "config/update", {"web_search": True, "model": "rpc-model", "reasoning_effort": "high"})
+assert upd_res["web_search"] is True
+assert upd_res["model"] == "rpc-model"
+assert upd_res["reasoning_effort"] == "high"
+
+plist_res = rpc(10, "process/list")
+assert isinstance(plist_res["processes"], list)
+
+cmp_res = rpc(11, "session/compact", {"use_llm": False})
+assert "message_count" in cmp_res
+
+undo_res = rpc(12, "session/undo")
+assert undo_res["restored"] == 0
+
+shut_res = rpc(13, "shutdown")
 assert shut_res["ok"] is True
 
 rc = proc.wait(timeout=5)

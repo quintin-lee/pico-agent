@@ -2,7 +2,9 @@
 #include "cli/coding_session.h"
 
 #include "application/ai/config_provider.h"
+#include "services/ai/coding/coding_bg_proc.h"
 #include "services/ai/coding/coding_context.h"
+#include "services/ai/coding/coding_image.h"
 #include "services/ai/coding/coding_local_mcp.h"
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai/coding/coding_skills.h"
@@ -25,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -612,8 +615,13 @@ static const slash_cmd_t k_slash_cmds[] = {
     {"/sandbox ", "read-only | workspace-write | danger-full-access"},
     {"/approval ", "untrusted | on-request | on-failure | never"},
     {"/thinking", "Toggle thinking display & reasoning mode"},
+    {"/search", "Toggle web_search / fetch_webpage (/search on|off)"},
+    {"/image ", "Attach image file for next turn (/image clear)"},
+    {"/ps", "List or stop background shell processes"},
+    {"/add-dir ", "Add extra writable directory to sandbox"},
+    {"/config", "Show effective runtime configuration"},
     {"/diff", "Show git status and diff (/diff <file>)"},
-    {"/undo", "Revert file edits from the last turn"},
+    {"/undo", "Revert file edits from the last N turns"},
     {"/compact", "Compact older conversation history"},
     {"/status", "Show session, token, cost & mode summary"},
     {"/sessions", "List saved sessions (/sessions all)"},
@@ -693,7 +701,8 @@ tui_fatal_sig_handler(int sig)
 typedef enum {
     POPUP_NONE = 0,
     POPUP_SLASH,
-    POPUP_AT_FILE
+    POPUP_AT_FILE,
+    POPUP_SKILL
 } popup_kind_t;
 
 typedef enum {
@@ -764,6 +773,13 @@ typedef struct {
     bool          turn_thread_valid;
     volatile bool turn_cancel;
     time_t        turn_start_sec;
+    int64_t       turn_started_ms;
+    bool          enable_web_search;
+    int           auto_compact_pct;
+    bool          enable_bell;
+    char          notify_cmd[512];
+    char          pending_images[AI_VISION_MAX_IMAGES][PATH_MAX];
+    size_t        pending_image_count;
     int           spinner_idx;
     char          active_status_text[160];
     char          active_plan_summary[160];
@@ -825,6 +841,9 @@ typedef struct {
     bool  at_cache_valid;
     char* at_cache_items[TUI_MAX_POPUP_ITEMS];
     int   at_cache_count;
+    char  skill_cache_names[TUI_MAX_POPUP_ITEMS][128];
+    char  skill_cache_descs[TUI_MAX_POPUP_ITEMS][160];
+    int   skill_cache_count;
 
     /* Interactive modal picker state */
     tui_modal_kind_t  modal_kind;
@@ -1039,6 +1058,47 @@ tui_detect_at_token(const tui_app_t* app, size_t* out_start, size_t* out_end, ch
     return false;
 }
 
+static bool
+tui_detect_dollar_token(const tui_app_t* app, size_t* out_start, size_t* out_end, char* out_query, size_t qcap)
+{
+    if (!app->input.data || app->cursor == 0) {
+        return false;
+    }
+    const char* s = app->input.data;
+    size_t      cur = app->cursor <= app->input.len ? app->cursor : app->input.len;
+    size_t      p = cur;
+    while (p > 0) {
+        unsigned char ch = (unsigned char)s[p - 1];
+        if (isspace(ch) || ch == '"' || ch == '\'' || ch == '<' || ch == '>') {
+            break;
+        }
+        if (ch == '$') {
+            bool boundary = (p == 1 || isspace((unsigned char)s[p - 2]) ||
+                             s[p - 2] == '(' || s[p - 2] == '[' || s[p - 2] == ',');
+            if (!boundary) {
+                return false;
+            }
+            size_t qlen = cur - p;
+            if (qlen >= qcap) {
+                return false;
+            }
+            if (out_start) {
+                *out_start = p - 1;
+            }
+            if (out_end) {
+                *out_end = cur;
+            }
+            if (out_query) {
+                memcpy(out_query, s + p, qlen);
+                out_query[qlen] = '\0';
+            }
+            return true;
+        }
+        p--;
+    }
+    return false;
+}
+
 static popup_kind_t
 tui_update_popup(tui_app_t* app, int* out_indices, int* out_count)
 {
@@ -1091,6 +1151,30 @@ tui_update_popup(tui_app_t* app, int* out_indices, int* out_count)
                 *out_count = app->at_cache_count;
             }
             return POPUP_AT_FILE;
+        }
+    }
+    /* $skill popup */
+    char sk_query[128] = {0};
+    if (tui_detect_dollar_token(app, NULL, NULL, sk_query, sizeof(sk_query))) {
+        coding_skill_meta_t skills[64];
+        size_t              sn = coding_skills_discover(app->workspace_root, skills, 64);
+        int                 scnt = 0;
+        for (size_t i = 0; i < sn && scnt < TUI_MAX_POPUP_ITEMS; i++) {
+            if (!sk_query[0] || strcasestr(skills[i].name, sk_query) != NULL) {
+                snprintf(app->skill_cache_names[scnt], 128, "%.127s", skills[i].name);
+                snprintf(app->skill_cache_descs[scnt], 160, "%.159s", skills[i].description);
+                scnt++;
+            }
+        }
+        app->skill_cache_count = scnt;
+        if (scnt > 0) {
+            if (app->popup_sel >= scnt) {
+                app->popup_sel = 0;
+            }
+            if (out_count) {
+                *out_count = scnt;
+            }
+            return POPUP_SKILL;
         }
     }
     return POPUP_NONE;
@@ -1377,8 +1461,13 @@ tui_on_approval_request(const ai_approval_request_t* req,
     app->approval_btn_idx = 0;
     app->approval_feedback_mode = false;
     sb_clear(&app->feedback_input);
+    bool ring_bell = app->enable_bell;
     app->dirty = true;
     pthread_mutex_unlock(&app->state_lock);
+    if (ring_bell) {
+        ssize_t ignored_b = write(STDOUT_FILENO, "\x07", 1);
+        (void)ignored_b;
+    }
     tui_wake(app);
 
     *out_decision = AI_APPROVAL_DENY;
@@ -1486,11 +1575,24 @@ tui_turn_worker(void* arg)
 {
     tui_app_t* app = (tui_app_t*)arg;
 
-    char  ws_copy[PATH_MAX];
-    char* raw_prompt = NULL;
+    char   ws_copy[PATH_MAX];
+    char*  raw_prompt = NULL;
+    char   img_copies[AI_VISION_MAX_IMAGES][PATH_MAX];
+    size_t img_cnt = 0;
+    char   prov_copy[64] = {0};
+    char   mod_copy[128] = {0};
+    bool   ws_enabled = false;
     pthread_mutex_lock(&app->state_lock);
     snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
+    snprintf(prov_copy, sizeof(prov_copy), "%s", app->provider);
+    snprintf(mod_copy, sizeof(mod_copy), "%s", app->model);
+    ws_enabled = app->enable_web_search;
     raw_prompt = strdup(app->active_prompt.data ? app->active_prompt.data : "");
+    img_cnt = app->pending_image_count;
+    for (size_t ii = 0; ii < img_cnt && ii < AI_VISION_MAX_IMAGES; ii++) {
+        snprintf(img_copies[ii], PATH_MAX, "%s", app->pending_images[ii]);
+    }
+    app->pending_image_count = 0;
     pthread_mutex_unlock(&app->state_lock);
 
     char  attached[512] = {0};
@@ -1502,6 +1604,43 @@ tui_turn_worker(void* arg)
     if (expanded2) {
         free(expanded);
         expanded = expanded2;
+    }
+    if (img_cnt > 0) {
+        const char* img_ptrs[AI_VISION_MAX_IMAGES];
+        for (size_t ii = 0; ii < img_cnt; ii++) {
+            img_ptrs[ii] = img_copies[ii];
+        }
+        char* img_analysis = NULL;
+        char  verr[256] = {0};
+        if (coding_image_analyze_files(img_ptrs,
+                                       img_cnt,
+                                       "Describe these image(s) carefully for a software engineering task.",
+                                       prov_copy,
+                                       mod_copy,
+                                       &img_analysis,
+                                       verr,
+                                       sizeof(verr)) == 0 &&
+            img_analysis && img_analysis[0]) {
+            size_t need = strlen(img_analysis) + (expanded ? strlen(expanded) : 0) + 64;
+            char*  with_img = (char*)malloc(need);
+            if (with_img) {
+                snprintf(with_img,
+                         need,
+                         "[ATTACHED IMAGES ANALYSIS]\n%s\n\n%s",
+                         img_analysis,
+                         expanded ? expanded : "");
+                free(expanded);
+                expanded = with_img;
+            }
+            char imsg[128];
+            snprintf(imsg, sizeof(imsg), "Analyzed %zu attached image(s).", img_cnt);
+            tui_add_system_msg(app, imsg);
+        } else {
+            char imsg[320];
+            snprintf(imsg, sizeof(imsg), "Image analysis failed: %s", verr[0] ? verr : "unknown error");
+            tui_add_error_msg(app, imsg);
+        }
+        free(img_analysis);
     }
     if (attached[0]) {
         char info[640];
@@ -1520,6 +1659,7 @@ tui_turn_worker(void* arg)
     rctx.user_id = 1;
     rctx.session_id = 0;
     rctx.enable_coding_tools = true;
+    rctx.enable_web_search = ws_enabled;
     snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", app->workspace_root);
     for (size_t ei = 0;
          ei < app->extra_writable_dir_count && ei < AI_MAX_EXTRA_WRITABLE_DIRS;
@@ -1598,7 +1738,21 @@ tui_turn_worker(void* arg)
         tui_pop_trailing_user_locked(app);
     }
     tui_save_session_locked(app);
-    app->last_turn_was_cancelled = (status.code == AI_RUNTIME_ERR_CANCELLED || app->turn_cancel);
+    bool    was_cancelled = (status.code == AI_RUNTIME_ERR_CANCELLED || app->turn_cancel);
+    int64_t dur_ms = (app->turn_started_ms > 0) ? (tui_monotonic_ms() - app->turn_started_ms) : 0;
+    bool    do_bell = (app->enable_bell && dur_ms >= 5000);
+    char    notify_copy[512];
+    char    sid_copy[64];
+    char    last_msg_copy[513] = {0};
+    int     last_tok_copy = app->last_tokens;
+    snprintf(notify_copy, sizeof(notify_copy), "%s", app->notify_cmd);
+    snprintf(sid_copy, sizeof(sid_copy), "%s", app->session_id);
+    if (app->active_asst_acc.data && app->active_asst_acc.len > 0) {
+        size_t take = app->active_asst_acc.len < 512 ? app->active_asst_acc.len : 512;
+        memcpy(last_msg_copy, app->active_asst_acc.data, take);
+        last_msg_copy[take] = '\0';
+    }
+    app->last_turn_was_cancelled = was_cancelled;
     app->turn_running = false;
     app->shell_mode = false;
     app->approval_pending = false;
@@ -1607,6 +1761,20 @@ tui_turn_worker(void* arg)
     app->active_plan_summary[0] = '\0';
     app->dirty = true;
     pthread_mutex_unlock(&app->state_lock);
+
+    if (do_bell) {
+        ssize_t ignored_b = write(STDOUT_FILENO, "\x07", 1);
+        (void)ignored_b;
+    }
+    if (notify_copy[0]) {
+        pico_cli_fire_notify(notify_copy,
+                             sid_copy,
+                             ws_copy,
+                             was_cancelled ? "cancelled" : (status.code == AI_RUNTIME_ERR_OK ? "ok" : "error"),
+                             last_tok_copy,
+                             last_msg_copy,
+                             false);
+    }
 
     ai_runtime_context_free(&rctx);
     tui_refresh_git_summary(app);
@@ -1712,6 +1880,43 @@ tui_start_turn(tui_app_t* app, const char* prompt)
         pthread_mutex_unlock(&app->state_lock);
         return;
     }
+    /* Auto-compaction when context exceeds configured threshold */
+    if (app->auto_compact_pct > 0 && app->history && csilk_json_array_size(app->history) > 6) {
+        size_t      ctx_tok = pico_cli_estimate_history_tokens(app->history);
+        long        ctx_win = (app->context_window >= 4096) ? app->context_window : 128000;
+        const char* env_cw = getenv("PICO_AGENT_CTX_WINDOW");
+        if (env_cw && env_cw[0]) {
+            long v = atol(env_cw);
+            if (v >= 1000) {
+                ctx_win = v;
+            }
+        }
+        int pct = (int)((ctx_tok * 100) / (size_t)ctx_win);
+        if (pct >= app->auto_compact_pct) {
+            csilk_json_t* hcopy = csilk_json_copy(app->history);
+            char          cp[64];
+            char          cm[128];
+            snprintf(cp, sizeof(cp), "%s", app->provider);
+            snprintf(cm, sizeof(cm), "%s", app->model);
+            pthread_mutex_unlock(&app->state_lock);
+            bool used_llm = false;
+            if (hcopy && pico_cli_compact_history(&hcopy, NULL, cp, cm, true, &used_llm) == 0) {
+                pthread_mutex_lock(&app->state_lock);
+                csilk_json_free(app->history);
+                app->history = hcopy;
+                char cmsg[192];
+                snprintf(cmsg,
+                         sizeof(cmsg),
+                         "Auto-compacted conversation history (was %d%% of context window, %s).",
+                         pct,
+                         used_llm ? "LLM" : "heuristic");
+                tui_add_entry_locked(app, ENTRY_SYSTEM, "", cmsg);
+            } else {
+                csilk_json_free(hcopy);
+                pthread_mutex_lock(&app->state_lock);
+            }
+        }
+    }
     sb_clear(&app->active_prompt);
     sb_append(&app->active_prompt, prompt);
     sb_clear(&app->active_display_prompt);
@@ -1722,6 +1927,7 @@ tui_start_turn(tui_app_t* app, const char* prompt)
     app->turn_running = true;
     app->shell_mode = false;
     app->turn_start_sec = time(NULL);
+    app->turn_started_ms = tui_monotonic_ms();
     snprintf(app->active_status_text, sizeof(app->active_status_text), "Working");
     if (pthread_create(&app->turn_thread, NULL, tui_turn_worker, app) == 0) {
         app->turn_thread_valid = true;
@@ -2337,7 +2543,8 @@ is_exact_slash_cmd(const char* line)
     static const char* const k_exact[] = {
         "/help",     "/mode",      "/approvals", "/permissions", "/effort",
         "/review",   "/cwd",       "/sandbox",   "/approval",    "/model",
-        "/provider", "/thinking",  "/diff",      "/undo",        "/compact",
+        "/provider", "/thinking",  "/search",    "/image",       "/ps",
+        "/add-dir",  "/config",    "/diff",      "/undo",        "/compact",
         "/status",   "/stats",     "/cost",      "/sessions",    "/resume",
         "/fork",     "/skills",    "/mcp",       "/export",      "/copy",
         "/init",     "/new",       "/clear",     "/exit",        "/quit",
@@ -2669,17 +2876,203 @@ tui_handle_slash(tui_app_t* app, const char* line)
         tui_add_system_msg(app, on ? "Thinking mode: ON" : "Thinking mode: OFF");
         return;
     }
-    if (strcmp(line, "/undo") == 0) {
+    if (strcmp(line, "/search") == 0 || strncmp(line, "/search ", 8) == 0) {
+        pthread_mutex_lock(&app->state_lock);
+        if (strcmp(line, "/search on") == 0) {
+            app->enable_web_search = true;
+        } else if (strcmp(line, "/search off") == 0) {
+            app->enable_web_search = false;
+        } else {
+            app->enable_web_search = !app->enable_web_search;
+        }
+        bool on = app->enable_web_search;
+        pthread_mutex_unlock(&app->state_lock);
+        tui_add_system_msg(app, on ? "Web search: ON (web_search + fetch_webpage enabled)" : "Web search: OFF");
+        return;
+    }
+    if (strcmp(line, "/image") == 0 || strncmp(line, "/image ", 7) == 0) {
+        const char* arg = (strncmp(line, "/image ", 7) == 0) ? line + 7 : "";
+        while (*arg == ' ') {
+            arg++;
+        }
+        if (!arg[0]) {
+            pthread_mutex_lock(&app->state_lock);
+            size_t cnt = app->pending_image_count;
+            pthread_mutex_unlock(&app->state_lock);
+            char msg[128];
+            snprintf(msg, sizeof(msg), "Attached images: %zu/%d (use /image <path> or /image clear).", cnt, AI_VISION_MAX_IMAGES);
+            tui_add_system_msg(app, msg);
+            return;
+        }
+        if (strcmp(arg, "clear") == 0) {
+            pthread_mutex_lock(&app->state_lock);
+            app->pending_image_count = 0;
+            app->dirty = true;
+            pthread_mutex_unlock(&app->state_lock);
+            tui_add_system_msg(app, "Cleared attached images.");
+            return;
+        }
+        char resolved[PATH_MAX];
+        char ierr[256] = {0};
+        char ws_copy[PATH_MAX];
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
+        pthread_mutex_unlock(&app->state_lock);
+        if (coding_resolve_path(ws_copy, arg, false, true, false, resolved, sizeof(resolved), ierr, sizeof(ierr)) != 0 ||
+            access(resolved, R_OK) != 0) {
+            tui_add_error_msg(app, ierr[0] ? ierr : "Image file is not readable.");
+            return;
+        }
+        pthread_mutex_lock(&app->state_lock);
+        if (app->pending_image_count >= AI_VISION_MAX_IMAGES) {
+            pthread_mutex_unlock(&app->state_lock);
+            tui_add_error_msg(app, "Max 3 images can be attached per turn (use /image clear).");
+            return;
+        }
+        snprintf(app->pending_images[app->pending_image_count++], PATH_MAX, "%s", resolved);
+        size_t cnt = app->pending_image_count;
+        app->dirty = true;
+        pthread_mutex_unlock(&app->state_lock);
+        char msg[PATH_MAX + 64];
+        snprintf(msg, sizeof(msg), "Attached image [%zu/%d]: %s", cnt, AI_VISION_MAX_IMAGES, resolved);
+        tui_add_system_msg(app, msg);
+        return;
+    }
+    if (strcmp(line, "/ps") == 0 || strncmp(line, "/ps ", 4) == 0) {
+        if (strncmp(line, "/ps stop ", 9) == 0) {
+            const char* target = line + 9;
+            if (strcmp(target, "all") == 0) {
+                coding_bg_proc_stop_all();
+                tui_add_system_msg(app, "Stopped all background processes.");
+            } else {
+                int  ec = -1;
+                char perr[256] = {0};
+                if (coding_bg_proc_stop(target, &ec, perr, sizeof(perr)) == 0) {
+                    char msg[128];
+                    snprintf(msg, sizeof(msg), "Stopped background process %s (exit %d).", target, ec);
+                    tui_add_system_msg(app, msg);
+                } else {
+                    tui_add_error_msg(app, perr[0] ? perr : "Failed to stop process.");
+                }
+            }
+            return;
+        }
+        coding_bg_proc_info_t infos[8];
+        size_t                n = coding_bg_proc_list(infos, 8);
+        if (n == 0) {
+            tui_add_system_msg(app, "No background processes.");
+        } else {
+            sbuf_t b = {0};
+            sb_printf(&b, "Background processes (%zu):\n", n);
+            for (size_t i = 0; i < n; i++) {
+                sb_printf(&b,
+                          "  %s  pid=%d  %s  %s\n",
+                          infos[i].proc_id,
+                          (int)infos[i].pid,
+                          infos[i].running ? "running" : "exited",
+                          infos[i].command);
+            }
+            sb_append(&b, "Use /ps stop <id|all> to terminate.");
+            tui_add_system_msg(app, b.data ? b.data : "");
+            sb_free(&b);
+        }
+        return;
+    }
+    if (strncmp(line, "/add-dir ", 9) == 0) {
+        const char* darg = line + 9;
+        while (*darg == ' ') {
+            darg++;
+        }
+        char        real[PATH_MAX];
+        struct stat st;
+        if (!darg[0] || !realpath(darg, real) || stat(real, &st) != 0 || !S_ISDIR(st.st_mode)) {
+            tui_add_error_msg(app, "Directory does not exist.");
+            return;
+        }
+        pthread_mutex_lock(&app->state_lock);
+        bool exists = false;
+        for (size_t i = 0; i < app->extra_writable_dir_count; i++) {
+            if (strcmp(app->extra_writable_dirs[i], real) == 0) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists && app->extra_writable_dir_count < AI_MAX_EXTRA_WRITABLE_DIRS) {
+            snprintf(app->extra_writable_dirs[app->extra_writable_dir_count++], PATH_MAX, "%s", real);
+            char msg[PATH_MAX + 64];
+            snprintf(msg, sizeof(msg), "Added writable directory: %s", real);
+            tui_add_entry_locked(app, ENTRY_SYSTEM, "", msg);
+        } else if (exists) {
+            tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Directory already in extra writable dirs.");
+        } else {
+            tui_add_entry_locked(app, ENTRY_ERROR, "Error", "Max extra writable directories reached.");
+        }
+        app->scroll_offset = 0;
+        pthread_mutex_unlock(&app->state_lock);
+        return;
+    }
+    if (strcmp(line, "/config") == 0) {
+        ai_shell_env_policy_t ep;
+        coding_shell_env_policy_get(&ep);
+        ai_exec_policy_rule_t rules[AI_MAX_EXEC_POLICY_RULES];
+        size_t                rcnt = coding_exec_policy_get_rules(rules, AI_MAX_EXEC_POLICY_RULES);
+        char                  msg[1024];
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(msg,
+                 sizeof(msg),
+                 "Provider/Model:   %s / %s (effort: %s)\n"
+                 "Sandbox/Approval: %s / %s (%s)\n"
+                 "Web search:       %s | Auto-compact: %d%% | Bell: %s\n"
+                 "Env policy:       %s | ExecPolicy rules: %zu\n"
+                 "Notify hook:      %s\n"
+                 "Extra write dirs: %zu",
+                 app->provider[0] ? app->provider : "(default)",
+                 app->model[0] ? app->model : "(default)",
+                 app->reasoning_effort[0] ? app->reasoning_effort : "auto",
+                 ai_sandbox_mode_to_string(app->sandbox),
+                 ai_approval_policy_to_string(app->approval),
+                 app->bwrap_ok ? "bwrap" : "direct",
+                 app->enable_web_search ? "on" : "off",
+                 app->auto_compact_pct > 0 ? app->auto_compact_pct : 0,
+                 app->enable_bell ? "on" : "off",
+                 ai_env_policy_mode_to_string(ep.mode),
+                 rcnt,
+                 app->notify_cmd[0] ? app->notify_cmd : "(none)",
+                 app->extra_writable_dir_count);
+        pthread_mutex_unlock(&app->state_lock);
+        tui_add_system_msg(app, msg);
+        return;
+    }
+    if (strcmp(line, "/undo") == 0 || strncmp(line, "/undo ", 6) == 0) {
         if (tui_is_running(app)) {
             tui_add_system_msg(app, "Cannot /undo while a task is running.");
             return;
         }
-        char   summary[512] = {0};
+        int steps = 1;
+        if (strncmp(line, "/undo ", 6) == 0) {
+            steps = atoi(line + 6);
+            if (steps < 1) {
+                steps = 1;
+            }
+            if (steps > PICO_UNDO_MAX_TURNS) {
+                steps = PICO_UNDO_MAX_TURNS;
+            }
+        }
+        int    total_files = 0;
+        int    undone_turns = 0;
+        char   last_summary[512] = {0};
         size_t hlen = 0;
         pthread_mutex_lock(&app->state_lock);
-        hlen = app->history ? csilk_json_array_size(app->history) : 0;
-        int cnt = pico_undo_pop_and_restore(&app->undo_stack, summary, sizeof(summary), &hlen);
-        if (cnt > 0) {
+        for (int s = 0; s < steps; s++) {
+            char summary[512] = {0};
+            hlen = app->history ? csilk_json_array_size(app->history) : 0;
+            int cnt = pico_undo_pop_and_restore(&app->undo_stack, summary, sizeof(summary), &hlen);
+            if (cnt <= 0) {
+                break;
+            }
+            total_files += cnt;
+            undone_turns++;
+            snprintf(last_summary, sizeof(last_summary), "%s", summary);
             if (app->history && hlen < csilk_json_array_size(app->history)) {
                 csilk_json_t* next = csilk_json_array();
                 for (size_t i = 0; i < hlen; i++) {
@@ -2691,16 +3084,22 @@ tui_handle_slash(tui_app_t* app, const char* line)
                 csilk_json_free(app->history);
                 app->history = next;
             }
+        }
+        if (total_files > 0) {
             tui_save_session_locked(app);
             char msg[640];
-            snprintf(msg, sizeof(msg), "Undid %d file(s): %s", cnt, summary);
+            if (undone_turns == 1) {
+                snprintf(msg, sizeof(msg), "Undid %d file(s): %s", total_files, last_summary);
+            } else {
+                snprintf(msg, sizeof(msg), "Undid %d file(s) across %d turn(s): %s", total_files, undone_turns, last_summary);
+            }
             tui_add_entry_locked(app, ENTRY_SYSTEM, "", msg);
         } else {
             tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Nothing to undo.");
         }
         app->scroll_offset = 0;
         pthread_mutex_unlock(&app->state_lock);
-        if (cnt > 0) {
+        if (total_files > 0) {
             tui_refresh_git_summary(app);
         }
         return;
@@ -2794,8 +3193,10 @@ tui_handle_slash(tui_app_t* app, const char* line)
         size_t inst_cnt = coding_discover_instruction_files(ws_copy, inst_paths, 34);
         size_t sk_cnt = coding_skills_discover(ws_copy, sk_tmp, 64);
         size_t mcp_cnt = coding_local_mcp_list_servers(ws_copy, mcp_tmp, 32);
+        coding_bg_proc_info_t bg_tmp[8];
+        size_t                bg_cnt = coding_bg_proc_list(bg_tmp, 8);
 
-        char msg[PATH_MAX + 768];
+        char msg[PATH_MAX + 900];
         pthread_mutex_lock(&app->state_lock);
         snprintf(msg,
                  sizeof(msg),
@@ -2804,6 +3205,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
                  "Mode:      %s / %s (%s)\n"
                  "Model:     %s%s%s (effort: %s)\n"
                  "Context:   %zu AGENTS.md | Skills: %zu | MCP: %zu | Add-dirs: %zu\n"
+                 "Runtime:   Web search: %s | Bg procs: %zu | Undo turns: %zu | Auto-compact: %d%%\n"
                  "Messages:  %zu (~%zu est. ctx tokens)\n"
                  "Usage:     %d turns, %d tools, %d tok, $%.4f",
                  app->session_id,
@@ -2820,6 +3222,10 @@ tui_handle_slash(tui_app_t* app, const char* line)
                  sk_cnt,
                  mcp_cnt,
                  app->extra_writable_dir_count,
+                 app->enable_web_search ? "on" : "off",
+                 bg_cnt,
+                 app->undo_stack.turn_count,
+                 app->auto_compact_pct > 0 ? app->auto_compact_pct : 0,
                  app->history ? csilk_json_array_size(app->history) : 0,
                  pico_cli_estimate_history_tokens(app->history),
                  app->turn_count,
@@ -4403,6 +4809,12 @@ tui_render_frame(tui_app_t* app)
             sb_append(&frame, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
             sb_append_clipped(&frame, row_plain, cols);
             sb_append(&frame, ANSI_RESET);
+        } else if (pkind == POPUP_SKILL && i < app->skill_cache_count) {
+            char row_plain[320];
+            snprintf(row_plain, sizeof(row_plain), "  $%-16s %s", app->skill_cache_names[i], app->skill_cache_descs[i]);
+            sb_append(&frame, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
+            sb_append_clipped(&frame, row_plain, cols);
+            sb_append(&frame, ANSI_RESET);
         }
     }
 
@@ -4519,7 +4931,11 @@ tui_render_frame(tui_app_t* app)
         if (ctx_pct > 100) {
             ctx_pct = 100;
         }
-        char footer[256];
+        char img_badge[32] = {0};
+        if (app->pending_image_count > 0) {
+            snprintf(img_badge, sizeof(img_badge), " [img:%u]", (unsigned)app->pending_image_count);
+        }
+        char footer[280];
         if (app->ctrl_c_warned) {
             snprintf(footer, sizeof(footer), " Press Ctrl+C again or Ctrl+D to exit");
         } else if (ap_pending) {
@@ -4527,19 +4943,21 @@ tui_render_frame(tui_app_t* app)
         } else if (app->session_total_tokens > 0 || app->session_tool_calls > 0) {
             snprintf(footer,
                      sizeof(footer),
-                     " Shift+Tab mode  Ctrl+O %s  Ctrl+C %s  | %d tools · %d tok · ctx %d%% · $%.4f",
+                     " Shift+Tab mode  Ctrl+O %s  Ctrl+C %s  | %d tools · %d tok · ctx %d%% · $%.4f%s",
                      expand ? "collapse" : "expand",
                      running ? "cancel" : "quit",
                      app->session_tool_calls,
                      app->session_total_tokens,
                      ctx_pct,
-                     app->session_cost);
+                     app->session_cost,
+                     img_badge);
         } else {
             snprintf(footer,
                      sizeof(footer),
-                     " /help  Shift+Tab mode  @file  !cmd  Ctrl+O %s  Ctrl+D exit  | ctx %d%%",
+                     " /help  Shift+Tab mode  @file  $skill  !cmd  Ctrl+O %s  Ctrl+D exit  | ctx %d%%%s",
                      expand ? "collapse" : "expand",
-                     ctx_pct);
+                     ctx_pct,
+                     img_badge);
         }
         sb_append(&frame, (ctx_pct >= 90) ? ANSI_RED : (ctx_pct >= 75 ? ANSI_YELLOW : ANSI_DIM));
         sb_append_clipped(&frame, footer, cols > 1 ? cols - 1 : 1);
@@ -4789,6 +5207,27 @@ tui_accept_popup(tui_app_t* app)
             sb_append_n(&next, app->input.data, tok_start);
             sb_append(&next, "@");
             sb_append(&next, rel);
+            sb_append(&next, " ");
+            size_t new_cur = next.len;
+            if (tok_end < app->input.len) {
+                sb_append_n(&next, app->input.data + tok_end, app->input.len - tok_end);
+            }
+            sb_free(&app->input);
+            app->input = next;
+            app->cursor = new_cur;
+            app->popup_sel = 0;
+            app->dirty = true;
+        }
+    } else if (pk == POPUP_SKILL && cnt > 0) {
+        size_t tok_start = 0;
+        size_t tok_end = 0;
+        if (tui_detect_dollar_token(app, &tok_start, &tok_end, NULL, 0)) {
+            int         sel = (app->popup_sel >= 0 && app->popup_sel < cnt) ? app->popup_sel : 0;
+            const char* name = app->skill_cache_names[sel];
+            sbuf_t      next = {0};
+            sb_append_n(&next, app->input.data, tok_start);
+            sb_append(&next, "$");
+            sb_append(&next, name);
             sb_append(&next, " ");
             size_t new_cur = next.len;
             if (tok_end < app->input.len) {
@@ -5960,6 +6399,22 @@ pico_tui_run(const pico_tui_options_t* opts)
     }
     app.enable_thinking = opts->enable_thinking;
     app.show_thinking = opts->enable_thinking;
+    app.enable_web_search = opts->enable_web_search;
+    app.auto_compact_pct = (opts->auto_compact_pct == 0) ? 80 : opts->auto_compact_pct;
+    app.enable_bell = opts->enable_bell;
+    if (opts->notify_cmd && opts->notify_cmd[0]) {
+        snprintf(app.notify_cmd, sizeof(app.notify_cmd), "%s", opts->notify_cmd);
+    }
+    for (size_t ii = 0; ii < opts->image_count && ii < AI_VISION_MAX_IMAGES; ii++) {
+        if (opts->image_paths[ii] && opts->image_paths[ii][0]) {
+            char resolved[PATH_MAX];
+            char ierr[256] = {0};
+            if (coding_resolve_path(app.workspace_root, opts->image_paths[ii], false, true, false, resolved, sizeof(resolved), ierr, sizeof(ierr)) == 0 &&
+                access(resolved, R_OK) == 0) {
+                snprintf(app.pending_images[app.pending_image_count++], PATH_MAX, "%s", resolved);
+            }
+        }
+    }
     app.bwrap_ok = coding_bwrap_available();
     char prov_eff[64] = {0};
     char model_eff[128] = {0};

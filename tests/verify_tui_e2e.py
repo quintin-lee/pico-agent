@@ -330,6 +330,33 @@ def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
                 emit(b"data: [DONE]\n\n")
                 return
 
+            if scenario == "bg_and_delegate":
+                if len(tool_msgs) == 0:
+                    emit(make_sse_chunk({"tool_calls": [{"index": 0, "id": "call_bg_1", "type": "function", "function": {"name": "shell_start", "arguments": json.dumps({"command": "cat", "wait_ms": 100})}}]}))
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                if len(tool_msgs) == 1:
+                    import re as _re
+                    m = _re.search(r'bg_\d+', tool_msgs[0].get("content", ""))
+                    pid = m.group(0) if m else "bg_1"
+                    emit(make_sse_chunk({"tool_calls": [{"index": 0, "id": "call_bg_2", "type": "function", "function": {"name": "shell_poll", "arguments": json.dumps({"proc_id": pid, "stdin_data": "PING_BG\n", "wait_ms": 500})}}]}))
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                if len(tool_msgs) == 2:
+                    import re as _re
+                    m = _re.search(r'bg_\d+', tool_msgs[0].get("content", ""))
+                    pid = m.group(0) if m else "bg_1"
+                    emit(make_sse_chunk({"tool_calls": [{"index": 0, "id": "call_bg_3", "type": "function", "function": {"name": "shell_stop", "arguments": json.dumps({"proc_id": pid})}}]}))
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                emit(make_sse_chunk({"content": "BG_SHELL_LIFECYCLE_OK"}), 0.01)
+                emit(make_sse_chunk({}, finish="stop", usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}))
+                emit(b"data: [DONE]\n\n")
+                return
+
             if scenario == "approval_flow":
                 if len(tool_msgs) == 0:
                     emit(
@@ -1039,6 +1066,74 @@ def main() -> int:
             rc14, _ = s.close_wait()
             assert rc14 == 0
             print("[PASS] 14. /skills modal insert + /mcp modal + /fork + /status metadata")
+
+            # ----------------------------------------------------------------
+            # 15. /search, /add-dir, /config, /ps, $skill Tab completion, /image, auto-compact
+            # ----------------------------------------------------------------
+            state.set_scenario("resume_extra")
+            extra_dir = os.path.join(tmpdir, "extra_writable_15")
+            os.makedirs(extra_dir, exist_ok=True)
+            img15 = os.path.join(ws, "tui_img.png")
+            with open(img15, "wb") as f:
+                f.write(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
+            sess_dir_15 = os.path.join(tmpdir, "sess_15")
+            os.makedirs(sess_dir_15, exist_ok=True)
+            env15 = env.copy()
+            env15["PICO_AGENT_SESSION_DIR"] = sess_dir_15
+            env15["PICO_AGENT_CTX_WINDOW"] = "1000"
+            # Seed a large saved session (>8 msgs, >800 est tokens) to trigger auto-compaction
+            seed_hist = []
+            for i in range(8):
+                seed_hist.append({"role": "user" if i % 2 == 0 else "assistant", "content": ("x" * 400) + f" msg{i}"})
+            with open(os.path.join(sess_dir_15, "seed15.json"), "w", encoding="utf-8") as f:
+                json.dump({"id": "seed15", "workspace_root": ws, "updated_at": 9999999999, "messages": seed_hist}, f)
+
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--resume", "seed15", "--auto"], env15, rows=24, cols=80)
+            s.wait_for("Resumed session seed15", timeout=5)
+            p15 = s.mark()
+            s.write(b"/search on\r")
+            s.wait_for("Web search: ON", timeout=4, start_pos=p15)
+            s.write(f"/add-dir {extra_dir}\r".encode())
+            s.wait_for("Added writable directory", timeout=4, start_pos=p15)
+            s.write(b"/config\r")
+            s.wait_for("Web search:", timeout=4, start_pos=p15)
+            s.write(b"/ps\r")
+            s.wait_for("No background processes", timeout=4, start_pos=p15)
+            s.write(b"/image tui_img.png\r")
+            s.wait_for("Attached image [1/3]", timeout=4, start_pos=p15)
+            s.write(b"/image clear\r")
+            s.wait_for("Cleared attached images", timeout=4, start_pos=p15)
+            # $skill Tab completion
+            s.write(b"$de\t")
+            s.wait_for("$demo-sk", timeout=4, start_pos=p15)
+            s.write(b"\x03")
+            s.read_for(0.15)
+            # Trigger auto-compaction on next turn
+            pc15 = s.mark()
+            s.write(b"hi auto compact\r")
+            s.wait_for("Auto-compacted", timeout=8, start_pos=pc15)
+            s.wait_for("TURN_REPLY_", timeout=8, start_pos=pc15)
+            s.write(b"/exit\r")
+            rc15, _ = s.close_wait()
+            assert rc15 == 0
+            print("[PASS] 15. /search /add-dir /config /ps /image + $skill Tab + auto-compact")
+
+            # ----------------------------------------------------------------
+            # 16. Background shell lifecycle (shell_start -> shell_poll -> shell_stop)
+            # ----------------------------------------------------------------
+            state.set_scenario("bg_and_delegate")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env, rows=24, cols=80)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            p16 = s.mark()
+            s.write(b"run cat in bg\r")
+            s.wait_for("BG_SHELL_LIFECYCLE_OK", timeout=10, start_pos=p16)
+            s.wait_for("● AUTO", timeout=5, start_pos=p16)
+            raw16 = strip_ansi(s.text_since(p16))
+            assert "shell_start" in raw16 and "shell_poll" in raw16 and "shell_stop" in raw16, f"Missing bg tool cards: {raw16[:400]!r}"
+            s.write(b"/exit\r")
+            rc16, _ = s.close_wait()
+            assert rc16 == 0
+            print("[PASS] 16. Background shell lifecycle (shell_start/poll/stop) in TUI")
 
         print("ALL E2E PTY + MOCK-LLM TUI TESTS PASSED.")
         return 0
