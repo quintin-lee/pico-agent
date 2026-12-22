@@ -621,10 +621,47 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                             if (patch) {
                                 snprintf(req.diff_preview, sizeof(req.diff_preview), "%s", patch);
                             } else if (strcmp(tc->name, "apply_patch") == 0) {
+                                const char* ot = csilk_json_get_string(args, "old_text");
                                 const char* nt = csilk_json_get_string(args, "new_text");
-                                if (nt) {
-                                    snprintf(req.diff_preview, sizeof(req.diff_preview), "%s", nt);
+                                size_t      pos = 0;
+                                size_t      cap = sizeof(req.diff_preview);
+                                if (ot && ot[0]) {
+                                    const char* p = ot;
+                                    while (*p && pos + 3 < cap) {
+                                        const char* nl = strchr(p, '\n');
+                                        size_t      len = nl ? (size_t)(nl - p) : strlen(p);
+                                        req.diff_preview[pos++] = '-';
+                                        size_t take = (len < cap - pos - 2) ? len : (cap - pos - 2);
+                                        memcpy(req.diff_preview + pos, p, take);
+                                        pos += take;
+                                        if (pos + 1 < cap) {
+                                            req.diff_preview[pos++] = '\n';
+                                        }
+                                        if (!nl) {
+                                            break;
+                                        }
+                                        p = nl + 1;
+                                    }
                                 }
+                                if (nt && nt[0]) {
+                                    const char* p = nt;
+                                    while (*p && pos + 3 < cap) {
+                                        const char* nl = strchr(p, '\n');
+                                        size_t      len = nl ? (size_t)(nl - p) : strlen(p);
+                                        req.diff_preview[pos++] = '+';
+                                        size_t take = (len < cap - pos - 2) ? len : (cap - pos - 2);
+                                        memcpy(req.diff_preview + pos, p, take);
+                                        pos += take;
+                                        if (pos + 1 < cap) {
+                                            req.diff_preview[pos++] = '\n';
+                                        }
+                                        if (!nl) {
+                                            break;
+                                        }
+                                        p = nl + 1;
+                                    }
+                                }
+                                req.diff_preview[pos] = '\0';
                             }
                             ai_approval_decision_t adec = AI_APPROVAL_DENY;
                             int arc = cbs->on_approval_request(
@@ -683,9 +720,11 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                         if (!result_str) {
                             result_str = strdup("{\"error\":\"tool execution failed\"}");
                         }
-                        if (strcmp(tc->name, "shell_exec") != 0 &&
-                            strcmp(tc->name, "apply_patch") != 0 &&
-                            *seen_count < LOOP_DUP_CALL_SLOTS) {
+                        if (strcmp(tc->name, "shell_exec") == 0 ||
+                            strcmp(tc->name, "apply_patch") == 0) {
+                            /* Mutating tool ran: reset read/search dedup cache so follow-up inspection sees fresh state */
+                            *seen_count = 0;
+                        } else if (*seen_count < LOOP_DUP_CALL_SLOTS) {
                             seen_hashes[(*seen_count)++] = call_hash;
                         }
                     }

@@ -821,7 +821,8 @@ is_safe_readonly_command(const char* command)
         "ls",         "pwd",       "cat ",      "head ",      "tail ",
         "wc ",        "rg ",       "grep ",     "find ",      "echo ",
         "uname",      "which ",    "git status", "git diff",  "git log",
-        "git branch", "git show",  "stat ",     "file ",
+        "git branch", "git show",  "git rev-parse", "tree",   "stat ",
+        "file ",
     };
     for (size_t i = 0; i < sizeof(k_safe_prefixes) / sizeof(k_safe_prefixes[0]); i++) {
         size_t len = strlen(k_safe_prefixes[i]);

@@ -187,7 +187,7 @@ main(int argc, char** argv)
             printf("Usage:\n"
                    "  pico-agent [serve] [--port N] [--workers N] [--loopback-only]\n"
                    "  pico-agent exec [options] <prompt>\n"
-                   "  pico-agent cli [options]\n"
+                   "  pico-agent cli [options] [initial prompt]\n"
                    "  pico-agent app-server [options]\n"
                    "  pico-agent runner --server <url> [options]\n");
             return 0;

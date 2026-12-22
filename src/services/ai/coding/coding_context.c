@@ -184,11 +184,13 @@ static const char* k_coding_instructions =
     "\n\n[CODING AGENT INSTRUCTIONS]\n"
     "You are a local software engineering agent operating inside the user's workspace.\n"
     "- Inspect relevant files with `read_file`, `list_dir`, and `search_files` before editing.\n"
+    "- Honor any `[REFERENCED FILES]` section attached from user `@path` mentions.\n"
     "- Prefer `apply_patch` for targeted, atomic edits instead of rewriting files via shell.\n"
-    "- Use `shell_exec` to run builds, tests, git commands, and verification.\n"
+    "- Use `shell_exec` to run builds, tests, git commands, and verification; after edits, run the relevant build/test checks and iterate if they fail.\n"
+    "- If sandbox_mode is `read-only`, stay in analysis/planning mode and do not attempt file mutations.\n"
     "- Respect the configured sandbox mode and approval policy.\n"
     "- Never fabricate tool outputs, file contents, or test results; report exact outcomes.\n"
-    "- Keep changes minimal, clean, and well-verified.\n";
+    "- Keep changes minimal, clean, and well-verified, and conclude with a concise summary of changed files and verification results.\n";
 
 char*
 coding_build_workspace_prompt(const char*          workspace_root,

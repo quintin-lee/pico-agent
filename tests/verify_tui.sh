@@ -4,7 +4,39 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-echo "[1/3] Testing full-screen TUI inside a real PTY..."
+echo "[1/5] Compiling & running tests/test_cli_vibe.c..."
+TEST_BIN="/tmp/pico-test-cli-vibe"
+gcc -std=c23 -Wall -Wextra -D_GNU_SOURCE \
+  -I"$ROOT/src" \
+  -I"$ROOT/../csilk/include" \
+  -I"$ROOT/../csilk-ai/packages/ai/include" \
+  -I"$ROOT/../cmod/include" \
+  "$ROOT/tests/test_cli_vibe.c" \
+  $(find "$ROOT/build/CMakeFiles/pico-agent.dir/src" -name '*.o' ! -name 'main.c.o') \
+  -L"$ROOT/../csilk/build" \
+  -L"$ROOT/../csilk-ai/build-ai" \
+  -L"$ROOT/../cmod/build/lib" \
+  -Wl,-rpath,"$ROOT/../csilk/build" \
+  -Wl,-rpath,"$ROOT/../csilk-ai/build-ai" \
+  -Wl,-rpath,"$ROOT/../cmod/build/lib" \
+  -Wl,--start-group \
+  "$ROOT/../csilk/build/libcsilk-base.a" \
+  "$ROOT/../csilk/build/libcsilk-db.a" \
+  "$ROOT/../csilk/build/libcsilk-http.a" \
+  "$ROOT/../csilk/build/libcsilk-app.a" \
+  "$ROOT/../csilk/build/libcsilk-middleware.a" \
+  "$ROOT/../csilk/build/libcsilk-runtime.a" \
+  "$ROOT/../csilk/build/libyyjson.a" \
+  "$ROOT/../csilk-ai/build-ai/libcsilk_ai.a" \
+  "$ROOT/../cmod/build/lib/libcmodel.a" \
+  -lssl -lcrypto -lcurl -luv -lnghttp2 -lllhttp -lyaml -lsqlite3 -lpthread -ldl -lm \
+  -Wl,--end-group \
+  -Wl,--allow-shlib-undefined -Wl,-E \
+  -o "$TEST_BIN"
+"$TEST_BIN"
+rm -f "$TEST_BIN"
+
+echo "[2/5] Testing full-screen TUI inside a real PTY..."
 python3 - "$ROOT" <<'PY'
 import fcntl
 import os
@@ -14,6 +46,7 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 
@@ -37,88 +70,178 @@ def read_for(fd, seconds):
                 break
     return out.decode("utf-8", errors="replace")
 
-# Test 1: Full interactive command sequence + resize + /exit
-master, slave = pty.openpty()
-set_winsize(slave, 24, 80)
-proc = subprocess.Popen(
-    [f"{root}/build/pico-agent", "cli", "--cwd", root],
-    stdin=slave,
-    stdout=slave,
-    stderr=slave,
-    close_fds=True,
-    preexec_fn=os.setsid,
-)
-os.close(slave)
+with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
+    env = os.environ.copy()
+    env["PICO_AGENT_SESSION_DIR"] = os.path.join(tmpdir, "sessions")
+    export_path = os.path.join(tmpdir, "export.md")
 
-buf = read_for(master, 0.5)
-assert "\x1b[?1049h" in buf, "TUI did not enter alternate screen"
-assert "pico-agent TUI" in buf, f"Missing TUI header: {buf[:300]!r}"
-assert "workspace-write" in buf, "Missing default sandbox mode in header"
-assert "on-request" in buf, "Missing default approval policy in header"
+    # Test 1: Full interactive command sequence + Shift+Tab + !shell + paste + @file + resize + /exit
+    master, slave = pty.openpty()
+    set_winsize(slave, 24, 80)
+    proc = subprocess.Popen(
+        [f"{root}/build/pico-agent", "cli", "--cwd", root],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        close_fds=True,
+        preexec_fn=os.setsid,
+        env=env,
+    )
+    os.close(slave)
 
-os.write(master, b"/help\r")
-buf += read_for(master, 0.25)
-assert "/sandbox" in buf and "PgUp/PgDn" in buf, "/help output missing in TUI"
+    buf = read_for(master, 0.5)
+    assert "\x1b[?1049h" in buf, "TUI did not enter alternate screen"
+    assert "pico-agent TUI" in buf, f"Missing TUI header: {buf[:300]!r}"
+    assert "workspace-write" in buf, "Missing default sandbox mode in header"
+    assert "on-request" in buf, "Missing default approval policy in header"
 
-os.write(master, b"/sandbox read-only\r")
-buf += read_for(master, 0.25)
-assert "read-only" in buf, "/sandbox update missing in TUI"
+    # Shift+Tab cycles mode: EDIT -> AUTO -> PLAN -> EDIT
+    os.write(master, b"\x1b[Z")
+    buf += read_for(master, 0.25)
+    assert "AUTO" in buf, "Shift+Tab did not switch to AUTO mode"
 
-os.write(master, b"/approval never\r")
-buf += read_for(master, 0.25)
-assert "never" in buf, "/approval update missing in TUI"
+    os.write(master, b"/help\r")
+    buf += read_for(master, 0.25)
+    assert "/sandbox" in buf and "PgUp/PgDn" in buf, "/help output missing in TUI"
 
-os.write(master, b"/diff\r")
-buf += read_for(master, 0.4)
+    os.write(master, b"/sandbox read-only\r")
+    buf += read_for(master, 0.25)
+    assert "read-only" in buf, "/sandbox update missing in TUI"
 
-# Resize PTY to 100x30 and send SIGWINCH
-set_winsize(master, 30, 100)
-os.killpg(os.getpgid(proc.pid), signal.SIGWINCH)
-buf += read_for(master, 0.25)
+    os.write(master, b"/approval never\r")
+    buf += read_for(master, 0.25)
+    assert "never" in buf, "/approval update missing in TUI"
 
-os.write(master, b"/clear\r")
-buf += read_for(master, 0.25)
-assert "cleared" in buf, "/clear confirmation missing in TUI"
+    os.write(master, b"/mode auto\r")
+    buf += read_for(master, 0.25)
+    assert "AUTO" in buf, "/mode auto missing"
 
-os.write(master, b"/exit\r")
-tail = read_for(master, 0.6)
-buf += tail
-os.close(master)
+    os.write(master, b"/model\r")
+    buf += read_for(master, 0.25)
+    assert "providers" in buf.lower() or "openai" in buf.lower(), "/model listing missing"
 
-rc = proc.wait(timeout=5)
-assert rc == 0, f"TUI exited with code {rc}"
-assert "\x1b[?1049l" in buf, "TUI did not restore alternate screen on exit"
-print("PTY command/resize/exit test PASSED.")
+    os.write(master, b"/status\r")
+    buf += read_for(master, 0.25)
+    assert "Session:" in buf, "/status output missing"
 
-# Test 2: Ctrl+D exit
-master2, slave2 = pty.openpty()
-set_winsize(slave2, 24, 80)
-proc2 = subprocess.Popen(
-    [f"{root}/build/pico-agent", "cli", "--cwd", root],
-    stdin=slave2,
-    stdout=slave2,
-    stderr=slave2,
-    close_fds=True,
-    preexec_fn=os.setsid,
-)
-os.close(slave2)
-out2 = read_for(master2, 0.4)
-os.write(master2, b"\x04")
-out2 += read_for(master2, 0.6)
-os.close(master2)
-rc2 = proc2.wait(timeout=5)
-assert rc2 == 0, f"TUI Ctrl+D exited with {rc2}"
-assert "\x1b[?1049l" in out2, "TUI did not restore terminal on Ctrl+D"
-print("PTY Ctrl+D exit test PASSED.")
+    os.write(master, b"!echo vibe_shell_ok\r")
+    buf += read_for(master, 0.5)
+    assert "vibe_shell_ok" in buf, "!shell passthrough output missing"
+
+    # Bracketed multi-line paste (then Ctrl+C to clear draft)
+    os.write(master, b"\x1b[200~lineA\nlineB\x1b[201~")
+    buf += read_for(master, 0.2)
+    assert "lineA" in buf and "lineB" in buf, "multi-line bracketed paste missing"
+    os.write(master, b"\x03")
+    buf += read_for(master, 0.15)
+
+    # @README Tab completion (then Ctrl+C to clear)
+    os.write(master, b"@README\t")
+    buf += read_for(master, 0.3)
+    assert "@README.md" in buf, "@README Tab completion missing"
+    os.write(master, b"\x03")
+    buf += read_for(master, 0.15)
+
+    # Ctrl+O toggle expand/collapse
+    os.write(master, b"\x0f")
+    buf += read_for(master, 0.2)
+    assert "collapse" in buf, "Ctrl+O toggle did not update footer"
+
+    os.write(master, b"/sessions\r")
+    buf += read_for(master, 0.2)
+    assert "sessions" in buf.lower(), "/sessions output missing"
+
+    os.write(master, f"/export {export_path}\r".encode())
+    buf += read_for(master, 0.3)
+    assert os.path.exists(export_path), "/export did not create markdown file"
+
+    os.write(master, b"/copy\r")
+    buf += read_for(master, 0.2)
+
+    os.write(master, b"/diff\r")
+    buf += read_for(master, 0.4)
+
+    # Narrow resize (60x20) + larger resize (100x30)
+    set_winsize(master, 20, 60)
+    os.killpg(os.getpgid(proc.pid), signal.SIGWINCH)
+    buf += read_for(master, 0.25)
+
+    set_winsize(master, 30, 100)
+    os.killpg(os.getpgid(proc.pid), signal.SIGWINCH)
+    buf += read_for(master, 0.25)
+
+    os.write(master, b"/clear\r")
+    buf += read_for(master, 0.25)
+    assert "cleared" in buf, "/clear confirmation missing in TUI"
+
+    os.write(master, b"/exit\r")
+    tail = read_for(master, 0.6)
+    buf += tail
+    os.close(master)
+
+    rc = proc.wait(timeout=5)
+    assert rc == 0, f"TUI exited with code {rc}"
+    assert "\x1b[?1049l" in buf, "TUI did not restore alternate screen on exit"
+    print("PTY command/vibe/resize/exit test PASSED.")
+
+    # Test 2: Ctrl+D exit
+    master2, slave2 = pty.openpty()
+    set_winsize(slave2, 24, 80)
+    proc2 = subprocess.Popen(
+        [f"{root}/build/pico-agent", "cli", "--cwd", root],
+        stdin=slave2,
+        stdout=slave2,
+        stderr=slave2,
+        close_fds=True,
+        preexec_fn=os.setsid,
+        env=env,
+    )
+    os.close(slave2)
+    out2 = read_for(master2, 0.4)
+    os.write(master2, b"\x04")
+    out2 += read_for(master2, 0.6)
+    os.close(master2)
+    rc2 = proc2.wait(timeout=5)
+    assert rc2 == 0, f"TUI Ctrl+D exited with {rc2}"
+    assert "\x1b[?1049l" in out2, "TUI did not restore terminal on Ctrl+D"
+    print("PTY Ctrl+D exit test PASSED.")
+
+    # Test 3: `exec` inside a PTY must NOT enter TUI alternate screen!
+    master3, slave3 = pty.openpty()
+    set_winsize(slave3, 24, 80)
+    proc3 = subprocess.Popen(
+        [f"{root}/build/pico-agent", "exec", "--config", "/nonexistent/ai.json", "hello"],
+        stdin=slave3,
+        stdout=slave3,
+        stderr=slave3,
+        close_fds=True,
+        preexec_fn=os.setsid,
+        env=env,
+    )
+    os.close(slave3)
+    out3 = read_for(master3, 0.5)
+    os.close(master3)
+    rc3 = proc3.wait(timeout=5)
+    assert rc3 != 0, "exec with nonexistent config should fail"
+    assert "\x1b[?1049h" not in out3, "REGRESSION: exec entered TUI alternate screen on PTY!"
+    assert "not readable" in out3 or "FATAL" in out3, f"unexpected exec error: {out3!r}"
+    print("PTY exec non-TUI regression test PASSED.")
 PY
 
-echo "[2/3] Testing non-TTY plain REPL fallback..."
-OUT_PLAIN="$(printf '/help\n/exit\n' | ./build/pico-agent cli --cwd "$ROOT")"
+echo "[3/5] Testing non-TTY plain REPL fallback & vibe commands..."
+OUT_PLAIN="$(printf '/help\n/mode auto\n/status\n!echo plain_vibe_ok\n/sessions\n/exit\n' | ./build/pico-agent cli --cwd "$ROOT")"
 echo "$OUT_PLAIN" | grep -q "pico-agent cli"
 echo "$OUT_PLAIN" | grep -q -- "--plain"
+echo "$OUT_PLAIN" | grep -q "Mode: auto"
+echo "$OUT_PLAIN" | grep -q "Session:"
+echo "$OUT_PLAIN" | grep -q "plain_vibe_ok"
 
-echo "[3/3] Testing explicit --plain flag..."
+echo "[4/5] Testing explicit --plain flag..."
 OUT_FLAG="$(printf '/help\n/exit\n' | ./build/pico-agent cli --cwd "$ROOT" --plain)"
 echo "$OUT_FLAG" | grep -q "pico-agent cli"
 
-echo "TUI verification PASSED."
+echo "[5/5] Testing exec/cli --help flags..."
+./build/pico-agent cli --help | grep -q -- "--continue"
+./build/pico-agent exec --help | grep -q -- "--auto"
+
+echo "TUI & vibe-coding CLI verification PASSED."

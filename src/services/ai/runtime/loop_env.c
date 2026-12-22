@@ -385,51 +385,102 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
     size_t json_msg_count = ctx->messages ? csilk_json_array_size(ctx->messages) : 0;
     env->mc = json_msg_count;
     if (env->mc > 0) {
-        env->msgs = (csilk_ai_message_t*)calloc(env->mc, sizeof(csilk_ai_message_t));
-        if (!env->msgs) {
-            env->mc = 0;
-            free(skills_l1);
-            free(ws_prompt);
-            loop_cleanup_env(env);
-            ai_runtime_status_set(&status,
-                                  AI_RUNTIME_ERR_MODEL,
-                                  "Out of memory allocating messages",
-                                  "calloc failed for env->msgs");
-            if (cbs && cbs->on_error) {
-                cbs->on_error(&status, user_data);
-            }
-            return status;
-        }
-        for (size_t i = 0; i < env->mc; i++) {
-            csilk_json_t* item = csilk_json_array_get(ctx->messages, i);
-            env->msgs[i] = (csilk_ai_message_t){
-                .role = csilk_json_get_string(item, "role"),
-                .content = csilk_json_get_string(item, "content"),
-            };
-        }
-        if (env->mc > 0 && env->msgs[0].role && strcmp(env->msgs[0].role, "system") == 0 &&
-            env->msgs[0].content) {
-            const char* guard = (strstr(env->msgs[0].content, "<untrusted_tool_result>") == NULL)
-                                    ? ai_get_security_guardrail_prompt()
-                                    : "";
-            const char* sk_block =
-                (skills_l1 && strstr(env->msgs[0].content, "[AVAILABLE AGENT SKILLS") == NULL)
-                    ? skills_l1
-                    : "";
-            const char* ws_block =
-                (ws_prompt && strstr(env->msgs[0].content, "[WORKSPACE CONTEXT]") == NULL &&
-                 strstr(env->msgs[0].content, "[REMOTE RUNNER WORKSPACE]") == NULL)
-                    ? ws_prompt
-                    : "";
-            if (guard[0] != '\0' || sk_block[0] != '\0' || ws_block[0] != '\0') {
-                size_t nlen = strlen(env->msgs[0].content) + strlen(guard) + strlen(sk_block) +
-                              strlen(ws_block) + 1;
-                char*  combined = (char*)malloc(nlen);
-                if (combined) {
-                    snprintf(combined, nlen, "%s%s%s%s", env->msgs[0].content, guard, sk_block, ws_block);
-                    env->msgs[0].content = combined;
-                    env->owner_sys_prompt = combined;
+        csilk_json_t* first_item = csilk_json_array_get(ctx->messages, 0);
+        const char*   first_role = first_item ? csilk_json_get_string(first_item, "role") : NULL;
+        bool          has_leading_sys = (first_role && strcmp(first_role, "system") == 0);
+
+        if (has_leading_sys) {
+            env->msgs = (csilk_ai_message_t*)calloc(env->mc, sizeof(csilk_ai_message_t));
+            if (!env->msgs) {
+                env->mc = 0;
+                free(skills_l1);
+                free(ws_prompt);
+                loop_cleanup_env(env);
+                ai_runtime_status_set(&status,
+                                      AI_RUNTIME_ERR_MODEL,
+                                      "Out of memory allocating messages",
+                                      "calloc failed for env->msgs");
+                if (cbs && cbs->on_error) {
+                    cbs->on_error(&status, user_data);
                 }
+                return status;
+            }
+            for (size_t i = 0; i < env->mc; i++) {
+                csilk_json_t* item = csilk_json_array_get(ctx->messages, i);
+                env->msgs[i] = (csilk_ai_message_t){
+                    .role = csilk_json_get_string(item, "role"),
+                    .content = csilk_json_get_string(item, "content"),
+                };
+            }
+            if (env->msgs[0].content) {
+                const char* guard = (strstr(env->msgs[0].content, "<untrusted_tool_result>") == NULL)
+                                        ? ai_get_security_guardrail_prompt()
+                                        : "";
+                const char* sk_block =
+                    (skills_l1 && strstr(env->msgs[0].content, "[AVAILABLE AGENT SKILLS") == NULL)
+                        ? skills_l1
+                        : "";
+                const char* ws_block =
+                    (ws_prompt && strstr(env->msgs[0].content, "[WORKSPACE CONTEXT]") == NULL &&
+                     strstr(env->msgs[0].content, "[REMOTE RUNNER WORKSPACE]") == NULL)
+                        ? ws_prompt
+                        : "";
+                if (guard[0] != '\0' || sk_block[0] != '\0' || ws_block[0] != '\0') {
+                    size_t nlen = strlen(env->msgs[0].content) + strlen(guard) + strlen(sk_block) +
+                                  strlen(ws_block) + 1;
+                    char*  combined = (char*)malloc(nlen);
+                    if (combined) {
+                        snprintf(combined, nlen, "%s%s%s%s", env->msgs[0].content, guard, sk_block, ws_block);
+                        env->msgs[0].content = combined;
+                        env->owner_sys_prompt = combined;
+                    }
+                }
+            }
+        } else {
+            env->mc = json_msg_count + 1;
+            env->msgs = (csilk_ai_message_t*)calloc(env->mc, sizeof(csilk_ai_message_t));
+            if (!env->msgs) {
+                env->mc = 0;
+                free(skills_l1);
+                free(ws_prompt);
+                loop_cleanup_env(env);
+                ai_runtime_status_set(&status,
+                                      AI_RUNTIME_ERR_MODEL,
+                                      "Out of memory allocating messages",
+                                      "calloc failed for env->msgs");
+                if (cbs && cbs->on_error) {
+                    cbs->on_error(&status, user_data);
+                }
+                return status;
+            }
+            const char* base_prompt = (env->cfg && env->cfg->system_prompt[0])
+                                          ? env->cfg->system_prompt
+                                          : "You are a helpful AI assistant.";
+            const char* guard = ai_get_security_guardrail_prompt();
+            const char* sk_block = skills_l1 ? skills_l1 : "";
+            const char* ws_block = ws_prompt ? ws_prompt : "";
+            size_t      total_sys_len =
+                strlen(base_prompt) + strlen(guard) + strlen(sk_block) + strlen(ws_block) + 1;
+            char* sys_full = (char*)malloc(total_sys_len);
+            if (sys_full) {
+                snprintf(sys_full, total_sys_len, "%s%s%s%s", base_prompt, guard, sk_block, ws_block);
+                env->msgs[0] = (csilk_ai_message_t){
+                    .role = "system",
+                    .content = sys_full,
+                };
+                env->owner_sys_prompt = sys_full;
+            } else {
+                env->msgs[0] = (csilk_ai_message_t){
+                    .role = "system",
+                    .content = base_prompt,
+                };
+            }
+            for (size_t i = 0; i < json_msg_count; i++) {
+                csilk_json_t* item = csilk_json_array_get(ctx->messages, i);
+                env->msgs[i + 1] = (csilk_ai_message_t){
+                    .role = csilk_json_get_string(item, "role"),
+                    .content = csilk_json_get_string(item, "content"),
+                };
             }
         }
     } else {

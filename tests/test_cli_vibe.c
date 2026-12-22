@@ -1,0 +1,246 @@
+#include "cli/coding_session.h"
+#include "services/ai/runtime/loop_internal.h"
+#include "services/ai/tools/registry.h"
+#include "services/ai/policy/permission.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static void
+write_file(const char* path, const char* content, size_t len)
+{
+    FILE* fp = fopen(path, "wb");
+    assert(fp != NULL);
+    if (len > 0) {
+        assert(fwrite(content, 1, len, fp) == len);
+    }
+    fclose(fp);
+}
+
+static char*
+read_file(const char* path)
+{
+    FILE* fp = fopen(path, "rb");
+    assert(fp != NULL);
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    char* buf = (char*)malloc((size_t)sz + 1);
+    assert(buf != NULL);
+    size_t n = (sz > 0) ? fread(buf, 1, (size_t)sz, fp) : 0;
+    buf[n] = '\0';
+    fclose(fp);
+    return buf;
+}
+
+int
+main(void)
+{
+    ai_tool_registry_init();
+    ai_permission_set_user_role(1, AI_USER_ROLE_ADMIN);
+
+    char tmpl_ws[] = "/tmp/pico-vibe-ws-XXXXXX";
+    char* ws = mkdtemp(tmpl_ws);
+    assert(ws != NULL);
+
+    char tmpl_sess[] = "/tmp/pico-vibe-sess-XXXXXX";
+    char* sess_dir = mkdtemp(tmpl_sess);
+    assert(sess_dir != NULL);
+    setenv("PICO_AGENT_SESSION_DIR", sess_dir, 1);
+
+    /* Create workspace files */
+    char f_a[512], f_bin[512], f_agents[512], d_git[512], d_src[512], f_src[512], f_new[512];
+    snprintf(f_a, sizeof(f_a), "%s/alpha.txt", ws);
+    snprintf(f_bin, sizeof(f_bin), "%s/blob.bin", ws);
+    snprintf(f_agents, sizeof(f_agents), "%s/AGENTS.md", ws);
+    snprintf(d_git, sizeof(d_git), "%s/.git", ws);
+    snprintf(d_src, sizeof(d_src), "%s/src", ws);
+    snprintf(f_src, sizeof(f_src), "%s/src/hello.c", ws);
+    snprintf(f_new, sizeof(f_new), "%s/created.txt", ws);
+    mkdir(d_git, 0755);
+    mkdir(d_src, 0755);
+
+    write_file(f_a, "original alpha\n", 15);
+    const char bin_bytes[8] = {'A', 'B', '\0', 'C', 'D', 'E', 'F', 'G'};
+    write_file(f_bin, bin_bytes, sizeof(bin_bytes));
+    write_file(f_agents, "# Rules\nUNIQUE_AGENTS_MARKER_VIBE\n", 34);
+    write_file(f_src, "int main(void) { return 0; }\n", 29);
+
+    /* 1. Session persistence */
+    pico_cli_session_meta_t m1;
+    memset(&m1, 0, sizeof(m1));
+    pico_cli_session_generate_id(m1.id, sizeof(m1.id));
+    snprintf(m1.workspace_root, sizeof(m1.workspace_root), "%s", ws);
+    snprintf(m1.provider, sizeof(m1.provider), "openai");
+    snprintf(m1.model, sizeof(m1.model), "gpt-4o-mini");
+    m1.sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+    m1.approval = AI_APPROVAL_ON_REQUEST;
+    m1.updated_at = 1700000100;
+    m1.total_tokens = 123;
+    m1.total_cost = 0.0123;
+
+    csilk_json_t* h1 = csilk_json_array();
+    csilk_json_t* u1 = csilk_json_object();
+    csilk_json_add_string(u1, "role", "user");
+    csilk_json_add_string(u1, "content", "Fix my build");
+    csilk_json_array_append(h1, u1);
+    csilk_json_t* a1 = csilk_json_object();
+    csilk_json_add_string(a1, "role", "assistant");
+    csilk_json_add_string(a1, "content", "Done!");
+    csilk_json_array_append(h1, a1);
+
+    assert(pico_cli_session_save(&m1, h1) == 0);
+    assert(pico_cli_estimate_history_tokens(h1) > 0);
+
+    char latest_id[64] = {0};
+    assert(pico_cli_session_find_latest(ws, latest_id, sizeof(latest_id)) == 0);
+    assert(strcmp(latest_id, m1.id) == 0);
+
+    pico_cli_session_meta_t list[4];
+    assert(pico_cli_session_list(ws, list, 4) == 1);
+    assert(strcmp(list[0].title, "Fix my build") == 0);
+
+    /* Load by prefix */
+    char prefix[16];
+    snprintf(prefix, sizeof(prefix), "%.10s", m1.id);
+    pico_cli_session_meta_t loaded_meta;
+    csilk_json_t*           loaded_hist = NULL;
+    assert(pico_cli_session_load(prefix, &loaded_meta, &loaded_hist) == 0);
+    assert(strcmp(loaded_meta.id, m1.id) == 0);
+    assert(loaded_meta.total_tokens == 123);
+    assert(csilk_json_array_size(loaded_hist) == 2);
+    csilk_json_free(loaded_hist);
+    csilk_json_free(h1);
+
+    /* 2. Undo stack: overwrite + create + restore */
+    pico_undo_stack_t undo;
+    pico_undo_stack_init(&undo);
+    pico_undo_begin_turn(&undo, 2);
+    pico_undo_snapshot_file(&undo, ws, "alpha.txt");
+    pico_undo_snapshot_file(&undo, ws, "created.txt");
+    /* Duplicate snapshot in same turn must keep ORIGINAL content */
+    write_file(f_a, "modified once\n", 14);
+    pico_undo_snapshot_file(&undo, ws, "alpha.txt");
+    write_file(f_a, "modified twice\n", 15);
+    write_file(f_new, "brand new\n", 10);
+    pico_undo_commit_turn(&undo);
+
+    char   usum[256] = {0};
+    size_t hlen = 99;
+    int    restored = pico_undo_pop_and_restore(&undo, usum, sizeof(usum), &hlen);
+    assert(restored == 2);
+    assert(hlen == 2);
+    assert(strstr(usum, "alpha.txt") != NULL);
+    assert(strstr(usum, "created.txt") != NULL);
+    char* a_after = read_file(f_a);
+    assert(strcmp(a_after, "original alpha\n") == 0);
+    free(a_after);
+    assert(access(f_new, F_OK) != 0);
+    pico_undo_stack_free(&undo);
+
+    /* 3. @file mention expansion (valid, traversal blocked, binary skipped) */
+    char  attached[256] = {0};
+    char* expanded = pico_cli_expand_at_mentions(
+        ws, "Check @src/hello.c, @blob.bin and @../../etc/passwd please.", attached, sizeof(attached));
+    assert(expanded != NULL);
+    assert(strstr(expanded, "[REFERENCED FILES]") != NULL);
+    assert(strstr(expanded, "int main(void)") != NULL);
+    assert(strstr(expanded, "blob.bin") == NULL || strstr(attached, "blob.bin") == NULL);
+    assert(strstr(attached, "src/hello.c") != NULL);
+    assert(strstr(attached, "passwd") == NULL);
+    free(expanded);
+
+    /* 4. Workspace file discovery skips .git */
+    char* found[16] = {0};
+    size_t fcnt = pico_cli_find_workspace_files(ws, "hello", found, 16);
+    assert(fcnt == 1);
+    assert(strcmp(found[0], "src/hello.c") == 0);
+    free(found[0]);
+
+    /* 5. Tool call & result formatting (no false-positive error on file text containing "error") */
+    char tbuf[256];
+    pico_cli_format_tool_call("read_file", "{\"path\":\"src/main.c\",\"start_line\":10,\"end_line\":20}", tbuf, sizeof(tbuf));
+    assert(strcmp(tbuf, "src/main.c:10-20") == 0);
+
+    bool is_err = true;
+    pico_cli_format_tool_result(
+        "read_file",
+        "{\"path\":\"a.c\",\"start_line\":1,\"end_line\":5,\"total_lines\":50,\"content\":\"if (error) return;\"}",
+        tbuf,
+        sizeof(tbuf),
+        &is_err);
+    assert(!is_err);
+    assert(strstr(tbuf, "lines 1-5 of 50") != NULL);
+
+    is_err = false;
+    pico_cli_format_tool_result(
+        "shell_exec",
+        "{\"exit_code\":2,\"timed_out\":false,\"cancelled\":false}",
+        tbuf,
+        sizeof(tbuf),
+        &is_err);
+    assert(is_err);
+    assert(strstr(tbuf, "exit 2") != NULL);
+
+    is_err = false;
+    pico_cli_format_tool_result(
+        "apply_patch",
+        "{\"error\":\"patch_failed\",\"reason\":\"mismatch\"}",
+        tbuf,
+        sizeof(tbuf),
+        &is_err);
+    assert(is_err);
+
+    /* 6. loop_prepare_env prepends system prompt + AGENTS.md when messages[0] is user */
+    char cfg_path[512];
+    snprintf(cfg_path, sizeof(cfg_path), "%s/ai.json", ws);
+    const char* test_cfg =
+        "{\"default_provider\":\"ollama\",\"default_model\":\"qwen\",\"system_prompt\":\"SYS_BASE_TEST\","
+        "\"providers\":[{\"id\":\"ollama\",\"name\":\"Ollama\",\"driver\":\"ollama\","
+        "\"base_url\":\"http://127.0.0.1:11434/v1\",\"models\":[\"qwen\"]}]}";
+    write_file(cfg_path, test_cfg, strlen(test_cfg));
+    setenv("AI_CONFIG", cfg_path, 1);
+    ai_config_provider_init(NULL);
+
+    ai_runtime_context_t rctx;
+    ai_runtime_context_init(&rctx);
+    rctx.user_id = 1;
+    rctx.enable_coding_tools = true;
+    snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", ws);
+    rctx.sandbox_mode = AI_SANDBOX_WORKSPACE_WRITE;
+    rctx.approval_policy = AI_APPROVAL_ON_REQUEST;
+    csilk_json_t* msgs = csilk_json_array();
+    csilk_json_t* um = csilk_json_object();
+    csilk_json_add_string(um, "role", "user");
+    csilk_json_add_string(um, "content", "hello world");
+    csilk_json_array_append(msgs, um);
+    csilk_json_free(rctx.messages);
+    rctx.messages = msgs;
+
+    loop_exec_env_t     env;
+    ai_runtime_status_t st = loop_prepare_env(&rctx, NULL, NULL, &env);
+    assert(st.code == AI_RUNTIME_ERR_OK);
+    assert(env.mc == 2);
+    assert(env.msgs[0].role && strcmp(env.msgs[0].role, "system") == 0);
+    assert(env.msgs[0].content && strstr(env.msgs[0].content, "SYS_BASE_TEST") != NULL);
+    assert(env.msgs[0].content && strstr(env.msgs[0].content, "UNIQUE_AGENTS_MARKER_VIBE") != NULL);
+    assert(env.msgs[0].content && strstr(env.msgs[0].content, "[CODING AGENT INSTRUCTIONS]") != NULL);
+    assert(env.msgs[1].role && strcmp(env.msgs[1].role, "user") == 0);
+    assert(env.msgs[1].content && strcmp(env.msgs[1].content, "hello world") == 0);
+    loop_cleanup_env(&env);
+    ai_runtime_context_free(&rctx);
+    ai_config_provider_shutdown();
+
+    /* Cleanup */
+    char cmd[600];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s %s", ws, sess_dir);
+    int ignored = system(cmd);
+    (void)ignored;
+
+    printf("ALL test_cli_vibe assertions PASSED\n");
+    return 0;
+}

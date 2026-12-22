@@ -15,6 +15,9 @@ typedef struct {
     const char*          model;
     int                  max_turns;
     bool                 enable_thinking;
+    const char*          resume_session_id;
+    bool                 continue_latest;
+    const char*          initial_prompt;
 } pico_tui_options_t;
 
 /**

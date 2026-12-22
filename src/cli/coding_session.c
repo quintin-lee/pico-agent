@@ -1,0 +1,1524 @@
+#include "cli/coding_session.h"
+
+#include "application/ai/config_provider.h"
+#include "common/db.h"
+#include "services/ai/coding/coding_context.h"
+#include "services/ai/coding/coding_sandbox.h"
+#include "services/ai/model/provider.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#define PICO_UNDO_FILE_MAX_BYTES (8 * 1024 * 1024)
+#define PICO_AT_FILE_MAX_BYTES   12288
+#define PICO_AT_TOTAL_MAX_BYTES  24576
+#define PICO_OSC52_MAX_BYTES     65536
+
+/* -------------------------------------------------------------------------- */
+/* Internal helpers                                                           */
+/* -------------------------------------------------------------------------- */
+
+typedef struct {
+    char*  data;
+    size_t len;
+    size_t cap;
+} cs_buf_t;
+
+static void
+cs_buf_append_n(cs_buf_t* b, const char* s, size_t n)
+{
+    if (!b || !s || n == 0) {
+        return;
+    }
+    if (b->len + n + 1 > b->cap) {
+        size_t ncap = (b->cap == 0) ? 1024 : b->cap * 2;
+        while (ncap < b->len + n + 1) {
+            ncap *= 2;
+        }
+        char* nb = (char*)realloc(b->data, ncap);
+        if (!nb) {
+            return;
+        }
+        b->data = nb;
+        b->cap = ncap;
+    }
+    memcpy(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = '\0';
+}
+
+static void
+cs_buf_append(cs_buf_t* b, const char* s)
+{
+    if (s) {
+        cs_buf_append_n(b, s, strlen(s));
+    }
+}
+
+static int
+ensure_dir_recursive(const char* dir_path, mode_t mode)
+{
+    if (!dir_path || !dir_path[0]) {
+        return -1;
+    }
+    char tmp[PATH_MAX];
+    if (snprintf(tmp, sizeof(tmp), "%s", dir_path) >= (int)sizeof(tmp)) {
+        return -1;
+    }
+    size_t len = strlen(tmp);
+    while (len > 1 && tmp[len - 1] == '/') {
+        tmp[--len] = '\0';
+    }
+    for (char* p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, mode) != 0 && errno != EEXIST) {
+                return -1;
+            }
+            *p = '/';
+        }
+    }
+    if (mkdir(tmp, mode) != 0 && errno != EEXIST) {
+        return -1;
+    }
+    return 0;
+}
+
+static int
+write_file_atomic_mode(const char* path, const char* data, size_t len, mode_t mode)
+{
+    char tmp_path[PATH_MAX];
+    if (snprintf(tmp_path, sizeof(tmp_path), "%s.pico-tmp-XXXXXX", path) >= (int)sizeof(tmp_path)) {
+        return -1;
+    }
+    int fd = mkstemp(tmp_path);
+    if (fd < 0) {
+        return -1;
+    }
+    size_t off = 0;
+    while (off < len) {
+        ssize_t w = write(fd, data + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            close(fd);
+            unlink(tmp_path);
+            return -1;
+        }
+        off += (size_t)w;
+    }
+    (void)fchmod(fd, mode);
+    if (close(fd) != 0) {
+        unlink(tmp_path);
+        return -1;
+    }
+    if (rename(tmp_path, path) != 0) {
+        unlink(tmp_path);
+        return -1;
+    }
+    return 0;
+}
+
+static char*
+read_file_limited(const char* path, size_t max_bytes, size_t* out_len, bool* out_truncated)
+{
+    if (out_len) {
+        *out_len = 0;
+    }
+    if (out_truncated) {
+        *out_truncated = false;
+    }
+    FILE* fp = fopen(path, "rb");
+    if (!fp) {
+        return NULL;
+    }
+    struct stat st;
+    if (fstat(fileno(fp), &st) != 0 || !S_ISREG(st.st_mode)) {
+        fclose(fp);
+        return NULL;
+    }
+    size_t fsize = (st.st_size > 0) ? (size_t)st.st_size : 0;
+    size_t to_read = fsize;
+    if (max_bytes > 0 && to_read > max_bytes) {
+        to_read = max_bytes;
+        if (out_truncated) {
+            *out_truncated = true;
+        }
+    }
+    char* buf = (char*)malloc(to_read + 1);
+    if (!buf) {
+        fclose(fp);
+        return NULL;
+    }
+    size_t got = (to_read > 0) ? fread(buf, 1, to_read, fp) : 0;
+    fclose(fp);
+    buf[got] = '\0';
+    if (out_len) {
+        *out_len = got;
+    }
+    return buf;
+}
+
+static bool
+get_session_dir(char* out, size_t cap)
+{
+    const char* env_dir = getenv("PICO_AGENT_SESSION_DIR");
+    if (env_dir && env_dir[0]) {
+        return snprintf(out, cap, "%s", env_dir) < (int)cap;
+    }
+    const char* home = getenv("HOME");
+    if (home && home[0]) {
+        return snprintf(out, cap, "%s/.pico-agent/sessions", home) < (int)cap;
+    }
+    return snprintf(out, cap, "/tmp/pico-agent-sessions") < (int)cap;
+}
+
+static bool
+is_safe_session_id(const char* id)
+{
+    if (!id || !id[0]) {
+        return false;
+    }
+    for (const char* p = id; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static const char*
+strcasestr_local(const char* hay, const char* needle)
+{
+    if (!hay || !needle) {
+        return NULL;
+    }
+    if (!needle[0]) {
+        return hay;
+    }
+    size_t nlen = strlen(needle);
+    for (const char* p = hay; *p; p++) {
+        if (strncasecmp(p, needle, nlen) == 0) {
+            return p;
+        }
+    }
+    return NULL;
+}
+
+static bool
+should_skip_scan_dir(const char* name)
+{
+    return strcmp(name, ".") == 0 || strcmp(name, "..") == 0 ||
+           strcmp(name, ".git") == 0 || strcmp(name, "node_modules") == 0 ||
+           strcmp(name, "build") == 0 || strcmp(name, "target") == 0 ||
+           strcmp(name, ".cache") == 0 || strcmp(name, "dist") == 0;
+}
+
+static const char*
+rel_from_root(const char* root_real, const char* full)
+{
+    size_t rlen = strlen(root_real);
+    if (strncmp(full, root_real, rlen) == 0) {
+        if (full[rlen] == '/') {
+            return full + rlen + 1;
+        }
+        if (full[rlen] == '\0') {
+            return ".";
+        }
+    }
+    return full;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Session persistence                                                        */
+/* -------------------------------------------------------------------------- */
+
+void
+pico_cli_session_generate_id(char* out, size_t cap)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    static unsigned s_seq = 0;
+    s_seq++;
+    time_t    now = time(NULL);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    unsigned suffix = (((unsigned)getpid() * 2654435761u) ^ (s_seq * 1013904223u) ^
+                       (unsigned)now) & 0xFFFFu;
+    snprintf(out,
+             cap,
+             "%04d%02d%02d-%02d%02d%02d-%04x",
+             tmv.tm_year + 1900,
+             tmv.tm_mon + 1,
+             tmv.tm_mday,
+             tmv.tm_hour,
+             tmv.tm_min,
+             tmv.tm_sec,
+             suffix);
+}
+
+static void
+derive_session_title(const csilk_json_t* history, char* out, size_t cap)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (!history || !csilk_json_is_array(history)) {
+        return;
+    }
+    size_t n = csilk_json_array_size(history);
+    for (size_t i = 0; i < n; i++) {
+        csilk_json_t* m = csilk_json_array_get(history, i);
+        const char*   role = m ? csilk_json_get_string(m, "role") : NULL;
+        const char*   content = m ? csilk_json_get_string(m, "content") : NULL;
+        if (role && strcmp(role, "user") == 0 && content && content[0]) {
+            size_t pos = 0;
+            for (const char* p = content; *p && pos + 1 < cap; p++) {
+                if (*p == '\n' || *p == '\r' || *p == '\t') {
+                    if (pos > 0 && out[pos - 1] != ' ') {
+                        out[pos++] = ' ';
+                    }
+                } else {
+                    out[pos++] = *p;
+                }
+            }
+            out[pos] = '\0';
+            break;
+        }
+    }
+}
+
+int
+pico_cli_session_save(const pico_cli_session_meta_t* meta, const csilk_json_t* history)
+{
+    if (!meta || !is_safe_session_id(meta->id)) {
+        return -1;
+    }
+    char dir[PATH_MAX];
+    if (!get_session_dir(dir, sizeof(dir))) {
+        return -1;
+    }
+    if (ensure_dir_recursive(dir, 0700) != 0) {
+        return -1;
+    }
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/%s.json", dir, meta->id) >= (int)sizeof(path)) {
+        return -1;
+    }
+
+    char title_buf[128];
+    if (meta->title[0]) {
+        snprintf(title_buf, sizeof(title_buf), "%s", meta->title);
+    } else {
+        derive_session_title(history, title_buf, sizeof(title_buf));
+    }
+
+    int msg_count = 0;
+    if (history && csilk_json_is_array(history)) {
+        msg_count = (int)csilk_json_array_size(history);
+    }
+
+    csilk_json_t* root = csilk_json_object();
+    csilk_json_add_string(root, "id", meta->id);
+    csilk_json_add_string(root, "title", title_buf);
+    csilk_json_add_string(root, "workspace_root", meta->workspace_root);
+    csilk_json_add_string(root, "provider", meta->provider);
+    csilk_json_add_string(root, "model", meta->model);
+    csilk_json_add_string(root, "sandbox", ai_sandbox_mode_to_string(meta->sandbox));
+    csilk_json_add_string(root, "approval", ai_approval_policy_to_string(meta->approval));
+    int64_t ts = meta->updated_at > 0 ? meta->updated_at : (int64_t)time(NULL);
+    csilk_json_add_number(root, "updated_at", (double)ts);
+    csilk_json_add_number(root, "message_count", (double)msg_count);
+    csilk_json_add_number(root, "total_tokens", (double)meta->total_tokens);
+    csilk_json_add_number(root, "total_cost", meta->total_cost);
+    csilk_json_t* hcopy = (history && csilk_json_is_array(history))
+                              ? csilk_json_copy(history)
+                              : csilk_json_array();
+    csilk_json_add_array(root, "messages", hcopy);
+
+    size_t len = 0;
+    char*  json = csilk_json_serialize(root, &len);
+    csilk_json_free(root);
+    if (!json) {
+        return -1;
+    }
+
+    int rc = write_file_atomic_mode(path, json, len, 0600);
+    free(json);
+    return rc;
+}
+
+static void
+parse_session_meta(const csilk_json_t* root, pico_cli_session_meta_t* out_meta)
+{
+    memset(out_meta, 0, sizeof(*out_meta));
+    const char* s = NULL;
+    if ((s = csilk_json_get_string(root, "id")) != NULL) {
+        snprintf(out_meta->id, sizeof(out_meta->id), "%s", s);
+    }
+    if ((s = csilk_json_get_string(root, "title")) != NULL) {
+        snprintf(out_meta->title, sizeof(out_meta->title), "%s", s);
+    }
+    if ((s = csilk_json_get_string(root, "workspace_root")) != NULL) {
+        snprintf(out_meta->workspace_root, sizeof(out_meta->workspace_root), "%s", s);
+    }
+    if ((s = csilk_json_get_string(root, "provider")) != NULL) {
+        snprintf(out_meta->provider, sizeof(out_meta->provider), "%s", s);
+    }
+    if ((s = csilk_json_get_string(root, "model")) != NULL) {
+        snprintf(out_meta->model, sizeof(out_meta->model), "%s", s);
+    }
+    s = csilk_json_get_string(root, "sandbox");
+    out_meta->sandbox = s ? ai_sandbox_mode_from_string(s) : AI_SANDBOX_WORKSPACE_WRITE;
+    s = csilk_json_get_string(root, "approval");
+    out_meta->approval = s ? ai_approval_policy_from_string(s) : AI_APPROVAL_ON_REQUEST;
+    out_meta->updated_at = db_get_int(root, "updated_at");
+    out_meta->message_count = (int)db_get_int(root, "message_count");
+    out_meta->total_tokens = (int)db_get_int(root, "total_tokens");
+    csilk_json_t* cost_v = csilk_json_get(root, "total_cost");
+    out_meta->total_cost = (cost_v && csilk_json_is_number(cost_v)) ? csilk_json_number_value(cost_v) : 0.0;
+}
+
+static int
+resolve_session_file(const char* id_or_prefix, char* out_path, size_t cap)
+{
+    if (!id_or_prefix || !id_or_prefix[0] || !is_safe_session_id(id_or_prefix)) {
+        return -1;
+    }
+    char dir[PATH_MAX];
+    if (!get_session_dir(dir, sizeof(dir))) {
+        return -1;
+    }
+    char exact[PATH_MAX];
+    if (snprintf(exact, sizeof(exact), "%s/%s.json", dir, id_or_prefix) < (int)sizeof(exact) &&
+        access(exact, R_OK) == 0) {
+        return snprintf(out_path, cap, "%s", exact) < (int)cap ? 0 : -1;
+    }
+    DIR* d = opendir(dir);
+    if (!d) {
+        return -1;
+    }
+    size_t plen = strlen(id_or_prefix);
+    int    matches = 0;
+    char   best[PATH_MAX] = {0};
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        size_t nlen = strlen(ent->d_name);
+        if (nlen <= 5 || strcmp(ent->d_name + nlen - 5, ".json") != 0) {
+            continue;
+        }
+        size_t idlen = nlen - 5;
+        if (idlen >= plen && strncmp(ent->d_name, id_or_prefix, plen) == 0) {
+            matches++;
+            if (snprintf(best, sizeof(best), "%s/%s", dir, ent->d_name) >= (int)sizeof(best)) {
+                best[0] = '\0';
+            }
+        }
+    }
+    closedir(d);
+    if (matches == 1 && best[0]) {
+        return snprintf(out_path, cap, "%s", best) < (int)cap ? 0 : -1;
+    }
+    return -1;
+}
+
+int
+pico_cli_session_load(const char*              id_or_prefix,
+                      pico_cli_session_meta_t* out_meta,
+                      csilk_json_t**           out_history)
+{
+    char path[PATH_MAX];
+    if (resolve_session_file(id_or_prefix, path, sizeof(path)) != 0) {
+        return -1;
+    }
+    size_t len = 0;
+    char*  raw = read_file_limited(path, 16 * 1024 * 1024, &len, NULL);
+    if (!raw) {
+        return -1;
+    }
+    csilk_json_t* root = csilk_json_parse(raw);
+    free(raw);
+    if (!root || !csilk_json_is_object(root)) {
+        csilk_json_free(root);
+        return -1;
+    }
+    if (out_meta) {
+        parse_session_meta(root, out_meta);
+    }
+    if (out_history) {
+        csilk_json_t* msgs = csilk_json_get(root, "messages");
+        *out_history = (msgs && csilk_json_is_array(msgs))
+                           ? csilk_json_copy(msgs)
+                           : csilk_json_array();
+    }
+    csilk_json_free(root);
+    return 0;
+}
+
+static int
+cmp_session_desc(const void* a, const void* b)
+{
+    const pico_cli_session_meta_t* sa = (const pico_cli_session_meta_t*)a;
+    const pico_cli_session_meta_t* sb = (const pico_cli_session_meta_t*)b;
+    if (sa->updated_at != sb->updated_at) {
+        return (sb->updated_at > sa->updated_at) ? 1 : -1;
+    }
+    return strcmp(sb->id, sa->id);
+}
+
+int
+pico_cli_session_list(const char*              workspace_root_filter,
+                      pico_cli_session_meta_t* out_items,
+                      size_t                   max_items)
+{
+    if (!out_items || max_items == 0) {
+        return 0;
+    }
+    char dir[PATH_MAX];
+    if (!get_session_dir(dir, sizeof(dir))) {
+        return 0;
+    }
+    DIR* d = opendir(dir);
+    if (!d) {
+        return 0;
+    }
+
+    size_t                   all_cap = 32;
+    size_t                   all_cnt = 0;
+    pico_cli_session_meta_t* all =
+        (pico_cli_session_meta_t*)calloc(all_cap, sizeof(pico_cli_session_meta_t));
+    if (!all) {
+        closedir(d);
+        return 0;
+    }
+
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        size_t nlen = strlen(ent->d_name);
+        if (nlen <= 5 || strcmp(ent->d_name + nlen - 5, ".json") != 0) {
+            continue;
+        }
+        char full[PATH_MAX];
+        if (snprintf(full, sizeof(full), "%s/%s", dir, ent->d_name) >= (int)sizeof(full)) {
+            continue;
+        }
+        size_t raw_len = 0;
+        char*  raw = read_file_limited(full, 16 * 1024 * 1024, &raw_len, NULL);
+        if (!raw) {
+            continue;
+        }
+        csilk_json_t* root = csilk_json_parse(raw);
+        free(raw);
+        if (!root || !csilk_json_is_object(root)) {
+            csilk_json_free(root);
+            continue;
+        }
+        pico_cli_session_meta_t meta;
+        parse_session_meta(root, &meta);
+        csilk_json_free(root);
+        if (!meta.id[0]) {
+            continue;
+        }
+        if (workspace_root_filter && workspace_root_filter[0] &&
+            strcmp(meta.workspace_root, workspace_root_filter) != 0) {
+            continue;
+        }
+        if (all_cnt >= all_cap) {
+            size_t ncap = all_cap * 2;
+            pico_cli_session_meta_t* na = (pico_cli_session_meta_t*)realloc(
+                all, ncap * sizeof(pico_cli_session_meta_t));
+            if (!na) {
+                break;
+            }
+            all = na;
+            all_cap = ncap;
+        }
+        all[all_cnt++] = meta;
+    }
+    closedir(d);
+
+    qsort(all, all_cnt, sizeof(pico_cli_session_meta_t), cmp_session_desc);
+    size_t take = (all_cnt < max_items) ? all_cnt : max_items;
+    for (size_t i = 0; i < take; i++) {
+        out_items[i] = all[i];
+    }
+    free(all);
+    return (int)take;
+}
+
+int
+pico_cli_session_find_latest(const char* workspace_root, char* out_id, size_t cap)
+{
+    if (!out_id || cap == 0) {
+        return -1;
+    }
+    out_id[0] = '\0';
+    pico_cli_session_meta_t latest;
+    int n = pico_cli_session_list(workspace_root, &latest, 1);
+    if (n <= 0) {
+        return -1;
+    }
+    return snprintf(out_id, cap, "%s", latest.id) < (int)cap ? 0 : -1;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Undo snapshot stack                                                        */
+/* -------------------------------------------------------------------------- */
+
+static void
+undo_turn_free(pico_undo_turn_t* t)
+{
+    if (!t) {
+        return;
+    }
+    for (size_t i = 0; i < t->count; i++) {
+        free(t->files[i].abs_path);
+        free(t->files[i].rel_path);
+        free(t->files[i].content);
+    }
+    free(t->files);
+    memset(t, 0, sizeof(*t));
+}
+
+void
+pico_undo_stack_init(pico_undo_stack_t* st)
+{
+    if (st) {
+        memset(st, 0, sizeof(*st));
+    }
+}
+
+void
+pico_undo_stack_free(pico_undo_stack_t* st)
+{
+    if (!st) {
+        return;
+    }
+    pico_undo_stack_clear(st);
+}
+
+void
+pico_undo_stack_clear(pico_undo_stack_t* st)
+{
+    if (!st) {
+        return;
+    }
+    for (size_t i = 0; i < st->turn_count; i++) {
+        undo_turn_free(&st->turns[i]);
+    }
+    undo_turn_free(&st->pending);
+    st->turn_count = 0;
+    st->in_turn = false;
+}
+
+void
+pico_undo_begin_turn(pico_undo_stack_t* st, size_t history_len_before)
+{
+    if (!st) {
+        return;
+    }
+    undo_turn_free(&st->pending);
+    st->pending.history_len_before = history_len_before;
+    st->in_turn = true;
+}
+
+void
+pico_undo_snapshot_file(pico_undo_stack_t* st,
+                        const char*        workspace_root,
+                        const char*        rel_path)
+{
+    if (!st || !st->in_turn || !workspace_root || !rel_path || !rel_path[0]) {
+        return;
+    }
+    char resolved[PATH_MAX];
+    char err[256] = {0};
+    if (coding_resolve_path(workspace_root,
+                            rel_path,
+                            true,
+                            false,
+                            false,
+                            resolved,
+                            sizeof(resolved),
+                            err,
+                            sizeof(err)) != 0) {
+        return;
+    }
+
+    for (size_t i = 0; i < st->pending.count; i++) {
+        if (st->pending.files[i].abs_path &&
+            strcmp(st->pending.files[i].abs_path, resolved) == 0) {
+            return; /* Already snapshotted before first edit this turn */
+        }
+    }
+
+    pico_undo_file_t rec;
+    memset(&rec, 0, sizeof(rec));
+    rec.abs_path = strdup(resolved);
+    rec.rel_path = strdup(rel_path);
+    if (!rec.abs_path || !rec.rel_path) {
+        free(rec.abs_path);
+        free(rec.rel_path);
+        return;
+    }
+
+    struct stat sb;
+    if (stat(resolved, &sb) == 0 && S_ISREG(sb.st_mode)) {
+        if ((size_t)sb.st_size > PICO_UNDO_FILE_MAX_BYTES) {
+            free(rec.abs_path);
+            free(rec.rel_path);
+            return;
+        }
+        bool   trunc = false;
+        size_t flen = 0;
+        char*  bytes = read_file_limited(resolved, PICO_UNDO_FILE_MAX_BYTES, &flen, &trunc);
+        if (!bytes || trunc) {
+            free(bytes);
+            free(rec.abs_path);
+            free(rec.rel_path);
+            return;
+        }
+        rec.existed = true;
+        rec.content = bytes;
+        rec.content_len = flen;
+        rec.mode = sb.st_mode & 0777;
+    } else {
+        rec.existed = false;
+        rec.mode = 0644;
+    }
+
+    if (st->pending.count >= st->pending.cap) {
+        size_t ncap = (st->pending.cap == 0) ? 8 : st->pending.cap * 2;
+        pico_undo_file_t* nf = (pico_undo_file_t*)realloc(
+            st->pending.files, ncap * sizeof(pico_undo_file_t));
+        if (!nf) {
+            free(rec.abs_path);
+            free(rec.rel_path);
+            free(rec.content);
+            return;
+        }
+        st->pending.files = nf;
+        st->pending.cap = ncap;
+    }
+    st->pending.files[st->pending.count++] = rec;
+}
+
+void
+pico_undo_commit_turn(pico_undo_stack_t* st)
+{
+    if (!st || !st->in_turn) {
+        return;
+    }
+    st->in_turn = false;
+    if (st->pending.count == 0) {
+        undo_turn_free(&st->pending);
+        return;
+    }
+    if (st->turn_count >= PICO_UNDO_MAX_TURNS) {
+        undo_turn_free(&st->turns[0]);
+        memmove(&st->turns[0],
+                &st->turns[1],
+                (PICO_UNDO_MAX_TURNS - 1) * sizeof(pico_undo_turn_t));
+        st->turn_count = PICO_UNDO_MAX_TURNS - 1;
+    }
+    st->turns[st->turn_count++] = st->pending;
+    memset(&st->pending, 0, sizeof(st->pending));
+}
+
+int
+pico_undo_pop_and_restore(pico_undo_stack_t* st,
+                          char*              summary_buf,
+                          size_t             summary_cap,
+                          size_t*            out_history_len_before)
+{
+    if (summary_buf && summary_cap > 0) {
+        summary_buf[0] = '\0';
+    }
+    if (!st || st->turn_count == 0) {
+        return 0;
+    }
+    pico_undo_turn_t turn = st->turns[--st->turn_count];
+    memset(&st->turns[st->turn_count], 0, sizeof(pico_undo_turn_t));
+
+    if (out_history_len_before) {
+        *out_history_len_before = turn.history_len_before;
+    }
+
+    int      restored = 0;
+    cs_buf_t sb = {0};
+    for (size_t i = 0; i < turn.count; i++) {
+        const pico_undo_file_t* f = &turn.files[i];
+        bool ok = false;
+        if (f->existed) {
+            char dir_copy[PATH_MAX];
+            snprintf(dir_copy, sizeof(dir_copy), "%s", f->abs_path);
+            char* slash = strrchr(dir_copy, '/');
+            if (slash && slash != dir_copy) {
+                *slash = '\0';
+                (void)ensure_dir_recursive(dir_copy, 0755);
+            }
+            ok = (write_file_atomic_mode(
+                      f->abs_path, f->content ? f->content : "", f->content_len, f->mode) == 0);
+        } else {
+            if (unlink(f->abs_path) == 0 || errno == ENOENT) {
+                ok = true;
+            }
+        }
+        if (ok) {
+            if (restored > 0) {
+                cs_buf_append(&sb, ", ");
+            }
+            cs_buf_append(&sb, f->rel_path ? f->rel_path : f->abs_path);
+            if (!f->existed) {
+                cs_buf_append(&sb, " (deleted)");
+            }
+            restored++;
+        }
+    }
+    undo_turn_free(&turn);
+
+    if (summary_buf && summary_cap > 0) {
+        snprintf(summary_buf, summary_cap, "%s", sb.data ? sb.data : "");
+    }
+    free(sb.data);
+    return restored;
+}
+
+/* -------------------------------------------------------------------------- */
+/* @file mentions & workspace file discovery                                  */
+/* -------------------------------------------------------------------------- */
+
+static bool
+is_mention_char(unsigned char c)
+{
+    return c > 0x20 && c != '@' && c != '"' && c != '\'' && c != '<' && c != '>' && c != '|';
+}
+
+char*
+pico_cli_expand_at_mentions(const char* workspace_root,
+                            const char* prompt,
+                            char*       out_attached_summary,
+                            size_t      summary_cap)
+{
+    if (out_attached_summary && summary_cap > 0) {
+        out_attached_summary[0] = '\0';
+    }
+    if (!prompt) {
+        return strdup("");
+    }
+    if (!workspace_root || !workspace_root[0] || !strchr(prompt, '@')) {
+        return strdup(prompt);
+    }
+
+    char root_real[PATH_MAX];
+    if (!realpath(workspace_root, root_real)) {
+        return strdup(prompt);
+    }
+
+    cs_buf_t attached = {0};
+    cs_buf_t summary = {0};
+    char*    seen_paths[16];
+    size_t   seen_cnt = 0;
+    size_t   total_attached = 0;
+
+    const char* p = prompt;
+    while (*p) {
+        bool at_boundary = (p == prompt || isspace((unsigned char)p[-1]) ||
+                            p[-1] == '(' || p[-1] == '[' || p[-1] == ',');
+        if (*p == '@' && at_boundary && is_mention_char((unsigned char)p[1])) {
+            const char* start = p + 1;
+            const char* end = start;
+            while (*end && is_mention_char((unsigned char)*end)) {
+                end++;
+            }
+            size_t tlen = (size_t)(end - start);
+            if (tlen > 0 && tlen < 512) {
+                char cand[512];
+                memcpy(cand, start, tlen);
+                cand[tlen] = '\0';
+
+                char   resolved[PATH_MAX];
+                char   err[128];
+                bool   found = false;
+                size_t clen = tlen;
+                while (clen > 0) {
+                    cand[clen] = '\0';
+                    if (coding_resolve_path(root_real,
+                                            cand,
+                                            false,
+                                            false,
+                                            false,
+                                            resolved,
+                                            sizeof(resolved),
+                                            err,
+                                            sizeof(err)) == 0) {
+                        struct stat st;
+                        if (stat(resolved, &st) == 0 && S_ISREG(st.st_mode)) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    char last = cand[clen - 1];
+                    if (last == ',' || last == '.' || last == ';' || last == ':' ||
+                        last == ')' || last == ']') {
+                        clen--;
+                        continue;
+                    }
+                    break;
+                }
+
+                if (found && seen_cnt < 16 && total_attached < PICO_AT_TOTAL_MAX_BYTES) {
+                    bool dup = false;
+                    for (size_t k = 0; k < seen_cnt; k++) {
+                        if (strcmp(seen_paths[k], resolved) == 0) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) {
+                        size_t remaining = PICO_AT_TOTAL_MAX_BYTES - total_attached;
+                        size_t limit = remaining < PICO_AT_FILE_MAX_BYTES
+                                           ? remaining
+                                           : PICO_AT_FILE_MAX_BYTES;
+                        size_t flen = 0;
+                        bool   trunc = false;
+                        char*  bytes = read_file_limited(resolved, limit, &flen, &trunc);
+                        if (bytes) {
+                            size_t probe = flen < 4096 ? flen : 4096;
+                            bool   is_bin = (probe > 0 && memchr(bytes, '\0', probe) != NULL);
+                            if (!is_bin) {
+                                seen_paths[seen_cnt++] = strdup(resolved);
+                                const char* disp = rel_from_root(root_real, resolved);
+                                if (attached.len == 0) {
+                                    cs_buf_append(&attached, "\n\n[REFERENCED FILES]\n");
+                                }
+                                cs_buf_append(&attached, "--- ");
+                                cs_buf_append(&attached, disp);
+                                cs_buf_append(&attached, " ---\n");
+                                cs_buf_append_n(&attached, bytes, flen);
+                                if (flen == 0 || bytes[flen - 1] != '\n') {
+                                    cs_buf_append(&attached, "\n");
+                                }
+                                if (trunc) {
+                                    cs_buf_append(&attached, "... (truncated)\n");
+                                }
+                                total_attached += flen;
+                                if (summary.len > 0) {
+                                    cs_buf_append(&summary, ", ");
+                                }
+                                cs_buf_append(&summary, disp);
+                            }
+                            free(bytes);
+                        }
+                    }
+                }
+            }
+            p = end;
+            continue;
+        }
+        p++;
+    }
+
+    for (size_t k = 0; k < seen_cnt; k++) {
+        free(seen_paths[k]);
+    }
+    if (out_attached_summary && summary_cap > 0 && summary.data) {
+        snprintf(out_attached_summary, summary_cap, "%s", summary.data);
+    }
+    free(summary.data);
+
+    if (!attached.data || attached.len == 0) {
+        free(attached.data);
+        return strdup(prompt);
+    }
+
+    cs_buf_t out = {0};
+    cs_buf_append(&out, prompt);
+    cs_buf_append_n(&out, attached.data, attached.len);
+    free(attached.data);
+    return out.data ? out.data : strdup(prompt);
+}
+
+typedef struct {
+    char* path;
+    int   score;
+} file_cand_t;
+
+static int
+cmp_file_cand(const void* a, const void* b)
+{
+    const file_cand_t* ca = (const file_cand_t*)a;
+    const file_cand_t* cb = (const file_cand_t*)b;
+    if (ca->score != cb->score) {
+        return ca->score - cb->score;
+    }
+    return strcmp(ca->path, cb->path);
+}
+
+static void
+scan_files_walk(const char*   root_real,
+                const char*   dir_path,
+                int           depth,
+                const char*   query,
+                file_cand_t** cands,
+                size_t*       count,
+                size_t*       cap,
+                size_t        hard_limit)
+{
+    if (depth > 6 || *count >= hard_limit) {
+        return;
+    }
+    DIR* d = opendir(dir_path);
+    if (!d) {
+        return;
+    }
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL && *count < hard_limit) {
+        if (should_skip_scan_dir(ent->d_name)) {
+            continue;
+        }
+        char full[PATH_MAX];
+        if (snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name) >= (int)sizeof(full)) {
+            continue;
+        }
+        struct stat st;
+        if (lstat(full, &st) != 0) {
+            continue;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            scan_files_walk(root_real, full, depth + 1, query, cands, count, cap, hard_limit);
+            continue;
+        }
+        if (!S_ISREG(st.st_mode)) {
+            continue;
+        }
+        const char* rel = rel_from_root(root_real, full);
+        int         score = 0;
+        if (query && query[0]) {
+            size_t qlen = strlen(query);
+            if (strncasecmp(rel, query, qlen) == 0) {
+                score = 0;
+            } else if (strncasecmp(ent->d_name, query, qlen) == 0) {
+                score = 1;
+            } else if (strcasestr_local(rel, query) != NULL) {
+                score = 2;
+            } else {
+                continue;
+            }
+        }
+        if (*count >= *cap) {
+            size_t ncap = (*cap == 0) ? 64 : (*cap * 2);
+            file_cand_t* nc = (file_cand_t*)realloc(*cands, ncap * sizeof(file_cand_t));
+            if (!nc) {
+                break;
+            }
+            *cands = nc;
+            *cap = ncap;
+        }
+        (*cands)[*count].path = strdup(rel);
+        (*cands)[*count].score = score;
+        (*count)++;
+    }
+    closedir(d);
+}
+
+size_t
+pico_cli_find_workspace_files(const char* workspace_root,
+                              const char* query,
+                              char**      out_paths,
+                              size_t      max_results)
+{
+    if (!workspace_root || !workspace_root[0] || !out_paths || max_results == 0) {
+        return 0;
+    }
+    char root_real[PATH_MAX];
+    if (!realpath(workspace_root, root_real)) {
+        return 0;
+    }
+    file_cand_t* cands = NULL;
+    size_t       cnt = 0;
+    size_t       cap = 0;
+    scan_files_walk(root_real, root_real, 1, query, &cands, &cnt, &cap, 2000);
+    if (cnt > 1) {
+        qsort(cands, cnt, sizeof(file_cand_t), cmp_file_cand);
+    }
+    size_t take = cnt < max_results ? cnt : max_results;
+    for (size_t i = 0; i < take; i++) {
+        out_paths[i] = cands[i].path;
+    }
+    for (size_t i = take; i < cnt; i++) {
+        free(cands[i].path);
+    }
+    free(cands);
+    return take;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Formatting, git summary, export, OSC52, model/provider checks              */
+/* -------------------------------------------------------------------------- */
+
+void
+pico_cli_git_summary(const char* workspace_root,
+                     char*       branch_out,
+                     size_t      branch_cap,
+                     int*        dirty_count_out)
+{
+    if (branch_out && branch_cap > 0) {
+        branch_out[0] = '\0';
+    }
+    if (dirty_count_out) {
+        *dirty_count_out = 0;
+    }
+    if (!workspace_root || !workspace_root[0]) {
+        return;
+    }
+    char* br = NULL;
+    char* st = NULL;
+    coding_get_git_diff(workspace_root, &br, &st, NULL);
+    if (branch_out && branch_cap > 0 && br) {
+        snprintf(branch_out, branch_cap, "%s", br);
+    }
+    if (dirty_count_out && st && st[0]) {
+        int         dirty = 0;
+        const char* p = st;
+        while (*p) {
+            const char* nl = strchr(p, '\n');
+            size_t      len = nl ? (size_t)(nl - p) : strlen(p);
+            if (len > 0) {
+                dirty++;
+            }
+            if (!nl) {
+                break;
+            }
+            p = nl + 1;
+        }
+        *dirty_count_out = dirty;
+    }
+    free(br);
+    free(st);
+}
+
+void
+pico_cli_format_tool_call(const char* name,
+                          const char* args_json,
+                          char*       out,
+                          size_t      cap)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    const char*   nm = (name && name[0]) ? name : "tool";
+    csilk_json_t* args = (args_json && args_json[0]) ? csilk_json_parse(args_json) : NULL;
+    if (!args || !csilk_json_is_object(args)) {
+        csilk_json_free(args);
+        snprintf(out, cap, "%s", args_json ? args_json : "");
+        return;
+    }
+
+    if (strcmp(nm, "read_file") == 0) {
+        const char* path = csilk_json_get_string(args, "path");
+        int64_t     sl = db_get_int(args, "start_line");
+        int64_t     el = db_get_int(args, "end_line");
+        if (sl > 0 && el >= sl) {
+            snprintf(out, cap, "%s:%lld-%lld", path ? path : "", (long long)sl, (long long)el);
+        } else if (sl > 0) {
+            snprintf(out, cap, "%s:%lld+", path ? path : "", (long long)sl);
+        } else {
+            snprintf(out, cap, "%s", path ? path : "");
+        }
+    } else if (strcmp(nm, "list_dir") == 0) {
+        const char* path = csilk_json_get_string(args, "path");
+        snprintf(out, cap, "%s", (path && path[0]) ? path : ".");
+    } else if (strcmp(nm, "search_files") == 0) {
+        const char* pat = csilk_json_get_string(args, "pattern");
+        const char* path = csilk_json_get_string(args, "path");
+        const char* glob = csilk_json_get_string(args, "glob");
+        if (glob && glob[0]) {
+            snprintf(out,
+                     cap,
+                     "\"%s\" in %s (%s)",
+                     pat ? pat : "",
+                     (path && path[0]) ? path : ".",
+                     glob);
+        } else {
+            snprintf(out,
+                     cap,
+                     "\"%s\" in %s",
+                     pat ? pat : "",
+                     (path && path[0]) ? path : ".");
+        }
+    } else if (strcmp(nm, "apply_patch") == 0) {
+        const char* path = csilk_json_get_string(args, "path");
+        snprintf(out, cap, "%s", path ? path : "");
+    } else if (strcmp(nm, "shell_exec") == 0) {
+        const char* cmd = csilk_json_get_string(args, "command");
+        snprintf(out, cap, "$ %s", cmd ? cmd : "");
+    } else {
+        snprintf(out, cap, "%s", args_json ? args_json : "");
+    }
+
+    csilk_json_free(args);
+}
+
+void
+pico_cli_format_tool_result(const char* name,
+                            const char* result_json,
+                            char*       out,
+                            size_t      cap,
+                            bool*       out_is_err)
+{
+    if (out_is_err) {
+        *out_is_err = false;
+    }
+    if (!out || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (!result_json || !result_json[0]) {
+        return;
+    }
+
+    csilk_json_t* obj = csilk_json_parse(result_json);
+    if (!obj || !csilk_json_is_object(obj)) {
+        csilk_json_free(obj);
+        snprintf(out, cap, "%zu bytes", strlen(result_json));
+        return;
+    }
+
+    const char* err_s = csilk_json_get_string(obj, "error");
+    if (err_s && err_s[0]) {
+        if (out_is_err) {
+            *out_is_err = true;
+        }
+        const char* reason = csilk_json_get_string(obj, "reason");
+        const char* feedback = csilk_json_get_string(obj, "feedback");
+        const char* extra = (reason && reason[0]) ? reason : feedback;
+        if (extra && extra[0]) {
+            snprintf(out, cap, "%s: %s", err_s, extra);
+        } else {
+            snprintf(out, cap, "%s", err_s);
+        }
+        csilk_json_free(obj);
+        return;
+    }
+
+    const char* nm = name ? name : "";
+    if (strcmp(nm, "read_file") == 0) {
+        int64_t sl = db_get_int(obj, "start_line");
+        int64_t el = db_get_int(obj, "end_line");
+        int64_t tot = db_get_int(obj, "total_lines");
+        bool    tr = (csilk_json_get_bool(obj, "truncated") != 0);
+        snprintf(out,
+                 cap,
+                 "lines %lld-%lld of %lld%s",
+                 (long long)sl,
+                 (long long)el,
+                 (long long)tot,
+                 tr ? " (truncated)" : "");
+    } else if (strcmp(nm, "list_dir") == 0) {
+        csilk_json_t* entries = csilk_json_get(obj, "entries");
+        size_t        cnt = (entries && csilk_json_is_array(entries))
+                                ? csilk_json_array_size(entries)
+                                : 0;
+        bool          tr = (csilk_json_get_bool(obj, "truncated") != 0);
+        snprintf(out, cap, "%zu entries%s", cnt, tr ? " (truncated)" : "");
+    } else if (strcmp(nm, "search_files") == 0) {
+        csilk_json_t* matches = csilk_json_get(obj, "matches");
+        size_t        cnt = (matches && csilk_json_is_array(matches))
+                                ? csilk_json_array_size(matches)
+                                : 0;
+        bool          tr = (csilk_json_get_bool(obj, "truncated") != 0);
+        snprintf(out, cap, "%zu matches%s", cnt, tr ? " (truncated)" : "");
+    } else if (strcmp(nm, "apply_patch") == 0) {
+        int64_t add = db_get_int(obj, "lines_added");
+        int64_t rem = db_get_int(obj, "lines_removed");
+        bool    cr = (csilk_json_get_bool(obj, "created") != 0);
+        snprintf(out,
+                 cap,
+                 "+%lld -%lld lines%s",
+                 (long long)add,
+                 (long long)rem,
+                 cr ? " (created)" : "");
+    } else if (strcmp(nm, "shell_exec") == 0) {
+        int64_t ec = db_get_int(obj, "exit_code");
+        bool    to = (csilk_json_get_bool(obj, "timed_out") != 0);
+        bool    cn = (csilk_json_get_bool(obj, "cancelled") != 0);
+        bool    tr = (csilk_json_get_bool(obj, "truncated") != 0);
+        if (to || cn || ec != 0) {
+            if (out_is_err) {
+                *out_is_err = true;
+            }
+        }
+        snprintf(out,
+                 cap,
+                 "exit %lld%s%s%s",
+                 (long long)ec,
+                 to ? " (timed out)" : "",
+                 cn ? " (cancelled)" : "",
+                 tr ? " (truncated)" : "");
+    } else {
+        snprintf(out, cap, "%zu bytes", strlen(result_json));
+    }
+
+    csilk_json_free(obj);
+}
+
+int
+pico_cli_export_markdown(const char*         out_path,
+                         const char*         workspace_root,
+                         const char*         model,
+                         const csilk_json_t* history)
+{
+    if (!out_path || !out_path[0]) {
+        return -1;
+    }
+    cs_buf_t sb = {0};
+    cs_buf_append(&sb, "# pico-agent Session\n\n");
+    if (workspace_root && workspace_root[0]) {
+        cs_buf_append(&sb, "- Workspace: `");
+        cs_buf_append(&sb, workspace_root);
+        cs_buf_append(&sb, "`\n");
+    }
+    if (model && model[0]) {
+        cs_buf_append(&sb, "- Model: `");
+        cs_buf_append(&sb, model);
+        cs_buf_append(&sb, "`\n");
+    }
+    cs_buf_append(&sb, "\n---\n\n");
+
+    if (history && csilk_json_is_array(history)) {
+        size_t n = csilk_json_array_size(history);
+        for (size_t i = 0; i < n; i++) {
+            csilk_json_t* m = csilk_json_array_get(history, i);
+            const char*   role = m ? csilk_json_get_string(m, "role") : NULL;
+            const char*   content = m ? csilk_json_get_string(m, "content") : NULL;
+            if (!role) {
+                continue;
+            }
+            if (strcmp(role, "user") == 0) {
+                cs_buf_append(&sb, "## User\n\n");
+            } else if (strcmp(role, "assistant") == 0) {
+                cs_buf_append(&sb, "## Assistant\n\n");
+            } else {
+                cs_buf_append(&sb, "## ");
+                cs_buf_append(&sb, role);
+                cs_buf_append(&sb, "\n\n");
+            }
+            if (content) {
+                cs_buf_append(&sb, content);
+            }
+            cs_buf_append(&sb, "\n\n");
+        }
+    }
+
+    int rc = write_file_atomic_mode(out_path, sb.data ? sb.data : "", sb.len, 0644);
+    free(sb.data);
+    return rc;
+}
+
+void
+pico_cli_osc52_copy(const char* text, size_t len)
+{
+    static const char k_b64[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (!text || len == 0) {
+        return;
+    }
+    if (len > PICO_OSC52_MAX_BYTES) {
+        len = PICO_OSC52_MAX_BYTES;
+    }
+    size_t   b64_len = ((len + 2) / 3) * 4;
+    char*    buf = (char*)malloc(b64_len + 32);
+    if (!buf) {
+        return;
+    }
+    size_t pos = 0;
+    memcpy(buf + pos, "\x1b]52;c;", 7);
+    pos += 7;
+    for (size_t i = 0; i < len; i += 3) {
+        unsigned v = ((unsigned)(unsigned char)text[i]) << 16;
+        if (i + 1 < len) {
+            v |= ((unsigned)(unsigned char)text[i + 1]) << 8;
+        }
+        if (i + 2 < len) {
+            v |= (unsigned)(unsigned char)text[i + 2];
+        }
+        buf[pos++] = k_b64[(v >> 18) & 0x3F];
+        buf[pos++] = k_b64[(v >> 12) & 0x3F];
+        buf[pos++] = (i + 1 < len) ? k_b64[(v >> 6) & 0x3F] : '=';
+        buf[pos++] = (i + 2 < len) ? k_b64[v & 0x3F] : '=';
+    }
+    buf[pos++] = '\x07';
+    ssize_t ignored = write(STDOUT_FILENO, buf, pos);
+    (void)ignored;
+    free(buf);
+}
+
+size_t
+pico_cli_estimate_history_tokens(const csilk_json_t* history)
+{
+    if (!history || !csilk_json_is_array(history)) {
+        return 0;
+    }
+    size_t total_bytes = 0;
+    size_t n = csilk_json_array_size(history);
+    for (size_t i = 0; i < n; i++) {
+        csilk_json_t* m = csilk_json_array_get(history, i);
+        const char*   c = m ? csilk_json_get_string(m, "content") : NULL;
+        if (c) {
+            total_bytes += strlen(c);
+        }
+    }
+    return total_bytes / 3;
+}
+
+void
+pico_cli_format_models_list(const char* active_provider,
+                            const char* active_model,
+                            char*       out,
+                            size_t      cap)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    ai_config_t* cfg = ai_config_acquire();
+    if (!cfg || cfg->provider_count <= 0) {
+        if (cfg) {
+            ai_config_release(cfg);
+        }
+        snprintf(out, cap, "No AI providers configured.");
+        return;
+    }
+
+    const char* eff_prov = (active_provider && active_provider[0])
+                               ? active_provider
+                               : cfg->default_provider;
+    const char* eff_model = (active_model && active_model[0])
+                                ? active_model
+                                : cfg->default_model;
+
+    cs_buf_t sb = {0};
+    cs_buf_append(&sb, "Configured providers & models:\n");
+    for (int i = 0; i < cfg->provider_count; i++) {
+        const ai_provider_t* p = &cfg->providers[i];
+        bool                 is_p = (eff_prov && strcmp(p->id, eff_prov) == 0);
+        char                 hdr[256];
+        snprintf(hdr,
+                 sizeof(hdr),
+                 "  %s %s (%s)\n",
+                 is_p ? "*" : " ",
+                 p->id,
+                 ai_provider_resolve_driver(p));
+        cs_buf_append(&sb, hdr);
+        for (int j = 0; j < p->model_count; j++) {
+            const char* m = p->models[j];
+            if (!m || !m[0]) {
+                continue;
+            }
+            bool is_m = is_p && eff_model && strcmp(m, eff_model) == 0;
+            char line[256];
+            snprintf(line, sizeof(line), "      %s %s/%s\n", is_m ? "*" : "-", p->id, m);
+            cs_buf_append(&sb, line);
+        }
+    }
+    ai_config_release(cfg);
+
+    snprintf(out, cap, "%s", sb.data ? sb.data : "");
+    free(sb.data);
+}
+
+bool
+pico_cli_check_provider_ready(const char* provider_override,
+                              char*       out_provider,
+                              size_t      prov_cap,
+                              char*       out_model,
+                              size_t      model_cap,
+                              char*       out_warn,
+                              size_t      warn_cap)
+{
+    if (out_provider && prov_cap > 0) {
+        out_provider[0] = '\0';
+    }
+    if (out_model && model_cap > 0) {
+        out_model[0] = '\0';
+    }
+    if (out_warn && warn_cap > 0) {
+        out_warn[0] = '\0';
+    }
+
+    ai_config_t* cfg = ai_config_acquire();
+    if (!cfg) {
+        if (out_warn && warn_cap > 0) {
+            snprintf(out_warn,
+                     warn_cap,
+                     "No AI config loaded. Create config/ai.json or ~/.pico-agent/ai.json, or pass --config.");
+        }
+        return false;
+    }
+
+    ai_provider_t* prov = NULL;
+    if (provider_override && provider_override[0]) {
+        prov = ai_config_find_provider(cfg, provider_override);
+    }
+    if (!prov) {
+        prov = ai_config_default_provider(cfg);
+    }
+    if (!prov) {
+        if (out_warn && warn_cap > 0) {
+            snprintf(out_warn,
+                     warn_cap,
+                     "Default AI provider '%s' not found in config.",
+                     (provider_override && provider_override[0]) ? provider_override
+                                                                 : cfg->default_provider);
+        }
+        ai_config_release(cfg);
+        return false;
+    }
+
+    if (out_provider && prov_cap > 0) {
+        snprintf(out_provider, prov_cap, "%s", prov->id);
+    }
+    if (out_model && model_cap > 0) {
+        const char* m = cfg->default_model[0]
+                            ? cfg->default_model
+                            : ((prov->models && prov->model_count > 0 && prov->models[0])
+                                   ? prov->models[0]
+                                   : "");
+        snprintf(out_model, model_cap, "%s", m);
+    }
+
+    const char* dname = ai_provider_resolve_driver(prov);
+    bool        is_ollama = (strcmp(dname, "ollama") == 0);
+    char        key_buf[512] = {0};
+    bool        has_key = (ai_provider_resolve_api_key(prov, key_buf, sizeof(key_buf)) == 0);
+    explicit_bzero(key_buf, sizeof(key_buf));
+
+    ai_config_release(cfg);
+
+    if (!has_key && !is_ollama) {
+        if (out_warn && warn_cap > 0) {
+            snprintf(out_warn,
+                     warn_cap,
+                     "Provider '%s' has no API key configured. Set AI_API_KEY env var or api_key in ai.json.",
+                     prov->id);
+        }
+        return false;
+    }
+    return true;
+}

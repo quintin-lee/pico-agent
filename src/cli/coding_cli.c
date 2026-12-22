@@ -1,4 +1,5 @@
 #include "cli/coding_cli.h"
+#include "cli/coding_session.h"
 #include "cli/coding_tui.h"
 
 #include "application/ai/config_provider.h"
@@ -15,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 static volatile bool g_cli_cancel = false;
@@ -69,6 +71,23 @@ pico_local_runtime_init(const char* explicit_config_path, char* err_buf, size_t 
                     snprintf(resolved_cfg, sizeof(resolved_cfg), "%s", candidate);
                 }
             }
+            if (!resolved_cfg[0]) {
+                char exe_path[PATH_MAX];
+                ssize_t elen = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
+                if (elen > 0) {
+                    exe_path[elen] = '\0';
+                    char* slash = strrchr(exe_path, '/');
+                    if (slash && slash != exe_path) {
+                        *slash = '\0';
+                        char exe_cfg[PATH_MAX];
+                        if (snprintf(exe_cfg, sizeof(exe_cfg), "%s/config/ai.json", exe_path) <
+                                (int)sizeof(exe_cfg) &&
+                            file_readable(exe_cfg)) {
+                            snprintf(resolved_cfg, sizeof(resolved_cfg), "%s", exe_cfg);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -96,6 +115,8 @@ typedef struct {
     const char*          model;
     const char*          provider;
     const char*          config_path;
+    const char*          resume_id;
+    bool                 continue_latest;
     int                  max_turns;
     bool                 json_output;
     bool                 enable_thinking;
@@ -112,31 +133,42 @@ print_exec_usage(void)
            "  --cwd <dir>         Workspace directory (default: .)\n"
            "  --sandbox <mode>    read-only | workspace-write | danger-full-access\n"
            "  --approval <policy> untrusted | on-request | on-failure | never\n"
+           "  --auto, --yolo      Shortcut: --sandbox workspace-write --approval never\n"
+           "  --plan              Shortcut: --sandbox read-only --approval on-request\n"
            "  --model <name>      Override model name\n"
            "  --provider <id>     Override provider id\n"
            "  --max-turns <n>     Max agent iterations (default: 40)\n"
            "  --config <path>     Path to ai.json config file\n"
            "  --thinking          Enable reasoning/thinking output\n"
            "  --json              Emit NDJSON events on stdout\n"
-           "  --help              Show this help message\n");
+           "  --help              Show this help message\n"
+           "Tips: Use @path in prompt to attach workspace files as context.\n");
 }
 
 static void
 print_cli_usage(void)
 {
-    printf("Usage: pico-agent cli [options]\n"
+    printf("Usage: pico-agent cli [options] [initial prompt]\n"
            "Options:\n"
            "  --cwd <dir>         Workspace directory (default: .)\n"
            "  --sandbox <mode>    read-only | workspace-write | danger-full-access\n"
            "  --approval <policy> untrusted | on-request | on-failure | never\n"
+           "  --auto, --yolo      Shortcut: --sandbox workspace-write --approval never\n"
+           "  --plan              Shortcut: --sandbox read-only --approval on-request\n"
            "  --model <name>      Override model name\n"
            "  --provider <id>     Override provider id\n"
            "  --max-turns <n>     Max agent iterations (default: 40)\n"
            "  --config <path>     Path to ai.json config file\n"
            "  --thinking          Enable reasoning/thinking output\n"
+           "  --continue, -c      Resume latest session for this workspace\n"
+           "  --resume <id>       Resume a specific session by ID or prefix\n"
            "  --plain             Use line-oriented REPL instead of full-screen TUI\n"
            "  --help              Show this help message\n"
-           "REPL commands: /help /cwd /sandbox /approval /model /diff /thinking /clear /exit\n");
+           "Commands:\n"
+           "  /help /mode /cwd /sandbox /approval /model /provider /thinking\n"
+           "  /diff /undo /compact /status /sessions /resume /export /copy /init /clear /exit\n"
+           "  !<cmd>              Run shell command directly in workspace\n"
+           "  @path               Attach file content into prompt context\n");
 }
 
 static int
@@ -159,12 +191,22 @@ parse_cli_opts(int argc, char** argv, cli_opts_t* opts, bool allow_positional)
             opts->sandbox = ai_sandbox_mode_from_string(argv[++i]);
         } else if (strcmp(a, "--approval") == 0 && i + 1 < argc) {
             opts->approval = ai_approval_policy_from_string(argv[++i]);
+        } else if (strcmp(a, "--auto") == 0 || strcmp(a, "--yolo") == 0) {
+            opts->sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+            opts->approval = AI_APPROVAL_NEVER;
+        } else if (strcmp(a, "--plan") == 0) {
+            opts->sandbox = AI_SANDBOX_READ_ONLY;
+            opts->approval = AI_APPROVAL_ON_REQUEST;
         } else if (strcmp(a, "--model") == 0 && i + 1 < argc) {
             opts->model = argv[++i];
         } else if (strcmp(a, "--provider") == 0 && i + 1 < argc) {
             opts->provider = argv[++i];
         } else if (strcmp(a, "--config") == 0 && i + 1 < argc) {
             opts->config_path = argv[++i];
+        } else if ((strcmp(a, "--continue") == 0 || strcmp(a, "-c") == 0)) {
+            opts->continue_latest = true;
+        } else if (strcmp(a, "--resume") == 0 && i + 1 < argc) {
+            opts->resume_id = argv[++i];
         } else if (strcmp(a, "--max-turns") == 0 && i + 1 < argc) {
             int mt = atoi(argv[++i]);
             if (mt > 0 && mt <= 200) {
@@ -187,11 +229,14 @@ parse_cli_opts(int argc, char** argv, cli_opts_t* opts, bool allow_positional)
 }
 
 typedef struct {
-    bool   json_output;
-    bool   interactive_tty;
-    char*  accumulated;
-    size_t acc_len;
-    size_t acc_cap;
+    bool               json_output;
+    bool               interactive_tty;
+    const char*        workspace_root;
+    pico_undo_stack_t* undo_stack;
+    ai_runtime_stats_t last_stats;
+    char*              accumulated;
+    size_t             acc_len;
+    size_t             acc_cap;
 } cli_stream_state_t;
 
 static void
@@ -262,6 +307,18 @@ static void
 cli_on_tool_call(const char* id, const char* name, const char* args_json, void* udata)
 {
     cli_stream_state_t* st = (cli_stream_state_t*)udata;
+    if (st->undo_stack && st->workspace_root && name && strcmp(name, "apply_patch") == 0 &&
+        args_json && args_json[0]) {
+        csilk_json_t* a = csilk_json_parse(args_json);
+        if (a && csilk_json_is_object(a)) {
+            const char* path = csilk_json_get_string(a, "path");
+            if (path && path[0]) {
+                pico_undo_snapshot_file(st->undo_stack, st->workspace_root, path);
+            }
+        }
+        csilk_json_free(a);
+    }
+
     if (st->json_output) {
         csilk_json_t* o = csilk_json_object();
         csilk_json_add_string(o, "id", id ? id : "");
@@ -269,7 +326,9 @@ cli_on_tool_call(const char* id, const char* name, const char* args_json, void* 
         csilk_json_add_string(o, "arguments", args_json ? args_json : "");
         emit_ndjson_event("tool_call", o);
     } else {
-        fprintf(stderr, "\n[tool] %s %s\n", name ? name : "", args_json ? args_json : "");
+        char summary[512];
+        pico_cli_format_tool_call(name, args_json, summary, sizeof(summary));
+        fprintf(stderr, "\n[tool] %s %s\n", name ? name : "", summary);
         fflush(stderr);
     }
 }
@@ -317,8 +376,14 @@ cli_on_tool_result(const char* id, const char* name, const char* result_json, vo
         csilk_json_add_string(o, "result", result_json ? result_json : "");
         emit_ndjson_event("tool_result", o);
     } else {
-        size_t rlen = result_json ? strlen(result_json) : 0;
-        fprintf(stderr, "[done] %s (%zu bytes)\n", name ? name : "", rlen);
+        char summary[256];
+        bool is_err = false;
+        pico_cli_format_tool_result(name, result_json, summary, sizeof(summary), &is_err);
+        fprintf(stderr,
+                "[%s] %s: %s\n",
+                is_err ? "fail" : "done",
+                name ? name : "",
+                summary);
         fflush(stderr);
     }
 }
@@ -416,6 +481,9 @@ static void
 cli_on_done(const ai_runtime_stats_t* stats, void* udata)
 {
     cli_stream_state_t* st = (cli_stream_state_t*)udata;
+    if (stats) {
+        st->last_stats = *stats;
+    }
     if (st->json_output) {
         csilk_json_t* o = csilk_json_object();
         csilk_json_add_string(o, "finish_reason", stats ? stats->finish_reason : "stop");
@@ -459,6 +527,108 @@ read_stdin_all(void)
     return buf;
 }
 
+static void
+truncate_history_to(csilk_json_t** history_ptr, size_t keep_len)
+{
+    if (!history_ptr || !*history_ptr || !csilk_json_is_array(*history_ptr)) {
+        return;
+    }
+    size_t n = csilk_json_array_size(*history_ptr);
+    if (keep_len >= n) {
+        return;
+    }
+    csilk_json_t* next = csilk_json_array();
+    for (size_t i = 0; i < keep_len; i++) {
+        csilk_json_t* item = csilk_json_array_get(*history_ptr, i);
+        if (item) {
+            csilk_json_array_append(next, csilk_json_copy(item));
+        }
+    }
+    csilk_json_free(*history_ptr);
+    *history_ptr = next;
+}
+
+static void
+pop_trailing_user_msg(csilk_json_t** history_ptr)
+{
+    if (!history_ptr || !*history_ptr || !csilk_json_is_array(*history_ptr)) {
+        return;
+    }
+    size_t n = csilk_json_array_size(*history_ptr);
+    if (n == 0) {
+        return;
+    }
+    csilk_json_t* last = csilk_json_array_get(*history_ptr, n - 1);
+    const char*   role = last ? csilk_json_get_string(last, "role") : NULL;
+    if (role && strcmp(role, "user") == 0) {
+        truncate_history_to(history_ptr, n - 1);
+    }
+}
+
+static void
+compact_history_inplace(csilk_json_t** history_ptr, const char* focus)
+{
+    if (!history_ptr || !*history_ptr || !csilk_json_is_array(*history_ptr)) {
+        return;
+    }
+    csilk_json_t* old = *history_ptr;
+    size_t        n = csilk_json_array_size(old);
+    if (n <= 4) {
+        return;
+    }
+    size_t keep_tail = 4;
+    size_t summarize_end = n - keep_tail;
+
+    char summary[4096];
+    size_t pos = 0;
+    pos += (size_t)snprintf(
+        summary + pos,
+        sizeof(summary) - pos,
+        "[Compacted conversation summary: %zu earlier messages condensed%s%s]\n",
+        summarize_end,
+        (focus && focus[0]) ? "; focus: " : "",
+        (focus && focus[0]) ? focus : "");
+    for (size_t i = 0; i < summarize_end && pos + 180 < sizeof(summary); i++) {
+        csilk_json_t* m = csilk_json_array_get(old, i);
+        const char*   role = m ? csilk_json_get_string(m, "role") : "";
+        const char*   content = m ? csilk_json_get_string(m, "content") : "";
+        if (!content || !content[0]) {
+            continue;
+        }
+        char snip[160];
+        size_t clen = strlen(content);
+        size_t take = clen < 140 ? clen : 140;
+        while (take > 0 && ((unsigned char)content[take] & 0xC0) == 0x80) {
+            take--;
+        }
+        size_t sp = 0;
+        for (size_t k = 0; k < take && sp + 1 < sizeof(snip); k++) {
+            snip[sp++] = (content[k] == '\n' || content[k] == '\r') ? ' ' : content[k];
+        }
+        snip[sp] = '\0';
+        pos += (size_t)snprintf(summary + pos,
+                                sizeof(summary) - pos,
+                                "- %s: %s%s\n",
+                                role ? role : "msg",
+                                snip,
+                                clen > take ? "..." : "");
+    }
+
+    csilk_json_t* next = csilk_json_array();
+    csilk_json_t* sum_msg = csilk_json_object();
+    csilk_json_add_string(sum_msg, "role", "user");
+    csilk_json_add_string(sum_msg, "content", summary);
+    csilk_json_array_append(next, sum_msg);
+    for (size_t i = summarize_end; i < n; i++) {
+        csilk_json_t* item = csilk_json_array_get(old, i);
+        if (item) {
+            csilk_json_array_append(next, csilk_json_copy(item));
+        }
+    }
+    csilk_json_free(old);
+    *history_ptr = next;
+}
+
 static int
 run_single_turn(const char*                  workspace_root,
                 ai_sandbox_mode_t            sandbox,
@@ -469,10 +639,24 @@ run_single_turn(const char*                  workspace_root,
                 bool                         enable_thinking,
                 bool                         json_output,
                 ai_approval_session_cache_t* approval_cache,
-                csilk_json_t*                history,
+                pico_undo_stack_t*           undo_stack,
+                csilk_json_t**               history_ptr,
                 const char*                  prompt,
-                bool                         interactive_tty)
+                bool                         interactive_tty,
+                ai_runtime_stats_t*          out_stats)
 {
+    csilk_json_t* history = *history_ptr;
+    char  attached[512] = {0};
+    char* expanded_prompt =
+        pico_cli_expand_at_mentions(workspace_root, prompt, attached, sizeof(attached));
+    if (!expanded_prompt) {
+        expanded_prompt = strdup(prompt);
+    }
+    if (attached[0] && !json_output) {
+        fprintf(stderr, "[context] attached: %s\n", attached);
+        fflush(stderr);
+    }
+
     ai_runtime_context_t rctx;
     ai_runtime_context_init(&rctx);
     rctx.user_id = 1;
@@ -483,6 +667,8 @@ run_single_turn(const char*                  workspace_root,
     rctx.approval_policy = approval;
     rctx.approval_cache = approval_cache;
     rctx.limits.max_iterations = max_turns;
+    rctx.limits.token_budget = 0;
+    rctx.limits.tool_budget = max_turns * 6 > 120 ? max_turns * 6 : 120;
     rctx.cancel_token = &g_cli_cancel;
     if (provider && provider[0]) {
         snprintf(rctx.provider_id, sizeof(rctx.provider_id), "%s", provider);
@@ -495,10 +681,15 @@ run_single_turn(const char*                  workspace_root,
         rctx.enable_thinking = true;
     }
 
+    if (undo_stack) {
+        pico_undo_begin_turn(undo_stack, csilk_json_array_size(history));
+    }
+
     csilk_json_t* user_msg = csilk_json_object();
     csilk_json_add_string(user_msg, "role", "user");
-    csilk_json_add_string(user_msg, "content", prompt);
+    csilk_json_add_string(user_msg, "content", expanded_prompt ? expanded_prompt : prompt);
     csilk_json_array_append(history, user_msg);
+    free(expanded_prompt);
 
     csilk_json_free(rctx.messages);
     rctx.messages = csilk_json_copy(history);
@@ -506,10 +697,14 @@ run_single_turn(const char*                  workspace_root,
     cli_stream_state_t st = {
         .json_output = json_output,
         .interactive_tty = interactive_tty,
+        .workspace_root = workspace_root,
+        .undo_stack = undo_stack,
         .accumulated = NULL,
         .acc_len = 0,
         .acc_cap = 0,
     };
+    memset(&st.last_stats, 0, sizeof(st.last_stats));
+
     ai_runtime_callbacks_t cbs = {
         .on_text_chunk = cli_on_text_chunk,
         .on_thinking_chunk = cli_on_thinking_chunk,
@@ -527,16 +722,66 @@ run_single_turn(const char*                  workspace_root,
     ai_runtime_status_t status = ai_runtime_execute_stream(NULL, &rctx, &cbs, &st);
     g_cli_in_turn = false;
 
+    if (undo_stack) {
+        pico_undo_commit_turn(undo_stack);
+    }
+
     if (st.accumulated && st.accumulated[0]) {
         csilk_json_t* asst_msg = csilk_json_object();
         csilk_json_add_string(asst_msg, "role", "assistant");
         csilk_json_add_string(asst_msg, "content", st.accumulated);
         csilk_json_array_append(history, asst_msg);
+    } else if (status.code != AI_RUNTIME_ERR_OK) {
+        pop_trailing_user_msg(history_ptr);
+    }
+
+    if (out_stats) {
+        *out_stats = rctx.stats;
     }
 
     free(st.accumulated);
     ai_runtime_context_free(&rctx);
     return (status.code == AI_RUNTIME_ERR_OK) ? 0 : 1;
+}
+
+static void
+shell_print_chunk(const char* stream, const char* chunk, void* udata)
+{
+    (void)udata;
+    if (!chunk || !chunk[0]) {
+        return;
+    }
+    FILE* out = (stream && strcmp(stream, "stderr") == 0) ? stderr : stdout;
+    fputs(chunk, out);
+    fflush(out);
+}
+
+static void
+plain_save_session(const char*          session_id,
+                   const char*          workspace_root,
+                   const char*          provider,
+                   const char*          model,
+                   ai_sandbox_mode_t    sandbox,
+                   ai_approval_policy_t approval,
+                   int                  total_tokens,
+                   double               total_cost,
+                   const csilk_json_t*  history)
+{
+    if (!history || csilk_json_array_size(history) == 0) {
+        return;
+    }
+    pico_cli_session_meta_t meta;
+    memset(&meta, 0, sizeof(meta));
+    snprintf(meta.id, sizeof(meta.id), "%s", session_id);
+    snprintf(meta.workspace_root, sizeof(meta.workspace_root), "%s", workspace_root);
+    snprintf(meta.provider, sizeof(meta.provider), "%s", provider ? provider : "");
+    snprintf(meta.model, sizeof(meta.model), "%s", model ? model : "");
+    meta.sandbox = sandbox;
+    meta.approval = approval;
+    meta.updated_at = (int64_t)time(NULL);
+    meta.total_tokens = total_tokens;
+    meta.total_cost = total_cost;
+    pico_cli_session_save(&meta, history);
 }
 
 int
@@ -552,7 +797,7 @@ pico_cli_run_exec(int argc, char** argv)
         return 0;
     }
 
-    char* stdin_prompt = NULL;
+    char*       stdin_prompt = NULL;
     const char* prompt = opts.prompt;
     if (!prompt || strcmp(prompt, "-") == 0) {
         if (!isatty(STDIN_FILENO) || (prompt && strcmp(prompt, "-") == 0)) {
@@ -581,21 +826,6 @@ pico_cli_run_exec(int argc, char** argv)
         return 1;
     }
 
-    if (!opts.plain && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
-        pico_tui_options_t tui_opts = {
-            .workspace_root = ws_real,
-            .sandbox = opts.sandbox,
-            .approval = opts.approval,
-            .provider = opts.provider,
-            .model = opts.model,
-            .max_turns = opts.max_turns,
-            .enable_thinking = opts.enable_thinking,
-        };
-        int trc = pico_tui_run(&tui_opts);
-        pico_local_runtime_shutdown();
-        return trc;
-    }
-
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = cli_sigint_handler;
@@ -608,17 +838,19 @@ pico_cli_run_exec(int argc, char** argv)
 
     bool has_tty = (access("/dev/tty", R_OK | W_OK) == 0);
     int  rc = run_single_turn(ws_real,
-                             opts.sandbox,
-                             opts.approval,
-                             opts.provider,
-                             opts.model,
-                             opts.max_turns,
-                             opts.enable_thinking,
-                             opts.json_output,
-                             &cache,
-                             history,
-                             prompt,
-                             has_tty && !opts.json_output);
+                              opts.sandbox,
+                              opts.approval,
+                              opts.provider,
+                              opts.model,
+                              opts.max_turns,
+                              opts.enable_thinking,
+                              opts.json_output,
+                              &cache,
+                              NULL,
+                              &history,
+                              prompt,
+                              has_tty && !opts.json_output,
+                              NULL);
 
     csilk_json_free(history);
     ai_approval_session_cache_free(&cache);
@@ -631,7 +863,7 @@ int
 pico_cli_run_interactive(int argc, char** argv)
 {
     cli_opts_t opts;
-    if (parse_cli_opts(argc, argv, &opts, false) != 0) {
+    if (parse_cli_opts(argc, argv, &opts, true) != 0) {
         print_cli_usage();
         return 1;
     }
@@ -661,6 +893,9 @@ pico_cli_run_interactive(int argc, char** argv)
             .model = opts.model,
             .max_turns = opts.max_turns,
             .enable_thinking = opts.enable_thinking,
+            .resume_session_id = opts.resume_id,
+            .continue_latest = opts.continue_latest,
+            .initial_prompt = opts.prompt,
         };
         int trc = pico_tui_run(&tui_opts);
         pico_local_runtime_shutdown();
@@ -675,34 +910,111 @@ pico_cli_run_interactive(int argc, char** argv)
 
     ai_approval_session_cache_t cache;
     ai_approval_session_cache_init(&cache);
+    pico_undo_stack_t undo_stack;
+    pico_undo_stack_init(&undo_stack);
     csilk_json_t* history = csilk_json_array();
-    char          cur_model[128] = {0};
-    char          cur_provider[64] = {0};
+    char          session_id[64] = {0};
+    pico_cli_session_generate_id(session_id, sizeof(session_id));
+
+    char                 cur_model[128] = {0};
+    char                 cur_provider[64] = {0};
+    ai_sandbox_mode_t    cur_sandbox = opts.sandbox;
+    ai_approval_policy_t cur_approval = opts.approval;
+    bool                 cur_thinking = opts.enable_thinking;
+    int                  total_tokens = 0;
+    int                  total_tool_calls = 0;
+    double               total_cost = 0.0;
+
     if (opts.model) {
         snprintf(cur_model, sizeof(cur_model), "%s", opts.model);
     }
     if (opts.provider) {
         snprintf(cur_provider, sizeof(cur_provider), "%s", opts.provider);
     }
-    ai_sandbox_mode_t    cur_sandbox = opts.sandbox;
-    ai_approval_policy_t cur_approval = opts.approval;
 
-    char* branch = NULL;
-    coding_get_git_diff(ws_real, &branch, NULL, NULL);
-    printf("pico-agent cli\n");
-    printf("  workspace: %s%s%s\n",
-           ws_real,
-           (branch && branch[0]) ? " (git: " : "",
-           (branch && branch[0]) ? branch : "");
-    if (branch && branch[0]) {
-        printf("  branch:    %s\n", branch);
+    if (opts.resume_id || opts.continue_latest) {
+        char target_id[64] = {0};
+        if (opts.resume_id) {
+            snprintf(target_id, sizeof(target_id), "%s", opts.resume_id);
+        } else if (pico_cli_session_find_latest(ws_real, target_id, sizeof(target_id)) != 0) {
+            target_id[0] = '\0';
+        }
+        if (target_id[0]) {
+            pico_cli_session_meta_t loaded;
+            csilk_json_t*           lhist = NULL;
+            if (pico_cli_session_load(target_id, &loaded, &lhist) == 0 && lhist) {
+                csilk_json_free(history);
+                history = lhist;
+                snprintf(session_id, sizeof(session_id), "%s", loaded.id);
+                if (!opts.model && loaded.model[0]) {
+                    snprintf(cur_model, sizeof(cur_model), "%s", loaded.model);
+                }
+                if (!opts.provider && loaded.provider[0]) {
+                    snprintf(cur_provider, sizeof(cur_provider), "%s", loaded.provider);
+                }
+                total_tokens = loaded.total_tokens;
+                total_cost = loaded.total_cost;
+            }
+        }
     }
+
+    char branch[128] = {0};
+    int  dirty = 0;
+    pico_cli_git_summary(ws_real, branch, sizeof(branch), &dirty);
+
+    printf("pico-agent cli\n");
+    printf("  workspace: %s%s%s%s\n",
+           ws_real,
+           branch[0] ? " (git: " : "",
+           branch[0] ? branch : "",
+           branch[0] ? ")" : "");
+    if (dirty > 0) {
+        printf("  dirty:     %d file(s)\n", dirty);
+    }
+    printf("  session:   %s\n", session_id);
     printf("  sandbox:   %s (%s)\n",
            ai_sandbox_mode_to_string(cur_sandbox),
            coding_bwrap_available() ? "bwrap" : "direct");
     printf("  approval:  %s\n", ai_approval_policy_to_string(cur_approval));
-    printf("  commands:  /help /cwd /sandbox /approval /model /diff /clear /exit\n\n");
-    free(branch);
+    printf("  commands:  /help /mode /cwd /sandbox /approval /model /diff /undo /compact /status /sessions /resume /export /init /clear /exit\n\n");
+
+    char warn_buf[256] = {0};
+    if (!pico_cli_check_provider_ready(
+            cur_provider, NULL, 0, NULL, 0, warn_buf, sizeof(warn_buf)) &&
+        warn_buf[0]) {
+        fprintf(stderr, "WARN: %s\n", warn_buf);
+    }
+
+    if (opts.prompt && opts.prompt[0]) {
+        ai_runtime_stats_t st;
+        memset(&st, 0, sizeof(st));
+        run_single_turn(ws_real,
+                        cur_sandbox,
+                        cur_approval,
+                        cur_provider,
+                        cur_model,
+                        opts.max_turns,
+                        cur_thinking,
+                        false,
+                        &cache,
+                        &undo_stack,
+                        &history,
+                        opts.prompt,
+                        true,
+                        &st);
+        total_tokens += st.total_tokens;
+        total_tool_calls += st.tool_calls_count;
+        total_cost += st.total_cost;
+        plain_save_session(session_id,
+                           ws_real,
+                           cur_provider,
+                           cur_model,
+                           cur_sandbox,
+                           cur_approval,
+                           total_tokens,
+                           total_cost,
+                           history);
+    }
 
     char*  line = NULL;
     size_t cap = 0;
@@ -731,11 +1043,60 @@ pico_cli_run_interactive(int argc, char** argv)
             break;
         } else if (strcmp(line, "/help") == 0) {
             print_cli_usage();
+        } else if (line[0] == '!') {
+            const char* cmd = line + 1;
+            while (*cmd == ' ') {
+                cmd++;
+            }
+            if (cmd[0]) {
+                coding_shell_result_t sres;
+                coding_shell_run(ws_real,
+                                 NULL,
+                                 cmd,
+                                 AI_SANDBOX_DANGER_FULL_ACCESS,
+                                 true,
+                                 60000,
+                                 &g_cli_cancel,
+                                 shell_print_chunk,
+                                 NULL,
+                                 &sres);
+                printf("[exit %d%s%s]\n",
+                       sres.exit_code,
+                       sres.timed_out ? " timed out" : "",
+                       sres.cancelled ? " cancelled" : "");
+                coding_shell_result_free(&sres);
+            }
         } else if (strcmp(line, "/clear") == 0) {
             csilk_json_free(history);
             history = csilk_json_array();
             ai_approval_session_cache_clear(&cache);
-            printf("Conversation and session approvals cleared.\n");
+            pico_undo_stack_clear(&undo_stack);
+            pico_cli_session_generate_id(session_id, sizeof(session_id));
+            total_tokens = 0;
+            total_tool_calls = 0;
+            total_cost = 0.0;
+            printf("Conversation and session approvals cleared (new session: %s).\n", session_id);
+        } else if (strcmp(line, "/mode") == 0) {
+            printf("sandbox=%s approval=%s\n",
+                   ai_sandbox_mode_to_string(cur_sandbox),
+                   ai_approval_policy_to_string(cur_approval));
+        } else if (strncmp(line, "/mode ", 6) == 0) {
+            const char* m = line + 6;
+            if (strcmp(m, "plan") == 0) {
+                cur_sandbox = AI_SANDBOX_READ_ONLY;
+                cur_approval = AI_APPROVAL_ON_REQUEST;
+                printf("Mode: plan (read-only + on-request)\n");
+            } else if (strcmp(m, "edit") == 0) {
+                cur_sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+                cur_approval = AI_APPROVAL_ON_REQUEST;
+                printf("Mode: edit (workspace-write + on-request)\n");
+            } else if (strcmp(m, "auto") == 0 || strcmp(m, "yolo") == 0) {
+                cur_sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+                cur_approval = AI_APPROVAL_NEVER;
+                printf("Mode: auto (workspace-write + never)\n");
+            } else {
+                printf("Unknown mode: %s (expected plan | edit | auto)\n", m);
+            }
         } else if (strncmp(line, "/cwd ", 5) == 0) {
             char next_real[PATH_MAX];
             if (realpath(line + 5, next_real)) {
@@ -750,35 +1111,224 @@ pico_cli_run_interactive(int argc, char** argv)
         } else if (strncmp(line, "/approval ", 10) == 0) {
             cur_approval = ai_approval_policy_from_string(line + 10);
             printf("Approval policy: %s\n", ai_approval_policy_to_string(cur_approval));
+        } else if (strcmp(line, "/model") == 0) {
+            char list_buf[2048];
+            pico_cli_format_models_list(cur_provider, cur_model, list_buf, sizeof(list_buf));
+            printf("%s\n", list_buf);
         } else if (strncmp(line, "/model ", 7) == 0) {
-            snprintf(cur_model, sizeof(cur_model), "%s", line + 7);
-            printf("Model set to: %s\n", cur_model);
-        } else if (strcmp(line, "/diff") == 0) {
-            char* br = NULL;
-            char* st = NULL;
-            char* df = NULL;
-            coding_get_git_diff(ws_real, &br, &st, &df);
-            printf("Branch: %s\n%s\n%s\n", br ? br : "", st ? st : "", df ? df : "");
-            free(br);
-            free(st);
-            free(df);
+            const char* arg = line + 7;
+            const char* slash = strchr(arg, '/');
+            if (slash && slash > arg && slash[1]) {
+                size_t plen = (size_t)(slash - arg);
+                if (plen >= sizeof(cur_provider)) {
+                    plen = sizeof(cur_provider) - 1;
+                }
+                memcpy(cur_provider, arg, plen);
+                cur_provider[plen] = '\0';
+                snprintf(cur_model, sizeof(cur_model), "%s", slash + 1);
+                printf("Provider/model set to: %s/%s\n", cur_provider, cur_model);
+            } else {
+                snprintf(cur_model, sizeof(cur_model), "%s", arg);
+                printf("Model set to: %s\n", cur_model);
+            }
+        } else if (strcmp(line, "/provider") == 0) {
+            char list_buf[2048];
+            pico_cli_format_models_list(cur_provider, cur_model, list_buf, sizeof(list_buf));
+            printf("%s\n", list_buf);
+        } else if (strncmp(line, "/provider ", 10) == 0) {
+            snprintf(cur_provider, sizeof(cur_provider), "%s", line + 10);
+            printf("Provider set to: %s\n", cur_provider);
+        } else if (strcmp(line, "/thinking") == 0) {
+            cur_thinking = !cur_thinking;
+            printf("Thinking mode: %s\n", cur_thinking ? "ON" : "OFF");
+        } else if (strcmp(line, "/diff") == 0 || strncmp(line, "/diff ", 6) == 0) {
+            if (strncmp(line, "/diff ", 6) == 0 && line[6]) {
+                char cmd[PATH_MAX + 64];
+                snprintf(cmd, sizeof(cmd), "git diff HEAD -- '%s'", line + 6);
+                coding_shell_result_t sres;
+                coding_shell_run(ws_real,
+                                 NULL,
+                                 cmd,
+                                 AI_SANDBOX_READ_ONLY,
+                                 false,
+                                 4000,
+                                 NULL,
+                                 shell_print_chunk,
+                                 NULL,
+                                 &sres);
+                coding_shell_result_free(&sres);
+            } else {
+                char* br = NULL;
+                char* st = NULL;
+                char* df = NULL;
+                coding_get_git_diff(ws_real, &br, &st, &df);
+                printf("Branch: %s\n%s\n%s\n", br ? br : "", st ? st : "", df ? df : "");
+                free(br);
+                free(st);
+                free(df);
+            }
+        } else if (strcmp(line, "/undo") == 0) {
+            char   summary[512] = {0};
+            size_t hlen = csilk_json_array_size(history);
+            int    cnt = pico_undo_pop_and_restore(&undo_stack, summary, sizeof(summary), &hlen);
+            if (cnt > 0) {
+                truncate_history_to(&history, hlen);
+                plain_save_session(session_id,
+                                   ws_real,
+                                   cur_provider,
+                                   cur_model,
+                                   cur_sandbox,
+                                   cur_approval,
+                                   total_tokens,
+                                   total_cost,
+                                   history);
+                printf("Undid %d file(s): %s\n", cnt, summary);
+            } else {
+                printf("Nothing to undo.\n");
+            }
+        } else if (strcmp(line, "/compact") == 0 || strncmp(line, "/compact ", 9) == 0) {
+            size_t before = pico_cli_estimate_history_tokens(history);
+            compact_history_inplace(&history, strncmp(line, "/compact ", 9) == 0 ? line + 9 : NULL);
+            size_t after = pico_cli_estimate_history_tokens(history);
+            plain_save_session(session_id,
+                               ws_real,
+                               cur_provider,
+                               cur_model,
+                               cur_sandbox,
+                               cur_approval,
+                               total_tokens,
+                               total_cost,
+                               history);
+            printf("Compacted history (~%zu -> ~%zu est. tokens).\n", before, after);
+        } else if (strcmp(line, "/status") == 0 || strcmp(line, "/stats") == 0 ||
+                   strcmp(line, "/cost") == 0) {
+            printf("Session:  %s\n"
+                   "Messages: %zu (~%zu est. tokens)\n"
+                   "Usage:    %d tokens, %d tool calls, $%.4f\n"
+                   "Mode:     %s / %s\n"
+                   "Model:    %s%s%s\n",
+                   session_id,
+                   csilk_json_array_size(history),
+                   pico_cli_estimate_history_tokens(history),
+                   total_tokens,
+                   total_tool_calls,
+                   total_cost,
+                   ai_sandbox_mode_to_string(cur_sandbox),
+                   ai_approval_policy_to_string(cur_approval),
+                   cur_provider[0] ? cur_provider : "default",
+                   cur_model[0] ? "/" : "",
+                   cur_model[0] ? cur_model : "");
+        } else if (strcmp(line, "/sessions") == 0 || strcmp(line, "/sessions all") == 0) {
+            bool all = (strcmp(line, "/sessions all") == 0);
+            pico_cli_session_meta_t items[12];
+            int cnt = pico_cli_session_list(all ? NULL : ws_real, items, 12);
+            if (cnt == 0) {
+                printf("No saved sessions found.\n");
+            } else {
+                for (int i = 0; i < cnt; i++) {
+                    printf("  [%d] %s  (%d msgs, %d tok)  %s\n",
+                           i + 1,
+                           items[i].id,
+                           items[i].message_count,
+                           items[i].total_tokens,
+                           items[i].title[0] ? items[i].title : "(untitled)");
+                }
+            }
+        } else if (strncmp(line, "/resume ", 8) == 0) {
+            const char* arg = line + 8;
+            char        target[64] = {0};
+            int         idx = atoi(arg);
+            if (idx > 0 && idx <= 12) {
+                pico_cli_session_meta_t items[12];
+                int cnt = pico_cli_session_list(ws_real, items, 12);
+                if (idx <= cnt) {
+                    snprintf(target, sizeof(target), "%s", items[idx - 1].id);
+                }
+            }
+            if (!target[0]) {
+                snprintf(target, sizeof(target), "%s", arg);
+            }
+            pico_cli_session_meta_t loaded;
+            csilk_json_t*           lhist = NULL;
+            if (pico_cli_session_load(target, &loaded, &lhist) == 0 && lhist) {
+                csilk_json_free(history);
+                history = lhist;
+                snprintf(session_id, sizeof(session_id), "%s", loaded.id);
+                total_tokens = loaded.total_tokens;
+                total_cost = loaded.total_cost;
+                pico_undo_stack_clear(&undo_stack);
+                printf("Resumed session %s (%zu messages).\n",
+                       session_id,
+                       csilk_json_array_size(history));
+            } else {
+                printf("Session not found: %s\n", arg);
+            }
+        } else if (strcmp(line, "/export") == 0 || strncmp(line, "/export ", 8) == 0) {
+            char out_path[PATH_MAX + 128];
+            if (strncmp(line, "/export ", 8) == 0 && line[8]) {
+                snprintf(out_path, sizeof(out_path), "%s", line + 8);
+            } else {
+                snprintf(out_path, sizeof(out_path), "%s/pico-session-%s.md", ws_real, session_id);
+            }
+            if (pico_cli_export_markdown(out_path, ws_real, cur_model, history) == 0) {
+                printf("Exported session to %s\n", out_path);
+            } else {
+                printf("Failed to export session to %s\n", out_path);
+            }
+        } else if (strcmp(line, "/init") == 0) {
+            char agents_path[PATH_MAX + 32];
+            snprintf(agents_path, sizeof(agents_path), "%s/AGENTS.md", ws_real);
+            if (access(agents_path, F_OK) == 0) {
+                printf("AGENTS.md already exists at %s\n", agents_path);
+            } else {
+                FILE* fp = fopen(agents_path, "wb");
+                if (fp) {
+                    fprintf(fp,
+                            "# AGENTS.md\n\n"
+                            "## Build & Test\n"
+                            "- Describe build and verification commands here.\n\n"
+                            "## Conventions\n"
+                            "- Keep edits minimal, idiomatic, and verified.\n");
+                    fclose(fp);
+                    printf("Created %s\n", agents_path);
+                } else {
+                    printf("Failed to create %s\n", agents_path);
+                }
+            }
         } else {
+            ai_runtime_stats_t st;
+            memset(&st, 0, sizeof(st));
             run_single_turn(ws_real,
                             cur_sandbox,
                             cur_approval,
                             cur_provider,
                             cur_model,
                             opts.max_turns,
-                            opts.enable_thinking,
+                            cur_thinking,
                             false,
                             &cache,
-                            history,
+                            &undo_stack,
+                            &history,
                             line,
-                            true);
+                            true,
+                            &st);
+            total_tokens += st.total_tokens;
+            total_tool_calls += st.tool_calls_count;
+            total_cost += st.total_cost;
+            plain_save_session(session_id,
+                               ws_real,
+                               cur_provider,
+                               cur_model,
+                               cur_sandbox,
+                               cur_approval,
+                               total_tokens,
+                               total_cost,
+                               history);
         }
     }
 
     free(line);
+    pico_undo_stack_free(&undo_stack);
     csilk_json_free(history);
     ai_approval_session_cache_free(&cache);
     pico_local_runtime_shutdown();

@@ -250,8 +250,17 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
     clock_gettime(CLOCK_MONOTONIC, &start_ts);
 
     int max_turns = (ctx->limits.max_iterations > 0) ? ctx->limits.max_iterations : 10;
-    if (ctx->enable_coding_tools && max_turns <= 10) {
-        max_turns = 40;
+    if (ctx->enable_coding_tools) {
+        if (max_turns <= 10) {
+            max_turns = 40;
+        }
+        if (ctx->limits.token_budget == 32768) {
+            ctx->limits.token_budget = 0;
+        }
+        if (ctx->limits.tool_budget == 15) {
+            int min_tb = max_turns * 6;
+            ctx->limits.tool_budget = min_tb > 120 ? min_tb : 120;
+        }
     }
     int got_text = 0;
     int model_call_failed = 0;
