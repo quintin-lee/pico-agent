@@ -687,7 +687,7 @@ tui_restore_terminal(void)
         return;
     }
     g_term_raw_active = 0;
-    const char* seq = "\x1b[?2026l\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?25h";
+    const char* seq = "\x1b[?2026l\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?1007h\x1b[?25h\x1b[?1049l";
     ssize_t     r = write(STDOUT_FILENO, seq, strlen(seq));
     (void)r;
     if (g_orig_stderr_fd >= 0) {
@@ -780,12 +780,6 @@ typedef struct {
     int          scroll_offset;
     int          last_max_scroll;
     int          last_total_lines;
-    size_t       inline_committed_entries;
-    size_t       inline_committed_lines;
-    int          inline_live_rows;
-    int          inline_cursor_row;
-    bool         inline_needs_full_redraw;
-    bool         inline_clear_scrollback;
     bool         show_thinking;
     bool         expand_outputs;
     bool         ctrl_c_warned;
@@ -970,11 +964,6 @@ tui_add_entry_locked(tui_app_t* app, entry_kind_t kind, const char* title, const
         if (app->active_shell_entry_idx > 0) {
             app->active_shell_entry_idx--;
         }
-        if (app->inline_committed_entries > 0) {
-            app->inline_committed_entries--;
-        } else {
-            app->inline_committed_lines = 0;
-        }
     }
     if (app->entry_count >= app->entry_cap) {
         size_t       ncap = (app->entry_cap == 0) ? 32 : app->entry_cap * 2;
@@ -1070,10 +1059,6 @@ tui_rebuild_transcript_from_history_locked(tui_app_t* app)
     app->has_active_asst = false;
     app->has_active_think = false;
     app->scroll_offset = 0;
-    app->inline_committed_entries = 0;
-    app->inline_committed_lines = 0;
-    app->inline_needs_full_redraw = true;
-    app->inline_clear_scrollback = true;
 
     if (!app->history || !csilk_json_is_array(app->history)) {
         return;
@@ -1745,6 +1730,15 @@ tui_on_steer_poll(char* out_msg, size_t cap, void* udata)
         tui_wake(app);
     }
     return got;
+}
+
+static void
+tui_apply_mouse_scroll_seq(bool enabled)
+{
+    const char* seq = enabled ? "\x1b[?1000h\x1b[?1006h"
+                              : "\x1b[?1000l\x1b[?1006l\x1b[?1007h";
+    ssize_t     r = write(STDOUT_FILENO, seq, strlen(seq));
+    (void)r;
 }
 
 static void
@@ -2806,12 +2800,13 @@ tui_modal_open_personality(tui_app_t* app)
 static void
 tui_modal_fill_features(tui_app_t* app, int keep_sel)
 {
-    bool f_ws = false, f_ac = false, f_bl = false, f_th = false;
+    bool f_ws = false, f_ac = false, f_bl = false, f_th = false, f_ms = false;
     pthread_mutex_lock(&app->state_lock);
     f_ws = app->enable_web_search;
     f_ac = (app->auto_compact_pct >= 0);
     f_bl = app->enable_bell;
     f_th = app->enable_thinking;
+    f_ms = app->mouse_scroll_enabled;
     pthread_mutex_unlock(&app->state_lock);
     bool f_hk = coding_hooks_is_enabled();
     bool f_mp = coding_local_mcp_is_pool_enabled();
@@ -2857,6 +2852,12 @@ tui_modal_fill_features(tui_app_t* app, int keep_sel)
                    "thinking",
                    "",
                    f_th);
+    tui_modal_push(app,
+                   f_ms ? "[x] mouse_scroll" : "[ ] mouse_scroll",
+                   "Mouse wheel scrolling (Alt+M to toggle for drag select)",
+                   "mouse_scroll",
+                   "",
+                   f_ms);
     if (keep_sel >= 0 && (size_t)keep_sel < app->modal_count) {
         app->modal_sel = keep_sel;
     } else {
@@ -2979,9 +2980,15 @@ tui_toggle_feature_item(tui_app_t* app, const char* feat, int keep_sel)
         app->enable_thinking = !app->enable_thinking;
         app->show_thinking = app->enable_thinking;
         next_val = app->enable_thinking;
-        app->inline_needs_full_redraw = true;
-        app->inline_clear_scrollback = true;
         pthread_mutex_unlock(&app->state_lock);
+    } else if (strcmp(feat, "mouse_scroll") == 0) {
+        pthread_mutex_lock(&app->state_lock);
+        app->mouse_scroll_enabled = !app->mouse_scroll_enabled;
+        next_val = app->mouse_scroll_enabled;
+        pthread_mutex_unlock(&app->state_lock);
+        tui_apply_mouse_scroll_seq(next_val);
+        tui_modal_fill_features(app, keep_sel);
+        return;
     } else {
         return;
     }
@@ -3300,8 +3307,6 @@ tui_modal_apply_selected(tui_app_t* app)
     } else if (kind == MODAL_THEME) {
         pthread_mutex_lock(&app->state_lock);
         snprintf(app->theme, sizeof(app->theme), "%.15s", sel.value);
-        app->inline_needs_full_redraw = true;
-        app->inline_clear_scrollback = true;
         pthread_mutex_unlock(&app->state_lock);
         char msg[96];
         snprintf(msg, sizeof(msg), "Theme set to '%.15s'.", sel.value);
@@ -3414,7 +3419,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
         sb_append(&b,
                   "Syntax: !<cmd> shell  |  @path attach  |  $skill invoke\n"
                   "Keys:   Enter send · Ctrl+J nl · Shift+Tab mode · Ctrl+F find\n"
-                  "        Scroll natively with mouse wheel/scrollbar · Ctrl+O expand · Alt+R /retry · Ctrl+C/D");
+                  "        Wheel/PgUp/PgDn/Shift+↑↓ scroll · Ctrl+O expand · Alt+M mouse · Alt+R /retry");
         tui_add_system_msg(app, b.data ? b.data : "");
         sb_free(&b);
         return;
@@ -3465,10 +3470,6 @@ tui_handle_slash(tui_app_t* app, const char* line)
         }
         app->entry_count = 0;
         app->scroll_offset = 0;
-        app->inline_committed_entries = 0;
-        app->inline_committed_lines = 0;
-        app->inline_needs_full_redraw = true;
-        app->inline_clear_scrollback = true;
         app->has_active_asst = false;
         app->has_active_think = false;
         app->active_plan_summary[0] = '\0';
@@ -3708,15 +3709,25 @@ tui_handle_slash(tui_app_t* app, const char* line)
         app->enable_thinking = !app->enable_thinking;
         app->show_thinking = !app->show_thinking;
         bool on = app->enable_thinking;
-        app->inline_needs_full_redraw = true;
-        app->inline_clear_scrollback = true;
         pthread_mutex_unlock(&app->state_lock);
         tui_add_system_msg(app, on ? "Thinking mode: ON" : "Thinking mode: OFF");
         return;
     }
     if (strcmp(line, "/mouse") == 0 || strncmp(line, "/mouse ", 7) == 0) {
+        pthread_mutex_lock(&app->state_lock);
+        if (strcmp(line, "/mouse on") == 0) {
+            app->mouse_scroll_enabled = true;
+        } else if (strcmp(line, "/mouse off") == 0) {
+            app->mouse_scroll_enabled = false;
+        } else {
+            app->mouse_scroll_enabled = !app->mouse_scroll_enabled;
+        }
+        bool on = app->mouse_scroll_enabled;
+        pthread_mutex_unlock(&app->state_lock);
+        tui_apply_mouse_scroll_seq(on);
         tui_add_system_msg(app,
-                           "Inline scrollback mode is active: native mouse-wheel scrolling and drag selection work simultaneously.");
+                           on ? "SGR mouse capture: ON (hold Shift+drag to select; Alt+M or /mouse off for native drag + alt-scroll)"
+                              : "SGR mouse capture: OFF (native drag selection + terminal alternate-scroll enabled)");
         return;
     }
     if (strcmp(line, "/retry") == 0) {
@@ -4272,8 +4283,6 @@ tui_handle_slash(tui_app_t* app, const char* line)
         }
         pthread_mutex_lock(&app->state_lock);
         snprintf(app->theme, sizeof(app->theme), "%s", t);
-        app->inline_needs_full_redraw = true;
-        app->inline_clear_scrollback = true;
         pthread_mutex_unlock(&app->state_lock);
         char msg[96];
         snprintf(msg, sizeof(msg), "Theme set to '%s'.", t);
@@ -5633,156 +5642,6 @@ build_composer_lines(const char*  buf,
 }
 
 static void
-tui_render_entry_lines(vlines_t*        vl,
-                       const tui_app_t* app,
-                       size_t           idx,
-                       int              cols,
-                       bool             show_think,
-                       bool             expand)
-{
-    const tui_entry_t* e = &app->entries[idx];
-    switch (e->kind) {
-    case ENTRY_BANNER:
-        render_banner_card(vl, app, cols);
-        vl_push_owned(vl, strdup(""));
-        break;
-    case ENTRY_USER:
-        vl_push_wrapped(vl, "› ", ANSI_BOLD ANSI_CYAN, e->text.data ? e->text.data : "", cols);
-        vl_push_owned(vl, strdup(""));
-        break;
-    case ENTRY_ASSISTANT:
-        render_assistant_markdown(vl, e->text.data ? e->text.data : "", cols);
-        vl_push_owned(vl, strdup(""));
-        break;
-    case ENTRY_THINKING:
-        if (show_think) {
-            vl_push_wrapped(vl, "  · thinking: ", ANSI_DIM, e->text.data ? e->text.data : "", cols);
-        } else {
-            char sum[96];
-            snprintf(sum, sizeof(sum), "  · [thinking %zu bytes — Ctrl+T to toggle]", e->text.len);
-            vl_push_wrapped(vl, "", ANSI_DIM, sum, cols);
-        }
-        break;
-    case ENTRY_TOOL: {
-        char dur[32] = {0};
-        if (e->done && e->elapsed_ms >= 0) {
-            if (e->elapsed_ms < 1000) {
-                snprintf(dur, sizeof(dur), " (%lldms)", (long long)e->elapsed_ms);
-            } else {
-                snprintf(dur, sizeof(dur), " (%.1fs)", (double)e->elapsed_ms / 1000.0);
-            }
-        }
-        char head[800];
-        snprintf(head,
-                 sizeof(head),
-                 "%s %s %s%s",
-                 e->done ? (e->is_err ? "✗" : "✓") : "⟳",
-                 e->title,
-                 e->args,
-                 dur);
-        vl_push_wrapped(vl,
-                        "  ",
-                        e->is_err ? ANSI_RED : (e->done ? ANSI_GREEN : ANSI_YELLOW),
-                        head,
-                        cols);
-        if (e->output.data && e->output.len > 0) {
-            const char* op = e->output.data;
-            size_t      olen = e->output.len;
-            int         max_tail = expand ? 100000 : 8;
-            int         nl_seen = 0;
-            size_t      tail_start = olen;
-            while (tail_start > 0) {
-                tail_start--;
-                if (op[tail_start] == '\n') {
-                    nl_seen++;
-                    if (nl_seen >= max_tail + 1) {
-                        tail_start++;
-                        break;
-                    }
-                }
-            }
-            if (tail_start > 0) {
-                vl_push_wrapped(vl, "    │ ", ANSI_DIM, "... (earlier output hidden — Ctrl+O expand)", cols);
-            }
-            vl_push_wrapped(vl, "    │ ", ANSI_DIM, op + tail_start, cols);
-        }
-        if (e->done && e->text.data && e->text.len > 0) {
-            vl_push_wrapped(vl, "    → ", e->is_err ? ANSI_RED : ANSI_DIM, e->text.data, cols);
-        }
-        break;
-    }
-    case ENTRY_DIFF:
-        render_diff_lines(vl, e->title, e->text.data ? e->text.data : "", cols, expand);
-        vl_push_owned(vl, strdup(""));
-        break;
-    case ENTRY_PLAN:
-        render_plan_lines(vl, e->text.data ? e->text.data : "", cols);
-        vl_push_owned(vl, strdup(""));
-        break;
-    case ENTRY_ERROR:
-        vl_push_wrapped(vl, "✗ ", ANSI_BOLD ANSI_RED, e->text.data ? e->text.data : "", cols);
-        vl_push_owned(vl, strdup(""));
-        break;
-    case ENTRY_SYSTEM:
-    default:
-        vl_push_wrapped(vl, "  ", ANSI_DIM, e->text.data ? e->text.data : "", cols);
-        break;
-    }
-}
-
-static bool
-tui_entry_is_finalized(const tui_app_t* app, size_t idx)
-{
-    if (idx >= app->entry_count) {
-        return false;
-    }
-    const tui_entry_t* e = &app->entries[idx];
-    if (e->kind == ENTRY_TOOL && !e->done) {
-        return false;
-    }
-    if (e->kind == ENTRY_ASSISTANT && app->has_active_asst && idx == app->active_asst_idx) {
-        return false;
-    }
-    if (e->kind == ENTRY_THINKING && app->has_active_think && idx == app->active_think_idx) {
-        return false;
-    }
-    return true;
-}
-
-static void
-tui_inline_clear_live(tui_app_t* app)
-{
-    pthread_mutex_lock(&app->state_lock);
-    if (app->inline_live_rows > 0) {
-        sbuf_t seq = {0};
-        sb_append(&seq, ANSI_SYNC_BEGIN);
-        if (app->inline_cursor_row > 0) {
-            sb_printf(&seq, "\x1b[%dA", app->inline_cursor_row);
-        }
-        sb_append(&seq, "\r\x1b[J" ANSI_SHOW_CURSOR ANSI_SYNC_END);
-        app->inline_live_rows = 0;
-        app->inline_cursor_row = 0;
-        pthread_mutex_unlock(&app->state_lock);
-        if (seq.data && seq.len > 0) {
-            size_t off = 0;
-            while (off < seq.len) {
-                ssize_t w = write(STDOUT_FILENO, seq.data + off, seq.len - off);
-                if (w < 0) {
-                    if (errno == EINTR) {
-                        continue;
-                    }
-                    break;
-                }
-                off += (size_t)w;
-            }
-        }
-        sb_free(&seq);
-        return;
-    }
-    pthread_mutex_unlock(&app->state_lock);
-}
-
-static void
 tui_render_frame(tui_app_t* app)
 {
     static const char* const k_spin[] = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"};
@@ -6120,11 +5979,12 @@ tui_render_frame(tui_app_t* app)
         &cur_cline,
         &cur_ccol);
 
-    /* Inline primary-screen row budget (strictly <= rows):
-     * max_live_transcript + ap_vis + hint_vis + status_vis + queued_vis + status_bar(1) + vis_clines + footer(1) <= rows */
-    int status_bar_rows = rows >= 4 ? 1 : 0;
+    /* Strict exact row budget:
+     * header_rows(2) + view_rows + ap_vis + hint_vis + comp_sep(1) + vis_clines + footer(1) == rows */
+    int header_rows = rows >= 2 ? 2 : rows;
     int footer_rows = rows >= 3 ? 1 : 0;
-    int avail_body = rows - status_bar_rows - footer_rows;
+    int comp_sep_rows = rows >= 4 ? 1 : 0;
+    int avail_body = rows - header_rows - footer_rows - comp_sep_rows;
     if (avail_body < 0) {
         avail_body = 0;
     }
@@ -6133,8 +5993,10 @@ tui_render_frame(tui_app_t* app)
     if (vis_clines < 1) {
         vis_clines = 1;
     }
-    if (vis_clines > avail_body) {
+    if (avail_body <= 1) {
         vis_clines = avail_body;
+    } else if (vis_clines > avail_body - 1) {
+        vis_clines = avail_body - 1;
     }
     int comp_scroll = 0;
     if (vis_clines > 0) {
@@ -6149,150 +6011,258 @@ tui_render_frame(tui_app_t* app)
         }
     }
 
-    int rem = avail_body - vis_clines;
-    int status_vis = (running && !ap_pending && app->modal_kind == MODAL_NONE && rem >= 2) ? 1 : 0;
-    rem -= status_vis;
-    int queued_vis = ((app->queued_prompt.len > 0 || app->steer_prompt.len > 0) && !ap_pending &&
-                      !ui_pending && app->modal_kind == MODAL_NONE && rem >= 2)
+    int rem_for_view_and_overlays = avail_body - vis_clines;
+    int status_vis = (running && !ap_pending && app->modal_kind == MODAL_NONE &&
+                      rem_for_view_and_overlays >= 2)
                          ? 1
                          : 0;
-    rem -= queued_vis;
+    rem_for_view_and_overlays -= status_vis;
+    int queued_vis = ((app->queued_prompt.len > 0 || app->steer_prompt.len > 0) && !ap_pending &&
+                      !ui_pending && app->modal_kind == MODAL_NONE &&
+                      rem_for_view_and_overlays >= 2)
+                         ? 1
+                         : 0;
+    rem_for_view_and_overlays -= queued_vis;
+    int min_view = rem_for_view_and_overlays >= 1 ? 1 : 0;
+    int max_overlay = rem_for_view_and_overlays - min_view;
     int ap_vis = (int)ap_lines.count;
-    if (ap_vis > rem) {
-        ap_vis = rem;
+    if (ap_vis > max_overlay) {
+        ap_vis = max_overlay;
     }
-    rem -= ap_vis;
     int hint_vis = hint_count;
-    if (hint_vis > rem) {
-        hint_vis = rem;
+    if (ap_vis + hint_vis > max_overlay) {
+        hint_vis = max_overlay - ap_vis;
+        if (hint_vis < 0) {
+            hint_vis = 0;
+        }
     }
-    rem -= hint_vis;
-    int max_live_transcript = rem > 0 ? rem : 0;
+    int view_rows = rem_for_view_and_overlays - ap_vis - hint_vis;
+    if (view_rows < 0) {
+        view_rows = 0;
+    }
+
+    /* Build transcript virtual lines */
+    vlines_t vl = {0};
+    for (size_t i = 0; i < app->entry_count; i++) {
+        const tui_entry_t* e = &app->entries[i];
+        switch (e->kind) {
+        case ENTRY_BANNER:
+            render_banner_card(&vl, app, cols);
+            vl_push_owned(&vl, strdup(""));
+            break;
+        case ENTRY_USER:
+            vl_push_wrapped(&vl, "› ", ANSI_BOLD ANSI_CYAN, e->text.data ? e->text.data : "", cols);
+            vl_push_owned(&vl, strdup(""));
+            break;
+        case ENTRY_ASSISTANT:
+            render_assistant_markdown(&vl, e->text.data ? e->text.data : "", cols);
+            vl_push_owned(&vl, strdup(""));
+            break;
+        case ENTRY_THINKING:
+            if (show_think) {
+                vl_push_wrapped(&vl, "  · thinking: ", ANSI_DIM, e->text.data ? e->text.data : "", cols);
+            } else {
+                char sum[96];
+                snprintf(sum, sizeof(sum), "  · [thinking %zu bytes — Ctrl+T to toggle]", e->text.len);
+                vl_push_wrapped(&vl, "", ANSI_DIM, sum, cols);
+            }
+            break;
+        case ENTRY_TOOL: {
+            char dur[32] = {0};
+            if (e->done && e->elapsed_ms >= 0) {
+                if (e->elapsed_ms < 1000) {
+                    snprintf(dur, sizeof(dur), " (%lldms)", (long long)e->elapsed_ms);
+                } else {
+                    snprintf(dur, sizeof(dur), " (%.1fs)", (double)e->elapsed_ms / 1000.0);
+                }
+            }
+            char head[800];
+            snprintf(head,
+                     sizeof(head),
+                     "%s %s %s%s",
+                     e->done ? (e->is_err ? "✗" : "✓") : "⟳",
+                     e->title,
+                     e->args,
+                     dur);
+            vl_push_wrapped(&vl,
+                            "  ",
+                            e->is_err ? ANSI_RED : (e->done ? ANSI_GREEN : ANSI_YELLOW),
+                            head,
+                            cols);
+            if (e->output.data && e->output.len > 0) {
+                const char* op = e->output.data;
+                size_t      olen = e->output.len;
+                int         max_tail = expand ? 100000 : 8;
+                int         nl_seen = 0;
+                size_t      tail_start = olen;
+                while (tail_start > 0) {
+                    tail_start--;
+                    if (op[tail_start] == '\n') {
+                        nl_seen++;
+                        if (nl_seen >= max_tail + 1) {
+                            tail_start++;
+                            break;
+                        }
+                    }
+                }
+                if (tail_start > 0) {
+                    vl_push_wrapped(&vl, "    │ ", ANSI_DIM, "... (earlier output hidden — Ctrl+O expand)", cols);
+                }
+                vl_push_wrapped(&vl, "    │ ", ANSI_DIM, op + tail_start, cols);
+            }
+            if (e->done && e->text.data && e->text.len > 0) {
+                vl_push_wrapped(&vl, "    → ", e->is_err ? ANSI_RED : ANSI_DIM, e->text.data, cols);
+            }
+            break;
+        }
+        case ENTRY_DIFF:
+            render_diff_lines(&vl, e->title, e->text.data ? e->text.data : "", cols, expand);
+            vl_push_owned(&vl, strdup(""));
+            break;
+        case ENTRY_PLAN:
+            render_plan_lines(&vl, e->text.data ? e->text.data : "", cols);
+            vl_push_owned(&vl, strdup(""));
+            break;
+        case ENTRY_ERROR:
+            vl_push_wrapped(&vl, "✗ ", ANSI_BOLD ANSI_RED, e->text.data ? e->text.data : "", cols);
+            vl_push_owned(&vl, strdup(""));
+            break;
+        case ENTRY_SYSTEM:
+        default:
+            vl_push_wrapped(&vl, "  ", ANSI_DIM, e->text.data ? e->text.data : "", cols);
+            break;
+        }
+    }
+
+    int total_lines = (int)vl.count;
+    int max_scroll = total_lines > view_rows ? (total_lines - view_rows) : 0;
+    /* Anchor viewport when user is scrolled up and new output streams in below */
+    if (app->scroll_offset > 0 && app->last_total_lines > 0 && total_lines > app->last_total_lines) {
+        app->scroll_offset += (total_lines - app->last_total_lines);
+    }
+    app->last_total_lines = total_lines;
+    if (app->scroll_offset > max_scroll) {
+        app->scroll_offset = max_scroll;
+    }
+    if (app->scroll_offset < 0) {
+        app->scroll_offset = 0;
+    }
+    app->last_max_scroll = max_scroll;
+    int start_line = max_scroll - app->scroll_offset;
 
     sbuf_t frame = {0};
-    sb_append(&frame, ANSI_SYNC_BEGIN ANSI_HIDE_CURSOR);
+    sb_append(&frame, ANSI_SYNC_BEGIN ANSI_HIDE_CURSOR ANSI_HOME);
+    int cur_row = 1;
 
-    /* Rewind previous live region, or full-redraw scrollback on clear/resume/resize/toggle */
-    if (app->inline_needs_full_redraw) {
-        sb_append(&frame, app->inline_clear_scrollback ? "\x1b[3J\x1b[2J\x1b[H" : "\x1b[2J\x1b[H");
-        app->inline_committed_entries = 0;
-        app->inline_committed_lines = 0;
-        app->inline_live_rows = 0;
-        app->inline_cursor_row = 0;
-        app->inline_needs_full_redraw = false;
-        app->inline_clear_scrollback = false;
-    } else if (app->inline_live_rows > 0) {
-        if (app->inline_cursor_row > 0) {
-            sb_printf(&frame, "\x1b[%dA", app->inline_cursor_row);
+    /* Row 1: Header bar (clear-first row positioning prevents xenl last-column erasure) */
+    if (header_rows >= 1 && cur_row <= rows) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
+        sb_append(&frame, ANSI_BG_HEADER ANSI_BOLD ANSI_WHITE);
+        int right_w = utf8_display_width(status_right, strlen(status_right));
+        if (right_w > cols) {
+            right_w = cols;
         }
-        sb_append(&frame, "\r\x1b[J");
+        int max_left = cols - right_w;
+        int printed_w = (max_left > 0) ? sb_append_clipped(&frame, header_left, max_left) : 0;
+        for (int pad = printed_w; pad < cols - right_w; pad++) {
+            sb_append_n(&frame, " ", 1);
+        }
+        if (ap_pending) {
+            sb_append(&frame, ANSI_YELLOW);
+        } else if (running) {
+            sb_append(&frame, ANSI_CYAN);
+        } else if (app->sandbox == AI_SANDBOX_READ_ONLY) {
+            sb_append(&frame, ANSI_BLUE);
+        } else if (app->approval == AI_APPROVAL_NEVER) {
+            sb_append(&frame, ANSI_MAGENTA);
+        } else {
+            sb_append(&frame, ANSI_GREEN);
+        }
+        if (right_w > 0) {
+            sb_append_clipped(&frame, status_right, right_w);
+        }
+        sb_append(&frame, ANSI_RESET);
     }
 
-    /* Commit finalized entries once into the terminal's native scrollback buffer */
-    while (app->inline_committed_entries < app->entry_count &&
-           tui_entry_is_finalized(app, app->inline_committed_entries)) {
-        vlines_t evl = {0};
-        tui_render_entry_lines(&evl, app, app->inline_committed_entries, cols, show_think, expand);
-        size_t start = app->inline_committed_lines < evl.count ? app->inline_committed_lines : evl.count;
-        for (size_t k = start; k < evl.count; k++) {
-            sb_append(&frame, evl.items[k].text ? evl.items[k].text : "");
-            sb_append(&frame, "\r\n");
+    /* Row 2: Separator */
+    if (header_rows >= 2 && cur_row <= rows) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
+        sb_append(&frame, ANSI_DIM);
+        for (int i = 0; i < cols; i++) {
+            sb_append(&frame, "─");
         }
-        vl_free(&evl);
-        app->inline_committed_entries++;
-        app->inline_committed_lines = 0;
+        sb_append(&frame, ANSI_RESET);
     }
 
-    /* Collect remaining mutable entries; overflow-flush long streaming assistant/thinking lines */
-    vlines_t live_vl = {0};
-    if (app->inline_committed_entries < app->entry_count) {
-        vlines_t evl0 = {0};
-        tui_render_entry_lines(&evl0, app, app->inline_committed_entries, cols, show_think, expand);
-        size_t start0 = app->inline_committed_lines < evl0.count ? app->inline_committed_lines : evl0.count;
-        size_t rem0 = evl0.count - start0;
-        entry_kind_t k0 = app->entries[app->inline_committed_entries].kind;
-        if (max_live_transcript >= 2 && rem0 > (size_t)max_live_transcript &&
-            (k0 == ENTRY_ASSISTANT || k0 == ENTRY_THINKING)) {
-            size_t flush_n = rem0 - (size_t)max_live_transcript;
-            for (size_t k = 0; k < flush_n; k++) {
-                sb_append(&frame, evl0.items[start0 + k].text ? evl0.items[start0 + k].text : "");
-                sb_append(&frame, "\r\n");
-            }
-            start0 += flush_n;
-            app->inline_committed_lines += flush_n;
-        }
-        for (size_t k = start0; k < evl0.count; k++) {
-            vl_push_owned(&live_vl, strdup(evl0.items[k].text ? evl0.items[k].text : ""));
-        }
-        vl_free(&evl0);
-        for (size_t i = app->inline_committed_entries + 1; i < app->entry_count; i++) {
-            tui_render_entry_lines(&live_vl, app, i, cols, show_think, expand);
+    /* Transcript viewport rows */
+    for (int r = 0; r < view_rows && cur_row <= rows; r++) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
+        int idx = start_line + r;
+        if (r == view_rows - 1 && app->scroll_offset > 0) {
+            char scmsg[128];
+            snprintf(scmsg,
+                     sizeof(scmsg),
+                     "  [scrolled ↑ %d/%d lines — Wheel/PgDn/End to follow]",
+                     app->scroll_offset,
+                     max_scroll);
+            sb_append(&frame, ANSI_YELLOW);
+            sb_append_clipped(&frame, scmsg, cols);
+            sb_append(&frame, ANSI_RESET);
+        } else if (idx >= 0 && idx < total_lines) {
+            sb_append(&frame, vl.items[idx].text ? vl.items[idx].text : "");
         }
     }
 
-    app->last_total_lines = (int)live_vl.count;
-    app->last_max_scroll = 0;
-    app->scroll_offset = 0;
-
-    /* Assemble ephemeral live bottom frame (strictly <= rows) */
-    vlines_t live_frame = {0};
-    int      live_start = (int)live_vl.count > max_live_transcript
-                              ? ((int)live_vl.count - max_live_transcript)
-                              : 0;
-    for (int i = live_start; i < (int)live_vl.count; i++) {
-        vl_push_owned(&live_frame, strdup(live_vl.items[i].text ? live_vl.items[i].text : ""));
-    }
-
-    /* Approval / modal / request_user_input overlay rows */
+    /* Approval overlay rows (keep top header & bottom action/feedback bar visible when tight) */
     int ap_fb_row = -1;
-    for (int i = 0; i < ap_vis; i++) {
+    for (int i = 0; i < ap_vis && cur_row <= rows; i++) {
         size_t src_idx = (size_t)i;
         if (ap_vis < (int)ap_lines.count && i == ap_vis - 1) {
             src_idx = ap_lines.count - 1;
         }
         if (ap_fb_mode && src_idx == ap_lines.count - 1) {
-            ap_fb_row = (int)live_frame.count;
+            ap_fb_row = cur_row;
         }
-        vl_push_owned(&live_frame, strdup(ap_lines.items[src_idx].text ? ap_lines.items[src_idx].text : ""));
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
+        sb_append(&frame, ap_lines.items[src_idx].text ? ap_lines.items[src_idx].text : "");
     }
 
     /* Autocomplete popup rows */
-    for (int i = 0; i < hint_vis; i++) {
-        sbuf_t row = {0};
-        bool   selected = (i == app->popup_sel);
+    for (int i = 0; i < hint_vis && cur_row <= rows; i++) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
+        bool selected = (i == app->popup_sel);
         if (pkind == POPUP_SLASH) {
             const slash_cmd_t* sc = &k_slash_cmds[hint_indices[i]];
             char               row_plain[256];
             snprintf(row_plain, sizeof(row_plain), "  %-12s %s", sc->cmd, sc->desc);
-            sb_append(&row, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
-            sb_append_clipped(&row, row_plain, cols);
-            sb_append(&row, ANSI_RESET);
+            sb_append(&frame, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
+            sb_append_clipped(&frame, row_plain, cols);
+            sb_append(&frame, ANSI_RESET);
         } else if (pkind == POPUP_AT_FILE && i < app->at_cache_count) {
             char row_plain[512];
             snprintf(row_plain, sizeof(row_plain), "  @%s", app->at_cache_items[i]);
-            sb_append(&row, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
-            sb_append_clipped(&row, row_plain, cols);
-            sb_append(&row, ANSI_RESET);
+            sb_append(&frame, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
+            sb_append_clipped(&frame, row_plain, cols);
+            sb_append(&frame, ANSI_RESET);
         } else if (pkind == POPUP_SKILL && i < app->skill_cache_count) {
             char row_plain[320];
             snprintf(row_plain, sizeof(row_plain), "  $%-16s %s", app->skill_cache_names[i], app->skill_cache_descs[i]);
-            sb_append(&row, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
-            sb_append_clipped(&row, row_plain, cols);
-            sb_append(&row, ANSI_RESET);
+            sb_append(&frame, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
+            sb_append_clipped(&frame, row_plain, cols);
+            sb_append(&frame, ANSI_RESET);
         } else if (pkind == POPUP_PROMPT && i < app->skill_cache_count) {
             char row_plain[320];
             snprintf(row_plain, sizeof(row_plain), "  /prompts:%-14s %s", app->skill_cache_names[i], app->skill_cache_descs[i]);
-            sb_append(&row, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
-            sb_append_clipped(&row, row_plain, cols);
-            sb_append(&row, ANSI_RESET);
+            sb_append(&frame, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
+            sb_append_clipped(&frame, row_plain, cols);
+            sb_append(&frame, ANSI_RESET);
         }
-        vl_push_owned(&live_frame, row.data ? row.data : strdup(""));
     }
 
-    /* Live working status row above status bar / composer */
-    if (status_vis) {
-        sbuf_t row = {0};
-        long   elapsed = (long)(time(NULL) - turn_start);
+    /* Live working status row above composer */
+    if (status_vis && cur_row <= rows) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
+        long elapsed = (long)(time(NULL) - turn_start);
         if (elapsed < 0) {
             elapsed = 0;
         }
@@ -6313,15 +6283,14 @@ tui_render_frame(tui_app_t* app)
                      app->active_status_text[0] ? app->active_status_text : "Working",
                      elapsed);
         }
-        sb_append(&row, ANSI_CYAN);
-        sb_append_clipped(&row, sline, cols);
-        sb_append(&row, ANSI_RESET);
-        vl_push_owned(&live_frame, row.data ? row.data : strdup(""));
+        sb_append(&frame, ANSI_CYAN);
+        sb_append_clipped(&frame, sline, cols);
+        sb_append(&frame, ANSI_RESET);
     }
 
     /* Queued follow-up / steer prompt banner */
-    if (queued_vis) {
-        sbuf_t row = {0};
+    if (queued_vis && cur_row <= rows) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
         sbuf_t qsan = {0};
         char   qline[320];
         if (app->steer_prompt.len > 0) {
@@ -6344,48 +6313,26 @@ tui_render_frame(tui_app_t* app)
                      qsan.data ? qsan.data : "");
         }
         sb_free(&qsan);
-        sb_append(&row, ANSI_YELLOW);
-        sb_append_clipped(&row, qline, cols);
-        sb_append(&row, ANSI_RESET);
-        vl_push_owned(&live_frame, row.data ? row.data : strdup(""));
+        sb_append(&frame, ANSI_YELLOW);
+        sb_append_clipped(&frame, qline, cols);
+        sb_append(&frame, ANSI_RESET);
     }
 
-    /* Compact pinned status bar directly above composer */
-    if (status_bar_rows) {
-        sbuf_t row = {0};
-        sb_append(&row, ANSI_BG_HEADER ANSI_BOLD ANSI_WHITE);
-        int right_w = utf8_display_width(status_right, strlen(status_right));
-        if (right_w > cols) {
-            right_w = cols;
+    /* Composer separator */
+    if (comp_sep_rows && cur_row <= rows) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
+        sb_append(&frame, ANSI_DIM);
+        for (int i = 0; i < cols; i++) {
+            sb_append(&frame, "─");
         }
-        int max_left = cols - right_w;
-        int printed_w = (max_left > 0) ? sb_append_clipped(&row, header_left, max_left) : 0;
-        for (int pad = printed_w; pad < cols - right_w; pad++) {
-            sb_append_n(&row, " ", 1);
-        }
-        if (ap_pending) {
-            sb_append(&row, ANSI_YELLOW);
-        } else if (running) {
-            sb_append(&row, ANSI_CYAN);
-        } else if (app->sandbox == AI_SANDBOX_READ_ONLY) {
-            sb_append(&row, ANSI_BLUE);
-        } else if (app->approval == AI_APPROVAL_NEVER) {
-            sb_append(&row, ANSI_MAGENTA);
-        } else {
-            sb_append(&row, ANSI_GREEN);
-        }
-        if (right_w > 0) {
-            sb_append_clipped(&row, status_right, right_w);
-        }
-        sb_append(&row, ANSI_RESET);
-        vl_push_owned(&live_frame, row.data ? row.data : strdup(""));
+        sb_append(&frame, ANSI_RESET);
     }
 
-    /* Composer prompt lines */
-    int         first_comp_row = (int)live_frame.count;
+    /* Composer prompt lines (tabs expanded identically to build_composer_lines) */
+    int         first_comp_row = cur_row;
     const char* inp_buf = comp_text;
-    for (int r = 0; r < vis_clines; r++) {
-        sbuf_t      row = {0};
+    for (int r = 0; r < vis_clines && cur_row <= rows; r++) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
         int         li = comp_scroll + r;
         const char* pcolor = (ap_pending || ui_pending)
                                  ? ANSI_YELLOW
@@ -6393,19 +6340,19 @@ tui_render_frame(tui_app_t* app)
                                         ? ANSI_BLUE
                                         : (app->approval == AI_APPROVAL_NEVER ? ANSI_MAGENTA : accent));
         if (r == 0) {
-            sb_printf(&row, ANSI_BOLD "%s", pcolor);
-            sb_append_clipped(&row, prompt_pfx, pfx_w);
-            sb_append(&row, ANSI_RESET);
+            sb_printf(&frame, ANSI_BOLD "%s", pcolor);
+            sb_append_clipped(&frame, prompt_pfx, pfx_w);
+            sb_append(&frame, ANSI_RESET);
         } else {
             for (int sp = 0; sp < pfx_w; sp++) {
-                sb_append_n(&row, " ", 1);
+                sb_append_n(&frame, " ", 1);
             }
         }
         if (li >= 0 && li < total_clines) {
             if (r == 0 && total_clines == 1 && comp_len == 0 && !ap_pending && !ui_pending && !running) {
-                sb_append(&row, ANSI_DIM);
-                sb_append_clipped(&row, "Ask anything · @file · $skill · !cmd · /help", comp_avail);
-                sb_append(&row, ANSI_RESET);
+                sb_append(&frame, ANSI_DIM);
+                sb_append_clipped(&frame, "Ask anything · @file · $skill · !cmd · /help", comp_avail);
+                sb_append(&frame, ANSI_RESET);
             } else {
                 sbuf_t seg = {0};
                 tui_sanitize_plain(inp_buf + clines[li].start,
@@ -6413,17 +6360,16 @@ tui_render_frame(tui_app_t* app)
                                    &seg,
                                    false);
                 if (seg.data) {
-                    sb_append_clipped(&row, seg.data, comp_avail);
+                    sb_append_clipped(&frame, seg.data, comp_avail);
                 }
                 sb_free(&seg);
             }
         }
-        vl_push_owned(&live_frame, row.data ? row.data : strdup(""));
     }
 
-    /* Footer (strictly clipped to cols - 1 so bottom-right cell never auto-wraps) */
-    if (footer_rows) {
-        sbuf_t      row = {0};
+    /* Footer (strictly clipped to cols - 1 so bottom-right cell never auto-scrolls) */
+    if (footer_rows && cur_row <= rows) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
         size_t      ctx_tok = pico_cli_estimate_history_tokens(app->history);
         long        ctx_win = (app->context_window >= 4096) ? app->context_window : 128000;
         const char* env_cw = getenv("PICO_AGENT_CTX_WINDOW");
@@ -6474,63 +6420,31 @@ tui_render_frame(tui_app_t* app)
                      ctx_pct,
                      img_badge);
         }
-        sb_append(&row,
+        sb_append(&frame,
                   (!running && !ap_pending && !ui_pending && !app->ctrl_c_warned && app->last_turn_failed)
                       ? ANSI_YELLOW
                       : ((ctx_pct >= 90) ? ANSI_RED : (ctx_pct >= 75 ? ANSI_YELLOW : ANSI_DIM)));
-        sb_append_clipped(&row, footer, cols > 1 ? cols - 1 : 1);
-        sb_append(&row, ANSI_RESET);
-        vl_push_owned(&live_frame, row.data ? row.data : strdup(""));
+        sb_append_clipped(&frame, footer, cols > 1 ? cols - 1 : 1);
+        sb_append(&frame, ANSI_RESET);
     }
 
-    /* Emit live region WITHOUT trailing \r\n after the last row */
-    int N = (int)live_frame.count;
-    for (int r = 0; r < N; r++) {
-        sb_append(&frame, live_frame.items[r].text ? live_frame.items[r].text : "");
-        if (r + 1 < N) {
-            sb_append(&frame, "\r\n");
-        }
+    /* Position cursor inside composer or approval feedback box */
+    int cursor_row = first_comp_row + (cur_cline - comp_scroll);
+    int cursor_col = pfx_w + cur_ccol + 1;
+    if (cursor_row < 1) {
+        cursor_row = 1;
     }
-
-    /* Relative cursor positioning inside composer or approval feedback box */
-    bool show_cursor = false;
-    int  target_row = N > 0 ? (N - 1) : 0;
-    int  target_col = 1;
+    if (cursor_row > rows) {
+        cursor_row = rows;
+    }
+    if (cursor_col > cols) {
+        cursor_col = cols;
+    }
     if (!ap_pending && vis_clines > 0) {
-        show_cursor = true;
-        target_row = first_comp_row + (cur_cline - comp_scroll);
-        target_col = pfx_w + cur_ccol + 1;
-    } else if (ap_fb_mode && ap_fb_row >= 0) {
-        show_cursor = true;
-        target_row = ap_fb_row;
-        target_col = ap_fb_cursor_col;
+        sb_printf(&frame, "\x1b[%d;%dH%s", cursor_row, cursor_col, ANSI_SHOW_CURSOR);
+    } else if (ap_fb_mode && ap_fb_row >= 1 && ap_fb_row <= rows) {
+        sb_printf(&frame, "\x1b[%d;%dH%s", ap_fb_row, ap_fb_cursor_col, ANSI_SHOW_CURSOR);
     }
-    if (target_row < 0) {
-        target_row = 0;
-    }
-    if (N > 0 && target_row >= N) {
-        target_row = N - 1;
-    }
-    if (target_col < 1) {
-        target_col = 1;
-    }
-    if (target_col > cols) {
-        target_col = cols;
-    }
-    if (N > 0 && show_cursor) {
-        if (N - 1 > target_row) {
-            sb_printf(&frame, "\x1b[%dA", (N - 1) - target_row);
-        }
-        sb_append(&frame, "\r");
-        if (target_col > 1) {
-            sb_printf(&frame, "\x1b[%dC", target_col - 1);
-        }
-        sb_append(&frame, ANSI_SHOW_CURSOR);
-        app->inline_cursor_row = target_row;
-    } else {
-        app->inline_cursor_row = N > 0 ? (N - 1) : 0;
-    }
-    app->inline_live_rows = N;
     sb_append(&frame, ANSI_SYNC_END);
 
     app->dirty = false;
@@ -6551,8 +6465,7 @@ tui_render_frame(tui_app_t* app)
     }
 
     sb_free(&frame);
-    vl_free(&live_vl);
-    vl_free(&live_frame);
+    vl_free(&vl);
     vl_free(&ap_lines);
 }
 
@@ -7168,6 +7081,14 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
                 ev->kind = EV_HOME;
             } else if (buf[2] == 'F') {
                 ev->kind = EV_END;
+            } else if (buf[2] == 'A') {
+                ev->kind = EV_UP;
+            } else if (buf[2] == 'B') {
+                ev->kind = EV_DOWN;
+            } else if (buf[2] == 'C') {
+                ev->kind = EV_RIGHT;
+            } else if (buf[2] == 'D') {
+                ev->kind = EV_LEFT;
             } else {
                 ev->kind = EV_UNKNOWN_SEQ;
             }
@@ -7392,8 +7313,9 @@ tui_enter_raw_screen(bool enable_mouse_scroll)
                 close(saved_err);
             }
         }
-        (void)enable_mouse_scroll;
-        const char* enter = "\x1b[?2004h";
+        const char* enter = enable_mouse_scroll
+                                ? "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h"
+                                : "\x1b[?1049h\x1b[?2004h\x1b[?1007h";
         ssize_t     r = write(STDOUT_FILENO, enter, strlen(enter));
         (void)r;
     }
@@ -7437,7 +7359,6 @@ tui_open_external_editor(tui_app_t* app)
     }
     close(fd);
 
-    tui_inline_clear_live(app);
     tui_restore_terminal();
 
     char cmd[PATH_MAX + 512];
@@ -7486,7 +7407,6 @@ tui_suspend_to_shell(tui_app_t* app)
         tui_add_system_msg(app, "Wait for active task to finish before suspending (Ctrl+Z).");
         return;
     }
-    tui_inline_clear_live(app);
     tui_restore_terminal();
     raise(SIGSTOP);
     g_cont_flag = 0;
@@ -7991,6 +7911,9 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
         if (pk != POPUP_NONE && pcnt > 1) {
             app->popup_sel = (app->popup_sel + pcnt - 1) % pcnt;
             app->dirty = true;
+        } else if (app->input.len == 0 &&
+                   (app->scroll_offset > 0 || (app->hist_count == 0 && app->last_max_scroll > 0))) {
+            tui_scroll_by(app, 2);
         } else if (!tui_move_cursor_vertical(app, -1)) {
             tui_history_move(app, -1);
         }
@@ -8003,6 +7926,8 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
         if (pk != POPUP_NONE && pcnt > 1) {
             app->popup_sel = (app->popup_sel + 1) % pcnt;
             app->dirty = true;
+        } else if (app->input.len == 0 && app->scroll_offset > 0) {
+            tui_scroll_by(app, -2);
         } else if (!tui_move_cursor_vertical(app, 1)) {
             tui_history_move(app, 1);
         }
@@ -8076,10 +8001,17 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
     case EV_ALT_DOWN:
         tui_scroll_by(app, -3);
         break;
-    case EV_ALT_M:
+    case EV_ALT_M: {
+        pthread_mutex_lock(&app->state_lock);
+        app->mouse_scroll_enabled = !app->mouse_scroll_enabled;
+        bool on = app->mouse_scroll_enabled;
+        pthread_mutex_unlock(&app->state_lock);
+        tui_apply_mouse_scroll_seq(on);
         tui_add_system_msg(app,
-                           "Inline scrollback mode is active: native mouse-wheel scrolling and drag selection work simultaneously.");
+                           on ? "SGR mouse capture: ON (hold Shift+drag to select; Alt+M or /mouse off for native drag + alt-scroll)"
+                              : "SGR mouse capture: OFF (native drag selection + terminal alternate-scroll enabled)");
         break;
+    }
     case EV_ALT_R:
         tui_retry_last_failed_turn(app);
         break;
@@ -8118,25 +8050,17 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
         }
         break;
     case EV_CTRL_L:
-        pthread_mutex_lock(&app->state_lock);
-        app->inline_needs_full_redraw = true;
-        app->inline_clear_scrollback = true;
         app->dirty = true;
-        pthread_mutex_unlock(&app->state_lock);
         break;
     case EV_CTRL_O:
         pthread_mutex_lock(&app->state_lock);
         app->expand_outputs = !app->expand_outputs;
-        app->inline_needs_full_redraw = true;
-        app->inline_clear_scrollback = true;
         app->dirty = true;
         pthread_mutex_unlock(&app->state_lock);
         break;
     case EV_CTRL_T:
         pthread_mutex_lock(&app->state_lock);
         app->show_thinking = !app->show_thinking;
-        app->inline_needs_full_redraw = true;
-        app->inline_clear_scrollback = true;
         app->dirty = true;
         pthread_mutex_unlock(&app->state_lock);
         break;
@@ -8225,6 +8149,26 @@ tui_process_in_buf(tui_app_t* app, bool flush_esc)
         }
         consumed_total += c;
         app->esc_pending = false;
+        /* Detect terminal alternate-scroll (?1007h) mouse-wheel arrow bursts (e.g. 3x Up/Down in one read) */
+        if (!app->in_paste && app->modal_kind == MODAL_NONE && (ev.kind == EV_UP || ev.kind == EV_DOWN)) {
+            int    burst = 1;
+            size_t peek = consumed_total;
+            while (peek < app->in_len) {
+                tui_event_t next_ev;
+                size_t      nc = tui_decode_one_event(
+                    app, app->in_buf + peek, app->in_len - peek, &next_ev, false);
+                if (nc == 0 || next_ev.kind != ev.kind) {
+                    break;
+                }
+                peek += nc;
+                burst++;
+            }
+            if (burst >= 2) {
+                consumed_total = peek;
+                tui_scroll_by(app, (ev.kind == EV_UP) ? burst : -burst);
+                continue;
+            }
+        }
         tui_dispatch_event(app, &ev);
     }
     if (consumed_total > 0) {
@@ -8273,8 +8217,6 @@ tui_handle_input_buf(tui_app_t* app, const char* buf, size_t n)
 static void
 tui_update_winsize(tui_app_t* app)
 {
-    int old_rows = app->rows;
-    int old_cols = app->cols;
     struct winsize ws;
     memset(&ws, 0, sizeof(ws));
     if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0 && ws.ws_col > 0) {
@@ -8283,10 +8225,6 @@ tui_update_winsize(tui_app_t* app)
     } else {
         app->rows = 24;
         app->cols = 80;
-    }
-    if (old_cols > 0 && (app->rows != old_rows || app->cols != old_cols)) {
-        app->inline_needs_full_redraw = true;
-        app->inline_clear_scrollback = true;
     }
     app->dirty = true;
 }
@@ -8595,9 +8533,6 @@ pico_tui_run(const pico_tui_options_t* opts)
         pthread_join(app.turn_thread, NULL);
     }
 
-    /* Flush any final committed entries to scrollback, then clear the ephemeral composer */
-    tui_render_frame(&app);
-    tui_inline_clear_live(&app);
     g_wake_write_fd = -1;
     tui_restore_terminal();
 

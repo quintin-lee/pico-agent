@@ -47,31 +47,40 @@ def display_width(text: str) -> int:
 
 
 def check_sync_frames(raw: str, rows: int, cols: int) -> int:
-    """Validate synchronized inline frames stay within terminal width and never capture mouse/alt-screen."""
-    assert "\x1b[?1049h" not in raw, "Inline TUI must not enter alternate screen"
-    assert "\x1b[?1000h" not in raw, "Inline TUI must not enable mouse reporting"
-    assert "\x1b[?1006h" not in raw, "Inline TUI must not enable SGR mouse reporting"
+    """Validate every complete synchronized frame uses row-positioned clear-first rendering inside rows x cols."""
     frames = re.findall(r"\x1b\[\?2026h(.*?)\x1b\[\?2026l", raw, flags=re.S)
     checked = 0
     for fr in frames:
-        assert "\x1b[K" not in fr, "Trailing \\x1b[K found (can erase last column under xenl)"
-        # Strip inline cursor rewind / clear / hide-show sequences before checking line widths
-        cleaned = re.sub(r"^\x1b\[\?25l", "", fr)
-        cleaned = re.sub(r"^(?:\x1b\[\d+A)?\r\x1b\[J", "", cleaned)
-        cleaned = re.sub(r"^(?:\x1b\[[23]J)+(?:\x1b\[H)?", "", cleaned)
-        cleaned = re.sub(r"(?:\x1b\[\d+A)?\r(?:\x1b\[\d+C)?\x1b\[\?25h$", "", cleaned)
-        cleaned = re.sub(r"\x1b\[\?25[lh]$", "", cleaned)
-        if not cleaned:
-            checked += 1
-            continue
-        lines = cleaned.split("\r\n")
-        for li, content in enumerate(lines):
+        body = fr
+        m_end = re.search(r"\x1b\[\d+;\d+H\x1b\[\?25h$", body)
+        if m_end:
+            body_lines_part = body[: m_end.start()]
+        else:
+            body_lines_part = body
+        body_lines_part = body_lines_part.replace("\x1b[?25l", "").replace("\x1b[H", "")
+        assert "\x1b[K" not in body_lines_part, "Trailing \\x1b[K found (can erase last column under xenl)"
+        parts = re.split(r"\x1b\[(\d+);1H\x1b\[2K", body_lines_part)
+        assert parts[0] == "", f"Unexpected content before row 1 cursor positioning: {parts[0]!r}"
+        seen_rows: list[int] = []
+        for idx in range(1, len(parts), 2):
+            rnum = int(parts[idx])
+            content = parts[idx + 1]
+            if not (1 <= rnum <= rows):
+                raise AssertionError(f"Row number {rnum} out of bounds for rows={rows}")
+            seen_rows.append(rnum)
             plain = strip_ansi(content)
             width = display_width(plain)
             if width > cols:
                 raise AssertionError(
-                    f"Inline line {li} overflowed cols: width={width} > cols={cols}: {plain!r}"
+                    f"Row {rnum} overflowed cols: width={width} > cols={cols}: {plain!r}"
                 )
+            if rnum == rows and cols > 1 and width > cols - 1:
+                raise AssertionError(
+                    f"Footer row overflowed cols-1: width={width} > {cols - 1}: {plain!r}"
+                )
+        expected = list(range(1, rows + 1))
+        if seen_rows != expected:
+            raise AssertionError(f"Expected strictly ordered rows {expected}, got {seen_rows}")
         checked += 1
     return checked
 
@@ -810,7 +819,7 @@ def main() -> int:
             s.write(b"/exit\r")
             rc, out = s.close_wait()
             assert rc == 0, f"Test 1 rc={rc}"
-            assert "\x1b[?1049h" not in out and "\x1b[?2004l" in out and "\x1b[?25h" in out
+            assert "\x1b[?1049l" in out and "\x1b[?25h" in out
             print(f"[PASS] 1. Streaming Markdown + Thinking + CJK + Ctrl+T ({n_frames} sync frames)")
 
             # ----------------------------------------------------------------
@@ -1062,7 +1071,7 @@ def main() -> int:
             s.wait_for("Ctrl+C again", timeout=3)
             s.write(b"\x03")
             rc, out = s.close_wait(timeout=5)
-            assert rc == 0 and "\x1b[?1049h" not in out and "\x1b[?2004l" in out and "\x1b[?1006l" in out
+            assert rc == 0 and "\x1b[?1049l" in out and "\x1b[?2004l" in out and "\x1b[?1006l" in out
 
             # 9b. PTY master close (EOF) must exit promptly without spinning
             master, slave = pty.openpty()
@@ -1087,7 +1096,7 @@ def main() -> int:
             s.wait_for("Welcome to pico-agent TUI", timeout=5)
             os.killpg(os.getpgid(s.proc.pid), signal.SIGTERM)
             rc_term, out_term = s.close_wait(timeout=5)
-            assert rc_term == 0 and "\x1b[?1049h" not in out_term and "\x1b[?2004l" in out_term and "\x1b[?25h" in out_term
+            assert rc_term == 0 and "\x1b[?1049l" in out_term and "\x1b[?25h" in out_term
             print("[PASS] 9. Exit paths (double Ctrl+C, PTY EOF, SIGTERM) + full terminal restore")
 
             # ----------------------------------------------------------------
@@ -1533,7 +1542,7 @@ def main() -> int:
             print("[PASS] 22. Manual /retry after retries exhausted")
 
             # ----------------------------------------------------------------
-            # 23. Inline primary-screen scrollback & Ctrl+O full tool output expand
+            # 23. Scroll up (wheel/Shift+Up/PgUp) & Ctrl+O full tool output expand
             # ----------------------------------------------------------------
             state.set_scenario("scroll_long_output")
             s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env, rows=24, cols=80)
@@ -1541,19 +1550,36 @@ def main() -> int:
             p23 = s.mark()
             s.write(b"print long output\r")
             s.wait_for("BOTTOM_OUTPUT_LINE_050", timeout=10, start_pos=p23)
-            raw23 = s.raw.decode("utf-8", errors="replace")
-            assert "\x1b[?1049h" not in raw23 and "\x1b[?1000h" not in raw23
-            assert "TOP_OUTPUT_LINE_001" in strip_ansi(raw23), "Top output line missing from native scrollback"
-            # Expand tool output with Ctrl+O -> full tool output emitted into scrollback
+            # Scroll up via ?1007h alternate-scroll arrow burst (3x Up), Shift+Up, and PgUp
+            p23s = s.mark()
+            s.write(b"\x1b[A\x1b[A\x1b[A")
+            s.wait_for("scrolled ↑", timeout=4, start_pos=p23s)
+            burst_plain = strip_ansi(s.text_since(p23s))
+            assert "print long output" not in burst_plain.split("[scrolled ↑")[0][-120:], "Arrow burst must scroll, not recall history"
+            for _ in range(4):
+                s.write(b"\x1b[1;2A")
+                time.sleep(0.03)
+            for _ in range(5):
+                s.write(b"\x1b[5~")
+                time.sleep(0.04)
+            s.wait_for("TOP_OUTPUT_LINE_001", timeout=4, start_pos=p23s)
+            # Expand tool output with Ctrl+O and scroll to top to see TOOL_LINE_001
             p23e = s.mark()
             s.write(b"\x0f")
+            time.sleep(0.15)
+            for _ in range(10):
+                s.write(b"\x1b[5~")
+                time.sleep(0.03)
             s.wait_for("TOOL_LINE_001", timeout=5, start_pos=p23e)
-            s.wait_for("TOOL_LINE_060", timeout=5, start_pos=p23e)
+            # Return to bottom via End
+            p23b = s.mark()
+            s.write(b"\x1b[F")
+            s.wait_for("BOTTOM_OUTPUT_LINE_050", timeout=4, start_pos=p23b)
             check_sync_frames(s.raw.decode("utf-8", errors="replace"), 24, 80)
             s.write(b"/exit\r")
             rc23, _ = s.close_wait()
             assert rc23 == 0
-            print("[PASS] 23. Inline primary-screen scrollback & Ctrl+O full tool output expand")
+            print("[PASS] 23. Scroll up & Ctrl+O full tool output expand")
 
         print("ALL E2E PTY + MOCK-LLM TUI TESTS PASSED.")
         return 0
