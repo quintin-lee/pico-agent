@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -746,6 +747,7 @@ typedef struct {
     bool          turn_running;
     bool          shell_mode;
     bool          turn_had_patch_success;
+    bool          last_turn_was_cancelled;
     pthread_t     turn_thread;
     bool          turn_thread_valid;
     volatile bool turn_cancel;
@@ -755,6 +757,7 @@ typedef struct {
     sbuf_t        active_prompt;
     sbuf_t        active_display_prompt;
     sbuf_t        active_shell_cmd;
+    sbuf_t        queued_prompt;
     size_t        active_shell_entry_idx;
     sbuf_t        active_asst_acc;
     size_t        active_asst_idx;
@@ -1509,6 +1512,7 @@ tui_turn_worker(void* arg)
         tui_pop_trailing_user_locked(app);
     }
     tui_save_session_locked(app);
+    app->last_turn_was_cancelled = (status.code == AI_RUNTIME_ERR_CANCELLED || app->turn_cancel);
     app->turn_running = false;
     app->shell_mode = false;
     app->approval_pending = false;
@@ -1702,6 +1706,7 @@ tui_push_history(tui_app_t* app, const char* line)
         app->hist_count--;
     }
     app->input_hist[app->hist_count++] = strdup(line);
+    (void)pico_cli_history_append(line);
 }
 
 static bool
@@ -2063,7 +2068,7 @@ tui_modal_open_effort(tui_app_t* app)
     app->dirty = true;
 }
 
-[[maybe_unused]] static void
+static void
 tui_modal_open_hist_search(tui_app_t* app)
 {
     if (app->hist_count == 0) {
@@ -2122,7 +2127,7 @@ tui_modal_apply_selected(tui_app_t* app)
         if (sel.extra[0]) {
             snprintf(app->provider, sizeof(app->provider), "%s", sel.extra);
         }
-        snprintf(app->model, sizeof(app->model), "%s", sel.value);
+        snprintf(app->model, sizeof(app->model), "%.127s", sel.value);
         snprintf(msg, sizeof(msg), "Switched model to: %s/%s", app->provider, app->model);
         pthread_mutex_unlock(&app->state_lock);
         tui_add_system_msg(app, msg);
@@ -2187,9 +2192,9 @@ tui_modal_apply_selected(tui_app_t* app)
         if (strcmp(sel.value, "auto") == 0) {
             app->reasoning_effort[0] = '\0';
         } else {
-            snprintf(app->reasoning_effort, sizeof(app->reasoning_effort), "%s", sel.value);
+            snprintf(app->reasoning_effort, sizeof(app->reasoning_effort), "%.15s", sel.value);
         }
-        snprintf(msg, sizeof(msg), "Reasoning effort set to: %s", sel.value);
+        snprintf(msg, sizeof(msg), "Reasoning effort set to: %.63s", sel.value);
         pthread_mutex_unlock(&app->state_lock);
         tui_add_system_msg(app, msg);
     } else if (kind == MODAL_HIST_SEARCH) {
@@ -2878,7 +2883,11 @@ tui_submit_input(tui_app_t* app)
             tui_start_shell(app, cmd);
         }
     } else if (tui_is_running(app)) {
-        tui_add_system_msg(app, "Task is still running. Press Ctrl+C to cancel first.");
+        if (app->queued_prompt.len > 0) {
+            sb_append(&app->queued_prompt, "\n");
+        }
+        sb_append(&app->queued_prompt, copy);
+        app->dirty = true;
     } else {
         tui_start_turn(app, copy);
     }
@@ -3763,8 +3772,16 @@ tui_render_frame(tui_app_t* app)
     }
 
     int rem_for_view_and_overlays = avail_body - vis_clines;
-    int status_vis = (running && !ap_pending && rem_for_view_and_overlays >= 2) ? 1 : 0;
+    int status_vis = (running && !ap_pending && app->modal_kind == MODAL_NONE &&
+                      rem_for_view_and_overlays >= 2)
+                         ? 1
+                         : 0;
     rem_for_view_and_overlays -= status_vis;
+    int queued_vis = (app->queued_prompt.len > 0 && !ap_pending && app->modal_kind == MODAL_NONE &&
+                      rem_for_view_and_overlays >= 2)
+                         ? 1
+                         : 0;
+    rem_for_view_and_overlays -= queued_vis;
     int min_view = rem_for_view_and_overlays >= 1 ? 1 : 0;
     int max_overlay = rem_for_view_and_overlays - min_view;
     int ap_vis = (int)ap_lines.count;
@@ -4001,6 +4018,25 @@ tui_render_frame(tui_app_t* app)
                  elapsed);
         sb_append(&frame, ANSI_CYAN);
         sb_append_clipped(&frame, sline, cols);
+        sb_append(&frame, ANSI_RESET);
+    }
+
+    /* Queued follow-up prompt banner */
+    if (queued_vis && cur_row <= rows) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
+        sbuf_t qsan = {0};
+        tui_sanitize_plain(app->queued_prompt.data ? app->queued_prompt.data : "",
+                           app->queued_prompt.len,
+                           &qsan,
+                           false);
+        char qline[320];
+        snprintf(qline,
+                 sizeof(qline),
+                 "  ↳ Queued: %.180s (Alt+↑ edit · Esc clear)",
+                 qsan.data ? qsan.data : "");
+        sb_free(&qsan);
+        sb_append(&frame, ANSI_YELLOW);
+        sb_append_clipped(&frame, qline, cols);
         sb_append(&frame, ANSI_RESET);
     }
 
@@ -4367,6 +4403,10 @@ typedef enum {
     EV_DOWN,
     EV_LEFT,
     EV_RIGHT,
+    EV_WORD_LEFT,
+    EV_WORD_RIGHT,
+    EV_DELETE_WORD_LEFT,
+    EV_DELETE_WORD_RIGHT,
     EV_ALT_UP,
     EV_ALT_DOWN,
     EV_HOME,
@@ -4377,9 +4417,13 @@ typedef enum {
     EV_CTRL_C,
     EV_CTRL_D,
     EV_CTRL_E,
+    EV_CTRL_G,
     EV_CTRL_K,
     EV_CTRL_L,
+    EV_CTRL_N,
     EV_CTRL_O,
+    EV_CTRL_P,
+    EV_CTRL_R,
     EV_CTRL_T,
     EV_CTRL_U,
     EV_CTRL_W,
@@ -4520,6 +4564,22 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
             ev->kind = EV_NEWLINE;
             return 2;
         }
+        if (buf[1] == 'b' || buf[1] == 'B') {
+            ev->kind = EV_WORD_LEFT;
+            return 2;
+        }
+        if (buf[1] == 'f' || buf[1] == 'F') {
+            ev->kind = EV_WORD_RIGHT;
+            return 2;
+        }
+        if (buf[1] == 'd' || buf[1] == 'D') {
+            ev->kind = EV_DELETE_WORD_RIGHT;
+            return 2;
+        }
+        if (buf[1] == 0x7f || buf[1] == 0x08) {
+            ev->kind = EV_DELETE_WORD_LEFT;
+            return 2;
+        }
         if (buf[1] == '[') {
             /* Check bracketed paste markers first */
             if (len >= 6 && memcmp(buf, "\x1b[200~", 6) == 0) {
@@ -4594,6 +4654,10 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
                     ev->kind = EV_RIGHT;
                 } else if (final == 'D' && slen == 0) {
                     ev->kind = EV_LEFT;
+                } else if (final == 'C' && (strstr(seq, ";5") != NULL || strstr(seq, ";3") != NULL)) {
+                    ev->kind = EV_WORD_RIGHT;
+                } else if (final == 'D' && (strstr(seq, ";5") != NULL || strstr(seq, ";3") != NULL)) {
+                    ev->kind = EV_WORD_LEFT;
                 } else if (final == 'A' && strstr(seq, ";3") != NULL) {
                     ev->kind = EV_ALT_UP;
                 } else if (final == 'B' && strstr(seq, ";3") != NULL) {
@@ -4674,6 +4738,10 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
         ev->kind = EV_CTRL_E;
         return 1;
     }
+    if (c == 0x07) {
+        ev->kind = EV_CTRL_G;
+        return 1;
+    }
     if (c == 0x0b) {
         ev->kind = EV_CTRL_K;
         return 1;
@@ -4682,8 +4750,20 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
         ev->kind = EV_CTRL_L;
         return 1;
     }
+    if (c == 0x0e) {
+        ev->kind = EV_CTRL_N;
+        return 1;
+    }
     if (c == 0x0f) {
         ev->kind = EV_CTRL_O;
+        return 1;
+    }
+    if (c == 0x10) {
+        ev->kind = EV_CTRL_P;
+        return 1;
+    }
+    if (c == 0x12) {
+        ev->kind = EV_CTRL_R;
         return 1;
     }
     if (c == 0x14) {
@@ -4734,6 +4814,184 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
     ev->utf8_len = (size_t)need;
     memcpy(ev->utf8, buf, ev->utf8_len);
     return ev->utf8_len;
+}
+
+static bool
+is_word_sep(unsigned char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '/' || c == '.' ||
+           c == '-' || c == '_' || c == ':' || c == ',' || c == ';';
+}
+
+static void
+tui_move_word_left(tui_app_t* app)
+{
+    if (!app->input.data || app->cursor == 0) {
+        return;
+    }
+    size_t p = app->cursor;
+    while (p > 0 && is_word_sep((unsigned char)app->input.data[p - 1])) {
+        p = utf8_prev_char(app->input.data, p);
+    }
+    while (p > 0 && !is_word_sep((unsigned char)app->input.data[p - 1])) {
+        p = utf8_prev_char(app->input.data, p);
+    }
+    app->cursor = p;
+    app->dirty = true;
+}
+
+static void
+tui_move_word_right(tui_app_t* app)
+{
+    if (!app->input.data || app->cursor >= app->input.len) {
+        return;
+    }
+    size_t p = app->cursor;
+    while (p < app->input.len && is_word_sep((unsigned char)app->input.data[p])) {
+        p = utf8_next_char(app->input.data, app->input.len, p, NULL);
+    }
+    while (p < app->input.len && !is_word_sep((unsigned char)app->input.data[p])) {
+        p = utf8_next_char(app->input.data, app->input.len, p, NULL);
+    }
+    app->cursor = p;
+    app->dirty = true;
+}
+
+static void
+tui_delete_next_word(tui_app_t* app)
+{
+    if (!app->input.data || app->cursor >= app->input.len) {
+        return;
+    }
+    size_t p = app->cursor;
+    while (p < app->input.len && is_word_sep((unsigned char)app->input.data[p])) {
+        p = utf8_next_char(app->input.data, app->input.len, p, NULL);
+    }
+    while (p < app->input.len && !is_word_sep((unsigned char)app->input.data[p])) {
+        p = utf8_next_char(app->input.data, app->input.len, p, NULL);
+    }
+    memmove(app->input.data + app->cursor,
+            app->input.data + p,
+            app->input.len - p + 1);
+    app->input.len -= (p - app->cursor);
+    app->dirty = true;
+}
+
+static void
+tui_enter_raw_screen(void)
+{
+    struct termios raw = g_orig_termios;
+    raw.c_iflag &= ~(unsigned long)(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
+    raw.c_oflag &= ~(unsigned long)OPOST;
+    raw.c_lflag &= ~(unsigned long)(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
+    raw.c_cflag &= ~(unsigned long)(CSIZE | PARENB);
+    raw.c_cflag |= CS8;
+    raw.c_cc[VMIN] = 0;
+    raw.c_cc[VTIME] = 0;
+
+    if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) == 0) {
+        g_term_raw_active = 1;
+        int saved_err = dup(STDERR_FILENO);
+        if (saved_err >= 0) {
+            int ffl = fcntl(saved_err, F_GETFD, 0);
+            if (ffl >= 0) {
+                (void)fcntl(saved_err, F_SETFD, ffl | FD_CLOEXEC);
+            }
+            int devnull = open("/dev/null", O_WRONLY | O_CLOEXEC);
+            if (devnull >= 0) {
+                if (dup2(devnull, STDERR_FILENO) == 0) {
+                    g_orig_stderr_fd = saved_err;
+                } else {
+                    close(saved_err);
+                }
+                close(devnull);
+            } else {
+                close(saved_err);
+            }
+        }
+        const char* enter = "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h";
+        ssize_t     r = write(STDOUT_FILENO, enter, strlen(enter));
+        (void)r;
+    }
+}
+
+static void tui_update_winsize(tui_app_t* app);
+
+static void
+tui_open_external_editor(tui_app_t* app)
+{
+    if (tui_is_running(app)) {
+        tui_add_system_msg(app, "Wait for active task to finish before opening editor.");
+        return;
+    }
+    const char* editor = getenv("VISUAL");
+    if (!editor || !editor[0]) {
+        editor = getenv("EDITOR");
+    }
+    if (!editor || !editor[0]) {
+        editor = "vi";
+    }
+
+    char tmp_path[] = "/tmp/pico-compose-XXXXXX";
+    int  fd = mkstemp(tmp_path);
+    if (fd < 0) {
+        tui_add_error_msg(app, "Failed to create temporary file for editor.");
+        return;
+    }
+    if (app->input.data && app->input.len > 0) {
+        size_t off = 0;
+        while (off < app->input.len) {
+            ssize_t w = write(fd, app->input.data + off, app->input.len - off);
+            if (w <= 0) {
+                if (w < 0 && errno == EINTR) {
+                    continue;
+                }
+                break;
+            }
+            off += (size_t)w;
+        }
+    }
+    close(fd);
+
+    tui_restore_terminal();
+
+    char cmd[PATH_MAX + 512];
+    char esc_path[PATH_MAX * 2];
+    if (shell_escape_single_quoted(tmp_path, esc_path, sizeof(esc_path))) {
+        snprintf(cmd, sizeof(cmd), "%s %s", editor, esc_path);
+        pid_t pid = fork();
+        if (pid == 0) {
+            execl("/bin/sh", "sh", "-c", cmd, (char*)NULL);
+            _exit(127);
+        }
+        if (pid > 0) {
+            int st = 0;
+            while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+            }
+        }
+    }
+
+    tui_enter_raw_screen();
+    tui_update_winsize(app);
+
+    FILE* fp = fopen(tmp_path, "rb");
+    if (fp) {
+        char   rbuf[65536];
+        size_t n = fread(rbuf, 1, sizeof(rbuf) - 1, fp);
+        fclose(fp);
+        while (n > 0 && (rbuf[n - 1] == '\n' || rbuf[n - 1] == '\r')) {
+            n--;
+        }
+        rbuf[n] = '\0';
+        sb_clear(&app->input);
+        if (n > 0) {
+            sb_append_n(&app->input, rbuf, n);
+        }
+        app->cursor = app->input.len;
+        app->popup_dismissed = false;
+    }
+    unlink(tmp_path);
+    app->dirty = true;
 }
 
 static void
@@ -4874,12 +5132,12 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
         int fcnt = tui_modal_filtered_indices(app, idx_map, 256);
         if (ev->kind == EV_ESC || ev->kind == EV_CTRL_C) {
             tui_modal_close(app);
-        } else if (ev->kind == EV_UP) {
+        } else if (ev->kind == EV_UP || ev->kind == EV_CTRL_P) {
             if (fcnt > 0) {
                 app->modal_sel = (app->modal_sel + fcnt - 1) % fcnt;
                 app->dirty = true;
             }
-        } else if (ev->kind == EV_DOWN) {
+        } else if (ev->kind == EV_DOWN || ev->kind == EV_CTRL_N) {
             if (fcnt > 0) {
                 app->modal_sel = (app->modal_sel + 1) % fcnt;
                 app->dirty = true;
@@ -4914,6 +5172,14 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
         } else if (app->input.len > 0) {
             sb_clear(&app->input);
             app->cursor = 0;
+        } else if (app->queued_prompt.len > 0) {
+            sb_clear(&app->queued_prompt);
+        } else if (tui_is_running(app)) {
+            pthread_mutex_lock(&app->state_lock);
+            app->turn_cancel = true;
+            pthread_cond_broadcast(&app->approval_cond);
+            tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Cancelling active task...");
+            pthread_mutex_unlock(&app->state_lock);
         }
         app->dirty = true;
         break;
@@ -4997,6 +5263,15 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
             app->dirty = true;
         }
         break;
+    case EV_WORD_LEFT:
+        tui_move_word_left(app);
+        break;
+    case EV_WORD_RIGHT:
+        tui_move_word_right(app);
+        break;
+    case EV_DELETE_WORD_RIGHT:
+        tui_delete_next_word(app);
+        break;
     case EV_HOME:
         if (app->input.len == 0) {
             tui_scroll_by(app, app->last_max_scroll);
@@ -5023,8 +5298,18 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
         tui_scroll_by(app, -(app->rows > 10 ? app->rows - 8 : 5));
         break;
     case EV_MOUSE_WHEEL_UP:
-    case EV_ALT_UP:
         tui_scroll_by(app, 3);
+        break;
+    case EV_ALT_UP:
+        if (app->queued_prompt.len > 0 && app->input.len == 0 && app->scroll_offset == 0) {
+            sb_clear(&app->input);
+            sb_append_n(&app->input, app->queued_prompt.data, app->queued_prompt.len);
+            app->cursor = app->input.len;
+            sb_clear(&app->queued_prompt);
+            app->dirty = true;
+        } else {
+            tui_scroll_by(app, 3);
+        }
         break;
     case EV_MOUSE_WHEEL_DOWN:
     case EV_ALT_DOWN:
@@ -5103,6 +5388,7 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
         }
         break;
     case EV_CTRL_W:
+    case EV_DELETE_WORD_LEFT:
         if (app->input.data && app->cursor > 0) {
             size_t p = app->cursor;
             while (p > 0 && (app->input.data[p - 1] == ' ' || app->input.data[p - 1] == '\t' ||
@@ -5118,6 +5404,18 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
             app->cursor = p;
             app->dirty = true;
         }
+        break;
+    case EV_CTRL_R:
+        tui_modal_open_hist_search(app);
+        break;
+    case EV_CTRL_G:
+        tui_open_external_editor(app);
+        break;
+    case EV_CTRL_P:
+        tui_history_move(app, -1);
+        break;
+    case EV_CTRL_N:
+        tui_history_move(app, 1);
         break;
     case EV_CHAR:
         if (ev->utf8_len > 0) {
@@ -5270,41 +5568,9 @@ pico_tui_run(const pico_tui_options_t* opts)
         g_wake_write_fd = app.wake_pipe[1];
     }
 
-    struct termios raw = g_orig_termios;
-    raw.c_iflag &= ~(unsigned long)(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
-    raw.c_oflag &= ~(unsigned long)OPOST;
-    raw.c_lflag &= ~(unsigned long)(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
-    raw.c_cflag &= ~(unsigned long)(CSIZE | PARENB);
-    raw.c_cflag |= CS8;
-    raw.c_cc[VMIN] = 0;
-    raw.c_cc[VTIME] = 0;
-
     atexit(tui_restore_terminal);
-    if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) == 0) {
-        g_term_raw_active = 1;
-        /* Isolate stderr while in alternate screen so stray logs never corrupt layout */
-        int saved_err = dup(STDERR_FILENO);
-        if (saved_err >= 0) {
-            int ffl = fcntl(saved_err, F_GETFD, 0);
-            if (ffl >= 0) {
-                (void)fcntl(saved_err, F_SETFD, ffl | FD_CLOEXEC);
-            }
-            int devnull = open("/dev/null", O_WRONLY | O_CLOEXEC);
-            if (devnull >= 0) {
-                if (dup2(devnull, STDERR_FILENO) == 0) {
-                    g_orig_stderr_fd = saved_err;
-                } else {
-                    close(saved_err);
-                }
-                close(devnull);
-            } else {
-                close(saved_err);
-            }
-        }
-        const char* enter = "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h";
-        ssize_t     r = write(STDOUT_FILENO, enter, strlen(enter));
-        (void)r;
-    }
+    app.hist_count = (int)pico_cli_history_load(app.input_hist, TUI_MAX_INPUT_HIST);
+    tui_enter_raw_screen();
 
     g_fatal_sig = 0;
     g_resize_flag = 0;
@@ -5446,6 +5712,21 @@ pico_tui_run(const pico_tui_options_t* opts)
             pthread_mutex_unlock(&app.state_lock);
         }
 
+        /* Auto-submit queued prompt once previous turn finished normally */
+        if (!app.quit_requested && !tui_is_running(&app) && app.queued_prompt.len > 0) {
+            pthread_mutex_lock(&app.state_lock);
+            bool was_cancelled = app.last_turn_was_cancelled;
+            pthread_mutex_unlock(&app.state_lock);
+            if (!was_cancelled && !app.approval_pending && app.modal_kind == MODAL_NONE) {
+                char* next_p = strdup(app.queued_prompt.data);
+                sb_clear(&app.queued_prompt);
+                if (next_p && next_p[0]) {
+                    tui_start_turn(&app, next_p);
+                }
+                free(next_p);
+            }
+        }
+
         if (app.dirty) {
             tui_render_frame(&app);
         }
@@ -5484,6 +5765,7 @@ pico_tui_run(const pico_tui_options_t* opts)
     sb_free(&app.active_prompt);
     sb_free(&app.active_display_prompt);
     sb_free(&app.active_shell_cmd);
+    sb_free(&app.queued_prompt);
     sb_free(&app.active_asst_acc);
     sb_free(&app.feedback_input);
     sb_free(&app.modal_filter);
