@@ -178,6 +178,24 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     buf += read_for(master, 0.25)
     assert "Lifecycle hooks:" in buf, "/hooks output missing"
 
+    os.write(master, b"/theme nord\r")
+    buf += read_for(master, 0.2)
+    assert "Theme set to 'nord'" in buf, "/theme nord failed"
+
+    os.write(master, b"/statusline tokens\r")
+    buf += read_for(master, 0.2)
+    assert "Statusline tokens: off" in buf, "/statusline tokens failed"
+
+    os.write(master, b"/find pico\r")
+    buf += read_for(master, 0.2)
+    assert "match(es) for 'pico'" in buf, "/find pico failed"
+
+    os.write(master, b"\x06")
+    buf += read_for(master, 0.2)
+    assert "Search Transcript" in buf, "Ctrl+F modal did not open"
+    os.write(master, b"\x1b")
+    read_for(master, 0.15)
+
     os.write(master, b"!echo vibe_shell_ok\r")
     buf += read_for(master, 0.5)
     assert "vibe_shell_ok" in buf, "!shell passthrough output missing"

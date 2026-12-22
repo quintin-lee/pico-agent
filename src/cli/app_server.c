@@ -81,6 +81,13 @@ struct app_server_s {
     pico_undo_stack_t    undo_stack;
     ai_approval_session_cache_t approval_cache;
     pending_approval_t   approvals[APP_MAX_PENDING_APPROVALS];
+    char                 steer_buf[4096];
+    bool                 steer_pending;
+    bool                 input_active;
+    bool                 input_resolved;
+    bool                 input_cancelled;
+    char                 input_request_id[64];
+    char                 input_answers_json[4096];
 };
 
 static void
@@ -357,6 +364,92 @@ srv_on_approval_request(const ai_approval_request_t* req,
     return 0;
 }
 
+static bool
+srv_on_steer_poll(char* out_msg, size_t cap, void* udata)
+{
+    turn_job_t*   job = (turn_job_t*)udata;
+    app_server_t* srv = job->srv;
+    bool          got = false;
+    pthread_mutex_lock(&srv->state_lock);
+    if (srv->steer_pending && srv->steer_buf[0]) {
+        snprintf(out_msg, cap, "%s", srv->steer_buf);
+        srv->steer_buf[0] = '\0';
+        srv->steer_pending = false;
+        got = true;
+    }
+    pthread_mutex_unlock(&srv->state_lock);
+    if (got) {
+        csilk_json_t* p = csilk_json_object();
+        csilk_json_add_string(p, "session_id", job->session_id);
+        csilk_json_add_string(p, "message", out_msg);
+        send_notification(srv, "turn/steered", p);
+    }
+    return got;
+}
+
+static int
+srv_on_user_input_request(const char* call_id,
+                          const char* questions_json,
+                          char*       out_answers_json,
+                          size_t      answers_cap,
+                          void*       udata)
+{
+    turn_job_t*   job = (turn_job_t*)udata;
+    app_server_t* srv = job->srv;
+    char          req_id[64];
+    snprintf(req_id, sizeof(req_id), "inp_%lld_%.32s", (long long)time(NULL), call_id ? call_id : "q");
+
+    pthread_mutex_lock(&srv->state_lock);
+    srv->input_active = true;
+    srv->input_resolved = false;
+    srv->input_cancelled = false;
+    srv->input_answers_json[0] = '\0';
+    snprintf(srv->input_request_id, sizeof(srv->input_request_id), "%s", req_id);
+    pthread_mutex_unlock(&srv->state_lock);
+
+    csilk_json_t* p = csilk_json_object();
+    csilk_json_add_string(p, "session_id", job->session_id);
+    csilk_json_add_string(p, "request_id", req_id);
+    csilk_json_t* parsed = (questions_json && questions_json[0]) ? csilk_json_parse(questions_json) : NULL;
+    const csilk_json_t* qarr = parsed ? csilk_json_get_array(parsed, "questions") : NULL;
+    if (qarr) {
+        csilk_json_t* qcp = csilk_json_copy(qarr);
+        csilk_json_add_array(p, "questions", qcp ? qcp : csilk_json_array());
+    } else {
+        csilk_json_add_array(p, "questions", csilk_json_array());
+    }
+    csilk_json_free(parsed);
+    send_notification(srv, "input/request", p);
+
+    int rc = -1;
+    pthread_mutex_lock(&srv->state_lock);
+    for (;;) {
+        if (srv->input_resolved) {
+            if (!srv->input_cancelled) {
+                snprintf(out_answers_json, answers_cap, "%s", srv->input_answers_json);
+                rc = 0;
+            }
+            break;
+        }
+        if (srv->turn_cancel || srv->shutdown_requested) {
+            break;
+        }
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 200000000L;
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec += 1;
+            ts.tv_nsec -= 1000000000L;
+        }
+        pthread_cond_timedwait(&srv->approval_cond, &srv->state_lock, &ts);
+    }
+    srv->input_active = false;
+    srv->input_resolved = false;
+    srv->input_cancelled = false;
+    pthread_mutex_unlock(&srv->state_lock);
+    return rc;
+}
+
 static void
 srv_on_error(const ai_runtime_status_t* status, void* udata)
 {
@@ -454,6 +547,8 @@ turn_worker_thread(void* arg)
         .on_approval_request = srv_on_approval_request,
         .on_file_diff = srv_on_file_diff,
         .on_plan_update = srv_on_plan_update,
+        .on_user_input_request = srv_on_user_input_request,
+        .on_steer_poll = srv_on_steer_poll,
     };
 
     ai_runtime_execute_stream(NULL, &rctx, &cbs, job);
@@ -1506,6 +1601,133 @@ handle_session_delete(app_server_t* srv, const csilk_json_t* id_node, const csil
 }
 
 static void
+handle_turn_steer(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* msg = params ? csilk_json_get_string(params, "message") : NULL;
+    if (!msg || !msg[0]) {
+        send_error_with_id(srv, id_node, -32602, "message is required");
+        return;
+    }
+    pthread_mutex_lock(&srv->state_lock);
+    if (!srv->turn_running) {
+        pthread_mutex_unlock(&srv->state_lock);
+        send_error_with_id(srv, id_node, -32002, "no active turn to steer");
+        return;
+    }
+    snprintf(srv->steer_buf, sizeof(srv->steer_buf), "%s", msg);
+    srv->steer_pending = true;
+    pthread_mutex_unlock(&srv->state_lock);
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", true);
+    csilk_json_add_bool(res, "queued", true);
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_input_respond(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* req_id = params ? csilk_json_get_string(params, "request_id") : NULL;
+    bool        cancelled = params ? csilk_json_as_bool(csilk_json_get(params, "cancelled"), false) : false;
+    if (!req_id || !req_id[0]) {
+        send_error_with_id(srv, id_node, -32602, "request_id is required");
+        return;
+    }
+    pthread_mutex_lock(&srv->state_lock);
+    if (!srv->input_active || strcmp(srv->input_request_id, req_id) != 0) {
+        pthread_mutex_unlock(&srv->state_lock);
+        send_error_with_id(srv, id_node, -32004, "unknown or expired input request_id");
+        return;
+    }
+    srv->input_cancelled = cancelled;
+    if (!cancelled) {
+        const csilk_json_t* ans = csilk_json_get(params, "answers");
+        if (ans && csilk_json_is_object(ans)) {
+            char* s = csilk_json_serialize(ans, NULL);
+            snprintf(srv->input_answers_json, sizeof(srv->input_answers_json), "%s", s ? s : "{}");
+            free(s);
+        } else if (ans && csilk_json_is_string(ans)) {
+            snprintf(srv->input_answers_json, sizeof(srv->input_answers_json), "%s", csilk_json_string_value(ans));
+        } else {
+            snprintf(srv->input_answers_json, sizeof(srv->input_answers_json), "{}");
+        }
+    }
+    srv->input_resolved = true;
+    pthread_cond_broadcast(&srv->approval_cond);
+    pthread_mutex_unlock(&srv->state_lock);
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", true);
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_workspace_files(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* query = params ? csilk_json_get_string(params, "query") : "";
+    int         limit = params ? (int)csilk_json_as_int64(csilk_json_get(params, "limit"), 30) : 30;
+    if (limit <= 0) limit = 30;
+    if (limit > 100) limit = 100;
+    char ws_copy[PATH_MAX];
+    pthread_mutex_lock(&srv->state_lock);
+    snprintf(ws_copy, sizeof(ws_copy), "%s", srv->workspace_root);
+    pthread_mutex_unlock(&srv->state_lock);
+    char*  items[100] = {0};
+    size_t n = pico_cli_find_workspace_files(ws_copy, query ? query : "", items, (size_t)limit);
+    csilk_json_t* arr = csilk_json_array();
+    for (size_t i = 0; i < n; i++) {
+        if (items[i]) {
+            csilk_json_array_append(arr, csilk_json_string_new(items[i]));
+            free(items[i]);
+        }
+    }
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_array(res, "files", arr);
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_mcp_resources(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* server = params ? csilk_json_get_string(params, "server") : NULL;
+    char        ws_copy[PATH_MAX];
+    pthread_mutex_lock(&srv->state_lock);
+    snprintf(ws_copy, sizeof(ws_copy), "%s", srv->workspace_root);
+    pthread_mutex_unlock(&srv->state_lock);
+    char  err_buf[256] = {0};
+    char* raw = coding_local_mcp_list_resources(ws_copy, server, err_buf, sizeof(err_buf));
+    if (!raw) {
+        send_error_with_id(srv, id_node, -32005, err_buf[0] ? err_buf : "failed to list MCP resources");
+        return;
+    }
+    csilk_json_t* parsed = csilk_json_parse(raw);
+    free(raw);
+    send_result_with_id(srv, id_node, parsed ? parsed : csilk_json_object());
+}
+
+static void
+handle_mcp_read_resource(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* server = params ? csilk_json_get_string(params, "server") : NULL;
+    const char* uri = params ? csilk_json_get_string(params, "uri") : NULL;
+    if (!server || !server[0] || !uri || !uri[0]) {
+        send_error_with_id(srv, id_node, -32602, "server and uri are required");
+        return;
+    }
+    char ws_copy[PATH_MAX];
+    pthread_mutex_lock(&srv->state_lock);
+    snprintf(ws_copy, sizeof(ws_copy), "%s", srv->workspace_root);
+    pthread_mutex_unlock(&srv->state_lock);
+    char  err_buf[256] = {0};
+    char* raw = coding_local_mcp_read_resource(ws_copy, server, uri, err_buf, sizeof(err_buf));
+    if (!raw) {
+        send_error_with_id(srv, id_node, -32005, err_buf[0] ? err_buf : "failed to read MCP resource");
+        return;
+    }
+    csilk_json_t* parsed = csilk_json_parse(raw);
+    free(raw);
+    send_result_with_id(srv, id_node, parsed ? parsed : csilk_json_object());
+}
+
+static void
 handle_exec_policy_list(app_server_t* srv, const csilk_json_t* id_node)
 {
     ai_exec_policy_rule_t rules[AI_MAX_EXEC_POLICY_RULES];
@@ -1757,10 +1979,16 @@ pico_app_server_run(int argc, char** argv)
             handle_git_diff(&srv, id_node);
         } else if (strcmp(method, "turn/start") == 0) {
             handle_turn_start(&srv, id_node, params);
+        } else if (strcmp(method, "turn/steer") == 0) {
+            handle_turn_steer(&srv, id_node, params);
         } else if (strcmp(method, "turn/cancel") == 0) {
             handle_turn_cancel(&srv, id_node);
         } else if (strcmp(method, "approval/respond") == 0) {
             handle_approval_respond(&srv, id_node, params);
+        } else if (strcmp(method, "input/respond") == 0) {
+            handle_input_respond(&srv, id_node, params);
+        } else if (strcmp(method, "workspace/files") == 0) {
+            handle_workspace_files(&srv, id_node, params);
         } else if (strcmp(method, "session/reset") == 0) {
             handle_session_reset(&srv, id_node);
         } else if (strcmp(method, "session/list") == 0) {
@@ -1803,6 +2031,10 @@ pico_app_server_run(int argc, char** argv)
             handle_mcp_toggle(&srv, id_node, params);
         } else if (strcmp(method, "mcp/test") == 0) {
             handle_mcp_test(&srv, id_node, params);
+        } else if (strcmp(method, "mcp/resources") == 0) {
+            handle_mcp_resources(&srv, id_node, params);
+        } else if (strcmp(method, "mcp/read_resource") == 0) {
+            handle_mcp_read_resource(&srv, id_node, params);
         } else if (strcmp(method, "features/list") == 0) {
             handle_features_list(&srv, id_node);
         } else if (strcmp(method, "features/update") == 0) {

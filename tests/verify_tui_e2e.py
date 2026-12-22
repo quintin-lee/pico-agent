@@ -626,6 +626,63 @@ def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
                 emit(b"data: [DONE]\n\n")
                 return
 
+            if scenario == "user_input_modal":
+                if not tool_msgs:
+                    emit(make_sse_chunk({
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_rui_1",
+                            "type": "function",
+                            "function": {
+                                "name": "request_user_input",
+                                "arguments": json.dumps({
+                                    "questions": [{
+                                        "id": "db",
+                                        "header": "Database",
+                                        "question": "Which database?",
+                                        "options": [
+                                            {"label": "SQLite", "description": "Embedded"},
+                                            {"label": "Postgres", "description": "Server"},
+                                        ],
+                                    }]
+                                }),
+                            },
+                        }]
+                    }))
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                ans_txt = json.dumps(tool_msgs, ensure_ascii=False)
+                if "SQLite" in ans_txt:
+                    emit(make_sse_chunk({"content": "USER_INPUT_MODAL_OK"}))
+                else:
+                    emit(make_sse_chunk({"content": f"BAD_ANSWER:{ans_txt}"}))
+                emit(make_sse_chunk({}, finish="stop"))
+                emit(b"data: [DONE]\n\n")
+                return
+
+            if scenario == "mid_turn_steer":
+                if not tool_msgs:
+                    emit(make_sse_chunk({
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_steer_1",
+                            "type": "function",
+                            "function": {"name": "shell_exec", "arguments": json.dumps({"command": "sleep 0.5 && echo STEP1_OK"})},
+                        }]
+                    }))
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                all_txt = json.dumps(msgs, ensure_ascii=False)
+                if "switch to option B" in all_txt:
+                    emit(make_sse_chunk({"content": "STEER_INJECTED_OK"}))
+                else:
+                    emit(make_sse_chunk({"content": "STEER_MISSING"}))
+                emit(make_sse_chunk({}, finish="stop"))
+                emit(b"data: [DONE]\n\n")
+                return
+
             emit(make_sse_chunk({"content": "DEFAULT_MOCK_REPLY"}))
             emit(make_sse_chunk({}, finish="stop"))
             emit(b"data: [DONE]\n\n")
@@ -1347,6 +1404,42 @@ def main() -> int:
             rc18, _ = s.close_wait()
             assert rc18 == 0
             print("[PASS] 18. Multi-file Codex patch + [p] persistent rule + /rewind rollback")
+
+            # ----------------------------------------------------------------
+            # 19. Interactive request_user_input modal overlay
+            # ----------------------------------------------------------------
+            state.set_scenario("user_input_modal")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env, rows=26, cols=84)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            p19 = s.mark()
+            s.write(b"ask me db choice\r")
+            s.wait_for("Question 1/1", timeout=8, start_pos=p19)
+            s.wait_for("SQLite", timeout=4, start_pos=p19)
+            s.write(b"\r")
+            s.wait_for("USER_INPUT_MODAL_OK", timeout=8, start_pos=p19)
+            check_sync_frames(s.raw.decode("utf-8", errors="replace"), 26, 84)
+            s.write(b"/exit\r")
+            rc19, _ = s.close_wait()
+            assert rc19 == 0
+            print("[PASS] 19. Interactive request_user_input modal overlay")
+
+            # ----------------------------------------------------------------
+            # 20. Live mid-turn /steer injection at tool boundary
+            # ----------------------------------------------------------------
+            state.set_scenario("mid_turn_steer")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env, rows=26, cols=84)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            p20 = s.mark()
+            s.write(b"run slow step\r")
+            s.wait_for("shell_exec", timeout=6, start_pos=p20)
+            s.write(b"/steer switch to option B\r")
+            s.wait_for("Steer message queued", timeout=4, start_pos=p20)
+            s.wait_for("STEER_INJECTED_OK", timeout=10, start_pos=p20)
+            check_sync_frames(s.raw.decode("utf-8", errors="replace"), 26, 84)
+            s.write(b"/exit\r")
+            rc20, _ = s.close_wait()
+            assert rc20 == 0
+            print("[PASS] 20. Live mid-turn /steer injection at tool boundary")
 
         print("ALL E2E PTY + MOCK-LLM TUI TESTS PASSED.")
         return 0

@@ -14,12 +14,15 @@ import {
   localAgentStop,
   pickWorkspaceDir,
   respondLocalApproval,
+  respondLocalUserInput,
+  steerLocalTurn,
   type ApprovalPolicy,
   type BgProcessInfo,
   type CheckpointInfo,
   type ExecPolicyCheckResult,
   type ExecPolicyRule,
   type FeatureFlags,
+  type McpResourceInfo,
   type McpServerInfo,
   type Personality,
   type PlanStep,
@@ -28,6 +31,7 @@ import {
   type SandboxMode,
   type SessionMeta,
   type SkillMeta,
+  type UserInputRequestData,
 } from './localAgent';
 
 interface CodingToolItem {
@@ -114,6 +118,11 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
   const [planExplanation, setPlanExplanation] = useState('');
   const [pendingApproval, setPendingApproval] = useState<ApprovalRequestData | null>(null);
   const [approvalBusy, setApprovalBusy] = useState(false);
+  const [pendingInput, setPendingInput] = useState<UserInputRequestData | null>(null);
+  const [inputAnswers, setInputAnswers] = useState<Record<string, string>>({});
+  const [inputBusy, setInputBusy] = useState(false);
+  const [atFiles, setAtFiles] = useState<string[]>([]);
+  const [mcpResources, setMcpResources] = useState<McpResourceInfo[]>([]);
   const [input, setInput] = useState('');
   const [running, setRunning] = useState(false);
 
@@ -218,6 +227,31 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
         return;
       }
 
+      if (ev.method === 'input/request') {
+        const qs = Array.isArray(p.questions) ? (p.questions as UserInputRequestData['questions']) : [];
+        const initAns: Record<string, string> = {};
+        for (const q of qs) {
+          initAns[q.id] = q.options && q.options.length > 0 ? q.options[0].label : '';
+        }
+        setInputAnswers(initAns);
+        setPendingInput({
+          request_id: String(p.request_id || ''),
+          questions: qs,
+        });
+        return;
+      }
+
+      if (ev.method === 'turn/steered') {
+        const smsg = String(p.message || '');
+        if (smsg) {
+          setMessages((prev) => [
+            ...prev,
+            { key: nextKey('steer'), role: 'user', content: `[Steer] ${smsg}`, thinking: '', tools: [] },
+          ]);
+        }
+        return;
+      }
+
       if (!key) return;
       const updateAsst = (fn: (m: WorkbenchMsg) => WorkbenchMsg) => {
         setMessages((prev) => prev.map((m) => (m.key === key ? fn(m) : m)));
@@ -272,11 +306,13 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
         setError(String(p.message || '执行失败'));
         setRunning(false);
         setPendingApproval(null);
+        setPendingInput(null);
         updateAsst((m) => ({ ...m, streaming: false }));
         activeAsstKeyRef.current = null;
       } else if (ev.method === 'turn/done') {
         setRunning(false);
         setPendingApproval(null);
+        setPendingInput(null);
         updateAsst((m) => ({ ...m, streaming: false }));
         activeAsstKeyRef.current = null;
       }
@@ -929,6 +965,77 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
             />
           )}
 
+          {pendingInput && (
+            <div className="wb-approval-card" style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 12, margin: '8px 0' }}>
+              <div style={{ fontWeight: 600, marginBottom: 8 }}>需要确认以下问题</div>
+              {pendingInput.questions.map((q) => (
+                <div key={q.id} style={{ marginBottom: 10 }}>
+                  <div style={{ fontSize: 13, fontWeight: 500 }}>
+                    {q.header ? `${q.header}: ` : ''}{q.question}
+                  </div>
+                  {q.options && q.options.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                      {q.options.map((opt) => (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          className={inputAnswers[q.id] === opt.label ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'}
+                          disabled={inputBusy}
+                          title={opt.description || ''}
+                          onClick={() => setInputAnswers((prev) => ({ ...prev, [q.id]: opt.label }))}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <input
+                    type="text"
+                    placeholder="或输入自定义回答…"
+                    value={inputAnswers[q.id] || ''}
+                    disabled={inputBusy}
+                    style={{ marginTop: 6, width: '100%' }}
+                    onChange={(e) => setInputAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                  />
+                </div>
+              ))}
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn-primary btn-sm"
+                  disabled={inputBusy}
+                  onClick={() => {
+                    const req = pendingInput;
+                    if (!req) return;
+                    setInputBusy(true);
+                    void respondLocalUserInput(req.request_id, inputAnswers, false)
+                      .then(() => setPendingInput(null))
+                      .catch((e) => onToast('error', e instanceof Error ? e.message : String(e)))
+                      .finally(() => setInputBusy(false));
+                  }}
+                >
+                  提交回答
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  disabled={inputBusy}
+                  onClick={() => {
+                    const req = pendingInput;
+                    if (!req) return;
+                    setInputBusy(true);
+                    void respondLocalUserInput(req.request_id, {}, true)
+                      .then(() => setPendingInput(null))
+                      .catch((e) => onToast('error', e instanceof Error ? e.message : String(e)))
+                      .finally(() => setInputBusy(false));
+                  }}
+                >
+                  取消
+                </button>
+              </div>
+            </div>
+          )}
+
           {error && <div className="wb-error">{error}</div>}
         </div>
 
@@ -1052,6 +1159,27 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
                     </div>
                   </div>
                 ))}
+                <div className="wb-drawer-actions" style={{ marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => {
+                      void localAgentRpc<{ resources?: McpResourceInfo[] }>('mcp/resources')
+                        .then((r) => {
+                          setMcpResources(Array.isArray(r.resources) ? r.resources : []);
+                          onToast('success', `已加载 ${(r.resources || []).length} 个 MCP 资源`);
+                        })
+                        .catch((e) => onToast('error', e instanceof Error ? e.message : String(e)));
+                    }}
+                  >
+                    加载 MCP Resources
+                  </button>
+                </div>
+                {mcpResources.map((res) => (
+                  <div key={`${res.server}-${res.uri}`} className="muted-mono" style={{ marginTop: 4 }}>
+                    {res.server} · {res.uri}{res.name ? ` (${res.name})` : ''}
+                  </div>
+                ))}
               </div>
 
               <div className="wb-drawer-item">
@@ -1072,7 +1200,7 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
                 </div>
                 {checkResult && (
                   <div className="muted-mono" style={{ marginTop: 4 }}>
-                    {checkResult.decision.toUpperCase()} ({checkResult.reason || checkResult.matched_rule})
+                    {checkResult.decision.toUpperCase()} ({checkResult.justification || checkResult.reason || checkResult.matched_rule})
                   </div>
                 )}
               </div>
@@ -1097,7 +1225,9 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
                 </div>
                 {policyRules.map((r) => (
                   <div key={r.prefix} className="wb-drawer-actions" style={{ marginTop: 4, justifyContent: 'space-between' }}>
-                    <span className="muted-mono">[{r.action}] {r.prefix}</span>
+                    <span className="muted-mono" title={r.justification || ''}>
+                      [{r.action}] {r.prefix}{r.justification ? ` — ${r.justification}` : ''}
+                    </span>
                     <button type="button" className="btn-secondary btn-sm" onClick={() => void handleRemoveRule(r.prefix)}>
                       删除
                     </button>
@@ -1182,6 +1312,24 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
             ))}
           </div>
         )}
+        {atFiles.length > 0 && (
+          <div className="wb-quick-menu">
+            <div className="wb-quick-section">@file 建议</div>
+            {atFiles.map((f) => (
+              <button
+                key={f}
+                type="button"
+                className="wb-quick-item"
+                onClick={() => {
+                  setInput((prev) => prev.replace(/@[^\s]*$/, `@${f} `));
+                  setAtFiles([]);
+                }}
+              >
+                <strong>@{f}</strong>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="wb-composer">
           <button
             type="button"
@@ -1194,21 +1342,63 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
           </button>
           <textarea
             rows={2}
-            placeholder="输入编程任务（支持 /prompts:<name>、$skill、@file）…"
+            placeholder={running ? '运行中：输入引导指令并点击「引导」在下一工具边界注入…' : '输入编程任务（支持 /prompts:<name>、$skill、@file）…'}
             value={input}
-            disabled={!engineReady || running}
-            onChange={(e) => setInput(e.target.value)}
+            disabled={!engineReady}
+            onChange={(e) => {
+              const val = e.target.value;
+              setInput(val);
+              const m = val.match(/(?:^|\s)@([^\s]{1,64})$/);
+              if (m && engineReady) {
+                void localAgentRpc<{ files?: string[] }>('workspace/files', { query: m[1], limit: 8 })
+                  .then((r) => setAtFiles(Array.isArray(r.files) ? r.files : []))
+                  .catch(() => setAtFiles([]));
+              } else {
+                setAtFiles([]);
+              }
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || !e.shiftKey)) {
                 e.preventDefault();
-                void handleSend();
+                if (running) {
+                  const text = input.trim();
+                  if (text) {
+                    void steerLocalTurn(text)
+                      .then(() => {
+                        setInput('');
+                        onToast('info', '已发送轮中引导');
+                      })
+                      .catch((err) => onToast('error', err instanceof Error ? err.message : String(err)));
+                  }
+                } else {
+                  void handleSend();
+                }
               }
             }}
           />
           {running ? (
-            <button type="button" className="btn-danger" onClick={() => void handleCancel()}>
-              停止
-            </button>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={!input.trim()}
+                onClick={() => {
+                  const text = input.trim();
+                  if (!text) return;
+                  void steerLocalTurn(text)
+                    .then(() => {
+                      setInput('');
+                      onToast('info', '已发送轮中引导');
+                    })
+                    .catch((err) => onToast('error', err instanceof Error ? err.message : String(err)));
+                }}
+              >
+                引导
+              </button>
+              <button type="button" className="btn-danger" onClick={() => void handleCancel()}>
+                停止
+              </button>
+            </div>
           ) : (
             <button
               type="button"

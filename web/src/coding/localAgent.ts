@@ -35,6 +35,7 @@ export interface McpServerInfo {
 export interface ExecPolicyRule {
   prefix: string;
   action: 'allow' | 'prompt' | 'forbid';
+  justification?: string;
 }
 
 export interface ExecPolicyCheckResult {
@@ -47,6 +48,32 @@ export interface ExecPolicyCheckResult {
   chained: boolean;
   prefix_key: string;
   reason: string;
+  justification?: string;
+}
+
+export interface UserInputOption {
+  label: string;
+  description?: string;
+}
+
+export interface UserInputQuestion {
+  id: string;
+  header: string;
+  question: string;
+  options?: UserInputOption[];
+}
+
+export interface UserInputRequestData {
+  request_id: string;
+  questions: UserInputQuestion[];
+}
+
+export interface McpResourceInfo {
+  server: string;
+  uri: string;
+  name?: string;
+  description?: string;
+  mimeType?: string;
 }
 
 export interface PlanStep {
@@ -184,6 +211,22 @@ export async function respondLocalApproval(
     decision,
     feedback,
   });
+}
+
+export async function respondLocalUserInput(
+  requestId: string,
+  answers: Record<string, string>,
+  cancelled = false,
+): Promise<void> {
+  await localAgentRpc('input/respond', {
+    request_id: requestId,
+    answers,
+    cancelled,
+  });
+}
+
+export async function steerLocalTurn(message: string): Promise<void> {
+  await localAgentRpc('turn/steer', { message });
 }
 
 export async function listenLocalAgentEvents(

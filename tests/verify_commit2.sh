@@ -116,7 +116,19 @@ with tempfile.TemporaryDirectory(prefix="pico-app-srv-") as td:
     hk_res = rpc(24, "hooks/list")
     assert hk_res["enabled"] is False and isinstance(hk_res["pre_tool_use"], list)
 
-    shut_res = rpc(25, "shutdown")
+    wf_res = rpc(25, "workspace/files", {"query": "README"})
+    assert isinstance(wf_res["files"], list) and any("README.md" in f for f in wf_res["files"]), wf_res
+
+    mr_res = rpc(26, "mcp/resources")
+    assert mr_res.get("ok") is True and isinstance(mr_res.get("resources"), list), mr_res
+
+    # turn/steer when idle must return JSON-RPC error -32002
+    proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 27, "method": "turn/steer", "params": {"message": "hi"}}) + "\n")
+    proc.stdin.flush()
+    steer_err = json.loads(proc.stdout.readline())
+    assert steer_err.get("id") == 27 and steer_err.get("error", {}).get("code") == -32002, steer_err
+
+    shut_res = rpc(28, "shutdown")
     assert shut_res["ok"] is True
 
     rc = proc.wait(timeout=5)
