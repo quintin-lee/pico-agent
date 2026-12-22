@@ -96,6 +96,22 @@ write_json_line(app_server_t* srv, csilk_json_t* obj)
     size_t len = 0;
     char*  s = csilk_json_serialize(obj, &len);
     if (!s) {
+        const csilk_json_t* id_node = obj ? csilk_json_get(obj, "id") : NULL;
+        if (id_node) {
+            char fallback[256];
+            if (csilk_json_is_number(id_node)) {
+                snprintf(fallback, sizeof(fallback),
+                         "{\"jsonrpc\":\"2.0\",\"id\":%lld,\"error\":{\"code\":-32000,\"message\":\"response serialization failed\"}}\n",
+                         (long long)csilk_json_as_int64(id_node, 0));
+            } else {
+                snprintf(fallback, sizeof(fallback),
+                         "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32000,\"message\":\"response serialization failed (payload too large)\"}}\n");
+            }
+            pthread_mutex_lock(&srv->stdout_lock);
+            fputs(fallback, stdout);
+            fflush(stdout);
+            pthread_mutex_unlock(&srv->stdout_lock);
+        }
         return;
     }
     pthread_mutex_lock(&srv->stdout_lock);
@@ -760,10 +776,53 @@ handle_git_diff(app_server_t* srv, const csilk_json_t* id_node)
     char* diff = NULL;
     coding_get_git_diff(ws_copy, &branch, &status, &diff);
 
+    bool diff_truncated = false;
+    if (diff) {
+        size_t dlen = strlen(diff);
+        const size_t max_diff_bytes = 24576;
+        if (dlen > max_diff_bytes) {
+            size_t cut = max_diff_bytes;
+            while (cut > 0 && ((unsigned char)diff[cut] & 0xC0) == 0x80) {
+                cut--;
+            }
+            const char* note = "\n... [diff truncated]\n";
+            size_t nlen = strlen(note);
+            char* trimmed = (char*)malloc(cut + nlen + 1);
+            if (trimmed) {
+                memcpy(trimmed, diff, cut);
+                memcpy(trimmed + cut, note, nlen + 1);
+                free(diff);
+                diff = trimmed;
+                diff_truncated = true;
+            } else {
+                diff[cut] = '\0';
+                diff_truncated = true;
+            }
+        }
+        /* Replace any invalid UTF-8 byte sequences (e.g. mid-char truncation from shell_run) so yyjson never fails */
+        unsigned char* u = (unsigned char*)diff;
+        size_t         ulen = strlen(diff);
+        for (size_t i = 0; i < ulen; ) {
+            unsigned char b0 = u[i];
+            if (b0 < 0x80) {
+                i++;
+            } else if ((b0 & 0xE0) == 0xC0 && i + 1 < ulen && (u[i + 1] & 0xC0) == 0x80 && b0 >= 0xC2) {
+                i += 2;
+            } else if ((b0 & 0xF0) == 0xE0 && i + 2 < ulen && (u[i + 1] & 0xC0) == 0x80 && (u[i + 2] & 0xC0) == 0x80) {
+                i += 3;
+            } else if ((b0 & 0xF8) == 0xF0 && i + 3 < ulen && (u[i + 1] & 0xC0) == 0x80 && (u[i + 2] & 0xC0) == 0x80 && (u[i + 3] & 0xC0) == 0x80 && b0 <= 0xF4) {
+                i += 4;
+            } else {
+                u[i++] = '?';
+            }
+        }
+    }
+
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_string(res, "branch", branch ? branch : "");
     csilk_json_add_string(res, "status", status ? status : "");
     csilk_json_add_string(res, "diff", diff ? diff : "");
+    csilk_json_add_bool(res, "truncated", diff_truncated);
     free(branch);
     free(status);
     free(diff);
@@ -1078,6 +1137,12 @@ handle_config_read(app_server_t* srv, const csilk_json_t* id_node)
     csilk_json_add_object(res, "features", feat_obj);
     csilk_json_add_int(res, "auto_compact_pct", cfg_copy.auto_compact_pct == 0 ? 80 : (cfg_copy.auto_compact_pct < 0 ? 0 : cfg_copy.auto_compact_pct));
     csilk_json_add_string(res, "env_policy", ai_env_policy_mode_to_string(cfg_copy.env_policy.mode));
+    csilk_json_add_string(res, "trust_level", cfg_copy.workspace_trust_level[0] ? cfg_copy.workspace_trust_level : "unset");
+    csilk_json_add_bool(res, "sandbox_network_access", cfg_copy.has_sandbox_network ? cfg_copy.sandbox_network_access : false);
+    csilk_json_add_int(res, "project_doc_max_bytes", cfg_copy.project_doc_max_bytes > 0 ? cfg_copy.project_doc_max_bytes : 32768);
+    csilk_json_add_string(res, "model_verbosity", cfg_copy.model_verbosity[0] ? cfg_copy.model_verbosity : "default");
+    csilk_json_add_string(res, "history_persistence", cfg_copy.history_disabled ? "none" : "save-all");
+    csilk_json_add_bool(res, "tui_mouse_scroll", cfg_copy.tui_mouse_scroll);
     csilk_json_add_array(res, "add_dirs", add_arr);
     csilk_json_add_array(res, "instruction_files", inst_arr);
     send_result_with_id(srv, id_node, res);
@@ -1142,6 +1207,36 @@ handle_config_update(app_server_t* srv, const csilk_json_t* id_node, const csilk
     if (ws_n && csilk_json_is_bool(ws_n)) {
         srv->enable_web_search = csilk_json_bool_value(ws_n);
     }
+    const csilk_json_t* sna_n = csilk_json_get(params, "sandbox_network_access");
+    if (sna_n && csilk_json_is_bool(sna_n)) {
+        bool bv = csilk_json_bool_value(sna_n);
+        srv->coding_cfg.has_sandbox_network = true;
+        srv->coding_cfg.sandbox_network_access = bv;
+        coding_sandbox_set_default_network_access(bv);
+    }
+    s = csilk_json_get_string(params, "model_verbosity");
+    if (s && s[0]) {
+        if (strcasecmp(s, "low") == 0) {
+            snprintf(srv->coding_cfg.model_verbosity, sizeof(srv->coding_cfg.model_verbosity), "low");
+        } else if (strcasecmp(s, "medium") == 0) {
+            snprintf(srv->coding_cfg.model_verbosity, sizeof(srv->coding_cfg.model_verbosity), "medium");
+        } else if (strcasecmp(s, "high") == 0) {
+            snprintf(srv->coding_cfg.model_verbosity, sizeof(srv->coding_cfg.model_verbosity), "high");
+        } else if (strcasecmp(s, "default") == 0 || strcasecmp(s, "auto") == 0) {
+            srv->coding_cfg.model_verbosity[0] = '\0';
+        }
+        coding_context_set_verbosity(srv->coding_cfg.model_verbosity);
+    }
+    const csilk_json_t* pdmb_n = csilk_json_get(params, "project_doc_max_bytes");
+    if (pdmb_n && csilk_json_is_number(pdmb_n)) {
+        int v = (int)csilk_json_as_int64(pdmb_n, 0);
+        if (v >= 4096 && v <= 131072) {
+            srv->coding_cfg.project_doc_max_bytes = v;
+            coding_context_set_doc_config((size_t)v,
+                                          srv->coding_cfg.project_doc_fallback_filenames,
+                                          srv->coding_cfg.project_doc_fallback_count);
+        }
+    }
     const csilk_json_t* dirs_n = csilk_json_get_array(params, "add_dirs");
     if (dirs_n && csilk_json_is_array(dirs_n)) {
         srv->extra_writable_dir_count = 0;
@@ -1155,6 +1250,316 @@ handle_config_update(app_server_t* srv, const csilk_json_t* id_node, const csilk
     }
     pthread_mutex_unlock(&srv->state_lock);
     handle_config_read(srv, id_node);
+}
+
+static void
+handle_config_trust(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const csilk_json_t* tn = params ? csilk_json_get(params, "trusted") : NULL;
+    if (!tn || !csilk_json_is_bool(tn)) {
+        send_error_with_id(srv, id_node, -32602, "params.trusted (boolean) is required");
+        return;
+    }
+    bool trusted = csilk_json_bool_value(tn);
+    char ws[PATH_MAX];
+    char prof[64];
+    pthread_mutex_lock(&srv->state_lock);
+    snprintf(ws, sizeof(ws), "%s", srv->workspace_root);
+    snprintf(prof, sizeof(prof), "%s", srv->profile);
+    pthread_mutex_unlock(&srv->state_lock);
+
+    char err_buf[256] = {0};
+    if (pico_coding_config_set_trust(ws, trusted, err_buf, sizeof(err_buf)) != 0) {
+        send_error_with_id(srv, id_node, -32000, err_buf[0] ? err_buf : "failed to update trust");
+        return;
+    }
+    pthread_mutex_lock(&srv->state_lock);
+    pico_coding_config_load(ws, prof[0] ? prof : NULL, &srv->coding_cfg);
+    coding_exec_policy_set_rules(srv->coding_cfg.exec_rules, srv->coding_cfg.exec_rule_count);
+    coding_shell_env_policy_set(&srv->coding_cfg.env_policy);
+    coding_hooks_set(&srv->coding_cfg.hooks);
+    coding_sandbox_set_default_network_access(srv->coding_cfg.has_sandbox_network
+                                                  ? srv->coding_cfg.sandbox_network_access
+                                                  : false);
+    coding_context_set_overrides(srv->coding_cfg.personality,
+                                 srv->coding_cfg.developer_instructions,
+                                 srv->coding_cfg.model_instructions_file);
+    coding_context_set_doc_config((size_t)(srv->coding_cfg.project_doc_max_bytes > 0
+                                               ? srv->coding_cfg.project_doc_max_bytes
+                                               : 0),
+                                  srv->coding_cfg.project_doc_fallback_filenames,
+                                  srv->coding_cfg.project_doc_fallback_count);
+    coding_context_set_verbosity(srv->coding_cfg.model_verbosity);
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", true);
+    csilk_json_add_string(res, "trust_level", srv->coding_cfg.workspace_trust_level[0] ? srv->coding_cfg.workspace_trust_level : "unset");
+    csilk_json_add_bool(res, "restricted", srv->coding_cfg.workspace_trust_restricted);
+    pthread_mutex_unlock(&srv->state_lock);
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_doctor_run(app_server_t* srv, const csilk_json_t* id_node)
+{
+    char ws[PATH_MAX];
+    char prof[64];
+    char prov[64];
+    pthread_mutex_lock(&srv->state_lock);
+    snprintf(ws, sizeof(ws), "%s", srv->workspace_root);
+    snprintf(prof, sizeof(prof), "%s", srv->profile);
+    snprintf(prov, sizeof(prov), "%s", srv->coding_cfg.provider);
+    pthread_mutex_unlock(&srv->state_lock);
+
+    pico_coding_config_t cfg;
+    pico_coding_config_load(ws, prof[0] ? prof : NULL, &cfg);
+    char peff[64] = {0}, meff[128] = {0}, pwarn[256] = {0};
+    bool prov_ready = pico_cli_check_provider_ready(
+        prov[0] ? prov : NULL, peff, sizeof(peff), meff, sizeof(meff), pwarn, sizeof(pwarn));
+    char inst_paths[34][PATH_MAX];
+    size_t inst_cnt = coding_discover_instruction_files(ws, inst_paths, 34);
+    coding_skill_meta_t skills[64];
+    size_t skill_cnt = coding_skills_discover(ws, skills, 64);
+    coding_prompt_meta_t prompts[64];
+    size_t prompt_cnt = coding_prompts_discover(ws, prompts, 64);
+    coding_local_mcp_server_info_t mcps[32];
+    size_t mcp_cnt = coding_local_mcp_list_servers(ws, mcps, 32);
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", prov_ready);
+    csilk_json_add_string(res, "workspace_root", ws);
+    csilk_json_add_bool(res, "bwrap_available", coding_bwrap_available());
+    csilk_json_add_string(res, "trust_level", cfg.workspace_trust_level[0] ? cfg.workspace_trust_level : "unset");
+    csilk_json_add_bool(res, "restricted", cfg.workspace_trust_restricted);
+    csilk_json_add_bool(res, "provider_ready", prov_ready);
+    csilk_json_add_string(res, "provider", peff);
+    csilk_json_add_string(res, "model", meff);
+    csilk_json_add_string(res, "provider_warning", pwarn);
+    csilk_json_add_int(res, "instruction_files", (int64_t)inst_cnt);
+    csilk_json_add_int(res, "skills", (int64_t)skill_cnt);
+    csilk_json_add_int(res, "prompts", (int64_t)prompt_cnt);
+    csilk_json_add_int(res, "mcp_servers", (int64_t)mcp_cnt);
+    csilk_json_add_int(res, "exec_policy_rules", (int64_t)cfg.exec_rule_count);
+    csilk_json_add_int(res, "hooks", (int64_t)coding_hooks_total_count());
+    csilk_json_add_bool(res, "sandbox_network_access", cfg.has_sandbox_network ? cfg.sandbox_network_access : false);
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_session_search(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* query = params ? csilk_json_get_string(params, "query") : NULL;
+    bool        all = params ? csilk_json_as_bool(csilk_json_get(params, "all"), false) : false;
+    char        ws[PATH_MAX];
+    pthread_mutex_lock(&srv->state_lock);
+    snprintf(ws, sizeof(ws), "%s", srv->workspace_root);
+    pthread_mutex_unlock(&srv->state_lock);
+
+    pico_cli_session_meta_t items[64];
+    int n = pico_cli_session_list(all ? NULL : ws, items, 64);
+    if (n < 0) n = 0;
+
+    csilk_json_t* arr = csilk_json_array();
+    for (int i = 0; i < n; i++) {
+        const char* matched_in = NULL;
+        if (!query || !query[0]) {
+            matched_in = "all";
+        } else if (strcasestr(items[i].title, query) != NULL) {
+            matched_in = "title";
+        } else if (strcasestr(items[i].id, query) != NULL) {
+            matched_in = "id";
+        } else if (strcasestr(items[i].workspace_root, query) != NULL) {
+            matched_in = "workspace";
+        } else {
+            pico_cli_session_meta_t m2;
+            csilk_json_t*           hist = NULL;
+            if (pico_cli_session_load(items[i].id, &m2, &hist) == 0 && hist) {
+                size_t mc = csilk_json_array_size(hist);
+                for (size_t mi = 0; mi < mc; mi++) {
+                    const csilk_json_t* msg = csilk_json_array_get(hist, mi);
+                    const char* content = msg ? csilk_json_get_string(msg, "content") : NULL;
+                    if (content && strcasestr(content, query) != NULL) {
+                        matched_in = "message";
+                        break;
+                    }
+                }
+            }
+            csilk_json_free(hist);
+        }
+        if (!matched_in) continue;
+        csilk_json_t* o = csilk_json_object();
+        csilk_json_add_string(o, "id", items[i].id);
+        csilk_json_add_string(o, "title", items[i].title);
+        csilk_json_add_string(o, "workspace_root", items[i].workspace_root);
+        csilk_json_add_int(o, "message_count", items[i].message_count);
+        csilk_json_add_int(o, "total_tokens", items[i].total_tokens);
+        csilk_json_add_int(o, "updated_at", items[i].updated_at);
+        csilk_json_add_string(o, "matched_in", matched_in);
+        csilk_json_array_append(arr, o);
+    }
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_array(res, "sessions", arr);
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_session_export(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* req_sid = params ? csilk_json_get_string(params, "session_id") : NULL;
+    char        sid[64] = {0};
+    char        ws[PATH_MAX] = {0};
+    char        model[128] = {0};
+    csilk_json_t* hist = NULL;
+    if (req_sid && req_sid[0]) {
+        pico_cli_session_meta_t meta;
+        if (pico_cli_session_load(req_sid, &meta, &hist) != 0 || !hist) {
+            csilk_json_free(hist);
+            send_error_with_id(srv, id_node, -32004, "session not found");
+            return;
+        }
+        snprintf(sid, sizeof(sid), "%s", meta.id);
+        snprintf(ws, sizeof(ws), "%s", meta.workspace_root);
+        snprintf(model, sizeof(model), "%s", meta.model);
+    } else {
+        pthread_mutex_lock(&srv->state_lock);
+        snprintf(sid, sizeof(sid), "%s", srv->session_id);
+        snprintf(ws, sizeof(ws), "%s", srv->workspace_root);
+        snprintf(model, sizeof(model), "%s", srv->coding_cfg.model);
+        hist = srv->history ? csilk_json_copy(srv->history) : csilk_json_array();
+        pthread_mutex_unlock(&srv->state_lock);
+    }
+
+    char tmp_path[] = "/tmp/pico-export-XXXXXX";
+    int  fd = mkstemp(tmp_path);
+    if (fd < 0) {
+        csilk_json_free(hist);
+        send_error_with_id(srv, id_node, -32000, "failed to create temp file");
+        return;
+    }
+    close(fd);
+    int erc = pico_cli_export_markdown(tmp_path, ws, model, hist);
+    csilk_json_free(hist);
+    if (erc != 0) {
+        unlink(tmp_path);
+        send_error_with_id(srv, id_node, -32000, "failed to export session markdown");
+        return;
+    }
+    char* md = NULL;
+    FILE* fp = fopen(tmp_path, "rb");
+    if (fp) {
+        if (fseek(fp, 0, SEEK_END) == 0) {
+            long sz = ftell(fp);
+            if (sz >= 0 && sz <= 4 * 1024 * 1024) {
+                rewind(fp);
+                md = (char*)malloc((size_t)sz + 1);
+                if (md) {
+                    size_t got = fread(md, 1, (size_t)sz, fp);
+                    md[got] = '\0';
+                }
+            }
+        }
+        fclose(fp);
+    }
+    unlink(tmp_path);
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", true);
+    csilk_json_add_string(res, "session_id", sid);
+    csilk_json_add_string(res, "markdown", md ? md : "");
+    free(md);
+    send_result_with_id(srv, id_node, res);
+}
+
+static csilk_json_t*
+build_mcp_servers_array(const char* ws)
+{
+    coding_local_mcp_server_info_t items[32];
+    size_t n = coding_local_mcp_list_servers(ws, items, 32);
+    csilk_json_t* arr = csilk_json_array();
+    for (size_t i = 0; i < n; i++) {
+        csilk_json_t* o = csilk_json_object();
+        csilk_json_add_string(o, "name", items[i].name);
+        csilk_json_add_string(o, "transport", items[i].transport);
+        csilk_json_add_string(o, "target", items[i].target);
+        csilk_json_add_bool(o, "enabled", items[i].enabled);
+        csilk_json_add_int(o, "timeout_ms", items[i].timeout_ms);
+        csilk_json_array_append(arr, o);
+    }
+    return arr;
+}
+
+static void
+handle_mcp_add(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* name = params ? csilk_json_get_string(params, "name") : NULL;
+    const char* url = params ? csilk_json_get_string(params, "url") : NULL;
+    const char* cmd = params ? csilk_json_get_string(params, "command") : NULL;
+    const char* target = params ? csilk_json_get_string(params, "target") : NULL;
+    const char* transport = params ? csilk_json_get_string(params, "transport") : NULL;
+    bool is_http = (transport && strcasecmp(transport, "http") == 0) || (url && url[0]);
+    const char* eff_target = is_http ? ((url && url[0]) ? url : target)
+                                     : ((cmd && cmd[0]) ? cmd : target);
+    if (!name || !name[0] || !eff_target || !eff_target[0]) {
+        send_error_with_id(srv, id_node, -32602, "params.name and target/command/url are required");
+        return;
+    }
+    const char* args_list[32];
+    size_t      arg_cnt = 0;
+    const csilk_json_t* args_arr = params ? csilk_json_get_array(params, "args") : NULL;
+    if (args_arr && csilk_json_is_array(args_arr)) {
+        size_t an = csilk_json_array_size(args_arr);
+        for (size_t i = 0; i < an && arg_cnt < 32; i++) {
+            const char* as = csilk_json_string_value(csilk_json_array_get(args_arr, i));
+            if (as) args_list[arg_cnt++] = as;
+        }
+    }
+    int timeout_ms = params ? (int)csilk_json_as_int64(csilk_json_get(params, "timeout_ms"), 15000) : 15000;
+    char err_buf[256] = {0};
+    if (coding_local_mcp_add_server_ex(name,
+                                       eff_target,
+                                       arg_cnt > 0 ? args_list : NULL,
+                                       arg_cnt,
+                                       is_http,
+                                       NULL,
+                                       0,
+                                       NULL,
+                                       0,
+                                       timeout_ms > 0 ? timeout_ms : 15000,
+                                       err_buf,
+                                       sizeof(err_buf)) != 0) {
+        send_error_with_id(srv, id_node, -32000, err_buf[0] ? err_buf : "failed to add MCP server");
+        return;
+    }
+    char ws[PATH_MAX];
+    pthread_mutex_lock(&srv->state_lock);
+    snprintf(ws, sizeof(ws), "%s", srv->workspace_root);
+    pthread_mutex_unlock(&srv->state_lock);
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", true);
+    csilk_json_add_array(res, "servers", build_mcp_servers_array(ws));
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_mcp_remove(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* name = params ? csilk_json_get_string(params, "name") : NULL;
+    if (!name || !name[0]) {
+        send_error_with_id(srv, id_node, -32602, "params.name is required");
+        return;
+    }
+    char err_buf[256] = {0};
+    if (coding_local_mcp_remove_server(name, err_buf, sizeof(err_buf)) != 0) {
+        send_error_with_id(srv, id_node, -32000, err_buf[0] ? err_buf : "failed to remove MCP server");
+        return;
+    }
+    char ws[PATH_MAX];
+    pthread_mutex_lock(&srv->state_lock);
+    snprintf(ws, sizeof(ws), "%s", srv->workspace_root);
+    pthread_mutex_unlock(&srv->state_lock);
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", true);
+    csilk_json_add_array(res, "servers", build_mcp_servers_array(ws));
+    send_result_with_id(srv, id_node, res);
 }
 
 static void
@@ -2026,6 +2431,18 @@ pico_app_server_run(int argc, char** argv)
             handle_config_read(&srv, id_node);
         } else if (strcmp(method, "config/update") == 0) {
             handle_config_update(&srv, id_node, params);
+        } else if (strcmp(method, "config/trust") == 0) {
+            handle_config_trust(&srv, id_node, params);
+        } else if (strcmp(method, "doctor/run") == 0) {
+            handle_doctor_run(&srv, id_node);
+        } else if (strcmp(method, "session/search") == 0) {
+            handle_session_search(&srv, id_node, params);
+        } else if (strcmp(method, "session/export") == 0) {
+            handle_session_export(&srv, id_node, params);
+        } else if (strcmp(method, "mcp/add") == 0) {
+            handle_mcp_add(&srv, id_node, params);
+        } else if (strcmp(method, "mcp/remove") == 0) {
+            handle_mcp_remove(&srv, id_node, params);
         } else if (strcmp(method, "session/compact") == 0) {
             handle_session_compact(&srv, id_node, params);
         } else if (strcmp(method, "session/undo") == 0) {

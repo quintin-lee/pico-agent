@@ -128,6 +128,30 @@ with tempfile.TemporaryDirectory(prefix="pico-app-srv-") as td:
     steer_err = json.loads(proc.stdout.readline())
     assert steer_err.get("id") == 27 and steer_err.get("error", {}).get("code") == -32002, steer_err
 
+    # Phase 6: config/update verbosity + net, config/trust, doctor/run, session/search, session/export, mcp/add+remove
+    upd3 = rpc(29, "config/update", {"model_verbosity": "low", "sandbox_network_access": True})
+    assert upd3["model_verbosity"] == "low" and upd3["sandbox_network_access"] is True, upd3
+    upd4 = rpc(30, "config/update", {"sandbox_network_access": False})
+    assert upd4["sandbox_network_access"] is False, upd4
+
+    tr_res = rpc(31, "config/trust", {"trusted": True})
+    assert tr_res["ok"] is True and tr_res["trust_level"] == "trusted" and tr_res["restricted"] is False, tr_res
+
+    doc_res = rpc(32, "doctor/run")
+    assert doc_res["workspace_root"] == root and isinstance(doc_res["bwrap_available"], bool), doc_res
+    assert isinstance(doc_res["instruction_files"], int) and isinstance(doc_res["exec_policy_rules"], int), doc_res
+
+    ss_res = rpc(33, "session/search", {"query": "Workbench"})
+    assert isinstance(ss_res["sessions"], list), ss_res
+
+    se_res = rpc(34, "session/export")
+    assert se_res["ok"] is True and isinstance(se_res["markdown"], str) and "# " in se_res["markdown"], se_res
+
+    ma_res = rpc(35, "mcp/add", {"name": "wb_demo", "transport": "http", "target": "http://127.0.0.1:9997/mcp"})
+    assert ma_res["ok"] is True and any(s["name"] == "wb_demo" for s in ma_res["servers"]), ma_res
+    mrm_res = rpc(36, "mcp/remove", {"name": "wb_demo"})
+    assert mrm_res["ok"] is True and not any(s["name"] == "wb_demo" for s in mrm_res["servers"]), mrm_res
+
     shut_res = rpc(28, "shutdown")
     assert shut_res["ok"] is True
 

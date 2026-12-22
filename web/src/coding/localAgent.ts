@@ -122,8 +122,33 @@ export interface ConfigReadResult {
   web_search?: boolean;
   auto_compact_pct?: number;
   env_policy?: string;
+  trust_level?: string;
+  sandbox_network_access?: boolean;
+  project_doc_max_bytes?: number;
+  model_verbosity?: string;
+  history_persistence?: string;
+  tui_mouse_scroll?: boolean;
   add_dirs?: string[];
   instruction_files?: string[];
+}
+
+export interface DoctorReport {
+  ok: boolean;
+  workspace_root: string;
+  bwrap_available: boolean;
+  trust_level: string;
+  restricted: boolean;
+  provider_ready: boolean;
+  provider: string;
+  model: string;
+  provider_warning?: string;
+  instruction_files: number;
+  skills: number;
+  prompts: number;
+  mcp_servers: number;
+  exec_policy_rules: number;
+  hooks: number;
+  sandbox_network_access: boolean;
 }
 
 export interface LocalAgentStatus {

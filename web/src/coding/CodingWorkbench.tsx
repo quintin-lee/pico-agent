@@ -19,6 +19,8 @@ import {
   type ApprovalPolicy,
   type BgProcessInfo,
   type CheckpointInfo,
+  type ConfigReadResult,
+  type DoctorReport,
   type ExecPolicyCheckResult,
   type ExecPolicyRule,
   type FeatureFlags,
@@ -130,6 +132,10 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
   const [gitStatusText, setGitStatusText] = useState('');
   const [gitDiffText, setGitDiffText] = useState('');
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
+  const [sessionQuery, setSessionQuery] = useState('');
+  const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
+  const [verbosity, setVerbosity] = useState('default');
+  const [sandboxNet, setSandboxNet] = useState(false);
   const [processes, setProcesses] = useState<BgProcessInfo[]>([]);
   const [checkpoints, setCheckpoints] = useState<CheckpointInfo[]>([]);
   const [mcpServers, setMcpServers] = useState<McpServerInfo[]>([]);
@@ -441,14 +447,102 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
   async function openPolicyDrawer() {
     setDrawer('policy');
     try {
-      const [mc, ft, rl] = await Promise.all([
+      const [mc, ft, rl, cfg] = await Promise.all([
         localAgentRpc<{ servers?: McpServerInfo[] }>('mcp/list'),
         localAgentRpc<{ features?: FeatureFlags }>('features/list'),
         localAgentRpc<{ rules?: ExecPolicyRule[] }>('exec_policy/list'),
+        localAgentRpc<ConfigReadResult>('config/read'),
       ]);
       setMcpServers(mc.servers || []);
       if (ft.features) setFeatures(ft.features);
       setPolicyRules(rl.rules || []);
+      if (cfg.trust_level) setTrustLevel(cfg.trust_level);
+      if (cfg.model_verbosity) setVerbosity(cfg.model_verbosity);
+      if (typeof cfg.sandbox_network_access === 'boolean') setSandboxNet(cfg.sandbox_network_access);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleSearchSessions(q: string) {
+    setSessionQuery(q);
+    try {
+      const res = q.trim()
+        ? await localAgentRpc<{ sessions?: SessionMeta[] }>('session/search', { query: q.trim() })
+        : await localAgentRpc<{ sessions?: SessionMeta[] }>('session/list');
+      setSessions(res.sessions || []);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleExportSession(sessionId?: string) {
+    try {
+      const res = await localAgentRpc<{ ok?: boolean; markdown?: string }>(
+        'session/export',
+        sessionId ? { session_id: sessionId } : {},
+      );
+      const md = res.markdown || '';
+      if (!md) {
+        onToast('info', '当前会话暂无可导出的内容');
+        return;
+      }
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(md);
+        onToast('success', `已导出并复制 Markdown（${md.length} 字符）`);
+      } else {
+        onToast('success', `已生成 Markdown（${md.length} 字符）`);
+      }
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleSetTrust(trusted: boolean) {
+    try {
+      const res = await localAgentRpc<{ trust_level?: string }>('config/trust', { trusted });
+      setTrustLevel(res.trust_level || (trusted ? 'trusted' : 'untrusted'));
+      onToast('success', `工作区已设为 ${trusted ? 'trusted' : 'untrusted'}`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleRunDoctor() {
+    try {
+      const res = await localAgentRpc<DoctorReport>('doctor/run');
+      setDoctorReport(res);
+      onToast(res.ok ? 'success' : 'info', res.ok ? 'Doctor 检查正常' : `Doctor 提示: ${res.provider_warning || '请检查配置'}`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleRemoveMcp(name: string) {
+    try {
+      const res = await localAgentRpc<{ servers?: McpServerInfo[] }>('mcp/remove', { name });
+      setMcpServers(res.servers || []);
+      onToast('success', `已移除 MCP ${name}`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleUpdateVerbosity(v: string) {
+    setVerbosity(v);
+    try {
+      await localAgentRpc('config/update', { model_verbosity: v });
+      onToast('success', `Verbosity 已设为 ${v}`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleToggleSandboxNet(enabled: boolean) {
+    setSandboxNet(enabled);
+    try {
+      await localAgentRpc('config/update', { sandbox_network_access: enabled });
+      onToast('success', `沙箱默认联网已${enabled ? '启用' : '关闭'}`);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
     }
@@ -1065,7 +1159,18 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
               </button>
             </div>
             <div className="wb-drawer-list">
-              {sessions.length === 0 && <p className="muted">当前工作区暂无已保存会话</p>}
+              <div className="wb-drawer-actions" style={{ marginBottom: 8 }}>
+                <input
+                  type="text"
+                  placeholder="搜索会话标题或消息..."
+                  value={sessionQuery}
+                  onChange={(e) => void handleSearchSessions(e.target.value)}
+                />
+                <button type="button" className="btn-secondary btn-sm" onClick={() => void handleExportSession()}>
+                  导出当前
+                </button>
+              </div>
+              {sessions.length === 0 && <p className="muted">当前工作区暂无匹配会话</p>}
               {sessions.map((s) => (
                 <div key={s.id} className="wb-drawer-item">
                   <div className="wb-drawer-item-title">{s.title || s.id}</div>
@@ -1078,6 +1183,9 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
                     </button>
                     <button type="button" className="btn-secondary btn-sm" onClick={() => void handleForkSession(s.id)}>
                       分叉
+                    </button>
+                    <button type="button" className="btn-secondary btn-sm" onClick={() => void handleExportSession(s.id)}>
+                      导出
                     </button>
                     <button type="button" className="btn-secondary btn-sm" onClick={() => void handleDeleteSession(s.id)}>
                       删除
@@ -1124,6 +1232,26 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
             </div>
             <div className="wb-drawer-list">
               <div className="wb-drawer-item">
+                <div className="wb-drawer-item-title">工作区信任与诊断 ({trustLevel || 'unset'})</div>
+                <div className="wb-drawer-actions" style={{ marginTop: 6 }}>
+                  <button type="button" className="btn-secondary btn-sm" onClick={() => void handleSetTrust(true)}>
+                    信任
+                  </button>
+                  <button type="button" className="btn-secondary btn-sm" onClick={() => void handleSetTrust(false)}>
+                    受限
+                  </button>
+                  <button type="button" className="btn-secondary btn-sm" onClick={() => void handleRunDoctor()}>
+                    运行 Doctor
+                  </button>
+                </div>
+                {doctorReport && (
+                  <div className="muted-mono" style={{ marginTop: 6 }}>
+                    bwrap={doctorReport.bwrap_available ? 'ok' : 'off'} · docs={doctorReport.instruction_files} · skills={doctorReport.skills} · prompts={doctorReport.prompts} · rules={doctorReport.exec_policy_rules} · mcp={doctorReport.mcp_servers}
+                  </div>
+                )}
+              </div>
+
+              <div className="wb-drawer-item">
                 <div className="wb-drawer-item-title">特性开关</div>
                 {features && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 }}>
@@ -1139,6 +1267,25 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
                     ))}
                   </div>
                 )}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}>
+                  <label className="wb-toggle">
+                    <input
+                      type="checkbox"
+                      checked={sandboxNet}
+                      onChange={(e) => void handleToggleSandboxNet(e.target.checked)}
+                    />
+                    sandbox_network_access
+                  </label>
+                  <div className="wb-drawer-actions">
+                    <span className="muted-mono">verbosity:</span>
+                    <select value={verbosity} onChange={(e) => void handleUpdateVerbosity(e.target.value)}>
+                      <option value="default">default</option>
+                      <option value="low">low</option>
+                      <option value="medium">medium</option>
+                      <option value="high">high</option>
+                    </select>
+                  </div>
+                </div>
               </div>
 
               <div className="wb-drawer-item">
@@ -1155,6 +1302,9 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
                       </button>
                       <button type="button" className="btn-secondary btn-sm" onClick={() => void handleTestMcp(s.name)}>
                         测试
+                      </button>
+                      <button type="button" className="btn-secondary btn-sm" onClick={() => void handleRemoveMcp(s.name)}>
+                        删除
                       </button>
                     </div>
                   </div>
