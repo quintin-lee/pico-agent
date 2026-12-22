@@ -28,6 +28,7 @@ typedef struct {
     int                   auto_compact_pct; /* 0=unset(default 80), -1=disabled, 40..95=threshold */
     bool                  has_bell;
     bool                  bell;
+    bool                  tui_mouse_scroll;
     char                  notify_cmd[512];
     bool                  has_env_policy;
     ai_shell_env_policy_t env_policy;

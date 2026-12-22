@@ -556,6 +556,19 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
         # config get / unset / trust / untrust / rules
         r = subprocess.run([bin_path, "config", "get", "model", "-C", ws], env=env, capture_output=True, text=True)
         assert r.returncode == 0 and r.stdout.strip() == "gpt-5-codex", r.stdout
+        # config tui_mouse_scroll bool set/get/show
+        r = subprocess.run([bin_path, "config", "set", "tui_mouse_scroll", "true"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "config", "get", "tui_mouse_scroll", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and r.stdout.strip() == "true", r.stdout
+        r = subprocess.run([bin_path, "config", "show", "-C", ws, "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and json.loads(r.stdout)["tui_mouse_scroll"] is True, r.stdout
+        r = subprocess.run([bin_path, "config", "show", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and "tui_mouse_scroll:" in r.stdout and "on" in r.stdout, r.stdout
+        r = subprocess.run([bin_path, "config", "set", "tui_mouse_scroll", "false"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "config", "get", "tui_mouse_scroll", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and r.stdout.strip() == "false", r.stdout
         r = subprocess.run([bin_path, "config", "unset", "model"], env=env, capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
         r = subprocess.run([bin_path, "config", "untrust", "-C", ws], env=env, capture_output=True, text=True)

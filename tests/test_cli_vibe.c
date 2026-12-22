@@ -338,10 +338,14 @@ main(void)
     snprintf(cfg_home, sizeof(cfg_home), "%s/home", ws);
     mkdir(cfg_home, 0700);
     setenv("PICO_AGENT_HOME", cfg_home, 1);
+    pico_coding_config_t defcfg;
+    pico_coding_config_load(ws, NULL, &defcfg);
+    assert(!defcfg.tui_mouse_scroll);
     char ext_cfg_path[600];
     snprintf(ext_cfg_path, sizeof(ext_cfg_path), "%s/config.json", cfg_home);
     const char* ext_cfg =
-        "{\"web_search\":true,\"auto_compact_pct\":75,\"bell\":true,\"notify\":\"echo done\","
+        "{\"web_search\":true,\"auto_compact_pct\":75,\"bell\":true,\"tui_mouse_scroll\":true,"
+        "\"notify\":\"echo done\","
         "\"shell_environment_policy\":{\"inherit\":\"none\",\"include\":[\"FOO\"],\"exclude\":[\"BAR\"],\"set\":{\"BAZ\":\"1\"}}}";
     write_file(ext_cfg_path, ext_cfg, strlen(ext_cfg));
     pico_coding_config_t ecfg;
@@ -349,6 +353,7 @@ main(void)
     assert(ecfg.has_web_search && ecfg.web_search);
     assert(ecfg.auto_compact_pct == 75);
     assert(ecfg.has_bell && ecfg.bell);
+    assert(ecfg.tui_mouse_scroll);
     assert(strcmp(ecfg.notify_cmd, "echo done") == 0);
     assert(ecfg.has_env_policy && ecfg.env_policy.mode == AI_ENV_POLICY_NONE);
     assert(ecfg.env_policy.include_count == 1 && strcmp(ecfg.env_policy.include[0], "FOO") == 0);
@@ -357,6 +362,9 @@ main(void)
     assert(pico_coding_config_apply_override(&ecfg, "web_search=false") == 0 && !ecfg.web_search);
     assert(pico_coding_config_apply_override(&ecfg, "auto_compact_pct=0") == 0 && ecfg.auto_compact_pct == -1);
     assert(pico_coding_config_apply_override(&ecfg, "bell=off") == 0 && !ecfg.bell);
+    assert(pico_coding_config_apply_override(&ecfg, "tui_mouse_scroll=false") == 0 && !ecfg.tui_mouse_scroll);
+    assert(pico_coding_config_apply_override(&ecfg, "tui_mouse_scroll=on") == 0 && ecfg.tui_mouse_scroll);
+    assert(pico_coding_config_apply_override(&ecfg, "tui_mouse_scroll=maybe") != 0);
     assert(pico_coding_config_apply_override(&ecfg, "env_policy=all") == 0 && ecfg.env_policy.mode == AI_ENV_POLICY_ALL);
     assert(pico_coding_config_apply_override(&ecfg, "auto_compact_pct=10") != 0);
     unsetenv("PICO_AGENT_HOME");
