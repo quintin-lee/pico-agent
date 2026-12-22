@@ -99,6 +99,7 @@ def read_for(fd, seconds):
 
 with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     env = os.environ.copy()
+    env["PICO_AGENT_HOME"] = os.path.join(tmpdir, "home")
     env["PICO_AGENT_SESSION_DIR"] = os.path.join(tmpdir, "sessions")
     export_path = os.path.join(tmpdir, "export.md")
 
@@ -152,6 +153,30 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     os.write(master, b"/status\r")
     buf += read_for(master, 0.25)
     assert "Session:" in buf, "/status output missing"
+
+    os.write(master, b"/plan\r")
+    buf += read_for(master, 0.25)
+    assert "Mode set to PLAN" in buf, "/plan did not switch to PLAN mode"
+
+    os.write(master, b"/personality terse\r")
+    buf += read_for(master, 0.25)
+    assert "Personality set to 'terse'" in buf, "/personality terse failed"
+
+    os.write(master, b"/status\r")
+    buf += read_for(master, 0.25)
+    assert "terse" in buf, "/status did not show personality"
+
+    os.write(master, b"/features\r")
+    buf += read_for(master, 0.25)
+    assert "Feature Flags" in buf, "/features modal did not open"
+    os.write(master, b" ")
+    buf += read_for(master, 0.2)
+    os.write(master, b"\x1b")
+    read_for(master, 0.15)
+
+    os.write(master, b"/hooks\r")
+    buf += read_for(master, 0.25)
+    assert "Lifecycle hooks:" in buf, "/hooks output missing"
 
     os.write(master, b"!echo vibe_shell_ok\r")
     buf += read_for(master, 0.5)

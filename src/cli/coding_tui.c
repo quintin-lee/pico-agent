@@ -635,7 +635,11 @@ static const slash_cmd_t k_slash_cmds[] = {
     {"/prompts", "Browse custom prompt templates (/prompts:<name>)"},
     {"/rules", "View/manage persistent exec_policy rules"},
     {"/skills", "Browse local SKILL.md entries and insert $skill"},
-    {"/mcp", "Inspect configured local MCP servers"},
+    {"/plan", "Switch to read-only PLAN mode (/plan <task>)"},
+    {"/personality", "Set communication style (pragmatic|friendly|terse)"},
+    {"/features", "Toggle feature flags interactively (/experimental)"},
+    {"/hooks", "Show configured PreToolUse/PostToolUse/Stop hooks"},
+    {"/mcp", "Inspect, toggle & test local MCP servers"},
     {"/export", "Export conversation to Markdown"},
     {"/copy", "Copy last assistant reply via OSC52"},
     {"/init", "Create starter AGENTS.md in workspace"},
@@ -723,7 +727,9 @@ typedef enum {
     MODAL_SKILLS,
     MODAL_MCP,
     MODAL_PROMPTS,
-    MODAL_REWIND
+    MODAL_REWIND,
+    MODAL_PERSONALITY,
+    MODAL_FEATURES
 } tui_modal_kind_t;
 
 typedef struct {
@@ -761,6 +767,7 @@ typedef struct {
     char                 provider[64];
     char                 model[128];
     char                 reasoning_effort[16];
+    char                 personality[24];
     ai_sandbox_mode_t    sandbox;
     ai_approval_policy_t approval;
     int                  max_turns;
@@ -2431,13 +2438,174 @@ tui_modal_open_mcp(tui_app_t* app)
     tui_modal_close(app);
     app->modal_kind = MODAL_MCP;
     app->modal_filterable = false;
-    snprintf(app->modal_title, sizeof(app->modal_title), "Local MCP Servers (Enter to test)");
+    snprintf(app->modal_title, sizeof(app->modal_title), "Local MCP Servers (Space/e toggle, Enter/t test)");
     for (size_t i = 0; i < cnt; i++) {
+        char tool_preview[96] = {0};
+        if (items[i].enabled) {
+            char tnames[4][128];
+            size_t tcnt = coding_local_mcp_list_server_tools(ws_copy, items[i].name, tnames, 4);
+            if (tcnt > 0) {
+                size_t pos = (size_t)snprintf(tool_preview, sizeof(tool_preview), " · tools:");
+                for (size_t k = 0; k < tcnt && k < 3 && pos + 2 < sizeof(tool_preview); k++) {
+                    pos += (size_t)snprintf(tool_preview + pos,
+                                            sizeof(tool_preview) - pos,
+                                            "%s%.20s",
+                                            k == 0 ? " " : ",",
+                                            tnames[k]);
+                }
+            }
+        }
         char desc[200];
-        snprintf(desc, sizeof(desc), "[%.16s] %.170s", items[i].transport, items[i].target);
+        snprintf(desc,
+                 sizeof(desc),
+                 "[%s] [%.12s] %.90s%.60s",
+                 items[i].enabled ? "ON" : "OFF",
+                 items[i].transport,
+                 items[i].target,
+                 tool_preview);
         tui_modal_push(app, items[i].name, desc, items[i].name, items[i].transport, items[i].enabled);
     }
     app->dirty = true;
+}
+
+static void
+tui_modal_open_personality(tui_app_t* app)
+{
+    char cur[24] = {0};
+    pthread_mutex_lock(&app->state_lock);
+    snprintf(cur, sizeof(cur), "%s", app->personality[0] ? app->personality : "pragmatic");
+    pthread_mutex_unlock(&app->state_lock);
+    tui_modal_close(app);
+    app->modal_kind = MODAL_PERSONALITY;
+    app->modal_filterable = false;
+    snprintf(app->modal_title, sizeof(app->modal_title), "Communication Personality (Enter to apply)");
+    tui_modal_push(app,
+                   "pragmatic",
+                   "Direct, concise engineering focus (default)",
+                   "pragmatic",
+                   "",
+                   strcmp(cur, "pragmatic") == 0);
+    tui_modal_push(app,
+                   "friendly",
+                   "Warm, collaborative explanations alongside edits",
+                   "friendly",
+                   "",
+                   strcmp(cur, "friendly") == 0);
+    tui_modal_push(app,
+                   "terse",
+                   "Minimal prose, code-first findings & diffs",
+                   "terse",
+                   "",
+                   strcmp(cur, "terse") == 0);
+    app->dirty = true;
+}
+
+static void
+tui_modal_fill_features(tui_app_t* app, int keep_sel)
+{
+    bool f_ws, f_ac, f_bl, f_th;
+    pthread_mutex_lock(&app->state_lock);
+    f_ws = app->enable_web_search;
+    f_ac = (app->auto_compact_pct >= 0);
+    f_bl = app->enable_bell;
+    f_th = app->enable_thinking;
+    pthread_mutex_unlock(&app->state_lock);
+    bool f_hk = coding_hooks_is_enabled();
+    bool f_mp = coding_local_mcp_is_pool_enabled();
+
+    app->modal_count = 0;
+    app->modal_kind = MODAL_FEATURES;
+    app->modal_filterable = false;
+    snprintf(app->modal_title, sizeof(app->modal_title), "Feature Flags (Space/Enter toggle, Esc close)");
+
+    tui_modal_push(app,
+                   f_ws ? "[x] web_search" : "[ ] web_search",
+                   "Enable web_search & fetch_webpage tools",
+                   "web_search",
+                   "",
+                   f_ws);
+    tui_modal_push(app,
+                   f_hk ? "[x] hooks" : "[ ] hooks",
+                   "Run PreToolUse/PostToolUse/Stop lifecycle hooks",
+                   "hooks",
+                   "",
+                   f_hk);
+    tui_modal_push(app,
+                   f_mp ? "[x] mcp_pool" : "[ ] mcp_pool",
+                   "Reuse persistent stdio MCP subprocesses",
+                   "mcp_pool",
+                   "",
+                   f_mp);
+    tui_modal_push(app,
+                   f_ac ? "[x] auto_compact" : "[ ] auto_compact",
+                   "Auto-compact history near context threshold",
+                   "auto_compact",
+                   "",
+                   f_ac);
+    tui_modal_push(app,
+                   f_bl ? "[x] bell" : "[ ] bell",
+                   "Ring terminal bell on turn completion",
+                   "bell",
+                   "",
+                   f_bl);
+    tui_modal_push(app,
+                   f_th ? "[x] thinking" : "[ ] thinking",
+                   "Enable reasoning/thinking output by default",
+                   "thinking",
+                   "",
+                   f_th);
+    if (keep_sel >= 0 && keep_sel < app->modal_count) {
+        app->modal_sel = keep_sel;
+    } else {
+        app->modal_sel = 0;
+    }
+    app->dirty = true;
+}
+
+static void
+tui_modal_open_features(tui_app_t* app)
+{
+    tui_modal_close(app);
+    tui_modal_fill_features(app, 0);
+}
+
+static void
+tui_toggle_feature_item(tui_app_t* app, const char* feat, int keep_sel)
+{
+    bool next_val = false;
+    if (strcmp(feat, "web_search") == 0) {
+        pthread_mutex_lock(&app->state_lock);
+        app->enable_web_search = !app->enable_web_search;
+        next_val = app->enable_web_search;
+        pthread_mutex_unlock(&app->state_lock);
+    } else if (strcmp(feat, "hooks") == 0) {
+        next_val = !coding_hooks_is_enabled();
+        coding_hooks_set_enabled(next_val);
+    } else if (strcmp(feat, "mcp_pool") == 0) {
+        next_val = !coding_local_mcp_is_pool_enabled();
+        coding_local_mcp_set_pool_enabled(next_val);
+    } else if (strcmp(feat, "auto_compact") == 0) {
+        pthread_mutex_lock(&app->state_lock);
+        next_val = (app->auto_compact_pct < 0);
+        app->auto_compact_pct = next_val ? 80 : -1;
+        pthread_mutex_unlock(&app->state_lock);
+    } else if (strcmp(feat, "bell") == 0) {
+        pthread_mutex_lock(&app->state_lock);
+        app->enable_bell = !app->enable_bell;
+        next_val = app->enable_bell;
+        pthread_mutex_unlock(&app->state_lock);
+    } else if (strcmp(feat, "thinking") == 0) {
+        pthread_mutex_lock(&app->state_lock);
+        app->enable_thinking = !app->enable_thinking;
+        app->show_thinking = app->enable_thinking;
+        next_val = app->enable_thinking;
+        pthread_mutex_unlock(&app->state_lock);
+    } else {
+        return;
+    }
+    char err[256] = {0};
+    (void)pico_coding_config_set_feature(feat, next_val, false, NULL, err, sizeof(err));
+    tui_modal_fill_features(app, keep_sel);
 }
 
 static void
@@ -2724,6 +2892,19 @@ tui_modal_apply_selected(tui_app_t* app)
         app->cursor = app->input.len;
         app->popup_dismissed = true;
         app->dirty = true;
+    } else if (kind == MODAL_PERSONALITY) {
+        char err[256] = {0};
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(app->personality, sizeof(app->personality), "%s", sel.value);
+        pthread_mutex_unlock(&app->state_lock);
+        coding_context_set_overrides(sel.value, NULL, NULL);
+        (void)pico_coding_config_set_key("personality", sel.value, false, NULL, err, sizeof(err));
+        char msg[128];
+        snprintf(msg, sizeof(msg), "Personality set to '%.32s'.", sel.value);
+        tui_add_system_msg(app, msg);
+    } else if (kind == MODAL_FEATURES) {
+        tui_toggle_feature_item(app, sel.value, app->modal_sel);
+        return;
     } else if (kind == MODAL_REWIND) {
         size_t target_count = (size_t)strtoul(sel.value, NULL, 10);
         char   summary[512] = {0};
@@ -2764,6 +2945,7 @@ is_exact_slash_cmd(const char* line)
 {
     static const char* const k_exact[] = {
         "/help",     "/mode",      "/approvals", "/permissions", "/effort",
+        "/plan",     "/personality", "/features", "/experimental", "/hooks",
         "/review",   "/cwd",       "/sandbox",   "/approval",    "/model",
         "/provider", "/thinking",  "/search",    "/image",       "/ps",
         "/add-dir",  "/config",    "/diff",      "/undo",        "/compact",
@@ -3497,6 +3679,79 @@ tui_handle_slash(tui_app_t* app, const char* line)
         tui_modal_open_skills(app);
         return;
     }
+    if (strcmp(line, "/plan") == 0 || strncmp(line, "/plan ", 6) == 0) {
+        pthread_mutex_lock(&app->state_lock);
+        app->sandbox = AI_SANDBOX_READ_ONLY;
+        app->approval = AI_APPROVAL_ON_REQUEST;
+        tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Mode set to PLAN (read-only + on-request)");
+        pthread_mutex_unlock(&app->state_lock);
+        app->dirty = true;
+        if (strncmp(line, "/plan ", 6) == 0) {
+            const char* task = line + 6;
+            while (*task == ' ' || *task == '\t') {
+                task++;
+            }
+            if (*task) {
+                if (tui_is_running(app)) {
+                    tui_add_system_msg(app, "Task is already running; prompt not submitted.");
+                } else {
+                    tui_start_turn(app, task);
+                }
+            }
+        }
+        return;
+    }
+    if (strcmp(line, "/personality") == 0) {
+        tui_modal_open_personality(app);
+        return;
+    }
+    if (strncmp(line, "/personality ", 13) == 0) {
+        const char* p = line + 13;
+        while (*p == ' ' || *p == '\t') {
+            p++;
+        }
+        if (strcmp(p, "pragmatic") != 0 && strcmp(p, "friendly") != 0 && strcmp(p, "terse") != 0) {
+            tui_add_system_msg(app, "Usage: /personality [pragmatic|friendly|terse]");
+            return;
+        }
+        char err[256] = {0};
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(app->personality, sizeof(app->personality), "%s", p);
+        pthread_mutex_unlock(&app->state_lock);
+        coding_context_set_overrides(p, NULL, NULL);
+        (void)pico_coding_config_set_key("personality", p, false, NULL, err, sizeof(err));
+        char msg[128];
+        snprintf(msg, sizeof(msg), "Personality set to '%s'.", p);
+        tui_add_system_msg(app, msg);
+        return;
+    }
+    if (strcmp(line, "/features") == 0 || strcmp(line, "/experimental") == 0) {
+        tui_modal_open_features(app);
+        return;
+    }
+    if (strcmp(line, "/hooks") == 0) {
+        ai_coding_hooks_t hk;
+        coding_hooks_get(&hk);
+        bool   en = coding_hooks_is_enabled();
+        sbuf_t b = {0};
+        sb_printf(&b, "Lifecycle hooks: %s\n", en ? "enabled" : "disabled");
+        sb_printf(&b, "  PreToolUse  (%zu)\n", hk.pre_tool_use_count);
+        for (size_t i = 0; i < hk.pre_tool_use_count; i++) {
+            sb_printf(&b, "    - %s\n", hk.pre_tool_use[i]);
+        }
+        sb_printf(&b, "  PostToolUse (%zu)\n", hk.post_tool_use_count);
+        for (size_t i = 0; i < hk.post_tool_use_count; i++) {
+            sb_printf(&b, "    - %s\n", hk.post_tool_use[i]);
+        }
+        sb_printf(&b, "  Stop        (%zu)\n", hk.stop_count);
+        for (size_t i = 0; i < hk.stop_count; i++) {
+            sb_printf(&b, "    - %s\n", hk.stop[i]);
+        }
+        sb_append(&b, "  Note: workspace hooks are ignored when workspace trust_level is restricted.");
+        tui_add_system_msg(app, b.data ? b.data : "No hooks configured.");
+        sb_free(&b);
+        return;
+    }
     if (strcmp(line, "/mcp") == 0) {
         tui_modal_open_mcp(app);
         return;
@@ -3521,16 +3776,17 @@ tui_handle_slash(tui_app_t* app, const char* line)
         coding_bg_proc_info_t bg_tmp[8];
         size_t                bg_cnt = coding_bg_proc_list(bg_tmp, 8);
 
-        char msg[PATH_MAX + 1100];
+        size_t hook_cnt = coding_hooks_total_count();
+        char msg[PATH_MAX + 1280];
         pthread_mutex_lock(&app->state_lock);
         snprintf(msg,
                  sizeof(msg),
                  "Session:   %s%s%s%s\n"
                  "Workspace: %s (trust: %s)\n"
                  "Mode:      %s / %s (%s)\n"
-                 "Model:     %s%s%s (effort: %s)\n"
+                 "Model:     %s%s%s (effort: %s, personality: %s)\n"
                  "Context:   %zu AGENTS.md | Skills: %zu | Prompts: %zu | MCP: %zu | Rules: %zu | Add-dirs: %zu\n"
-                 "Runtime:   Web search: %s | Bg procs: %zu | Undo turns: %zu | Auto-compact: %d%%\n"
+                 "Runtime:   Web search: %s | Hooks: %zu (%s) | MCP pool: %s | Bg: %zu | Undo: %zu | Compact: %d%%\n"
                  "Messages:  %zu (~%zu est. ctx tokens)\n"
                  "Usage:     %d turns, %d tools, %d tok (%d in / %d out), $%.4f",
                  app->session_id,
@@ -3546,6 +3802,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
                  app->model[0] ? "/" : "",
                  app->model[0] ? app->model : "",
                  app->reasoning_effort[0] ? app->reasoning_effort : "auto",
+                 app->personality[0] ? app->personality : "pragmatic",
                  inst_cnt,
                  sk_cnt,
                  pr_cnt,
@@ -3553,6 +3810,9 @@ tui_handle_slash(tui_app_t* app, const char* line)
                  rule_cnt,
                  app->extra_writable_dir_count,
                  app->enable_web_search ? "on" : "off",
+                 hook_cnt,
+                 coding_hooks_is_enabled() ? "on" : "off",
+                 coding_local_mcp_is_pool_enabled() ? "on" : "off",
                  bg_cnt,
                  app->undo_stack.turn_count,
                  app->auto_compact_pct > 0 ? app->auto_compact_pct : 0,
@@ -3700,8 +3960,28 @@ tui_handle_slash(tui_app_t* app, const char* line)
         pthread_mutex_unlock(&app->state_lock);
         if (copied && clen > 0) {
             pico_cli_osc52_copy(copied, clen);
-            char msg[96];
-            snprintf(msg, sizeof(msg), "Copied last reply (%zu bytes) via OSC52.", clen);
+            const char* clip_cmd = NULL;
+            if (getenv("WAYLAND_DISPLAY")) {
+                clip_cmd = "command -v wl-copy >/dev/null 2>&1 && wl-copy";
+            } else if (getenv("DISPLAY")) {
+                clip_cmd = "command -v xclip >/dev/null 2>&1 && xclip -selection clipboard";
+            }
+            bool sys_copied = false;
+            if (clip_cmd) {
+                FILE* cp = popen(clip_cmd, "w");
+                if (cp) {
+                    size_t w = fwrite(copied, 1, clen, cp);
+                    if (pclose(cp) == 0 && w == clen) {
+                        sys_copied = true;
+                    }
+                }
+            }
+            char msg[128];
+            snprintf(msg,
+                     sizeof(msg),
+                     "Copied last reply (%zu bytes) via OSC52%s.",
+                     clen,
+                     sys_copied ? " + system clipboard" : "");
             tui_add_system_msg(app, msg);
         } else {
             tui_add_system_msg(app, "No assistant reply to copy yet.");
@@ -6410,6 +6690,38 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
             }
         } else if (ev->kind == EV_ENTER) {
             tui_modal_apply_selected(app);
+        } else if (app->modal_kind == MODAL_FEATURES && ev->kind == EV_CHAR &&
+                   ev->utf8_len == 1 && ev->utf8[0] == ' ') {
+            if (fcnt > 0 && app->modal_sel >= 0 && app->modal_sel < fcnt) {
+                const char* fv = app->modal_items[idx_map[app->modal_sel]].value;
+                tui_toggle_feature_item(app, fv, app->modal_sel);
+            }
+        } else if (app->modal_kind == MODAL_MCP && ev->kind == EV_CHAR && ev->utf8_len == 1 &&
+                   (ev->utf8[0] == ' ' || ev->utf8[0] == 'e' || ev->utf8[0] == 'E')) {
+            if (fcnt > 0 && app->modal_sel >= 0 && app->modal_sel < fcnt) {
+                const tui_modal_item_t sel = app->modal_items[idx_map[app->modal_sel]];
+                int                    keep_sel = app->modal_sel;
+                char                   err[256] = {0};
+                if (coding_local_mcp_set_enabled(sel.value, !sel.active, err, sizeof(err)) == 0) {
+                    char msg[192];
+                    snprintf(msg,
+                             sizeof(msg),
+                             "MCP '%.100s' %s.",
+                             sel.value,
+                             !sel.active ? "enabled" : "disabled");
+                    tui_add_system_msg(app, msg);
+                    tui_modal_open_mcp(app);
+                    if (keep_sel < app->modal_count) {
+                        app->modal_sel = keep_sel;
+                    }
+                    app->dirty = true;
+                } else {
+                    tui_add_error_msg(app, err[0] ? err : "failed to toggle MCP server");
+                }
+            }
+        } else if (app->modal_kind == MODAL_MCP && ev->kind == EV_CHAR && ev->utf8_len == 1 &&
+                   (ev->utf8[0] == 't' || ev->utf8[0] == 'T')) {
+            tui_modal_apply_selected(app);
         } else if (app->modal_filterable && ev->kind == EV_BACKSPACE) {
             if (app->modal_filter.len > 0 && app->modal_filter.data) {
                 size_t p = utf8_prev_char(app->modal_filter.data, app->modal_filter.len);
@@ -6825,6 +7137,7 @@ pico_tui_run(const pico_tui_options_t* opts)
     app.enable_web_search = opts->enable_web_search;
     app.auto_compact_pct = (opts->auto_compact_pct == 0) ? 80 : opts->auto_compact_pct;
     app.enable_bell = opts->enable_bell;
+    coding_context_get_personality(app.personality, sizeof(app.personality));
     if (opts->notify_cmd && opts->notify_cmd[0]) {
         snprintf(app.notify_cmd, sizeof(app.notify_cmd), "%s", opts->notify_cmd);
     }
