@@ -11,6 +11,7 @@
 #include "services/ai/coding/coding_tools.h"
 #include "services/ai/coding/coding_types.h"
 #include "services/ai/policy/permission.h"
+#include "services/ai/runtime/loop_internal.h"
 #include "services/ai/tools/context.h"
 #include "services/ai/tools/dispatcher.h"
 #include "services/ai/tools/mcp/mcp_client.h"
@@ -664,6 +665,33 @@ main(void)
     char* r_mcp_legacy = ai_tool_dispatch(ctx, "mcp_local:pyecho:ping", "{\"msg\":\"legacy\"}");
     assert(r_mcp_legacy && strstr(r_mcp_legacy, "PONG:legacy") != NULL);
     free(r_mcp_legacy);
+    /* Regression: loop_dispatch_sequential_tools must pass workspace_root for local MCP */
+    {
+        ai_runtime_context_t rctx;
+        memset(&rctx, 0, sizeof(rctx));
+        rctx.user_id = 1;
+        rctx.enable_coding_tools = true;
+        snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", ws);
+        csilk_ai_tool_call_t tc = {
+            .id = "call_local_mcp_seq",
+            .name = "mcp_local__pyecho__ping",
+            .arguments = "{\"msg\":\"loop_seq\"}",
+        };
+        csilk_json_t*       tc_record = csilk_json_array();
+        uint64_t            seen[LOOP_DUP_CALL_SLOTS] = {0};
+        size_t              seen_cnt = 0;
+        csilk_ai_message_t* msgs = NULL;
+        size_t              mc = 0;
+        loop_dispatch_sequential_tools(
+            NULL, &rctx, &tc, 1, NULL, NULL, NULL, tc_record, seen, &seen_cnt, &msgs, &mc);
+        assert(mc == 1 && msgs && msgs[0].content);
+        assert(strstr(msgs[0].content, "PONG:loop_seq") != NULL);
+        assert(strstr(msgs[0].content, "local_mcp_disabled") == NULL);
+        free((void*)msgs[0].content);
+        free((void*)msgs[0].tool_call_id);
+        free(msgs);
+        csilk_json_free(tc_record);
+    }
     assert(coding_local_mcp_remove_server("pyecho", mcp_err, sizeof(mcp_err)) == 0);
     assert(coding_local_mcp_list_servers(ws, minfos, 4) == 0);
     coding_local_mcp_invalidate_cache();

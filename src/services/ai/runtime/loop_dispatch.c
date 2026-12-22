@@ -551,6 +551,42 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
 /* 串行工具调度                                                                 */
 /* -------------------------------------------------------------------------- */
 
+static void
+loop_build_coding_exec_opts(const ai_runtime_context_t*   ctx,
+                            const ai_runtime_callbacks_t* cbs,
+                            void*                         user_data,
+                            const char*                   tool_call_id,
+                            const char*                   extra_ptrs[AI_MAX_EXTRA_WRITABLE_DIRS],
+                            ai_tool_coding_exec_opts_t*   out)
+{
+    size_t extra_cnt = 0;
+    for (size_t ei = 0;
+         ei < ctx->extra_writable_dir_count && ei < AI_MAX_EXTRA_WRITABLE_DIRS;
+         ei++) {
+        if (ctx->extra_writable_dirs[ei][0]) {
+            extra_ptrs[extra_cnt++] = ctx->extra_writable_dirs[ei];
+        }
+    }
+    *out = (ai_tool_coding_exec_opts_t){
+        .workspace_root = ctx->workspace_root,
+        .extra_writable_dirs = extra_cnt > 0 ? extra_ptrs : NULL,
+        .extra_writable_dir_count = extra_cnt,
+        .sandbox_mode = ctx->sandbox_mode,
+        .approval_policy = ctx->approval_policy,
+        .tool_call_id = tool_call_id ? tool_call_id : "",
+        .runner_id = ctx->runner_id,
+        .provider_id = ctx->provider_id,
+        .model_name = ctx->model_name,
+        .enable_web_search = ctx->enable_web_search,
+        .subagent_depth = ctx->subagent_depth,
+        .on_output_chunk = cbs ? cbs->on_tool_output_chunk : NULL,
+        .on_file_diff = cbs ? cbs->on_file_diff : NULL,
+        .on_plan_update = cbs ? cbs->on_plan_update : NULL,
+        .on_user_input_request = cbs ? cbs->on_user_input_request : NULL,
+        .callback_udata = user_data,
+    };
+}
+
 void
 loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                                ai_runtime_context_t*         ctx,
@@ -791,34 +827,10 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                         csilk_json_free(err_obj);
                         executed = 0;
                     } else {
-                        const char* extra_ptrs[AI_MAX_EXTRA_WRITABLE_DIRS];
-                        size_t      extra_cnt = 0;
-                        for (size_t ei = 0;
-                             ei < ctx->extra_writable_dir_count &&
-                             ei < AI_MAX_EXTRA_WRITABLE_DIRS;
-                             ei++) {
-                            if (ctx->extra_writable_dirs[ei][0]) {
-                                extra_ptrs[extra_cnt++] = ctx->extra_writable_dirs[ei];
-                            }
-                        }
-                        ai_tool_coding_exec_opts_t coding_opts = {
-                            .workspace_root = ctx->workspace_root,
-                            .extra_writable_dirs = extra_cnt > 0 ? extra_ptrs : NULL,
-                            .extra_writable_dir_count = extra_cnt,
-                            .sandbox_mode = ctx->sandbox_mode,
-                            .approval_policy = ctx->approval_policy,
-                            .tool_call_id = tc_id_copy ? tc_id_copy : "",
-                            .runner_id = ctx->runner_id,
-                            .provider_id = ctx->provider_id,
-                            .model_name = ctx->model_name,
-                            .enable_web_search = ctx->enable_web_search,
-                            .subagent_depth = ctx->subagent_depth,
-                            .on_output_chunk = cbs ? cbs->on_tool_output_chunk : NULL,
-                            .on_file_diff = cbs ? cbs->on_file_diff : NULL,
-                            .on_plan_update = cbs ? cbs->on_plan_update : NULL,
-                            .on_user_input_request = cbs ? cbs->on_user_input_request : NULL,
-                            .callback_udata = user_data,
-                        };
+                        const char*                extra_ptrs[AI_MAX_EXTRA_WRITABLE_DIRS];
+                        ai_tool_coding_exec_opts_t coding_opts;
+                        loop_build_coding_exec_opts(
+                            ctx, cbs, user_data, tc_id_copy, extra_ptrs, &coding_opts);
                         result_str = ai_tools_execute_with_coding(pool,
                                                                   ctx->user_id,
                                                                   ctx->session_id,
@@ -938,13 +950,30 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                            "do and ask the user to confirm, or use the propose/confirm tools\"}");
                 executed = 0;
             } else {
-                result_str = ai_tools_execute_parsed_cancel(pool,
-                                                            ctx->user_id,
-                                                            ctx->session_id,
-                                                            args,
-                                                            tc->name,
-                                                            ctx->cancel_token,
-                                                            ctx->metadata);
+                const bool has_coding =
+                    (ctx->workspace_root[0] != '\0' || ctx->runner_id[0] != '\0');
+                if (has_coding) {
+                    const char*                extra_ptrs[AI_MAX_EXTRA_WRITABLE_DIRS];
+                    ai_tool_coding_exec_opts_t coding_opts;
+                    loop_build_coding_exec_opts(
+                        ctx, cbs, user_data, tc_id_copy, extra_ptrs, &coding_opts);
+                    result_str = ai_tools_execute_with_coding(pool,
+                                                              ctx->user_id,
+                                                              ctx->session_id,
+                                                              args,
+                                                              tc->name,
+                                                              ctx->cancel_token,
+                                                              ctx->metadata,
+                                                              &coding_opts);
+                } else {
+                    result_str = ai_tools_execute_parsed_cancel(pool,
+                                                                ctx->user_id,
+                                                                ctx->session_id,
+                                                                args,
+                                                                tc->name,
+                                                                ctx->cancel_token,
+                                                                ctx->metadata);
+                }
                 executed = 1;
                 tool_success = (result_str != NULL);
                 if (!result_str) {
