@@ -47,7 +47,7 @@ def display_width(text: str) -> int:
 
 
 def check_sync_frames(raw: str, rows: int, cols: int) -> int:
-    """Validate every complete synchronized frame in raw stream fits strictly inside rows x cols."""
+    """Validate every complete synchronized frame uses row-positioned clear-first rendering inside rows x cols."""
     frames = re.findall(r"\x1b\[\?2026h(.*?)\x1b\[\?2026l", raw, flags=re.S)
     checked = 0
     for fr in frames:
@@ -58,18 +58,29 @@ def check_sync_frames(raw: str, rows: int, cols: int) -> int:
         else:
             body_lines_part = body
         body_lines_part = body_lines_part.replace("\x1b[?25l", "").replace("\x1b[H", "")
-        line_chunks = body_lines_part.split("\r\n")
-        if len(line_chunks) > rows:
-            raise AssertionError(
-                f"Frame overflowed rows: got {len(line_chunks)} lines for rows={rows}"
-            )
-        for li, chunk in enumerate(line_chunks, start=1):
-            plain = strip_ansi(chunk)
+        assert "\x1b[K" not in body_lines_part, "Trailing \\x1b[K found (can erase last column under xenl)"
+        parts = re.split(r"\x1b\[(\d+);1H\x1b\[2K", body_lines_part)
+        assert parts[0] == "", f"Unexpected content before row 1 cursor positioning: {parts[0]!r}"
+        seen_rows: list[int] = []
+        for idx in range(1, len(parts), 2):
+            rnum = int(parts[idx])
+            content = parts[idx + 1]
+            if not (1 <= rnum <= rows):
+                raise AssertionError(f"Row number {rnum} out of bounds for rows={rows}")
+            seen_rows.append(rnum)
+            plain = strip_ansi(content)
             width = display_width(plain)
             if width > cols:
                 raise AssertionError(
-                    f"Line {li} overflowed cols: width={width} > cols={cols}: {plain!r}"
+                    f"Row {rnum} overflowed cols: width={width} > cols={cols}: {plain!r}"
                 )
+            if rnum == rows and cols > 1 and width > cols - 1:
+                raise AssertionError(
+                    f"Footer row overflowed cols-1: width={width} > {cols - 1}: {plain!r}"
+                )
+        expected = list(range(1, rows + 1))
+        if seen_rows != expected:
+            raise AssertionError(f"Expected strictly ordered rows {expected}, got {seen_rows}")
         checked += 1
     return checked
 
@@ -221,6 +232,7 @@ def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
                 emit(make_sse_chunk({"content": "# 标题测试\n\n"}), 0.01)
                 emit(make_sse_chunk({"content": "这是 **加粗** 和 `inline_code` 中文测试。\n"}), 0.01)
                 emit(make_sse_chunk({"content": "1. 第一项\n2. 第二项\n---\n```c\nint x = 1;\n```\n"}), 0.01)
+                emit(make_sse_chunk({"content": ("X" * 78) + "\n"}), 0.01)
                 emit(
                     make_sse_chunk(
                         {},
@@ -510,6 +522,7 @@ def main() -> int:
             s.wait_for("中文测试", timeout=8, start_pos=p)
             s.wait_for("第一项", timeout=8, start_pos=p)
             s.wait_for("int x = 1;", timeout=8, start_pos=p)
+            s.wait_for("X" * 78, timeout=8, start_pos=p)
             p_think = s.mark()
             s.write(b"\x14")  # Ctrl+T toggle thinking on
             s.wait_for("THINK_MARKER_STEP1", timeout=5, start_pos=p_think)

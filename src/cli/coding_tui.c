@@ -2554,8 +2554,8 @@ build_composer_lines(const char*  buf,
     int count = 0;
     int cur_line = 0;
     int cur_col = 0;
-    if (avail < 6) {
-        avail = 6;
+    if (avail < 4) {
+        avail = 4;
     }
     if (!buf || blen == 0) {
         lines[0] = (comp_line_t){0, 0};
@@ -2637,8 +2637,8 @@ tui_render_frame(tui_app_t* app)
     static const char* const k_spin[] = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"};
 
     pthread_mutex_lock(&app->state_lock);
-    int                   rows = app->rows > 6 ? app->rows : 24;
-    int                   cols = app->cols > 24 ? app->cols : 80;
+    int                   rows = app->rows > 0 ? (app->rows < 4 ? 4 : app->rows) : 24;
+    int                   cols = app->cols > 0 ? (app->cols < 16 ? 16 : app->cols) : 80;
     bool                  running = app->turn_running;
     bool                  shell_run = app->shell_mode;
     bool                  ap_pending = app->approval_pending;
@@ -2958,9 +2958,11 @@ tui_render_frame(tui_app_t* app)
 
     sbuf_t frame = {0};
     sb_append(&frame, ANSI_SYNC_BEGIN ANSI_HIDE_CURSOR ANSI_HOME);
+    int cur_row = 1;
 
-    /* Row 1: Header bar (strictly bounded to cols) */
-    if (header_rows >= 1) {
+    /* Row 1: Header bar (clear-first row positioning prevents xenl last-column erasure) */
+    if (header_rows >= 1 && cur_row <= rows) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
         sb_append(&frame, ANSI_BG_HEADER ANSI_BOLD ANSI_WHITE);
         int right_w = utf8_display_width(status_right, strlen(status_right));
         if (right_w > cols) {
@@ -2985,23 +2987,22 @@ tui_render_frame(tui_app_t* app)
         if (right_w > 0) {
             sb_append_clipped(&frame, status_right, right_w);
         }
-        sb_append(&frame, ANSI_RESET ANSI_CLEAR_EOL);
-        if (rows > 1) {
-            sb_append(&frame, "\r\n");
-        }
+        sb_append(&frame, ANSI_RESET);
     }
 
     /* Row 2: Separator */
-    if (header_rows >= 2) {
+    if (header_rows >= 2 && cur_row <= rows) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
         sb_append(&frame, ANSI_DIM);
         for (int i = 0; i < cols; i++) {
             sb_append(&frame, "─");
         }
-        sb_append(&frame, ANSI_RESET ANSI_CLEAR_EOL "\r\n");
+        sb_append(&frame, ANSI_RESET);
     }
 
     /* Transcript viewport rows */
-    for (int r = 0; r < view_rows; r++) {
+    for (int r = 0; r < view_rows && cur_row <= rows; r++) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
         int idx = start_line + r;
         if (r == view_rows - 1 && app->scroll_offset > 0) {
             char scmsg[128];
@@ -3012,31 +3013,29 @@ tui_render_frame(tui_app_t* app)
                      max_scroll);
             sb_append(&frame, ANSI_YELLOW);
             sb_append_clipped(&frame, scmsg, cols);
-            sb_append(&frame, ANSI_RESET ANSI_CLEAR_EOL "\r\n");
+            sb_append(&frame, ANSI_RESET);
         } else if (idx >= 0 && idx < total_lines) {
             sb_append(&frame, vl.items[idx].text ? vl.items[idx].text : "");
-            sb_append(&frame, ANSI_CLEAR_EOL "\r\n");
-        } else {
-            sb_append(&frame, ANSI_CLEAR_EOL "\r\n");
         }
     }
 
     /* Approval overlay rows (keep top header & bottom action/feedback bar visible when tight) */
     int ap_fb_row = -1;
-    for (int i = 0; i < ap_vis; i++) {
+    for (int i = 0; i < ap_vis && cur_row <= rows; i++) {
         size_t src_idx = (size_t)i;
         if (ap_vis < (int)ap_lines.count && i == ap_vis - 1) {
             src_idx = ap_lines.count - 1;
         }
         if (ap_fb_mode && src_idx == ap_lines.count - 1) {
-            ap_fb_row = header_rows + view_rows + i + 1;
+            ap_fb_row = cur_row;
         }
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
         sb_append(&frame, ap_lines.items[src_idx].text ? ap_lines.items[src_idx].text : "");
-        sb_append(&frame, ANSI_CLEAR_EOL "\r\n");
     }
 
     /* Autocomplete popup rows */
-    for (int i = 0; i < hint_vis; i++) {
+    for (int i = 0; i < hint_vis && cur_row <= rows; i++) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
         bool selected = (i == app->popup_sel);
         if (pkind == POPUP_SLASH) {
             const slash_cmd_t* sc = &k_slash_cmds[hint_indices[i]];
@@ -3044,28 +3043,31 @@ tui_render_frame(tui_app_t* app)
             snprintf(row_plain, sizeof(row_plain), "  %-12s %s", sc->cmd, sc->desc);
             sb_append(&frame, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
             sb_append_clipped(&frame, row_plain, cols);
-            sb_append(&frame, ANSI_RESET ANSI_CLEAR_EOL "\r\n");
+            sb_append(&frame, ANSI_RESET);
         } else if (pkind == POPUP_AT_FILE && i < app->at_cache_count) {
             char row_plain[512];
             snprintf(row_plain, sizeof(row_plain), "  @%s", app->at_cache_items[i]);
             sb_append(&frame, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
             sb_append_clipped(&frame, row_plain, cols);
-            sb_append(&frame, ANSI_RESET ANSI_CLEAR_EOL "\r\n");
+            sb_append(&frame, ANSI_RESET);
         }
     }
 
     /* Composer separator */
-    if (comp_sep_rows) {
+    if (comp_sep_rows && cur_row <= rows) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
         sb_append(&frame, ANSI_DIM);
         for (int i = 0; i < cols; i++) {
             sb_append(&frame, "─");
         }
-        sb_append(&frame, ANSI_RESET ANSI_CLEAR_EOL "\r\n");
+        sb_append(&frame, ANSI_RESET);
     }
 
     /* Composer prompt lines (tabs expanded identically to build_composer_lines) */
+    int         first_comp_row = cur_row;
     const char* inp_buf = app->input.data ? app->input.data : "";
-    for (int r = 0; r < vis_clines; r++) {
+    for (int r = 0; r < vis_clines && cur_row <= rows; r++) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
         int         li = comp_scroll + r;
         const char* pcolor = ap_pending
                                  ? ANSI_YELLOW
@@ -3092,14 +3094,11 @@ tui_render_frame(tui_app_t* app)
             }
             sb_free(&seg);
         }
-        sb_append(&frame, ANSI_CLEAR_EOL);
-        if (footer_rows || r + 1 < vis_clines) {
-            sb_append(&frame, "\r\n");
-        }
     }
 
-    /* Footer (strictly clipped to cols - 1 with NO trailing newline) */
-    if (footer_rows) {
+    /* Footer (strictly clipped to cols - 1 so bottom-right cell never auto-scrolls) */
+    if (footer_rows && cur_row <= rows) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
         char footer[256];
         if (app->ctrl_c_warned) {
             snprintf(footer, sizeof(footer), " Press Ctrl+C again or Ctrl+D to exit");
@@ -3122,11 +3121,10 @@ tui_render_frame(tui_app_t* app)
         }
         sb_append(&frame, ANSI_DIM);
         sb_append_clipped(&frame, footer, cols > 1 ? cols - 1 : 1);
-        sb_append(&frame, ANSI_RESET ANSI_CLEAR_EOL);
+        sb_append(&frame, ANSI_RESET);
     }
 
     /* Position cursor inside composer or approval feedback box */
-    int first_comp_row = header_rows + view_rows + ap_vis + hint_vis + comp_sep_rows + 1;
     int cursor_row = first_comp_row + (cur_cline - comp_scroll);
     int cursor_col = pfx_w + cur_ccol + 1;
     if (cursor_row < 1) {
