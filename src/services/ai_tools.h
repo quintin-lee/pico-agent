@@ -64,6 +64,9 @@ typedef struct {
     ai_approval_policy_t approval_policy;
     const char* tool_call_id;
     const char* runner_id;
+    const char* provider_id;
+    const char* model_name;
+    int         subagent_depth;
     void (*on_output_chunk)(const char* call_id, const char* stream, const char* chunk, void* udata);
     void (*on_file_diff)(const char* call_id, const char* path, const char* diff_text, void* udata);
     void (*on_plan_update)(const char* call_id, const char* plan_json, void* udata);

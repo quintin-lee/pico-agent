@@ -4,6 +4,7 @@
 #include "cli/coding_tui.h"
 
 #include "application/ai/config_provider.h"
+#include "services/ai/coding/coding_bg_proc.h"
 #include "services/ai/coding/coding_context.h"
 #include "services/ai/coding/coding_local_mcp.h"
 #include "services/ai/coding/coding_sandbox.h"
@@ -151,6 +152,7 @@ pico_local_runtime_init(const char* explicit_config_path, char* err_buf, size_t 
 void
 pico_local_runtime_shutdown(void)
 {
+    coding_bg_proc_stop_all();
     coding_exec_policy_clear_rules();
     coding_shell_env_policy_reset();
     ai_config_provider_shutdown();

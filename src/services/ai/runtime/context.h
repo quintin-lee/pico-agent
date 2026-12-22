@@ -61,6 +61,8 @@ typedef struct {
     char                         runner_context[16384]; /**< 远程 Runner 上报的 workspace 上下文摘要 */
     char                         extra_writable_dirs[AI_MAX_EXTRA_WRITABLE_DIRS][4096];
     size_t                       extra_writable_dir_count;
+    bool                         enable_web_search;
+    int                          subagent_depth;
 } ai_runtime_context_t;
 
 void ai_runtime_context_init(ai_runtime_context_t* ctx);

@@ -98,6 +98,9 @@ typedef struct {
     ai_sandbox_mode_t    sandbox_mode;
     ai_approval_policy_t approval_policy;
     char                 runner_id[64];
+    char                 provider_id[64];
+    char                 model_name[128];
+    int                  subagent_depth;
     const ai_runtime_callbacks_t* cbs;
     void*                cb_udata;
     char*                result_str;

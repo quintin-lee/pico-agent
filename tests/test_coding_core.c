@@ -1,5 +1,7 @@
 #include "cli/coding_config.h"
+#include "services/ai/coding/coding_bg_proc.h"
 #include "services/ai/coding/coding_context.h"
+#include "services/ai/coding/coding_image.h"
 #include "services/ai/coding/coding_local_mcp.h"
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai/coding/coding_skills.h"
@@ -542,6 +544,62 @@ main(void)
     unsetenv("AI_API_KEY");
     unsetenv("SAFE_CUSTOM_VAR");
     unsetenv("CUSTOM_TOKEN_VAR");
+
+    /* 22. Stage 2 tools: coding_bg_proc, coding_image, delegate_task depth limit, is_coding_tool */
+    assert(ai_tool_coding_is_coding_tool("shell_start"));
+    assert(ai_tool_coding_is_coding_tool("shell_poll"));
+    assert(ai_tool_coding_is_coding_tool("shell_stop"));
+    assert(ai_tool_coding_is_coding_tool("view_image"));
+    assert(ai_tool_coding_is_coding_tool("delegate_task"));
+
+    char  bg_id[32] = {0};
+    char* bg_out = NULL;
+    bool  bg_running = false;
+    int   bg_ec = -1;
+    char  bg_err[256] = {0};
+    assert(coding_bg_proc_start(ws, NULL, 0, NULL, "cat", AI_SANDBOX_WORKSPACE_WRITE, false, 100, bg_id, sizeof(bg_id), &bg_out, &bg_running, &bg_ec, bg_err, sizeof(bg_err)) == 0);
+    assert(bg_id[0] != '\0' && bg_running);
+    free(bg_out);
+    bg_out = NULL;
+    assert(coding_bg_proc_poll(bg_id, "hello_bg\n", 1000, &bg_out, &bg_running, &bg_ec, bg_err, sizeof(bg_err)) == 0);
+    assert(bg_out && strstr(bg_out, "hello_bg") != NULL);
+    free(bg_out);
+    coding_bg_proc_info_t bg_infos[4];
+    assert(coding_bg_proc_list(bg_infos, 4) >= 1);
+    assert(coding_bg_proc_stop(bg_id, &bg_ec, bg_err, sizeof(bg_err)) == 0);
+
+    csilk_json_t* sstart_forbid = csilk_json_parse("{\"command\":\"rm -rf /\"}");
+    assert(coding_exec_policy_needs_approval("shell_start", sstart_forbid, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, &cache, pkey, sizeof(pkey), reason, sizeof(reason)));
+    csilk_json_free(sstart_forbid);
+    assert(!coding_exec_policy_needs_approval("shell_poll", NULL, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, &cache, pkey, sizeof(pkey), reason, sizeof(reason)));
+    assert(!coding_exec_policy_needs_approval("shell_stop", NULL, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, &cache, pkey, sizeof(pkey), reason, sizeof(reason)));
+
+    /* Minimal valid PNG magic bytes */
+    char png_path[600];
+    snprintf(png_path, sizeof(png_path), "%s/tiny.png", ws);
+    FILE* pfp = fopen(png_path, "wb");
+    assert(pfp != NULL);
+    static const unsigned char k_png[] = {
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    };
+    fwrite(k_png, 1, sizeof(k_png), pfp);
+    fclose(pfp);
+    char* img_url = NULL;
+    assert(coding_image_encode_data_url(png_path, &img_url, bg_err, sizeof(bg_err)) == 0);
+    assert(img_url && strncmp(img_url, "data:image/png;base64,", 22) == 0);
+    free(img_url);
+
+    char bad_img_path[600];
+    snprintf(bad_img_path, sizeof(bad_img_path), "%s/not_an_image.txt", ws);
+    write_text(bad_img_path, "hello plain text");
+    assert(coding_image_encode_data_url(bad_img_path, &img_url, bg_err, sizeof(bg_err)) != 0);
+
+    ctx->subagent_depth = 1;
+    char* r_sub = ai_tool_dispatch(ctx, "delegate_task", "{\"task\":\"noop\"}");
+    assert(r_sub && strstr(r_sub, "subagent_depth_limit") != NULL);
+    free(r_sub);
+    ctx->subagent_depth = 0;
 
     /* 21. Real local stdio MCP server E2E */
     char mcp_py[600];

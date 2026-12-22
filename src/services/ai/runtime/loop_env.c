@@ -343,7 +343,10 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
                     coding_skills_discover(ctx->workspace_root, &tmp_sk, 1) > 0;
                 const ai_tool_t* sk_use = has_local_skills ? ai_tool_find("use_skill") : NULL;
                 const ai_tool_t* sk_list = has_local_skills ? ai_tool_find("list_skills") : NULL;
-                size_t           extra_sk = (sk_use ? 1 : 0) + (sk_list ? 1 : 0);
+                const ai_tool_t* ws_search = ctx->enable_web_search ? ai_tool_find("web_search") : NULL;
+                const ai_tool_t* ws_fetch = ctx->enable_web_search ? ai_tool_find("fetch_webpage") : NULL;
+                size_t           extra_sk = (sk_use ? 1 : 0) + (sk_list ? 1 : 0) +
+                                            (ws_search ? 1 : 0) + (ws_fetch ? 1 : 0);
                 size_t           tot = base_cnt + env->local_mcp_tool_count + extra_sk;
                 if (env->local_mcp_tool_count > 0 || extra_sk > 0) {
                     csilk_ai_tool_t* combined =
@@ -367,6 +370,22 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
                                 .function = {.name = sk_list->name,
                                              .description = sk_list->description,
                                              .parameters_json = sk_list->parameters_schema},
+                            };
+                        }
+                        if (ws_search) {
+                            combined[pos++] = (csilk_ai_tool_t){
+                                .type = "function",
+                                .function = {.name = ws_search->name,
+                                             .description = ws_search->description,
+                                             .parameters_json = ws_search->parameters_schema},
+                            };
+                        }
+                        if (ws_fetch) {
+                            combined[pos++] = (csilk_ai_tool_t){
+                                .type = "function",
+                                .function = {.name = ws_fetch->name,
+                                             .description = ws_fetch->description,
+                                             .parameters_json = ws_fetch->parameters_schema},
                             };
                         }
                         for (size_t i = 0; i < env->local_mcp_tool_count; i++) {

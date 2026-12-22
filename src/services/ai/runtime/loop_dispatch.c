@@ -101,6 +101,9 @@ ai_parallel_tool_worker(void* arg)
         .approval_policy = task->approval_policy,
         .tool_call_id = task->tool_call_id,
         .runner_id = task->runner_id,
+        .provider_id = task->provider_id,
+        .model_name = task->model_name,
+        .subagent_depth = task->subagent_depth,
         .on_output_chunk = task->cbs ? task->cbs->on_tool_output_chunk : NULL,
         .on_file_diff = task->cbs ? task->cbs->on_file_diff : NULL,
         .on_plan_update = task->cbs ? task->cbs->on_plan_update : NULL,
@@ -312,6 +315,9 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
             tasks[t].sandbox_mode = ctx->sandbox_mode;
             tasks[t].approval_policy = ctx->approval_policy;
             snprintf(tasks[t].runner_id, sizeof(tasks[t].runner_id), "%s", ctx->runner_id);
+            snprintf(tasks[t].provider_id, sizeof(tasks[t].provider_id), "%s", ctx->provider_id);
+            snprintf(tasks[t].model_name, sizeof(tasks[t].model_name), "%s", ctx->model_name);
+            tasks[t].subagent_depth = ctx->subagent_depth;
             tasks[t].cbs = cbs;
             tasks[t].cb_udata = user_data;
             strncpy(
@@ -580,14 +586,19 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                     executed = 0;
                 } else if (loop_call_seen(seen_hashes, *seen_count, call_hash) &&
                            strcmp(tc->name, "shell_exec") != 0 &&
+                           strcmp(tc->name, "shell_start") != 0 &&
+                           strcmp(tc->name, "shell_poll") != 0 &&
+                           strcmp(tc->name, "shell_stop") != 0 &&
                            strcmp(tc->name, "apply_patch") != 0 &&
-                           strcmp(tc->name, "update_plan") != 0) {
+                           strcmp(tc->name, "update_plan") != 0 &&
+                           strcmp(tc->name, "delegate_task") != 0) {
                     result_str = strdup("{\"error\":\"duplicate_call\",\"note\":\"identical tool "
                                         "call already executed in this run; reuse the previous "
                                         "result or answer directly\"}");
                     executed = 0;
                 } else {
-                    const char* sh_cmd = (strcmp(tc->name, "shell_exec") == 0 && args)
+                    const char* sh_cmd = ((strcmp(tc->name, "shell_exec") == 0 ||
+                                           strcmp(tc->name, "shell_start") == 0) && args)
                                              ? csilk_json_get_string(args, "command")
                                              : NULL;
                     if (sh_cmd && coding_exec_policy_match_rule(sh_cmd) == AI_EXEC_RULE_FORBID) {
@@ -732,6 +743,9 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                             .approval_policy = ctx->approval_policy,
                             .tool_call_id = tc_id_copy ? tc_id_copy : "",
                             .runner_id = ctx->runner_id,
+                            .provider_id = ctx->provider_id,
+                            .model_name = ctx->model_name,
+                            .subagent_depth = ctx->subagent_depth,
                             .on_output_chunk = cbs ? cbs->on_tool_output_chunk : NULL,
                             .on_file_diff = cbs ? cbs->on_file_diff : NULL,
                             .on_plan_update = cbs ? cbs->on_plan_update : NULL,
@@ -830,10 +844,14 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                             result_str = strdup("{\"error\":\"tool execution failed\"}");
                         }
                         if (strcmp(tc->name, "shell_exec") == 0 ||
+                            strcmp(tc->name, "shell_start") == 0 ||
+                            strcmp(tc->name, "shell_stop") == 0 ||
                             strcmp(tc->name, "apply_patch") == 0) {
                             /* Mutating tool ran: reset read/search dedup cache so follow-up inspection sees fresh state */
                             *seen_count = 0;
-                        } else if (*seen_count < LOOP_DUP_CALL_SLOTS) {
+                        } else if (strcmp(tc->name, "shell_poll") != 0 &&
+                                   strcmp(tc->name, "delegate_task") != 0 &&
+                                   *seen_count < LOOP_DUP_CALL_SLOTS) {
                             seen_hashes[(*seen_count)++] = call_hash;
                         }
                     }

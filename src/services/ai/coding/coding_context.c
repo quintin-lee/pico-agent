@@ -315,6 +315,7 @@ static const char* k_coding_instructions =
     "- Honor any `[REFERENCED FILES]` section attached from user `@path` mentions.\n"
     "- Prefer `apply_patch` for targeted, atomic edits (supports exact replacement, unified diff, single-file delete, or Codex multi-file `*** Begin Patch` format) instead of rewriting files via shell.\n"
     "- Use `shell_exec` to run builds, tests, git commands, and verification; after edits, run the relevant build/test checks and iterate if they fail.\n"
+    "- Use `shell_start` / `shell_poll` / `shell_stop` for long-running or interactive processes, `view_image` to inspect screenshots/diagrams, and `delegate_task` to parallelize bounded read-only exploration.\n"
     "- If sandbox_mode is `read-only`, stay in analysis/planning mode and do not attempt file mutations.\n"
     "- Respect the configured sandbox mode and approval policy.\n"
     "- Never fabricate tool outputs, file contents, or test results; report exact outcomes.\n"

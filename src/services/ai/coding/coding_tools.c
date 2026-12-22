@@ -1,5 +1,8 @@
 #include "services/ai/coding/coding_tools.h"
+#include "services/ai/coding/coding_bg_proc.h"
+#include "services/ai/coding/coding_image.h"
 #include "services/ai/coding/coding_sandbox.h"
+#include "services/ai/runtime/loop.h"
 #include "services/ai/tools/registry.h"
 #include "services/ai/tools/schema.h"
 #include "services/ai/tools/tool_helpers.h"
@@ -1852,6 +1855,263 @@ exec_update_plan(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
 }
 
 /* -------------------------------------------------------------------------- */
+/* Tool 8-10: shell_start / shell_poll / shell_stop                           */
+/* -------------------------------------------------------------------------- */
+
+static char*
+exec_shell_start(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+{
+    (void)tool;
+    const char* command = csilk_json_get_string(args, "command");
+    const char* cwd = csilk_json_get_string(args, "cwd");
+    bool        allow_net = (csilk_json_get_bool(args, "allow_network") != 0);
+    int         wait_ms = (int)db_get_int(args, "wait_ms");
+    if (!command || !command[0]) {
+        return ai_tool_json_error("command is required", 0);
+    }
+    char  proc_id[32] = {0};
+    char* initial_out = NULL;
+    bool  running = false;
+    int   exit_code = -1;
+    char  err_buf[256] = {0};
+    if (coding_bg_proc_start(ctx->workspace_root,
+                             (const char* const*)ctx->extra_writable_dirs,
+                             ctx->extra_writable_dir_count,
+                             cwd,
+                             command,
+                             ctx->sandbox_mode,
+                             allow_net,
+                             wait_ms > 0 ? wait_ms : 500,
+                             proc_id,
+                             sizeof(proc_id),
+                             &initial_out,
+                             &running,
+                             &exit_code,
+                             err_buf,
+                             sizeof(err_buf)) != 0) {
+        free(initial_out);
+        return ai_tool_json_error(err_buf[0] ? err_buf : "failed to start background process", 0);
+    }
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", true);
+    csilk_json_add_string(res, "proc_id", proc_id);
+    csilk_json_add_bool(res, "running", running);
+    csilk_json_add_number(res, "exit_code", (double)exit_code);
+    csilk_json_add_string(res, "output", initial_out ? initial_out : "");
+    free(initial_out);
+    return ai_tool_json_serialize_free(res);
+}
+
+static char*
+exec_shell_poll(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+{
+    (void)tool;
+    (void)ctx;
+    const char* proc_id = csilk_json_get_string(args, "proc_id");
+    const char* stdin_data = csilk_json_get_string(args, "stdin_data");
+    int         wait_ms = (int)db_get_int(args, "wait_ms");
+    if (!proc_id || !proc_id[0]) {
+        return ai_tool_json_error("proc_id is required", 0);
+    }
+    char* chunk = NULL;
+    bool  running = false;
+    int   exit_code = -1;
+    char  err_buf[256] = {0};
+    if (coding_bg_proc_poll(proc_id,
+                            stdin_data,
+                            wait_ms > 0 ? wait_ms : 500,
+                            &chunk,
+                            &running,
+                            &exit_code,
+                            err_buf,
+                            sizeof(err_buf)) != 0) {
+        free(chunk);
+        return ai_tool_json_error(err_buf[0] ? err_buf : "poll failed", 0);
+    }
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", true);
+    csilk_json_add_string(res, "proc_id", proc_id);
+    csilk_json_add_bool(res, "running", running);
+    csilk_json_add_number(res, "exit_code", (double)exit_code);
+    csilk_json_add_string(res, "output", chunk ? chunk : "");
+    free(chunk);
+    return ai_tool_json_serialize_free(res);
+}
+
+static char*
+exec_shell_stop(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+{
+    (void)tool;
+    (void)ctx;
+    const char* proc_id = csilk_json_get_string(args, "proc_id");
+    if (!proc_id || !proc_id[0]) {
+        return ai_tool_json_error("proc_id is required", 0);
+    }
+    int  exit_code = -1;
+    char err_buf[256] = {0};
+    if (coding_bg_proc_stop(proc_id, &exit_code, err_buf, sizeof(err_buf)) != 0) {
+        return ai_tool_json_error(err_buf[0] ? err_buf : "stop failed", 0);
+    }
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", true);
+    csilk_json_add_string(res, "proc_id", proc_id);
+    csilk_json_add_bool(res, "stopped", true);
+    csilk_json_add_number(res, "exit_code", (double)exit_code);
+    return ai_tool_json_serialize_free(res);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Tool 11: view_image                                                        */
+/* -------------------------------------------------------------------------- */
+
+static char*
+exec_view_image(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+{
+    (void)tool;
+    const char* rel_path = csilk_json_get_string(args, "path");
+    const char* prompt = csilk_json_get_string(args, "prompt");
+    if (!rel_path || !rel_path[0]) {
+        return ai_tool_json_error("path is required", 0);
+    }
+    char resolved[PATH_MAX];
+    char err_buf[256] = {0};
+    bool allow_outside = (ctx->sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS);
+    if (coding_resolve_path_ex(ctx->workspace_root,
+                               (const char* const*)ctx->extra_writable_dirs,
+                               ctx->extra_writable_dir_count,
+                               rel_path,
+                               false,
+                               allow_outside,
+                               false,
+                               resolved,
+                               sizeof(resolved),
+                               err_buf,
+                               sizeof(err_buf)) != 0) {
+        return ai_tool_json_error(err_buf[0] ? err_buf : "invalid image path", 0);
+    }
+    const char* paths[1] = {resolved};
+    char*       analysis = NULL;
+    if (coding_image_analyze_files(paths,
+                                   1,
+                                   prompt,
+                                   ctx->provider_id,
+                                   ctx->model_name,
+                                   &analysis,
+                                   err_buf,
+                                   sizeof(err_buf)) != 0) {
+        free(analysis);
+        return ai_tool_json_error(err_buf[0] ? err_buf : "image analysis failed", 0);
+    }
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", true);
+    csilk_json_add_string(res, "path", make_relative_display(ctx->workspace_root, resolved));
+    csilk_json_add_string(res, "analysis", analysis ? analysis : "");
+    free(analysis);
+    return ai_tool_json_serialize_free(res);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Tool 12: delegate_task (bounded subagent)                                  */
+/* -------------------------------------------------------------------------- */
+
+static char*
+exec_delegate_task(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+{
+    (void)tool;
+    if (ctx->subagent_depth >= 1) {
+        return ai_tool_json_error("subagent_depth_limit: nested subagent calls are disabled (max depth 1)", 0);
+    }
+    const char* task = csilk_json_get_string(args, "task");
+    if (!task || !task[0]) {
+        return ai_tool_json_error("task is required", 0);
+    }
+    const char*       req_mode = csilk_json_get_string(args, "mode");
+    ai_sandbox_mode_t sub_sb = AI_SANDBOX_READ_ONLY;
+    bool              downgraded = false;
+    if (req_mode && strcasecmp(req_mode, "workspace-write") == 0) {
+        if (ctx->sandbox_mode != AI_SANDBOX_READ_ONLY &&
+            ctx->approval_policy == AI_APPROVAL_NEVER) {
+            sub_sb = AI_SANDBOX_WORKSPACE_WRITE;
+        } else {
+            downgraded = true;
+        }
+    }
+    int max_turns = (int)db_get_int(args, "max_turns");
+    if (max_turns <= 0) {
+        max_turns = 10;
+    }
+    if (max_turns > 15) {
+        max_turns = 15;
+    }
+
+    ai_runtime_context_t sub;
+    ai_runtime_context_init(&sub);
+    sub.user_id = ctx->user_id;
+    sub.enable_coding_tools = true;
+    sub.subagent_depth = ctx->subagent_depth + 1;
+    snprintf(sub.workspace_root, sizeof(sub.workspace_root), "%s", ctx->workspace_root);
+    for (size_t i = 0;
+         i < ctx->extra_writable_dir_count && i < AI_MAX_EXTRA_WRITABLE_DIRS;
+         i++) {
+        if (ctx->extra_writable_dirs[i] && ctx->extra_writable_dirs[i][0]) {
+            snprintf(sub.extra_writable_dirs[sub.extra_writable_dir_count++],
+                     sizeof(sub.extra_writable_dirs[0]),
+                     "%s",
+                     ctx->extra_writable_dirs[i]);
+        }
+    }
+    sub.sandbox_mode = sub_sb;
+    sub.approval_policy = AI_APPROVAL_NEVER;
+    sub.disable_stream = true;
+    sub.cancel_token = (volatile bool*)ctx->cancel_token;
+    sub.limits.max_iterations = max_turns;
+    sub.limits.tool_budget = max_turns * 4;
+    if (ctx->provider_id[0]) {
+        snprintf(sub.provider_id, sizeof(sub.provider_id), "%s", ctx->provider_id);
+    }
+    if (ctx->model_name[0]) {
+        snprintf(sub.model_name, sizeof(sub.model_name), "%s", ctx->model_name);
+    }
+
+    size_t plen = strlen(task) + 160;
+    char*  prompt = (char*)malloc(plen);
+    if (!prompt) {
+        ai_runtime_context_free(&sub);
+        return ai_tool_json_error("out of memory", 0);
+    }
+    snprintf(prompt,
+             plen,
+             "Focused delegated sub-task (return a concise, factual report with concrete file paths and line numbers):\n\n%s",
+             task);
+    csilk_json_t* umsg = csilk_json_object();
+    csilk_json_add_string(umsg, "role", "user");
+    csilk_json_add_string(umsg, "content", prompt);
+    csilk_json_array_append(sub.messages, umsg);
+    free(prompt);
+
+    ai_runtime_result_t sres = ai_runtime_execute(NULL, &sub, NULL);
+    csilk_json_t*       res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", sres.status.code == AI_RUNTIME_ERR_OK);
+    csilk_json_add_string(res, "mode", ai_sandbox_mode_to_string(sub_sb));
+    if (downgraded) {
+        csilk_json_add_string(res, "note", "downgraded to read-only because parent session is not auto-approved workspace-write");
+    }
+    if (sres.status.code != AI_RUNTIME_ERR_OK) {
+        csilk_json_add_string(res,
+                              "error",
+                              sres.status.detail[0] ? sres.status.detail
+                                                    : (sres.status.message[0] ? sres.status.message : "subagent failed"));
+    }
+    csilk_json_add_string(res, "summary", sres.final_content ? sres.final_content : "");
+    csilk_json_add_number(res, "iterations", (double)sres.stats.iterations_done);
+    csilk_json_add_number(res, "tool_calls", (double)sres.stats.tool_calls_count);
+    csilk_json_add_number(res, "total_tokens", (double)sres.stats.total_tokens);
+    free(sres.final_content);
+    ai_runtime_context_free(&sub);
+    return ai_tool_json_serialize_free(res);
+}
+
+/* -------------------------------------------------------------------------- */
 /* Registration                                                               */
 /* -------------------------------------------------------------------------- */
 
@@ -1864,7 +2124,9 @@ ai_tool_coding_is_coding_tool(const char* tool_name)
     return strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "list_dir") == 0 ||
            strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "find_files") == 0 ||
            strcmp(tool_name, "apply_patch") == 0 || strcmp(tool_name, "shell_exec") == 0 ||
-           strcmp(tool_name, "update_plan") == 0;
+           strcmp(tool_name, "shell_start") == 0 || strcmp(tool_name, "shell_poll") == 0 ||
+           strcmp(tool_name, "shell_stop") == 0 || strcmp(tool_name, "view_image") == 0 ||
+           strcmp(tool_name, "delegate_task") == 0 || strcmp(tool_name, "update_plan") == 0;
 }
 
 void
@@ -2017,6 +2279,100 @@ ai_tool_coding_register_all(void)
             .is_coding_tool = true,
             .parallel_safe = false,
             .execute = exec_update_plan,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "command", "string", "Long-running shell command to start in the background");
+        ai_schema_add_prop(s, "cwd", "string", "Working directory relative to workspace root");
+        ai_schema_add_prop(s, "allow_network", "boolean", "Allow network access inside sandbox (default false)");
+        ai_schema_add_prop(s, "wait_ms", "integer", "Initial wait for output in ms (default 500, max 10000)");
+        ai_schema_add_required(s, "command");
+        ai_tool_t t = {
+            .name = "shell_start",
+            .description = "Start a managed background shell process inside the sandbox and return its proc_id.",
+            .parameters_schema = s,
+            .permission = AI_PERM_WRITE,
+            .risk = AI_RISK_HIGH,
+            .is_mutation = true,
+            .is_coding_tool = true,
+            .parallel_safe = false,
+            .execute = exec_shell_start,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "proc_id", "string", "Background process id returned by shell_start");
+        ai_schema_add_prop(s, "stdin_data", "string", "Optional text to write to the process stdin");
+        ai_schema_add_prop(s, "wait_ms", "integer", "How long to wait for new output in ms (default 500, max 10000)");
+        ai_schema_add_required(s, "proc_id");
+        ai_tool_t t = {
+            .name = "shell_poll",
+            .description = "Poll new output from a background shell process, optionally sending stdin_data.",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_READ_ONLY,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = false,
+            .execute = exec_shell_poll,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "proc_id", "string", "Background process id returned by shell_start");
+        ai_schema_add_required(s, "proc_id");
+        ai_tool_t t = {
+            .name = "shell_stop",
+            .description = "Terminate and reap a managed background shell process.",
+            .parameters_schema = s,
+            .permission = AI_PERM_WRITE,
+            .risk = AI_RISK_MEDIUM,
+            .is_mutation = true,
+            .is_coding_tool = true,
+            .parallel_safe = false,
+            .execute = exec_shell_stop,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "path", "string", "Path to PNG, JPEG, GIF, or WEBP image file");
+        ai_schema_add_prop(s, "prompt", "string", "Optional question or focus for inspecting the image");
+        ai_schema_add_required(s, "path");
+        ai_tool_t t = {
+            .name = "view_image",
+            .description = "Inspect a local image file using the configured Vision-capable model.",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_READ_ONLY,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = true,
+            .execute = exec_view_image,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "task", "string", "Clear, self-contained sub-task prompt for the bounded subagent");
+        static const char* const k_modes[] = {"read-only", "workspace-write"};
+        ai_schema_add_prop_enum(s, "mode", "Sandbox mode (default read-only)", k_modes, 2);
+        ai_schema_add_prop(s, "max_turns", "integer", "Maximum iterations for the subagent (default 10, max 15)");
+        ai_schema_add_required(s, "task");
+        ai_tool_t t = {
+            .name = "delegate_task",
+            .description = "Delegate a bounded sub-task to a nested coding agent (max depth 1) and return its summary.",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_LOW,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = true,
+            .execute = exec_delegate_task,
         };
         ai_tool_register(&t);
     }

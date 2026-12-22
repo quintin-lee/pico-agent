@@ -1,0 +1,62 @@
+#pragma once
+
+#include "services/ai/coding/coding_types.h"
+
+#include <limits.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    char    proc_id[32];
+    pid_t   pid;
+    char    command[256];
+    char    cwd[PATH_MAX];
+    bool    running;
+    int     exit_code;
+    int64_t started_at;
+    size_t  total_output_bytes;
+} coding_bg_proc_info_t;
+
+int coding_bg_proc_start(const char*        workspace_root,
+                         const char* const* extra_dirs,
+                         size_t             extra_cnt,
+                         const char*        cwd,
+                         const char*        command,
+                         ai_sandbox_mode_t  sandbox_mode,
+                         bool               allow_network,
+                         int                wait_ms,
+                         char*              out_proc_id,
+                         size_t             id_cap,
+                         char**             out_initial_output,
+                         bool*              out_running,
+                         int*               out_exit_code,
+                         char*              err_buf,
+                         size_t             err_cap);
+
+int coding_bg_proc_poll(const char* proc_id,
+                        const char* stdin_data,
+                        int         wait_ms,
+                        char**      out_chunk,
+                        bool*       out_running,
+                        int*        out_exit_code,
+                        char*       err_buf,
+                        size_t      err_cap);
+
+int coding_bg_proc_stop(const char* proc_id,
+                        int*        out_exit_code,
+                        char*       err_buf,
+                        size_t      err_cap);
+
+size_t coding_bg_proc_list(coding_bg_proc_info_t* out, size_t max_items);
+
+void coding_bg_proc_stop_all(void);
+
+#ifdef __cplusplus
+}
+#endif

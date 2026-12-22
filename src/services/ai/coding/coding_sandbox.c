@@ -1551,7 +1551,9 @@ coding_exec_policy_needs_approval(const char*                  tool_name,
 
     if (strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "list_dir") == 0 ||
         strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "find_files") == 0 ||
-        strcmp(tool_name, "update_plan") == 0) {
+        strcmp(tool_name, "update_plan") == 0 || strcmp(tool_name, "shell_poll") == 0 ||
+        strcmp(tool_name, "shell_stop") == 0 || strcmp(tool_name, "view_image") == 0 ||
+        strcmp(tool_name, "delegate_task") == 0) {
         return false;
     }
 
@@ -1574,7 +1576,7 @@ coding_exec_policy_needs_approval(const char*                  tool_name,
         return true;
     }
 
-    if (strcmp(tool_name, "shell_exec") == 0) {
+    if (strcmp(tool_name, "shell_exec") == 0 || strcmp(tool_name, "shell_start") == 0) {
         const char* cmd = args ? csilk_json_get_string(args, "command") : NULL;
         bool        allow_net = args ? (csilk_json_get_bool(args, "allow_network") != 0) : false;
         bool        chained = command_has_shell_chaining(cmd);
