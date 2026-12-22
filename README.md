@@ -1,306 +1,331 @@
 # pico-agent
 
-A standalone general-purpose C23 AI Agent service extracted from Minefolio, built on csilk / csilk-ai / cmodel.
+A self-hosted, local-first general-purpose AI Agent runtime and coding assistant written in C23 (`csilk` / `csilk-ai` / `cmodel`), shipped as a single native binary paired with a unified React + Tauri Web/Desktop client.
 
-**Positioning:** a self-hosted, locally-first AI programming assistant and conversation service for individuals and teams. It provides SSE chat, long-term memory, tool calling (MCP), skill and task management, and retains the JWT / 2FA / OAuth authentication system. It also ships a Codex-style local Coding Agent with three runtime forms — terminal CLI / full-screen TUI, Tauri desktop local workbench, and cloud service + local Runner. Host coding tools are **not** exposed over remote HTTP conversation by default; they are only enabled in explicit local modes.
+A single `pico-agent` binary supports four runtime forms:
+
+- **HTTP/SSE Agent Server (`serve`)** — multi-user AI chat, long-term memory, skills, MCP client and Streamable-HTTP MCP server, async tasks, trace observability, and JWT / TOTP-2FA / OAuth authentication.
+- **Local Terminal Coding Agent (`cli`, `exec`, `resume`, `fork`, `review`, ...)** — interactive full-screen TUI and scriptable non-interactive agent with sandbox isolation, approval policies, and 15 built-in coding tools.
+- **Desktop Local Workbench (`app-server`)** — JSON-RPC 2.0 stdio sidecar powering local coding workspaces inside the Tauri desktop application.
+- **Distributed Runner (`runner`)** — connects a local development workspace to a remote `serve` instance so Web/Desktop clients can operate on local repositories under local sandbox and approval controls.
+
+> **Security boundary:** Host coding tools are disabled on the default remote HTTP chat API. They are only enabled in explicit local modes (`cli`, `exec`, `resume`, `fork`, `review`, `mcp-server`, `app-server`, `runner`).
 
 ---
 
-## One-liner
+## Architecture & Tech Stack
 
-> A compilable C23 codebase + configurable AI model providers = self-hosted, extensible AI Agent service with sandbox and approval (Web + Desktop + CLI).
-
----
-
-## Tech Stack & Architecture
-
-| Layer | Technology / Responsibility |
+| Layer | Implementation |
 |---|---|
-| Language & build | C23 (`-std=c23`), CMake ≥ 3.16, Release default optimization, `-Wall -Wextra -Wpedantic` |
-| Foundation framework | csilk (HTTP/app/middleware/database/runtime), csilk-ai (AI runtime & skills), cmodel (model client) |
-| System libraries | libcurl, OpenSSL, libuv, nghttp2, llhttp, libyaml, sqlite3 |
-| Database | SQLite (WAL), migrations under `sql/migrations/sqlite/` (V001–V019) run on first startup |
-| Identity & access | JWT (issue/refresh/revoke), 2FA (TOTP), OAuth state, device sessions & single-use tickets |
-| Transport | HTTP REST + SSE (`/api/ai/chat` streamed chat), JSON-RPC (`app-server` mode) |
-| Frontend | React 19 + TypeScript + Vite (Web), Tauri v2 (desktop shell, shared source with Web) |
-| Security | `-fstack-protector-strong -D_FORTIFY_SOURCE=2`, bwrap sandbox (auto-degraded when unavailable), path traversal & `.git` protection, ExecPolicy with in-loop blocking approval, long-message compression |
+| Language & Build | C23 (`-std=c23`), CMake ≥ 3.16, Release default, `-Wall -Wextra -Wpedantic`, `-fstack-protector-strong -D_FORTIFY_SOURCE=2` |
+| Core Frameworks | `csilk` (HTTP / app / middleware / database / runtime), `csilk-ai` (AI runtime & skills), `cmodel` (model client) |
+| System Libraries | `libcurl`, `OpenSSL`, `libuv`, `nghttp2`, `llhttp`, `libyaml`, `sqlite3` |
+| Database & Vectors | SQLite (WAL mode) with automatic migrations (`V001`–`V019`); optional Qdrant vector store for memory retrieval |
+| Transport Protocols | HTTP REST, SSE streaming (`/api/ai/chat`), JSON-RPC 2.0 (`app-server`, `mcp-server`, `POST /mcp`) |
+| Frontend & Desktop | React 19 + TypeScript + Vite (`web/`), Tauri v2 (`desktop/src-tauri/`) |
+| Sandbox & Policy | `bwrap` isolation (auto-degraded when unavailable), `.git` / worktree protection, chained ExecPolicy, workspace trust gating |
 
-Layered layout: `domain/` (domain models) → `application/` (use cases) → `infrastructure/` (database/repositories) → `interfaces/http/` (controllers & routes) → `services/` (AI service, memory, model, policy, Runner, tools, tracing, workflow) → `cli/` (CLI & TUI).
+### Repository Layout
+
+```text
+pico-agent/
+├── src/
+│   ├── domain/            # Entities, repositories, and domain rules
+│   ├── application/       # Use cases (ai, auth, mcp, notification, skill, task)
+│   ├── infrastructure/    # Repository implementations, database backup & guards
+│   ├── interfaces/http/   # Server bootstrap and REST/SSE/MCP/Runner controllers
+│   ├── middlewares/       # CORS, JWT, rate limit, payload crypto, security headers
+│   ├── services/ai/       # Runtime loop, coding tools, sandbox, memory, model, policy, runner, trace, workflow
+│   ├── cli/               # CLI subcommands, TUI, config, sessions, app-server, mcp-server, runner client
+│   ├── common/            # Config, DB, JWT, TOTP, SSE, worker pool, HTTP safety helpers
+│   └── config/            # DB config, RSA key manager, secret resolution
+├── web/                   # React 19 + TypeScript + Vite SPA
+├── desktop/src-tauri/     # Tauri v2 desktop shell (shares web/dist)
+├── config/                # ai.json and ai_tool_routing.sample.json
+├── sql/migrations/sqlite/ # SQLite migrations V001–V019
+├── scripts/               # build.sh, run.sh, build-desktop.sh
+└── tests/                 # Unit, PTY, CLI, app-server, runner, and E2E verification suites
+```
 
 ---
 
-## Dependencies
+## Core Capabilities
 
-csilk / csilk-ai / cmodel are resolved from sibling repositories by default. Paths are controlled via CMake cache variables — **no hardcoded absolute paths**:
+### HTTP/SSE Agent Server (`serve`)
+
+- **Authentication & Cross-Device Sessions:** JWT access/refresh token rotation, TOTP 2FA, OAuth/OIDC, RSA payload encryption middleware, rate limiting, per-device session management, and 60-second single-use deep-link tickets (`pico-agent://auth?ticket=...`).
+- **Chat, Long-Term Memory & Observability:** Streamed SSE chat with abort, thinking output, tool-call telemetry, multimodal image attachments, user memory distillation/consolidation/decay-merge/lifecycle (with optional Qdrant vector search), skills management, async task queue, and execution traces.
+- **MCP Support:** Configure external stdio/HTTP MCP servers with tool routing, and expose a built-in Streamable-HTTP MCP JSON-RPC 2.0 endpoint at `POST /mcp`.
+
+#### Key API Endpoints
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /healthz` | Health check (`{"status":"up","service":"pico-agent"}`) |
+| `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/refresh` | Registration, login, and refresh token rotation |
+| `POST /api/auth/device-ticket`, `POST /api/auth/device-ticket/exchange` | Generate and redeem 60s single-use cross-device login tickets |
+| `GET /api/auth/devices`, `DELETE /api/auth/devices/:id` | List and revoke active device sessions |
+| `POST /api/ai/chat` | SSE streamed chat (Bearer JWT required) |
+| `/api/ai/sessions` | Session CRUD and incremental sync (`GET /api/ai/sessions/sync?since=<ts>`, `GET /api/ai/sessions/:id/messages/sync?after_id=<id>`) |
+| `/api/ai/memories/*`, `/api/ai/skills/*`, `/api/ai/mcp/*`, `/api/ai/traces/*`, `/api/tasks/*` | Memory, skills, MCP servers, traces, and async task management |
+| `/api/runners/register`, `/api/runners`, `/api/runners/:id/poll`, `/api/runners/:id/jobs/:job_id/result`, `/api/ai/approvals/:id/respond` | Distributed local Runner registration, polling, result reporting, and approval responses |
+| `POST /mcp` | Built-in Streamable-HTTP MCP server (JSON-RPC 2.0) |
+
+### Local Coding Agent & Built-in Tools
+
+The local coding runtime registers 15 built-in tools (plus 2 optional web tools enabled with `--search`):
+
+- **Filesystem & Patching**
+  - `read_file` — line-sliced file reads (`offset`/`limit` aliases) with long-line truncation
+  - `list_dir` — sorted directory listing
+  - `find_files` — `.gitignore`-aware file discovery (via `rg --files`)
+  - `search_files` — content search (`case_insensitive`, `literal`, `files_only`, `context_lines`)
+  - `apply_patch` — atomic multi-file `*** Begin Patch` patching (`*** End Patch` required, `*** End of File` support, V4A `@@ <context_anchor>` seeking, 4-pass fuzzy line matching, CRLF preservation, binary guards, `dry_run`, and multi-file undo snapshots)
+- **Execution & Background Shells**
+  - `shell_exec` — foreground command execution under sandbox and ExecPolicy
+  - `shell_start`, `shell_poll`, `shell_stop` — managed background shells with stdin, polling, termination, and optional zero-dependency POSIX PTY (`tty: true`)
+- **Planning, Interaction & Subagents**
+  - `update_plan` — live structured task checklist updates
+  - `request_user_input` — interactive clarifying questions inside the agent loop
+  - `delegate_task` — bounded depth-1 subagent delegation with `explorer` / `reviewer` / `worker` role presets, model/effort overrides, and progress streaming
+- **Multimodal & MCP Resources**
+  - `view_image` — magic-byte image inspection (`PNG`, `JPEG`, `GIF`, `WEBP`)
+  - `list_mcp_resources`, `read_mcp_resource` — query resources exposed by connected MCP servers
+- **Optional Web Tools (`--search`)**
+  - `web_search`, `fetch_webpage`
+
+#### Context, Configuration & Extensibility
+
+- **Hierarchical Instructions:** Discovers `AGENTS.override.md`, `AGENTS.md`, and `CLAUDE.md` across workspace levels with `project_doc_max_bytes` / `project_doc_fallback_filenames` limits, plus `personality`, `model_verbosity`, `hide_agent_reasoning`, `developer_instructions`, and `model_instructions_file` controls.
+- **Skills & Prompt Templates:** Local `SKILL.md` discovery and custom `/prompts:<name>` templates supporting `$1`–`$9`, `$ARGUMENTS`, and `KEY=VALUE` interpolation (`.codex/` directory compatibility supported).
+- **Layered Config & Auth Store:** Supports `config.json` and zero-dependency `config.toml` (including `.codex/config.toml` and `[sandbox_workspace_write]` / `[history].persistence`), named profiles, feature flags, and `0600`-permissioned `auth.json` credentials.
+- **MCP Integration:** Persistent pooled stdio and HTTP MCP transports (`mcp_pool`), `${ENV}` interpolation in `env`/`headers`, `enabled_tools`/`disabled_tools`/`env_vars` filtering, resource reads, and standalone stdio `mcp-server` exposure (`tools`, `logging`, `prompts`, `resources`, live `notifications/message` and `notifications/progress`).
+- **Hooks & Resilience:** Trust-gated lifecycle hooks (`PreToolUse` exit-2 blocking, `PostToolUse`, `Stop`), transient HTTP retry backoff, and automatic + emergency context-overflow compaction.
+
+### Sandboxing, Trust & Execution Policy
+
+- **Bubblewrap (`bwrap`) Isolation:** Enforces `read-only`, `workspace-write`, and `danger-full-access` modes with `--unshare-pid` (auto-degraded when `bwrap` is unavailable). Protects against path traversal and unauthorized `.git` / git-worktree (`gitdir` + `commondir`) writes, and mounts config/hook directories read-only across workspace and `--add-dir` roots (including background shells).
+- **Environment Scrubbing:** `shell_environment_policy` controls which variables reach shell commands (`core` / `all` / `none`, plus `include` / `exclude` / `set`).
+- **Chained ExecPolicy & Approvals:** Evaluates commands against `allow` / `prompt` / `forbid` rules with shell-wrapper unwrapping and safe-readonly / danger guards. Supports Starlark `.rules` `prefix_rule` parsing with `justification` and `match`/`not_match` validation (`execpolicy check|validate`). Approval modes support `on-request`, `on-failure` (unsandboxed escalation on failure), and `never`.
+- **Workspace Trust Gating:** Managed via `config trust|untrust`. Untrusted workspaces cannot activate `danger-full-access`, `approval: never`, extra writable roots, sandbox network access, `exec_policy` allow rules, `notify`, `hooks`, `model_instructions_file`, or workspace MCP servers.
+
+### Interactive TUI & Desktop Local Workbench
+
+#### Terminal TUI (`cli`)
+
+- **Rendering & Navigation:** Full-screen alternate-screen layout with synchronized flicker-free rendering, terminal Alternate Scroll (`?1007h`), and native terminal drag selection enabled by default. Press `/mouse on` (`Alt+M`) or set `tui_mouse_scroll=true` to opt into SGR mouse capture (hold `Shift` to select). Includes syntax-highlighted Markdown and code blocks, colorized diffs with `(+N -M)` stats, live `update_plan` checklist, context gauge (`ctx %`), `[img:N]` attachment badge, and per-tool elapsed timers.
+- **Modal Pickers:** `/model` (live filtering), `/resume`, `/rewind` (also double-`Esc` when idle), `/approvals` (`/permissions`), `/effort`, `/personality` (`pragmatic` / `friendly` / `terse`), `/features` (`/experimental`), `/prompts`, `/skills`, `/mcp`, `/find` (`Ctrl+F`), `request_user_input` Q&A modal, and `Ctrl+R` persistent history search.
+- **Workflow Commands:** `/plan`, `/review`, `/diff`, `/undo`, `/compact`, `/steer` (live mid-turn steering), `/retry` (`Alt+R`), `/mouse`, `/theme [codex|nord|mono]` (honors `NO_COLOR`), `/statusline`, `/rename`, `/rules`, `/hooks`, `/search`, `/image`, `/ps`, `/add-dir`, `/config`, `/debug-config`, `/fork`, `/status`, `/export`, `/copy` (OSC52 + `wl-copy`/`xclip`), `/init`, `/help`, `/new` (`/clear`), `!<cmd>` shell passthrough, and fuzzy `@file` (incl. `@file:L10-L30`), `$skill`, and `/prompts:<name>` Tab completion.
+- **Keybindings:** `Shift+Tab` (cycle `PLAN` / `EDIT` / `AUTO`), prompt queueing while running (`Alt+↑` to edit queued prompt), `Esc` interrupt, `Ctrl+G` external editor (`$VISUAL` / `$EDITOR`), `Ctrl+O` expand/collapse tool outputs and diffs, `Ctrl+T` toggle thinking, `Ctrl+L` redraw, `Ctrl+Z` suspend/resume, multiline bracketed paste, word-wise navigation/deletion (`Ctrl+←/→`, `Alt+B/F/D/Backspace`), and `1`–`5` / `a`/`s`/`d`/`f`/`p` approval shortcuts (`p` persists an allow rule).
+
+#### Desktop Local Workbench (`app-server`)
+
+The JSON-RPC 2.0 stdio sidecar mirrors local TUI capabilities for the Tauri desktop app:
+
+- Live plan checklist, reasoning effort & personality selectors, and web search toggle
+- Undo, Rewind checkpoints, Compact, and Review / Git diff
+- Sessions drawer (`session/list`, `session/search`, `session/rename`, `session/fork`, Markdown `session/export`) and Processes drawer (`process/*`)
+- Prompts & Skills quick insertion, `@file` autocomplete (`workspace/files`), `request_user_input` cards (`input/request` + `input/respond`), and live mid-turn steering (`turn/steer`)
+- Policy & MCP drawer: workspace trust toggle (`config/trust`), `doctor/run` health diagnostics, feature flags (`features/*`), MCP CRUD/test/resources browser (`mcp/*`), and live `exec_policy/check` with rule management
+
+---
+
+## CLI Reference
+
+| Subcommand | Purpose |
+|---|---|
+| `serve` *(default)* | Start the HTTP/SSE server (`--port N`, `--workers N`, `--loopback-only`) |
+| `cli` | Interactive full-screen TUI (falls back to line-oriented REPL when non-TTY or with `--plain`) |
+| `exec` | Non-interactive one-shot execution (supports `exec resume --last|<id>`, `--output-schema`, `--experimental-json`, `--search`, `-i`) |
+| `resume` / `fork` | Resume or branch a saved session (`--last`, `<id>`, or interactive picker) |
+| `sessions` | Manage persisted sessions (`list`, `search`, `show`, `rename`, `delete`, `export`, `prune`) |
+| `review` | Read-only git code review (`--uncommitted`, `--base <ref>`, `--commit <sha>`, `--title <name>`) |
+| `mcp` | Manage local MCP servers (`list`, `add`, `get`, `enable`, `disable`, `remove`, `test`, `tools`, `resources`, `read-resource`) |
+| `mcp-server` | Expose `pico-agent` as a stdio MCP server |
+| `sandbox` | Execute an arbitrary command directly inside the configured sandbox |
+| `config` | Inspect and update layered config (`show`, `get`, `set`, `unset`, `trust`, `untrust`, `rules`, `profiles`) |
+| `execpolicy` | Evaluate and validate shell commands and `.rules` files (`check`, `validate`) |
+| `apply` | Apply a patch directly without calling an LLM (`--check`, `--stat`, `--path`) |
+| `doctor` | Check config, auth, sandbox, MCP, and trust health (`--json`) |
+| `login` / `logout` / `auth` | Manage local API credentials in `auth.json` (`0600`) |
+| `features` | List, enable, or disable feature flags (`web_search`, `hooks`, `mcp_pool`, `auto_compact`, `bell`, `thinking`) |
+| `completion` | Generate shell completion scripts (`bash`, `zsh`, `fish`) |
+| `app-server` | Run the JSON-RPC 2.0 stdio sidecar for the desktop local workbench |
+| `runner` | Run a local workspace Runner connected to a remote `serve` instance |
+| `--version` / `-V` | Print binary version |
+
+### Examples
+
+```bash
+# Start HTTP/SSE server
+JWT_SECRET='your-strong-random-secret' ./scripts/run.sh
+./build/pico-agent serve --port 8080 --workers 4
+
+# Interactive TUI with extra writable directory, web search, and image attachment
+./build/pico-agent cli -C /path/to/repo --add-dir /path/to/shared --effort high --search -i ui.png -p default
+
+# Resume, fork, or run a read-only git review
+./build/pico-agent resume -C /path/to/repo --last
+./build/pico-agent fork -C /path/to/repo --last
+./build/pico-agent review -C /path/to/repo --uncommitted -o review.md
+
+# Non-interactive exec with JSON Schema validation, JSONL events, and notify hook
+./build/pico-agent exec -C /path/to/repo --full-auto --search -i screen.png \
+  --output-schema schema.json -o result.json \
+  -c max_turns=25 -c notify='printf "%s\n" "$1" >> ~/.pico-agent/notify.log' "audit build warnings"
+./build/pico-agent exec --experimental-json -C /path/to/repo "audit repo"
+./build/pico-agent exec resume --last -C /path/to/repo "summarize the top 2 fixes"
+
+# Sandbox, policy, patch, MCP, auth, config, and diagnostics
+./build/pico-agent sandbox -C /path/to/repo -s read-only -- make test
+./build/pico-agent execpolicy check -C /path/to/repo --rules policy.rules --json -- git status
+./build/pico-agent apply -C /path/to/repo --check < change.patch
+./build/pico-agent mcp add fs -- npx -y @modelcontextprotocol/server-filesystem .
+./build/pico-agent mcp-server -C /path/to/repo -s read-only
+./build/pico-agent login --with-api-key --provider openai --model gpt-4o-mini
+./build/pico-agent auth status --json
+./build/pico-agent doctor -C /path/to/repo --json
+./build/pico-agent config set model gpt-4o-mini
+./build/pico-agent features enable web_search
+
+# Desktop sidecar and distributed local Runner
+./build/pico-agent app-server --cwd /path/to/repo --sandbox workspace-write --approval on-request
+./build/pico-agent runner --server http://your-server:8080 --token "$JWT" \
+  --cwd /path/to/repo --sandbox workspace-write --approval on-request
+```
+
+---
+
+## Build & Quick Start
+
+### Native Build
+
+`csilk`, `csilk-ai`, and `cmodel` are resolved via custom CMake Find modules (`cmake/`). Override paths with cache variables or environment variables:
 
 ```bash
 cmake -S . -B build \
   -DCSILK_ROOT=/path/to/csilk -DCSILK_BUILD_DIR=/path/to/csilk/build \
   -DCSILK_AI_ROOT=/path/to/csilk-ai -DCSILK_AI_BUILD_DIR=/path/to/csilk-ai/build-ai \
-  -DCMODEL_ROOT=/path/to/cmodel -DCMODEL_BUILD_DIR=/path/to/cmodel/build/lib
+  -DCMODEL_ROOT=/path/to/cmod -DCMODEL_BUILD_DIR=/path/to/cmod/build/lib
+cmake --build build -j"$(nproc)"
 ```
 
-System libraries: libcurl, OpenSSL, libuv, nghttp2, llhttp, libyaml, sqlite3.
+System libraries required: `libcurl`, `OpenSSL`, `libuv`, `nghttp2`, `llhttp`, `libyaml`, `sqlite3`.
 
-Or use the script directly (reads the above environment variables): `./scripts/build.sh`.
-
----
-
-## Quick Start
-
-### 1. Build
+Or run the helper script (outputs `build/pico-agent` and copies `config/` and `sql/` into `build/`):
 
 ```bash
 ./scripts/build.sh
-# Artifact: build/pico-agent
-# config/ and sql/ are copied into build/ at build time
-```
-
-### 2. Start the HTTP/SSE service (serve mode, default)
-
-```bash
 JWT_SECRET='your-strong-random-secret' ./scripts/run.sh
-# or: ./build/pico-agent serve --port 8080 --workers 4
 ```
 
-After startup:
-
-- `GET /healthz` → `{"status":"up","service":"pico-agent"}`
-- `POST /api/auth/register`, `POST /api/auth/login` → obtain JWT
-- `POST /api/ai/chat` → SSE streamed chat (Bearer Token required)
-- `/api/ai/sessions`, `/api/ai/memories`, `/api/ai/skills`, `/api/ai/mcp/*`, `/api/ai/traces`, `/api/tasks` → resource management
-
-Accessing `/api/*` without a token returns 401.
-
-### 3. Configuration
-
-| Environment variable | Description | Default |
-|---|---|---|
-| `JWT_SECRET` | **Required.** JWT signing key (must not be a default weak secret) | none |
-| `PORT` | Listening port | `8080` |
-| `PICO_AGENT_WORKERS` | Worker threads (1–16) | `4` |
-| `PICO_AGENT_DB_DRIVER` | Database driver | `sqlite` |
-| `PICO_AGENT_DB_DSN` | Database connection string | `./data/pico-agent.db` |
-| `PICO_AGENT_READ_TIMEOUT_MS` | SSE read timeout (`0` = disabled, suited for long connections) | `0` |
-| `RSA_KEY_PATH` | RSA private key path (auto-generated when empty) | none |
-| `CORS_ORIGIN` | Allowed CORS origins (empty = wildcard) | `*` |
-| `AI_CONFIG` | AI configuration file path | `config/ai.json` |
-| `AI_API_KEY` | API key fallback when `config/ai.json` is empty or uses the placeholder value | none |
-| `AI_API_ENDPOINT` / `OPENAI_BASE_URL` | Base URL override in CLI/TUI when auto-loading the default placeholder config | none |
-| `AI_MODEL` | Model override in CLI/TUI when auto-loading the default placeholder config | none |
-| `PICO_AGENT_HOME` | Base directory for global `AGENTS.md`, `config.json`, `mcp.json`, and `skills/` | `~/.pico-agent` |
-| `PICO_AGENT_DOC_MAX_BYTES` | Combined byte budget for hierarchical `AGENTS.md` instruction loading | `32768` |
-| `PICO_AGENT_SESSION_DIR` | Directory for persisted CLI/TUI sessions | `~/.pico-agent/sessions` |
-| `PICO_AGENT_HISTORY_FILE` | Path to persistent JSONL input history | `<session_dir>/history.jsonl` |
-| `PICO_AGENT_CTX_WINDOW` | Context window size used for the TUI `ctx %` gauge | `128000` |
-| `VISUAL` / `EDITOR` | External editor invoked by `Ctrl+G` in the TUI | `vi` |
-
-Secret lookup also accepts the `MINEFOLIO_` prefix for compatibility with existing deployments. Model provider configuration lives in `config/ai.json`; example tool routing rules live in `config/ai_tool_routing.sample.json`.
-
----
-
-## Runtime Modes
-
-A single binary selects its runtime mode via subcommand:
-
-| Subcommand | Purpose | Typical scenario |
-|---|---|---|
-| `serve` (default) | Start HTTP/SSE service | Cloud/server deployment, Web & Desktop clients connect |
-| `exec` | Non-interactive one-shot execution | CI / script automation, e.g. `pico-agent exec --auto --search -i ui.png --experimental-json --output-schema schema.json -o out.json "audit repo"` or `exec resume --last` |
-| `cli` | Interactive REPL / full-screen TUI | Local development; enters full-screen ANSI/termios TUI in interactive terminals |
-| `resume` / `fork` | Resume or branch a saved session | `pico-agent resume` (opens interactive picker), `resume --last`, `pico-agent fork <session-id>` |
-| `sessions` | Manage persisted CLI/TUI sessions | `pico-agent sessions list\|search\|show\|rename\|delete\|export\|prune` |
-| `review` | Read-only git code review | `pico-agent review --uncommitted`, `--base main`, `--commit <sha>`, `--title <name>` (48KB diff budget) |
-| `mcp` | Manage local MCP servers | `pico-agent mcp list\|add\|get\|enable\|disable\|remove\|test\|tools\|resources\|read-resource` (supports `--env`, `--header`, `--bearer-env`, `--timeout`, `${ENV}` interpolation) |
-| `sandbox` | Run a command directly in sandbox | `pico-agent sandbox -s read-only -- make test` (applies `bwrap` + env scrubbing) |
-| `config` | Inspect/update layered coding config | `pico-agent config show\|get\|set\|unset\|trust\|untrust\|rules\|profiles` |
-| `completion` | Generate shell completions | `pico-agent completion bash\|zsh\|fish` (subcommand-aware) |
-| `apply` | Apply patch directly without LLM | `pico-agent apply -C /repo [--check] [--stat] < change.patch` (supports Codex `*** Begin Patch`) |
-| `mcp-server` | Expose pico-agent as an MCP stdio server | `pico-agent mcp-server -C /repo` (`tools`, `logging`, `prompts`, `resources`, live `notifications/message` & `notifications/progress`) |
-| `execpolicy` | Evaluate/validate shell commands & `.rules` | `pico-agent execpolicy check\|validate -C /repo [--rules <file>] [--json] [-- <cmd...>]` (supports Codex Starlark `prefix_rule` + `match`/`not_match`) |
-| `doctor` | Inspect config, auth, sandbox, MCP & trust health | `pico-agent doctor [-C /repo] [-p <profile>] [--config <path>] [--json]` |
-| `login` / `logout` / `auth` | Manage local API credentials (`0600`) | `pico-agent login --with-api-key --provider openai`, `pico-agent auth status [--json]`, `pico-agent logout` |
-| `features` | Inspect/toggle feature flags | `pico-agent features [list\|enable\|disable] [web_search\|hooks\|mcp_pool\|auto_compact\|bell\|thinking]` |
-| `app-server` | JSON-RPC sidecar | Tauri desktop local coding workbench, paired with the "Local Workbench" button on login page |
-| `runner` | Cloud service + local Runner | Dev machine as Runner bound to a cloud account; Web/Desktop drives the local codebase |
-| `--version` / `-V` | Print binary version | `pico-agent --version` |
-
-### Examples
+Verify the server is running:
 
 ```bash
-# Interactive full-screen TUI (Codex-style short flags, profile, extra writable dir, web search, image)
-./build/pico-agent cli -C /path/to/repo --add-dir /path/to/shared --effort high --search -i shot.png -p default
-
-# Resume or fork the latest session for the current workspace
-./build/pico-agent resume -C /path/to/repo --last
-./build/pico-agent fork -C /path/to/repo --last
-
-# Read-only automated code review
-./build/pico-agent review -C /path/to/repo --uncommitted -o review.md
-
-# Manage local stdio / HTTP MCP servers
-./build/pico-agent mcp add my-server -- npx -y @modelcontextprotocol/server-filesystem .
-./build/pico-agent mcp list
-./build/pico-agent mcp test my-server
-
-# Run sandboxed commands directly, inspect/update config, generate completions, or apply patches
-./build/pico-agent sandbox -C /path/to/repo -s read-only --verbose -- sh -c 'echo ok'
-./build/pico-agent config set model gpt-5-codex
-./build/pico-agent config show --json
-./build/pico-agent completion bash > /etc/bash_completion.d/pico-agent
-./build/pico-agent apply -C /path/to/repo - < multi_file.patch
-
-# Expose pico-agent as a Codex-compatible MCP server, check execpolicy rules (.rules supported), run doctor, manage auth & features
-./build/pico-agent mcp-server -C /path/to/repo -s read-only
-./build/pico-agent execpolicy check -C /path/to/repo --rules policy.rules --json -- git status
-./build/pico-agent doctor -C /path/to/repo --json
-./build/pico-agent login --with-api-key --provider openai --model gpt-5-codex
-./build/pico-agent auth status --json
-./build/pico-agent features list --json
-./build/pico-agent features enable web_search
-
-# Non-interactive one-shot execution with real JSON Schema validation, web search, image analysis, Codex JSONL events, and notify hook
-./build/pico-agent exec -C /path/to/repo --full-auto --search -i screen.png --output-schema schema.json -o result.json \
-  -c max_turns=25 -c notify='printf "%s\n" "$1" >> ~/.pico-agent/notify.log' "audit build warnings"
-./build/pico-agent exec --experimental-json -C /path/to/repo "audit repo"
-./build/pico-agent exec resume --last -C /path/to/repo "now summarize the top 2 fixes"
-
-# Non-TTY / piped fallback to line-oriented REPL
-./build/pico-agent cli -C /path/to/repo --plain
-
-# Desktop local workbench (JSON-RPC sidecar with config/update, session/compact, session/undo, process/*, review/start)
-./build/pico-agent app-server --cwd /path/to/repo --sandbox workspace-write --approval on-request
-
-# Cloud service + local Runner
-JWT_SECRET='...' ./build/pico-agent serve --port 8080
-./build/pico-agent runner --server http://your-server:8080 --token "$JWT" \
-  --cwd /path/to/repo --sandbox workspace-write --approval on-request
+curl http://localhost:8080/healthz
+# {"status":"up","service":"pico-agent"}
 ```
 
-### Interactive TUI Highlights
+### Docker Compose Deployment
 
-- **Rendering:** Codex-style rounded welcome card, synchronized flicker-free frame rendering, row-positioned clear-first output (no last-column erasure), live working status row with active plan progress, live `update_plan` checklist panel (`✔`/`▶`/`○`), context window gauge (`ctx %`), `[img:N]` attachment badge, per-tool elapsed timers, colorized diffs with `(+N -M)` stats, rich Markdown (inline styles, links, aligned tables), and keyword/string/comment syntax highlighting inside fenced code blocks.
-- **Interactive modal pickers:** `/model` (with live filtering), `/resume` (with relative timestamps; auto-opens on bare `pico-agent resume`), `/rewind` (interactive multi-file checkpoint rollback; also triggered by double-`Esc` when idle), `/approvals` (`/permissions`), `/effort`, `/personality` (`pragmatic` / `friendly` / `terse`), `/features` (`/experimental` live toggle modal for `web_search`, `hooks`, `mcp_pool`, `auto_compact`, `bell`, `thinking`), `/prompts` (inserts `/prompts:<name>`), `/skills` (inserts `$skill-name`), `/mcp` (inspects, toggles enable/disable via `Space`/`e`, previews discovered tools, & tests via `Enter`/`t`), `/find [query]` (`Ctrl+F` transcript search), interactive `request_user_input` Q&A modal overlay (`1`–`6` / `↑`/`↓` / custom "Other" input / `Esc` cancel), and `Ctrl+R` persistent history search.
-- **Workflow commands:** `/plan [prompt]`, `/review [ref]`, `/diff [file]`, `/undo [n]`, `/rewind`, `/compact` (LLM summary with heuristic fallback + automatic compaction at `auto_compact_pct`), `/steer <instruction>` (live mid-turn steering injected at tool boundaries), `/retry` (`Alt+R` to retry the last failed model call), `/mouse [on|off]` (`Alt+M` to toggle mouse wheel scrolling vs. native drag selection), `/find [query]`, `/theme [codex|nord|mono]` (honors `NO_COLOR`), `/statusline [git|tokens|effort|reset]`, `/rename <title>`, `/rules [list|allow|prompt|forbid|remove <prefix>]`, `/hooks` (inspect `PreToolUse` / `PostToolUse` / `Stop` hooks), `/search [on|off]`, `/image <path|clear>`, `/ps [stop <id|all>]`, `/add-dir <dir>`, `/config`, `/debug-config` (inspect config layers, trust, policy counts & instruction files), `/fork`, `/status` (shows trust level, personality, hooks, MCP pool, `AGENTS.md`, skills, prompts, MCP, rules, `--add-dir`, web search, bg procs, undo turns, and prompt/completion token breakdown), `/export`, `/copy [last|code]` (OSC52 + best-effort `wl-copy`/`xclip`), `/init`, `/help` (compact 3-column command table), `/new` (`/clear`), `!<cmd>` shell passthrough, fuzzy `@file` (with `@file:L10-L30` line-range expansion), `$skill`, and `/prompts:<name>` Tab completion, custom prompt templates (`$1`..`$9`, `$ARGUMENTS`, `KEY=VALUE`), `$skill-name` prompt expansion, and optional terminal bell / `notify` hooks.
-- **Keybindings:** `Shift+Tab` (cycle `PLAN` / `EDIT` / `AUTO`), prompt queueing while a turn is running (`Alt+↑` to edit queued prompt; `/steer` for live mid-turn steering), `Esc` to interrupt (double-`Esc` to rewind when idle), `Alt+R` (`/retry`) to retry the last failed model call, `Alt+M` (`/mouse`) to toggle mouse wheel scrolling, `Ctrl+F` to search transcript, `Ctrl+L` to redraw, `Ctrl+G` to compose in `$VISUAL` / `$EDITOR`, `Ctrl+Z` to suspend/resume (`SIGSTOP`/`SIGCONT`), `Ctrl+O` to expand/collapse full tool outputs & diffs, `Ctrl+T` to toggle thinking, multiline bracketed paste (`\r`/`\r\n`/`\t` preserved), word-wise navigation/deletion (`Ctrl+←/→`, `Alt+B/F/D/Backspace`), and `1`–`5` / `a`/`s`/`d`/`f`/`p` approval shortcuts (`[p]` persists an `exec_policy` allow rule).
-- **Selection & scrolling:** Full-screen alternate-screen layout with terminal **Alternate Scroll (`?1007h`)** enabled and SGR mouse capture off by default, so **native terminal drag selection** and **mouse-wheel scrolling** both work out of the box (arrow bursts sent by `?1007h` scroll the transcript smoothly instead of recalling input history). Keyboard scrolling also supports `PgUp`/`PgDn`, `Shift+↑`/`Shift+↓`, `Ctrl+↑`/`Ctrl+↓`, `Alt+↑`/`Alt+↓`, `Ctrl+B`/`Alt+V`, and `Home`/`End`; press `Ctrl+O` to expand/collapse full tool outputs & diffs, and `/copy` to copy the full last assistant reply. Run `/mouse on` (`Alt+M`) or set `tui_mouse_scroll=true` to opt into SGR mouse capture (hold `Shift` to select).
-
-Fifteen built-in coding tools (`read_file` with `offset`/`limit` aliases & long-line truncation / sorted `list_dir` / `find_files` / `search_files` / `apply_patch` / `shell_exec` / `shell_start` / `shell_poll` / `shell_stop` / `view_image` / `delegate_task` / `update_plan` / `request_user_input` / `list_mcp_resources` / `read_mcp_resource`, plus optional `--search` toggle for `web_search` and `fetch_webpage`), featuring atomic multi-file Codex `*** Begin Patch` (`*** End Patch` required, `*** End of File` support, V4A `@@ <context_anchor>` seeking, 4-pass fuzzy line matching, CRLF preservation, binary guards, `dry_run`, and full multi-file undo snapshots), `.gitignore`-aware `find_files` (via `rg --files`), `search_files` flags (`case_insensitive`, `literal`, `files_only`, `context_lines`), managed background shells with stdin/poll/stop and optional zero-dep POSIX PTY (`tty: true`), interactive `request_user_input` clarifying questions and live mid-turn steering (`on_steer_poll`), magic-byte Vision image analysis (`PNG`/`JPEG`/`GIF`/`WEBP`), bounded depth-1 subagent delegation (with `role` presets `explorer`/`reviewer`/`worker`, `model`/`reasoning_effort` overrides, and progress streaming), transient HTTP retry backoff + one-shot emergency context-overflow compaction retry, persistent pooled stdio MCP session reuse (`mcp_pool`) plus MCP resources (`resources/list`, `resources/read`) and Codex MCP `enabled_tools`/`disabled_tools`/`env_vars` filtering, trust-gated lifecycle hooks (`PreToolUse` exit-2 blocking, `PostToolUse`, `Stop`), path traversal and `.git` / git-worktree `gitdir`+`commondir` protection (`bwrap` with `--unshare-pid` and read-only mounts for `.pico-agent`/`.codex`/hooks/config across workspace & `--add-dir` roots, including background shells), trusted project gating (`config trust|untrust` restricts workspace `danger-full-access`, `approval: never`, `sandbox_workspace_write.writable_roots`, `sandbox_workspace_write.network_access`, `exec_policy` allow rules, `notify`, `hooks`, `model_instructions_file`, and workspace MCP servers), `shell_environment_policy` secret scrubbing (`core`/`all`/`none` with `include`/`exclude`/`set`), hardened chained ExecPolicy rules (`allow` / `prompt` / `forbid` with shell-wrapper unwrapping, hardened safe-readonly/danger guards, Codex Starlark `.rules` `prefix_rule` parsing with `justification`, `execpolicy validate` for `match`/`not_match` checks, structured `coding_exec_policy_evaluate()`, and `execpolicy check --rules`), real `on-failure` unsandboxed escalation, real JSON Schema validation with single auto-repair retry for `exec --output-schema`, Codex-canonical JSONL events (`exec --experimental-json` / `--codex-events`), hierarchical `AGENTS.override.md` / `AGENTS.md` / `CLAUDE.md` discovery (plus `project_doc_max_bytes` / `project_doc_fallback_filenames`), `personality` / `model_verbosity` / `hide_agent_reasoning` / `developer_instructions` / `model_instructions_file` context overrides, `[history].persistence` control, local `SKILL.md` and custom `/prompts:<name>` discovery (with `.codex/` compat), layered `config.json` / zero-dep `config.toml` (`.codex/config.toml` compat incl. `[sandbox_workspace_write]`, isolated when `PICO_AGENT_HOME` is set) + profiles + feature flags + `0600` `auth.json` credential store, and local stdio/HTTP MCP server integration (`${ENV}` interpolation in `env`/`headers`). The Desktop Local Workbench (`app-server`) mirrors these capabilities with live plan checklist, reasoning effort & personality selectors, web search toggle, Undo, Rewind checkpoints drawer, Compact, Review, Sessions drawer (with live `session/search` & Markdown `session/export`), Processes drawer, Prompts/Skills quick insert, clarifying-questions card (`input/request` + `input/respond`), live mid-turn steering (`turn/steer`), `@file` autocomplete (`workspace/files`), and a Policy & MCP drawer (workspace trust via `config/trust`, `doctor/run` health diagnostics, `model_verbosity` & `sandbox_network_access`, feature flags, MCP add/remove/toggle/test, MCP resources browser via `mcp/resources` & `mcp/read_resource`, live `exec_policy/check` with `justification` display, persistent rule CRUD). Remote HTTP conversation **does not** expose host coding tools by default; they are only enabled in the explicit local modes (`cli`, `exec`, `resume`, `fork`, `review`, `mcp-server`, `app-server`, `runner`).
-
-### Verification
-
-```bash
-# Unit tests, real-PTY checks, Codex CLI subcommand checks (sessions/sandbox/config/completion/apply/doctor/execpolicy --rules/exec --experimental-json/--search/-i/notify/auto-repair), and full 20-scenario mock-LLM E2E TUI suite (incl. /theme, /statusline, /find, request_user_input modal, and mid-turn steering)
-./tests/verify_tui.sh
-
-# Coding core, multi-file undo, .gitignore find_files, project trust, custom prompts, sandbox env scrubbing, bwrap, chained ExecPolicy & .rules, PTY bg shells, fuzzy/V4A patch, config.toml/.codex compat, MCP resources, image encoding, subagent limits, AGENTS.md, SKILL.md, and local stdio MCP verification
-./tests/verify_commit1.sh
-
-# app-server JSON-RPC parity check (config/update, session/compact, session/undo, session/rename, prompts/list, exec_policy/*, process/*, turn/steer, workspace/files, mcp/resources, plus optional Rust/Web checks)
-./tests/verify_commit2.sh
-
-# Runner / integration verification suite
-./tests/verify_commit3.sh
-```
-
----
-
-## Web & Desktop
-
-`web/` is a React 19 + TypeScript + Vite SPA; Web and Tauri desktop share the same source. `desktop/src-tauri/` is the Tauri shell, with `frontendDist` pointing to `web/dist`.
-
-```bash
-# Web dev (defaults to http://localhost:8080; overridable on login page/settings or via VITE_API_BASE_URL)
-cd web && npm install && npm run dev
-
-# Web build
-cd web && npm run build
-
-# Desktop: build web first, then compile the Tauri shell
-cd desktop/src-tauri && cargo tauri dev
-```
-
-### Desktop standalone packaging
-
-Tauri `bundle` config is enabled with full-platform icons (PNG / `.ico` / `.icns`) and cross-platform system keychain conditional compilation (`linux-native` / `apple-native` / `windows-native`).
-
-```bash
-# Package current-platform installer (output to desktop/src-tauri/target/release/bundle/)
-./scripts/build-desktop.sh
-
-# Specify bundle formats or compile-time default backend address
-./scripts/build-desktop.sh --bundles deb,appimage --api-base https://your-server.example.com
-
-# Without Tauri CLI installed, compile a single-file Release binary with embedded frontend only
-./scripts/build-desktop.sh --binary-only
-```
-
-Prerequisites:
-- Install Tauri v2 CLI (either): `cargo install tauri-cli --version "^2"` or `npm --prefix web install -D @tauri-apps/cli`.
-- Linux system libraries:
-  - Ubuntu / Debian: `sudo apt install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf`
-  - Arch / Manjaro: `sudo pacman -S --needed webkit2gtk-4.1 base-devel curl wget file openssl appmenu-gtk-module libappindicator-gtk3 librsvg patchelf`
-- Cross-platform builds: Tauri cannot cross-compile macOS `.dmg` from Linux. Push a `v*` tag or manually trigger [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) to produce installers for Linux / macOS / Windows automatically.
-
-Key frontend features:
-- **Login & cross-device authentication:** login, registration, 2FA verification, configurable server address & connectivity check; Web can generate a 60s single-use ticket for passwordless desktop login via `pico-agent://auth?ticket=...` deep link; desktop also supports pasting a ticket for redemption.
-- **Device & settings management:** view active device sessions and sign out per device, sign out of current device or all devices, light/dark/system theme switching, and admin online configuration of AI providers/models with connection testing.
-- **Chat experience:** streamed SSE responses (with abort), safe Markdown rendering with one-click code block copy, collapsible deep-thought display, tool call & memory reference cards, multimodal image attachments (select/paste/drag, up to 3 images), model switching, regenerate, edit & resend, paginated history, Markdown export.
-- **Session management & incremental sync:** sidebar search, rename, inline delete confirmation, `Ctrl+N`/`Ctrl+B` shortcuts, responsive drawer; incremental sync combined with periodic reconciliation, pause on page invisibility, and error backoff.
-
-Cross-device session sharing relies on backend extension interfaces (applied automatically by migration `V019`):
-- `POST /api/auth/login` with `device_id` returns `refresh_token` and `device_session_id`;
-- `POST /api/auth/device-ticket` (authenticated) generates a 60s single-use ticket; desktop deep-links via `pico-agent://auth?ticket=...` to call `POST /api/auth/device-ticket/exchange` for passwordless login;
-- `POST /api/auth/refresh` rotates the refresh token;
-- `GET /api/auth/devices` / `DELETE /api/auth/devices/:id` manage and revoke device sessions individually;
-- `GET /api/ai/sessions/sync?since=<unix seconds>` and `GET /api/ai/sessions/:id/messages/sync?after_id=<message ID>` perform incremental sync (conversation history is naturally shared across devices by `user_id`).
-
----
-
-## Docker Compose Deployment
-
-The image clones csilk / csilk-ai / cmodel from fixed git tags during the build stage and statically builds them; the host does not need these repositories.
+The multi-stage [`Dockerfile`](Dockerfile) clones and statically builds `csilk`, `csilk-ai`, `cmod`, and `yyjson` (plus shared `llhttp`) from pinned git tags — no sibling repositories are required on the Docker host.
 
 ```bash
 cp .env.example .env
-# Edit .env, set a strong random JWT_SECRET (e.g. openssl rand -hex 32)
+# Edit .env and set a strong JWT_SECRET (e.g. openssl rand -hex 32)
 docker compose up -d --build
 curl http://localhost:8080/healthz
-# Web UI: http://localhost:8081 (nginx proxies /api and /healthz to pico-agent)
 ```
 
-- Ports: `HOST_PORT` (default `8080`) maps to the backend API (`8080/tcp`); `WEB_PORT` (default `8081`) maps to the Web UI (`80/tcp`). The Web UI is built from `web/Dockerfile` and served by nginx with SPA fallback, same-origin API/SSE proxying, and unbuffered streaming.
-- Data: SQLite database lives in the named volume `pico-agent-data` at `/app/data/pico-agent.db`.
-- Config: `config/ai.json` mounted read-only; edit model config on the host and restart the container to take effect. Optional `AI_API_KEY` in `.env` overrides the placeholder provider key from `config/ai.json`.
-- See `.env.example` for additional environment variables; authentication remains enabled in the container and `JWT_SECRET` is required.
-- Health check: `GET /healthz` (backend and via the Web UI origin).
+- **Ports:** `HOST_PORT` (default `8080`) exposes the backend API; `WEB_PORT` (default `8081`) serves the Web UI via nginx with SPA fallback and unbuffered `/api` + `/healthz` proxying.
+- **Storage & Config:** SQLite data persists in the named volume `pico-agent-data` (`/app/data/pico-agent.db`). Host `./config/ai.json` is mounted read-only; edit and restart the container to apply model changes. Optional `AI_API_KEY` in `.env` overrides placeholder keys.
 
 ---
 
-## Database & Migrations
+## Web & Desktop Client
 
-First startup automatically runs migrations under `sql/migrations/sqlite/`. SQLite only for now, V001–V019:
+`web/` is a React 19 + TypeScript + Vite SPA shared directly with the Tauri v2 desktop shell in `desktop/src-tauri/` (`frontendDist: ../../web/dist`, deep-link scheme `pico-agent://`, cross-platform system keychain integration).
 
-- V001 initial auth tables; V002–V007 AI core, session summaries, thinking process, tool calls, trace cascade, consumed nonces;
-- V008 MCP servers; V009 AI skills; V010 async tasks; V011 user management; V012–V015 user memories and lifecycle/refs/decay-merge;
-- V016 user refresh tokens; V017 OAuth state & TOTP; V018 runtime instances; V019 auth device tickets (cross-device session sharing).
+### Key Features
 
-Minefolio's ledger / finance / market tables have been stripped; only the minimal auth + AI set is kept.
+- **Authentication & Device Management:** Login, registration, TOTP 2FA, configurable server URL with connectivity check, 60s single-use deep-link ticket login (`pico-agent://auth?ticket=...`), active device list with per-device revocation, light/dark/system themes, and admin AI provider management with connection testing.
+- **Chat & Sync:** SSE streaming with abort, Markdown rendering with code copy, collapsible thinking blocks, tool-call and memory reference cards, multimodal image attachments, regenerate/edit/resend, paginated history, Markdown export, and incremental session sync with visibility pause and error backoff.
+- **Local Coding Workbench:** Connects to the local `app-server` sidecar inside Tauri for workspace editing, diffs, approvals, plan tracking, sessions, processes, MCP tools/resources, and diagnostics.
+
+### Development & Packaging
+
+```bash
+# Web development and production build (override API base with VITE_API_BASE_URL)
+cd web && npm install && npm run dev
+cd web && npm run build
+
+# Tauri desktop development
+cd desktop/src-tauri && cargo tauri dev
+
+# Standalone desktop installers (output: desktop/src-tauri/target/release/bundle/)
+./scripts/build-desktop.sh
+./scripts/build-desktop.sh --bundles deb,appimage --api-base https://your-server.example.com
+./scripts/build-desktop.sh --binary-only
+```
+
+Linux desktop builds require WebKitGTK 4.1 and related development libraries (e.g., on Ubuntu/Debian: `libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf`; on Arch/Manjaro: `webkit2gtk-4.1 base-devel curl wget file openssl appmenu-gtk-module libappindicator-gtk3 librsvg patchelf`). Cross-platform release builds for Linux, macOS, and Windows are automated in [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml).
 
 ---
 
-## Differences from Minefolio
+## Configuration & Database
 
-`pico-agent` is a standalone general-purpose Agent service decoupled from Minefolio. Key differences:
+### Environment Variables
 
-- Removed ledger hooks, market/news/scheduler, instance guard, CSRF, static assets, and OpenAPI spec.
-- Retained authentication, AI runtime, SSE, and task manager.
-- Stripped ledger / finance / market tables; database migrations contain only auth + AI tables.
-- Added `exec` / `cli` / `app-server` / `runner` local agent runtime modes and the full-screen TUI.
-- Added Web + Tauri desktop clients with cross-device incremental session sync.
+| Variable | Scope | Description | Default |
+|---|---|---|---|
+| `JWT_SECRET` | Server | **Required.** JWT signing secret (rejects empty/weak defaults) | — |
+| `PORT` | Server | HTTP listening port | `8080` |
+| `PICO_AGENT_WORKERS` | Server | Worker thread count (`1`–`16`) | `4` |
+| `PICO_AGENT_DB_DRIVER` | Server | Database driver | `sqlite` |
+| `PICO_AGENT_DB_DSN` | Server | SQLite database file path | `./data/pico-agent.db` |
+| `PICO_AGENT_READ_TIMEOUT_MS` | Server | Read timeout in ms (`0` disables timeout for long SSE streams) | `0` |
+| `RSA_KEY_PATH` | Server | RSA private key path (auto-generated when unset) | — |
+| `CORS_ORIGIN` | Server | Comma-separated allowed CORS origins (empty = wildcard) | `*` |
+| `AI_CONFIG` | Server | Path to AI provider configuration file | `config/ai.json` |
+| `AI_API_KEY` | Server / CLI | Fallback API key when `config/ai.json` is empty or holds a placeholder | — |
+| `AI_API_ENDPOINT` / `OPENAI_BASE_URL` | CLI / TUI | Endpoint override when using the default placeholder config | — |
+| `AI_MODEL` | CLI / TUI | Model override when using the default placeholder config | — |
+| `PICO_AGENT_HOME` | CLI / TUI | Home directory for `config.toml`/`config.json`, `auth.json`, `mcp.json`, `AGENTS.md`, `skills/`, `prompts/` | `~/.pico-agent` |
+| `PICO_AGENT_DOC_MAX_BYTES` | CLI / TUI | Combined byte budget for hierarchical `AGENTS.md` loading | `32768` |
+| `PICO_AGENT_SESSION_DIR` | CLI / TUI | Directory for persisted CLI/TUI sessions | `~/.pico-agent/sessions` |
+| `PICO_AGENT_HISTORY_FILE` | CLI / TUI | Persistent JSONL input history path | `<session_dir>/history.jsonl` |
+| `PICO_AGENT_CTX_WINDOW` | CLI / TUI | Context window size used for the TUI `ctx %` gauge | `128000` |
+| `VISUAL` / `EDITOR` | CLI / TUI | External editor invoked by `Ctrl+G` | `vi` |
+
+### Configuration Files
+
+- `config/ai.json` — model providers, default provider/model, context window size, system prompt, privacy mode, and optional Qdrant vector store settings.
+- `config/ai_tool_routing.sample.json` — sample tool routing rules.
+- `~/.pico-agent/` (or `$PICO_AGENT_HOME`) — local coding config (`config.toml` / `config.json`), credentials (`auth.json`), MCP definitions (`mcp.json`), global instructions (`AGENTS.md`), skills (`skills/`), prompt templates (`prompts/`), and sessions (`sessions/`).
+
+### Database Migrations
+
+On startup, `serve` automatically applies SQLite migrations under `sql/migrations/sqlite/` (`V001`–`V019`):
+
+- **Auth & Sessions:** `V001` (initial auth), `V011` (user management), `V016` (refresh tokens), `V017` (OAuth state & TOTP), `V018` (runtime instances), `V019` (device tickets)
+- **AI Chat, Tools & Traces:** `V002` (AI core), `V003` (session summaries), `V004` (thinking process), `V005` (tool calls), `V006` (trace cascade), `V007` (consumed nonces)
+- **MCP, Skills & Tasks:** `V008` (MCP servers), `V009` (AI skills), `V010` (async tasks)
+- **User Memories & Lifecycle:** `V012` (user memories), `V013` (lifecycle), `V014` (references), `V015` (decay & merge)
 
 ---
 
-## License
+## Verification & Testing
 
-See the `LICENSE` file in the project root.
+```bash
+# Unit tests, real-PTY checks, CLI subcommands, and mock-LLM E2E TUI suite (tests/verify_tui_e2e.py)
+./tests/verify_tui.sh
+
+# Coding core, tools, patch engine, sandbox/bwrap, ExecPolicy/.rules, trust gating, TOML config, prompts/skills, and local MCP
+./tests/verify_commit1.sh
+
+# app-server JSON-RPC parity suite (plus optional Rust/Web checks)
+./tests/verify_commit2.sh
+
+# Runner broker and integration checks
+./tests/verify_commit3.sh
+```
