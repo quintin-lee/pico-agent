@@ -10,6 +10,7 @@
 
 #include "cli/app_server.h"
 #include "cli/coding_cli.h"
+#include "cli/mcp_server.h"
 #include "cli/runner_client.h"
 #include "config/secret.h"
 #include "interfaces/http/server_bootstrap.h"
@@ -140,6 +141,10 @@ main(int argc, char** argv)
 
     int arg_start = 1;
     if (argc >= 2) {
+        if (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-V") == 0) {
+            printf("pico-agent 1.0.0\n");
+            return 0;
+        }
         if (strcmp(argv[1], "exec") == 0) {
             return pico_cli_run_exec(argc - 2, argv + 2);
         }
@@ -172,6 +177,24 @@ main(int argc, char** argv)
         }
         if (strcmp(argv[1], "apply") == 0) {
             return pico_cli_run_apply(argc - 2, argv + 2);
+        }
+        if (strcmp(argv[1], "mcp-server") == 0) {
+            return pico_mcp_server_run(argc - 2, argv + 2);
+        }
+        if (strcmp(argv[1], "execpolicy") == 0) {
+            return pico_cli_run_execpolicy(argc - 2, argv + 2);
+        }
+        if (strcmp(argv[1], "login") == 0) {
+            return pico_cli_run_login(argc - 2, argv + 2);
+        }
+        if (strcmp(argv[1], "logout") == 0) {
+            return pico_cli_run_logout(argc - 2, argv + 2);
+        }
+        if (strcmp(argv[1], "auth") == 0) {
+            return pico_cli_run_auth(argc - 2, argv + 2);
+        }
+        if (strcmp(argv[1], "features") == 0) {
+            return pico_cli_run_features(argc - 2, argv + 2);
         }
         if (strcmp(argv[1], "app-server") == 0) {
             return pico_app_server_run(argc - 2, argv + 2);
@@ -224,8 +247,15 @@ main(int argc, char** argv)
                    "  pico-agent config [show|get|set|unset|trust|untrust|rules|profiles] [options]\n"
                    "  pico-agent completion <bash|zsh|fish>\n"
                    "  pico-agent apply [-C <dir>] [--check] [--stat] [--path <file>] [<patch-file>|-]\n"
+                   "  pico-agent mcp-server [options]\n"
+                   "  pico-agent execpolicy check [-C <dir>] [-s <mode>] [-a <policy>] [--json] -- <cmd...>\n"
+                   "  pico-agent login [--with-api-key] [--provider <id>] [--base-url <url>] [--model <m>]\n"
+                   "  pico-agent logout [--provider <id>]\n"
+                   "  pico-agent auth status [--json]\n"
+                   "  pico-agent features [list|enable|disable] [options]\n"
                    "  pico-agent app-server [options]\n"
-                   "  pico-agent runner --server <url> [options]\n");
+                   "  pico-agent runner --server <url> [options]\n"
+                   "  pico-agent --version\n");
             return 0;
         }
     }

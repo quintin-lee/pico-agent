@@ -1239,6 +1239,7 @@ def main() -> int:
             s.wait_for("Command: touch persist_flag.txt", timeout=6, start_pos=p18b)
             s.write(b"p")
             s.wait_for("MF_AND_PERSIST_DONE", timeout=10, start_pos=p18)
+            time.sleep(0.3)
             assert os.path.exists(rw_added)
             assert open(rw_upd, encoding="utf-8").read() == "rw_after\n"
             cfg18 = json.load(open(os.path.join(env18["PICO_AGENT_HOME"], "config.json"), encoding="utf-8"))

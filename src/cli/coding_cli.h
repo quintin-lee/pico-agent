@@ -76,6 +76,23 @@ int pico_cli_run_completion(int argc, char** argv);
 int pico_cli_run_apply(int argc, char** argv);
 
 /**
+ * @brief Evaluate shell commands against exec_policy rules.
+ */
+int pico_cli_run_execpolicy(int argc, char** argv);
+
+/**
+ * @brief Manage local API credentials (~/.pico-agent/auth.json).
+ */
+int pico_cli_run_login(int argc, char** argv);
+int pico_cli_run_logout(int argc, char** argv);
+int pico_cli_run_auth(int argc, char** argv);
+
+/**
+ * @brief Inspect and toggle coding feature flags.
+ */
+int pico_cli_run_features(int argc, char** argv);
+
+/**
  * @brief Validate text (optionally wrapped in markdown code fences) against a JSON Schema subset.
  */
 bool pico_cli_validate_json_schema(const char*         text,

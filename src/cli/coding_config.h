@@ -91,6 +91,26 @@ int         pico_coding_config_set_key(const char* key,
                                        char*       err_buf,
                                        size_t      err_cap);
 
+int         pico_coding_auth_save(const char* provider,
+                                  const char* api_key,
+                                  const char* base_url,
+                                  const char* model,
+                                  char*       err_buf,
+                                  size_t      err_cap);
+int         pico_coding_auth_load(const char* provider_override,
+                                  char*       out_provider,
+                                  size_t      prov_cap,
+                                  char*       out_api_key,
+                                  size_t      key_cap,
+                                  char*       out_base_url,
+                                  size_t      url_cap,
+                                  char*       out_model,
+                                  size_t      model_cap);
+int         pico_coding_auth_remove(const char* provider_or_null,
+                                    char*       err_buf,
+                                    size_t      err_cap);
+char*       pico_coding_auth_status_json(void);
+
 #ifdef __cplusplus
 }
 #endif

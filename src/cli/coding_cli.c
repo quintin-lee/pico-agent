@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -142,11 +143,40 @@ pico_local_runtime_init(const char* explicit_config_path, char* err_buf, size_t 
 
     ai_config_provider_init(NULL);
     if (!explicit_cfg) {
+        const char* env_key = getenv("AI_API_KEY");
+        if (!env_key || !env_key[0]) {
+            env_key = getenv("OPENAI_API_KEY");
+        }
+        char auth_prov[64] = {0};
+        char auth_key[512] = {0};
+        char auth_url[512] = {0};
+        char auth_model[128] = {0};
+        bool loaded_auth = false;
+        if (!env_key || !env_key[0]) {
+            if (pico_coding_auth_load(NULL,
+                                      auth_prov,
+                                      sizeof(auth_prov),
+                                      auth_key,
+                                      sizeof(auth_key),
+                                      auth_url,
+                                      sizeof(auth_url),
+                                      auth_model,
+                                      sizeof(auth_model)) == 0) {
+                setenv("AI_API_KEY", auth_key, 0);
+                loaded_auth = true;
+            }
+        }
         const char* env_endpoint = getenv("AI_API_ENDPOINT");
         if (!env_endpoint || !env_endpoint[0]) {
             env_endpoint = getenv("OPENAI_BASE_URL");
         }
+        if ((!env_endpoint || !env_endpoint[0]) && loaded_auth && auth_url[0]) {
+            env_endpoint = auth_url;
+        }
         const char* env_model = getenv("AI_MODEL");
+        if ((!env_model || !env_model[0]) && loaded_auth && auth_model[0]) {
+            env_model = auth_model;
+        }
         if ((env_endpoint && env_endpoint[0]) || (env_model && env_model[0])) {
             ai_config_provider_apply_env_overrides(env_endpoint, env_model);
         }
@@ -3711,9 +3741,9 @@ pico_cli_run_completion(int argc, char** argv)
         printf("_pico_agent_completions() {\n"
                "  local cur=\"${COMP_WORDS[COMP_CWORD]}\"\n"
                "  if [[ ${COMP_CWORD} -eq 1 ]]; then\n"
-               "    COMPREPLY=( $(compgen -W \"serve exec cli resume fork sessions review mcp sandbox config completion apply app-server runner\" -- \"${cur}\") )\n"
+               "    COMPREPLY=( $(compgen -W \"serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features app-server runner\" -- \"${cur}\") )\n"
                "  else\n"
-               "    COMPREPLY=( $(compgen -W \"-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --env --header --bearer-env --ephemeral --json --thinking --plain --help\" -- \"${cur}\") )\n"
+               "    COMPREPLY=( $(compgen -W \"-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --env --header --bearer-env --with-api-key --base-url --rule --allow-network --ephemeral --json --thinking --plain --version --help\" -- \"${cur}\") )\n"
                "  fi\n"
                "}\n"
                "complete -F _pico_agent_completions pico-agent\n");
@@ -3722,8 +3752,8 @@ pico_cli_run_completion(int argc, char** argv)
     if (strcmp(sh, "zsh") == 0) {
         printf("#compdef pico-agent\n"
                "_pico_agent() {\n"
-               "  local -a cmds=(serve exec cli resume fork sessions review mcp sandbox config completion apply app-server runner)\n"
-               "  local -a flags=(-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --env --header --bearer-env --ephemeral --json --thinking --plain --help)\n"
+               "  local -a cmds=(serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features app-server runner)\n"
+               "  local -a flags=(-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --env --header --bearer-env --with-api-key --base-url --rule --allow-network --ephemeral --json --thinking --plain --version --help)\n"
                "  if (( CURRENT == 2 )); then\n"
                "    _describe 'command' cmds\n"
                "  else\n"
@@ -3734,7 +3764,7 @@ pico_cli_run_completion(int argc, char** argv)
         return 0;
     }
     if (strcmp(sh, "fish") == 0) {
-        printf("set -l cmds serve exec cli resume fork sessions review mcp sandbox config completion apply app-server runner\n"
+        printf("set -l cmds serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features app-server runner\n"
                "complete -c pico-agent -n \"not __fish_seen_subcommand_from $cmds\" -a \"$cmds\"\n"
                "complete -c pico-agent -l cwd -s C -d 'Workspace directory'\n"
                "complete -c pico-agent -l sandbox -s s -a 'read-only workspace-write danger-full-access'\n"
@@ -3744,6 +3774,7 @@ pico_cli_run_completion(int argc, char** argv)
                "complete -c pico-agent -l image -s i -d 'Attach image file'\n"
                "complete -c pico-agent -l check -d 'Dry-run validate patch'\n"
                "complete -c pico-agent -l stat -d 'Show patch stats'\n"
+               "complete -c pico-agent -l version -s V -d 'Show version'\n"
                "complete -c pico-agent -l help -d 'Show help'\n");
         return 0;
     }
@@ -3860,4 +3891,449 @@ pico_cli_run_apply(int argc, char** argv)
     csilk_json_free(parsed);
     free(res);
     return ok ? 0 : 1;
+}
+
+static const char*
+exec_rule_action_str_cli(ai_exec_rule_action_t act)
+{
+    switch (act) {
+    case AI_EXEC_RULE_ALLOW:
+        return "allow";
+    case AI_EXEC_RULE_PROMPT:
+        return "prompt";
+    case AI_EXEC_RULE_FORBID:
+        return "forbid";
+    default:
+        return "none";
+    }
+}
+
+int
+pico_cli_run_execpolicy(int argc, char** argv)
+{
+    if (argc < 1 || strcmp(argv[0], "--help") == 0 || strcmp(argv[0], "-h") == 0) {
+        printf("Usage: pico-agent execpolicy check [-C <dir>] [-s <sandbox>] [-a <approval>] "
+               "[--allow-network] [--rule <allow|prompt|forbid>:<prefix>]... [--json] -- <command...>\n");
+        return argc < 1 ? 1 : 0;
+    }
+    if (strcmp(argv[0], "check") != 0) {
+        fprintf(stderr, "Error: unknown execpolicy subcommand '%s' (expected 'check')\n", argv[0]);
+        return 1;
+    }
+
+    const char*           cwd = ".";
+    ai_sandbox_mode_t     sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+    bool                  has_sandbox = false;
+    ai_approval_policy_t  approval = AI_APPROVAL_ON_REQUEST;
+    bool                  has_approval = false;
+    bool                  allow_network = false;
+    bool                  json_out = false;
+    ai_exec_policy_rule_t inline_rules[16];
+    size_t                inline_cnt = 0;
+    int                   cmd_idx = -1;
+
+    for (int i = 1; i < argc; i++) {
+        const char* a = argv[i];
+        if (strcmp(a, "--") == 0) {
+            cmd_idx = i + 1;
+            break;
+        } else if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
+            printf("Usage: pico-agent execpolicy check [-C <dir>] [-s <sandbox>] [-a <approval>] "
+                   "[--allow-network] [--rule <allow|prompt|forbid>:<prefix>]... [--json] -- <command...>\n");
+            return 0;
+        } else if ((strcmp(a, "-C") == 0 || strcmp(a, "--cwd") == 0) && i + 1 < argc) {
+            cwd = argv[++i];
+        } else if ((strcmp(a, "-s") == 0 || strcmp(a, "--sandbox") == 0) && i + 1 < argc) {
+            sandbox = ai_sandbox_mode_from_string(argv[++i]);
+            has_sandbox = true;
+        } else if ((strcmp(a, "-a") == 0 || strcmp(a, "--approval") == 0) && i + 1 < argc) {
+            approval = ai_approval_policy_from_string(argv[++i]);
+            has_approval = true;
+        } else if (strcmp(a, "--allow-network") == 0) {
+            allow_network = true;
+        } else if (strcmp(a, "--json") == 0) {
+            json_out = true;
+        } else if (strcmp(a, "--rule") == 0 && i + 1 < argc) {
+            const char* spec = argv[++i];
+            const char* colon = strchr(spec, ':');
+            if (!colon || colon == spec || !colon[1] || inline_cnt >= 16) {
+                fprintf(stderr, "Error: invalid --rule '%s' (expected allow|prompt|forbid:<prefix>)\n", spec);
+                return 1;
+            }
+            size_t alen = (size_t)(colon - spec);
+            ai_exec_rule_action_t act = AI_EXEC_RULE_NONE;
+            if (alen == 5 && strncasecmp(spec, "allow", 5) == 0) {
+                act = AI_EXEC_RULE_ALLOW;
+            } else if (alen == 6 && strncasecmp(spec, "prompt", 6) == 0) {
+                act = AI_EXEC_RULE_PROMPT;
+            } else if (alen == 6 && strncasecmp(spec, "forbid", 6) == 0) {
+                act = AI_EXEC_RULE_FORBID;
+            } else {
+                fprintf(stderr, "Error: invalid rule action in '%s'\n", spec);
+                return 1;
+            }
+            inline_rules[inline_cnt].action = act;
+            snprintf(inline_rules[inline_cnt].prefix, sizeof(inline_rules[0].prefix), "%s", colon + 1);
+            inline_cnt++;
+        } else {
+            cmd_idx = i;
+            break;
+        }
+    }
+
+    if (cmd_idx < 0 || cmd_idx >= argc) {
+        fprintf(stderr, "Error: command is required after `execpolicy check`\n");
+        return 1;
+    }
+
+    char   cmd_buf[2048];
+    size_t pos = 0;
+    cmd_buf[0] = '\0';
+    for (int i = cmd_idx; i < argc && pos + 2 < sizeof(cmd_buf); i++) {
+        if (i > cmd_idx) {
+            cmd_buf[pos++] = ' ';
+        }
+        size_t alen = strlen(argv[i]);
+        size_t take = alen < sizeof(cmd_buf) - pos - 1 ? alen : sizeof(cmd_buf) - pos - 1;
+        memcpy(cmd_buf + pos, argv[i], take);
+        pos += take;
+        cmd_buf[pos] = '\0';
+    }
+
+    pico_coding_config_t cfg;
+    pico_coding_config_load(cwd, NULL, &cfg);
+    if (!has_sandbox && cfg.has_sandbox) {
+        sandbox = cfg.sandbox;
+    }
+    if (!has_approval && cfg.has_approval) {
+        approval = cfg.approval;
+    }
+    ai_exec_policy_rule_t merged[AI_MAX_EXEC_POLICY_RULES];
+    size_t                mcnt = 0;
+    for (size_t i = 0; i < cfg.exec_rule_count && mcnt < AI_MAX_EXEC_POLICY_RULES; i++) {
+        merged[mcnt++] = cfg.exec_rules[i];
+    }
+    for (size_t i = 0; i < inline_cnt && mcnt < AI_MAX_EXEC_POLICY_RULES; i++) {
+        merged[mcnt++] = inline_rules[i];
+    }
+    coding_exec_policy_set_rules(merged, mcnt);
+
+    csilk_json_t* args = csilk_json_object();
+    csilk_json_add_string(args, "command", cmd_buf);
+    csilk_json_add_bool(args, "allow_network", allow_network);
+    coding_exec_policy_eval_t ev;
+    coding_exec_policy_evaluate("shell_exec", args, sandbox, approval, NULL, &ev);
+    csilk_json_free(args);
+    coding_exec_policy_clear_rules();
+
+    const char* decision = (ev.matched_rule == AI_EXEC_RULE_FORBID)
+                               ? "forbid"
+                               : (ev.needs_approval ? "prompt" : "allow");
+    if (json_out) {
+        csilk_json_t* out = csilk_json_object();
+        csilk_json_add_string(out, "command", cmd_buf);
+        csilk_json_add_string(out, "decision", decision);
+        csilk_json_add_bool(out, "needs_approval", ev.needs_approval);
+        csilk_json_add_string(out, "matched_rule", exec_rule_action_str_cli(ev.matched_rule));
+        csilk_json_add_bool(out, "safe_readonly", ev.is_safe_readonly);
+        csilk_json_add_bool(out, "dangerous", ev.is_dangerous);
+        csilk_json_add_bool(out, "chained", ev.is_chained);
+        csilk_json_add_string(out, "prefix_key", ev.prefix_key);
+        csilk_json_add_string(out, "reason", ev.reason);
+        char* s = csilk_json_serialize(out, NULL);
+        csilk_json_free(out);
+        if (s) {
+            printf("%s\n", s);
+            free(s);
+        }
+    } else {
+        printf("decision:       %s\n", decision);
+        printf("needs_approval: %s\n", ev.needs_approval ? "true" : "false");
+        printf("matched_rule:   %s\n", exec_rule_action_str_cli(ev.matched_rule));
+        printf("safe_readonly:  %s\n", ev.is_safe_readonly ? "true" : "false");
+        printf("dangerous:      %s\n", ev.is_dangerous ? "true" : "false");
+        printf("chained:        %s\n", ev.is_chained ? "true" : "false");
+        if (ev.prefix_key[0]) {
+            printf("prefix_key:     %s\n", ev.prefix_key);
+        }
+        if (ev.reason[0]) {
+            printf("reason:         %s\n", ev.reason);
+        }
+    }
+    return 0;
+}
+
+int
+pico_cli_run_auth(int argc, char** argv)
+{
+    bool json_out = false;
+    const char* sub = (argc > 0 && argv[0][0] != '-') ? argv[0] : "status";
+    int start = (argc > 0 && argv[0][0] != '-') ? 1 : 0;
+    for (int i = start; i < argc; i++) {
+        if (strcmp(argv[i], "--json") == 0) {
+            json_out = true;
+        } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            printf("Usage: pico-agent auth status [--json]\n");
+            return 0;
+        }
+    }
+    if (strcmp(sub, "status") != 0) {
+        fprintf(stderr, "Error: unknown auth subcommand '%s' (expected 'status')\n", sub);
+        return 1;
+    }
+    char* s = pico_coding_auth_status_json();
+    if (!s) {
+        fprintf(stderr, "Error: failed to read auth status\n");
+        return 1;
+    }
+    if (json_out) {
+        printf("%s\n", s);
+        free(s);
+        return 0;
+    }
+    csilk_json_t* doc = csilk_json_parse(s);
+    free(s);
+    if (!doc) {
+        return 1;
+    }
+    bool env_set = csilk_json_as_bool(csilk_json_get(doc, "env_api_key_set"), false);
+    const char* def_p = csilk_json_get_string(doc, "default_provider");
+    const char* af = csilk_json_get_string(doc, "auth_file");
+    printf("Auth file:        %s\n", af ? af : "(unset)");
+    printf("Env API key set:  %s\n", env_set ? "yes" : "no");
+    printf("Default provider: %s\n", (def_p && def_p[0]) ? def_p : "(none)");
+    const csilk_json_t* provs = csilk_json_get_array(doc, "providers");
+    size_t n = provs ? csilk_json_array_size(provs) : 0;
+    if (n == 0) {
+        printf("Stored credentials: (none)\n");
+    } else {
+        printf("Stored credentials (%zu):\n", n);
+        for (size_t i = 0; i < n; i++) {
+            const csilk_json_t* it = csilk_json_array_get(provs, i);
+            const char*         pn = it ? csilk_json_get_string(it, "provider") : "";
+            const char*         kp = it ? csilk_json_get_string(it, "key_preview") : "";
+            const char*         bu = it ? csilk_json_get_string(it, "base_url") : "";
+            const char*         md = it ? csilk_json_get_string(it, "model") : "";
+            printf("  - %s  key=%s%s%s%s%s\n",
+                   pn ? pn : "",
+                   kp ? kp : "",
+                   (bu && bu[0]) ? "  base_url=" : "",
+                   (bu && bu[0]) ? bu : "",
+                   (md && md[0]) ? "  model=" : "",
+                   (md && md[0]) ? md : "");
+        }
+    }
+    csilk_json_free(doc);
+    return 0;
+}
+
+int
+pico_cli_run_login(int argc, char** argv)
+{
+    if (argc > 0 && strcmp(argv[0], "status") == 0) {
+        return pico_cli_run_auth(argc, argv);
+    }
+    bool        with_key_stdin = false;
+    const char* provider = "openai";
+    const char* base_url = NULL;
+    const char* model = NULL;
+    for (int i = 0; i < argc; i++) {
+        const char* a = argv[i];
+        if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
+            printf("Usage: pico-agent login [--with-api-key] [--provider <id>] [--base-url <url>] [--model <model>]\n");
+            printf("       pico-agent login status [--json]\n");
+            return 0;
+        } else if (strcmp(a, "--with-api-key") == 0) {
+            with_key_stdin = true;
+        } else if (strcmp(a, "--provider") == 0 && i + 1 < argc) {
+            provider = argv[++i];
+        } else if (strcmp(a, "--base-url") == 0 && i + 1 < argc) {
+            base_url = argv[++i];
+        } else if ((strcmp(a, "--model") == 0 || strcmp(a, "-m") == 0) && i + 1 < argc) {
+            model = argv[++i];
+        } else {
+            fprintf(stderr, "Error: unknown login option '%s'\n", a);
+            return 1;
+        }
+    }
+
+    char key_buf[512] = {0};
+    if (with_key_stdin) {
+        if (!fgets(key_buf, sizeof(key_buf), stdin)) {
+            fprintf(stderr, "Error: failed to read API key from stdin\n");
+            return 1;
+        }
+    } else {
+        FILE* tty = fopen("/dev/tty", "r");
+        FILE* tty_out = fopen("/dev/tty", "w");
+        if (!tty || !tty_out) {
+            if (tty) fclose(tty);
+            if (tty_out) fclose(tty_out);
+            fprintf(stderr, "Error: no interactive TTY; pass --with-api-key to read key from stdin\n");
+            return 1;
+        }
+        struct termios oldt, newt;
+        bool           changed = false;
+        if (tcgetattr(fileno(tty), &oldt) == 0) {
+            newt = oldt;
+            newt.c_lflag &= ~(tcflag_t)ECHO;
+            changed = (tcsetattr(fileno(tty), TCSANOW, &newt) == 0);
+        }
+        fprintf(tty_out, "API key for provider '%s': ", provider);
+        fflush(tty_out);
+        bool got = (fgets(key_buf, sizeof(key_buf), tty) != NULL);
+        if (changed) {
+            (void)tcsetattr(fileno(tty), TCSANOW, &oldt);
+        }
+        fprintf(tty_out, "\n");
+        fflush(tty_out);
+        fclose(tty);
+        fclose(tty_out);
+        if (!got) {
+            fprintf(stderr, "Error: aborted\n");
+            return 1;
+        }
+    }
+
+    size_t len = strlen(key_buf);
+    while (len > 0 && (key_buf[len - 1] == '\n' || key_buf[len - 1] == '\r' ||
+                       key_buf[len - 1] == ' ' || key_buf[len - 1] == '\t')) {
+        key_buf[--len] = '\0';
+    }
+    if (len == 0) {
+        fprintf(stderr, "Error: API key must not be empty\n");
+        return 1;
+    }
+
+    char err_buf[256] = {0};
+    int  rc = pico_coding_auth_save(provider, key_buf, base_url, model, err_buf, sizeof(err_buf));
+    char masked[64] = {0};
+    if (len <= 8) {
+        snprintf(masked, sizeof(masked), "****");
+    } else {
+        snprintf(masked, sizeof(masked), "%.3s...%s", key_buf, key_buf + len - 4);
+    }
+    explicit_bzero(key_buf, sizeof(key_buf));
+    if (rc != 0) {
+        fprintf(stderr, "Error: %s\n", err_buf[0] ? err_buf : "failed to save credentials");
+        return 1;
+    }
+    printf("Logged in for provider '%s' (%s)\n", provider, masked);
+    return 0;
+}
+
+int
+pico_cli_run_logout(int argc, char** argv)
+{
+    const char* provider = NULL;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            printf("Usage: pico-agent logout [--provider <id>]\n");
+            return 0;
+        } else if (strcmp(argv[i], "--provider") == 0 && i + 1 < argc) {
+            provider = argv[++i];
+        } else {
+            fprintf(stderr, "Error: unknown logout option '%s'\n", argv[i]);
+            return 1;
+        }
+    }
+    char err_buf[256] = {0};
+    if (pico_coding_auth_remove(provider, err_buf, sizeof(err_buf)) != 0) {
+        fprintf(stderr, "Error: %s\n", err_buf[0] ? err_buf : "logout failed");
+        return 1;
+    }
+    if (provider && provider[0]) {
+        printf("Removed credentials for provider '%s'\n", provider);
+    } else {
+        printf("Logged out (cleared stored credentials)\n");
+    }
+    return 0;
+}
+
+int
+pico_cli_run_features(int argc, char** argv)
+{
+    const char* sub = (argc > 0 && argv[0][0] != '-') ? argv[0] : "list";
+    int         start = (argc > 0 && argv[0][0] != '-') ? 1 : 0;
+    const char* cwd = ".";
+    bool        workspace = false;
+    bool        json_out = false;
+    const char* feat_name = NULL;
+
+    for (int i = start; i < argc; i++) {
+        const char* a = argv[i];
+        if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
+            printf("Usage:\n"
+                   "  pico-agent features [list] [-C <dir>] [--json]\n"
+                   "  pico-agent features enable <name> [--workspace -C <dir>]\n"
+                   "  pico-agent features disable <name> [--workspace -C <dir>]\n"
+                   "Features: web_search, hooks, mcp_pool, auto_compact, bell, thinking\n");
+            return 0;
+        } else if ((strcmp(a, "-C") == 0 || strcmp(a, "--cwd") == 0) && i + 1 < argc) {
+            cwd = argv[++i];
+        } else if (strcmp(a, "--workspace") == 0) {
+            workspace = true;
+        } else if (strcmp(a, "--json") == 0) {
+            json_out = true;
+        } else if (!feat_name) {
+            feat_name = a;
+        } else {
+            fprintf(stderr, "Error: unknown option '%s'\n", a);
+            return 1;
+        }
+    }
+
+    if (strcmp(sub, "enable") == 0 || strcmp(sub, "disable") == 0) {
+        if (!feat_name || !feat_name[0]) {
+            fprintf(stderr, "Error: feature name is required\n");
+            return 1;
+        }
+        bool en = (strcmp(sub, "enable") == 0);
+        char err_buf[256] = {0};
+        if (pico_coding_config_set_feature(feat_name, en, workspace, cwd, err_buf, sizeof(err_buf)) != 0) {
+            fprintf(stderr, "Error: %s\n", err_buf[0] ? err_buf : "failed to update feature");
+            return 1;
+        }
+        printf("Feature '%s' %s (%s)\n", feat_name, en ? "enabled" : "disabled", workspace ? "workspace" : "user");
+        return 0;
+    }
+
+    if (strcmp(sub, "list") != 0) {
+        fprintf(stderr, "Error: unknown features subcommand '%s' (expected list|enable|disable)\n", sub);
+        return 1;
+    }
+
+    pico_coding_config_t cfg;
+    pico_coding_config_load(cwd, NULL, &cfg);
+    bool f_ws = cfg.has_web_search ? cfg.web_search : false;
+    bool f_hk = cfg.has_hooks_enabled ? cfg.hooks_enabled : true;
+    bool f_mp = cfg.has_mcp_pool ? cfg.mcp_pool : true;
+    bool f_ac = (cfg.auto_compact_pct >= 0);
+    bool f_bl = cfg.has_bell ? cfg.bell : false;
+    bool f_th = cfg.has_thinking ? cfg.enable_thinking : false;
+
+    if (json_out) {
+        csilk_json_t* o = csilk_json_object();
+        csilk_json_add_bool(o, "web_search", f_ws);
+        csilk_json_add_bool(o, "hooks", f_hk);
+        csilk_json_add_bool(o, "mcp_pool", f_mp);
+        csilk_json_add_bool(o, "auto_compact", f_ac);
+        csilk_json_add_bool(o, "bell", f_bl);
+        csilk_json_add_bool(o, "thinking", f_th);
+        char* s = csilk_json_serialize(o, NULL);
+        csilk_json_free(o);
+        if (s) {
+            printf("%s\n", s);
+            free(s);
+        }
+    } else {
+        printf("Features:\n");
+        printf("  web_search    %s  (Enable web_search & fetch_webpage tools)\n", f_ws ? "on " : "off");
+        printf("  hooks         %s  (Run PreToolUse/PostToolUse/Stop lifecycle hooks)\n", f_hk ? "on " : "off");
+        printf("  mcp_pool      %s  (Reuse persistent stdio MCP subprocesses)\n", f_mp ? "on " : "off");
+        printf("  auto_compact  %s  (Auto-compact history near context threshold)\n", f_ac ? "on " : "off");
+        printf("  bell          %s  (Ring terminal bell on turn completion)\n", f_bl ? "on " : "off");
+        printf("  thinking      %s  (Enable reasoning/thinking output by default)\n", f_th ? "on " : "off");
+    }
+    return 0;
 }

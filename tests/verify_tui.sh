@@ -544,6 +544,80 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
         assert r.returncode == 0, f"exec prompt expand failed: {r.stderr}\n{r.stdout}"
         assert any("GREET_MARKER WORLD" in (m.get("content") or "") for m in seen_msgs[-1]), "prompt template did not expand!"
 
+        # --version / -V
+        r = subprocess.run([bin_path, "--version"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and "pico-agent 1.0.0" in r.stdout, r.stdout
+        r = subprocess.run([bin_path, "-V"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and "pico-agent 1.0.0" in r.stdout, r.stdout
+
+        # execpolicy check --json
+        r = subprocess.run([bin_path, "execpolicy", "check", "-C", ws, "--json", "--", "git", "status"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and json.loads(r.stdout)["decision"] == "allow", r.stdout + r.stderr
+        r = subprocess.run([bin_path, "execpolicy", "check", "-C", ws, "--json", "--", "curl", "https://example.com"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and json.loads(r.stdout)["decision"] == "prompt", r.stdout + r.stderr
+        r = subprocess.run([bin_path, "execpolicy", "check", "-C", ws, "--rule", "forbid:npm publish", "--json", "--", "npm", "publish"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and json.loads(r.stdout)["decision"] == "forbid", r.stdout + r.stderr
+
+        # login --with-api-key, auth status --json (masked), logout
+        r = subprocess.run([bin_path, "login", "--with-api-key", "--provider", "openai", "--model", "gpt-5-codex"], input="sk-test-secret-9876\n", env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and "sk-...9876" in r.stdout and "secret" not in r.stdout, r.stdout + r.stderr
+        r = subprocess.run([bin_path, "auth", "status", "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        ast = json.loads(r.stdout)
+        assert ast["default_provider"] == "openai" and "sk-test-secret-9876" not in r.stdout
+        assert any(p["provider"] == "openai" and p["key_preview"] == "sk-...9876" for p in ast["providers"])
+        r = subprocess.run([bin_path, "logout", "--provider", "openai"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "auth", "status", "--json"], env=env, capture_output=True, text=True)
+        assert len(json.loads(r.stdout)["providers"]) == 0
+
+        # features list/enable/disable
+        r = subprocess.run([bin_path, "features", "enable", "web_search"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "features", "list", "-C", ws, "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and json.loads(r.stdout)["web_search"] is True, r.stdout
+        r = subprocess.run([bin_path, "features", "disable", "web_search"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "features", "list", "-C", ws, "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and json.loads(r.stdout)["web_search"] is False, r.stdout
+
+        # shell completions include new subcommands
+        for sh in ("bash", "zsh", "fish"):
+            r = subprocess.run([bin_path, "completion", sh], env=env, capture_output=True, text=True)
+            assert r.returncode == 0 and "mcp-server" in r.stdout and "execpolicy" in r.stdout and "features" in r.stdout and "login" in r.stdout, f"{sh}: {r.stdout}"
+
+        # mcp-server stdio JSON-RPC live test (codex + codex-reply session continuity)
+        mp = subprocess.Popen(
+            [bin_path, "mcp-server", "-C", ws, "--config", ai_cfg, "-s", "read-only"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+        )
+        try:
+            def mrpc(rid, method, params=None):
+                mp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}}) + "\n")
+                mp.stdin.flush()
+                ln = mp.stdout.readline()
+                assert ln, f"EOF on mcp-server {method}"
+                resp = json.loads(ln)
+                assert resp.get("id") == rid and "result" in resp, resp
+                return resp["result"]
+            ir = mrpc(1, "initialize", {"protocolVersion": "2024-11-05"})
+            assert ir["serverInfo"]["name"] == "pico-agent-mcp-server"
+            mp.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+            mp.stdin.flush()
+            mrpc(2, "ping")
+            tl = mrpc(3, "tools/list")
+            tnames = {t["name"] for t in tl["tools"]}
+            assert "codex" in tnames and "codex-reply" in tnames, tnames
+            c1 = mrpc(4, "tools/call", {"name": "codex", "arguments": {"prompt": "MCP_FIRST_TURN"}})
+            assert c1["isError"] is False and "session_id" in c1["structuredContent"]
+            sid = c1["structuredContent"]["session_id"]
+            c2 = mrpc(5, "tools/call", {"name": "codex-reply", "arguments": {"session_id": sid, "prompt": "MCP_SECOND_TURN"}})
+            assert c2["isError"] is False and c2["structuredContent"]["session_id"] == sid
+            assert any("MCP_FIRST_TURN" in (m.get("content") or "") for m in seen_msgs[-1]), "mcp-server codex-reply did not preserve session history!"
+        finally:
+            mp.stdin.close()
+            mp.wait(timeout=5)
+
         print("Codex CLI subcommands & exec automation PASSED.")
     finally:
         srv.shutdown()
