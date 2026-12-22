@@ -78,6 +78,7 @@ void pico_undo_snapshot_file(pico_undo_stack_t* st,
                              const char*        workspace_root,
                              const char*        rel_path);
 void pico_undo_commit_turn(pico_undo_stack_t* st);
+void pico_undo_discard_turn(pico_undo_stack_t* st);
 int  pico_undo_pop_and_restore(pico_undo_stack_t* st,
                                char*              summary_buf,
                                size_t             summary_cap,

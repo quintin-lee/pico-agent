@@ -157,6 +157,57 @@ ai_config_provider_reload(csilk_db_pool_t* pool)
     return new_snap ? 0 : -1;
 }
 
+int
+ai_config_provider_apply_env_overrides(const char* base_url, const char* model)
+{
+    if ((!base_url || !base_url[0]) && (!model || !model[0])) {
+        return 0;
+    }
+    const char* cfg_path = config_env_get("AI_CONFIG", NULL, 0, "config/ai.json");
+    ai_config_t cfg_copy = {0};
+    if (ai_config_load(cfg_path, &cfg_copy) != 0) {
+        return -1;
+    }
+    ai_provider_t* prov = ai_config_default_provider(&cfg_copy);
+    if (!prov || (prov->api_key[0] != '\0' &&
+                  strcmp(prov->api_key, "REPLACE_WITH_YOUR_API_KEY") != 0)) {
+        ai_config_free(&cfg_copy);
+        return 0;
+    }
+    if (base_url && base_url[0]) {
+        snprintf(prov->base_url, sizeof(prov->base_url), "%s", base_url);
+    }
+    if (model && model[0]) {
+        snprintf(cfg_copy.default_model, sizeof(cfg_copy.default_model), "%s", model);
+    }
+
+    char        api_key_buf[512];
+    const char* key =
+        (ai_provider_resolve_api_key(prov, api_key_buf, sizeof(api_key_buf)) == 0)
+            ? api_key_buf
+            : "";
+    const char* dname = ai_provider_resolve_driver(prov);
+    csilk_ai_t* new_inst = csilk_ai_new(dname, key, prov->base_url[0] ? prov->base_url : NULL);
+    explicit_bzero(api_key_buf, sizeof(api_key_buf));
+
+    pthread_mutex_lock(&g_snapshot_lock);
+    ai_config_snapshot_t* old_snap = g_snapshot;
+    ai_config_snapshot_t* new_snap = make_snapshot(&cfg_copy, new_inst);
+    if (new_snap) {
+        g_snapshot = new_snap;
+        if (old_snap) {
+            snapshot_writer_release(old_snap);
+        }
+    } else {
+        ai_config_free(&cfg_copy);
+        if (new_inst) {
+            csilk_ai_free(new_inst);
+        }
+    }
+    pthread_mutex_unlock(&g_snapshot_lock);
+    return new_snap ? 0 : -1;
+}
+
 void
 ai_config_provider_init(csilk_db_pool_t* pool)
 {

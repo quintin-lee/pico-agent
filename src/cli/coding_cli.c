@@ -35,6 +35,36 @@ file_readable(const char* path)
     return path && path[0] && access(path, R_OK) == 0;
 }
 
+static bool
+shell_escape_single_quoted(const char* src, char* out, size_t cap)
+{
+    if (!src || !out || cap < 3) {
+        return false;
+    }
+    size_t pos = 0;
+    out[pos++] = '\'';
+    for (const char* p = src; *p; p++) {
+        if (*p == '\'') {
+            if (pos + 4 >= cap) {
+                return false;
+            }
+            memcpy(out + pos, "'\\''", 4);
+            pos += 4;
+        } else {
+            if (pos + 1 >= cap) {
+                return false;
+            }
+            out[pos++] = *p;
+        }
+    }
+    if (pos + 2 > cap) {
+        return false;
+    }
+    out[pos++] = '\'';
+    out[pos] = '\0';
+    return true;
+}
+
 int
 pico_local_runtime_init(const char* explicit_config_path, char* err_buf, size_t err_cap)
 {
@@ -46,6 +76,7 @@ pico_local_runtime_init(const char* explicit_config_path, char* err_buf, size_t 
     }
 
     char resolved_cfg[PATH_MAX] = {0};
+    bool explicit_cfg = false;
     if (explicit_config_path && explicit_config_path[0]) {
         if (!file_readable(explicit_config_path)) {
             if (err_buf && err_cap > 0) {
@@ -55,10 +86,12 @@ pico_local_runtime_init(const char* explicit_config_path, char* err_buf, size_t 
             return -1;
         }
         snprintf(resolved_cfg, sizeof(resolved_cfg), "%s", explicit_config_path);
+        explicit_cfg = true;
     } else {
         const char* env_cfg = getenv("AI_CONFIG");
         if (env_cfg && file_readable(env_cfg)) {
             snprintf(resolved_cfg, sizeof(resolved_cfg), "%s", env_cfg);
+            explicit_cfg = true;
         } else if (file_readable("config/ai.json")) {
             snprintf(resolved_cfg, sizeof(resolved_cfg), "config/ai.json");
         } else {
@@ -96,6 +129,16 @@ pico_local_runtime_init(const char* explicit_config_path, char* err_buf, size_t 
     }
 
     ai_config_provider_init(NULL);
+    if (!explicit_cfg) {
+        const char* env_endpoint = getenv("AI_API_ENDPOINT");
+        if (!env_endpoint || !env_endpoint[0]) {
+            env_endpoint = getenv("OPENAI_BASE_URL");
+        }
+        const char* env_model = getenv("AI_MODEL");
+        if ((env_endpoint && env_endpoint[0]) || (env_model && env_model[0])) {
+            ai_config_provider_apply_env_overrides(env_endpoint, env_model);
+        }
+    }
     ai_tool_registry_init();
     ai_permission_set_user_role(1, AI_USER_ROLE_ADMIN);
     return 0;
@@ -231,6 +274,7 @@ parse_cli_opts(int argc, char** argv, cli_opts_t* opts, bool allow_positional)
 typedef struct {
     bool               json_output;
     bool               interactive_tty;
+    bool               had_patch_success;
     const char*        workspace_root;
     pico_undo_stack_t* undo_stack;
     ai_runtime_stats_t last_stats;
@@ -369,6 +413,12 @@ static void
 cli_on_tool_result(const char* id, const char* name, const char* result_json, void* udata)
 {
     cli_stream_state_t* st = (cli_stream_state_t*)udata;
+    char                summary[256];
+    bool                is_err = false;
+    pico_cli_format_tool_result(name, result_json, summary, sizeof(summary), &is_err);
+    if (name && strcmp(name, "apply_patch") == 0 && !is_err) {
+        st->had_patch_success = true;
+    }
     if (st->json_output) {
         csilk_json_t* o = csilk_json_object();
         csilk_json_add_string(o, "id", id ? id : "");
@@ -376,9 +426,6 @@ cli_on_tool_result(const char* id, const char* name, const char* result_json, vo
         csilk_json_add_string(o, "result", result_json ? result_json : "");
         emit_ndjson_event("tool_result", o);
     } else {
-        char summary[256];
-        bool is_err = false;
-        pico_cli_format_tool_result(name, result_json, summary, sizeof(summary), &is_err);
         fprintf(stderr,
                 "[%s] %s: %s\n",
                 is_err ? "fail" : "done",
@@ -697,6 +744,7 @@ run_single_turn(const char*                  workspace_root,
     cli_stream_state_t st = {
         .json_output = json_output,
         .interactive_tty = interactive_tty,
+        .had_patch_success = false,
         .workspace_root = workspace_root,
         .undo_stack = undo_stack,
         .accumulated = NULL,
@@ -723,7 +771,11 @@ run_single_turn(const char*                  workspace_root,
     g_cli_in_turn = false;
 
     if (undo_stack) {
-        pico_undo_commit_turn(undo_stack);
+        if (st.had_patch_success) {
+            pico_undo_commit_turn(undo_stack);
+        } else {
+            pico_undo_discard_turn(undo_stack);
+        }
     }
 
     if (st.accumulated && st.accumulated[0]) {
@@ -1143,20 +1195,25 @@ pico_cli_run_interactive(int argc, char** argv)
             printf("Thinking mode: %s\n", cur_thinking ? "ON" : "OFF");
         } else if (strcmp(line, "/diff") == 0 || strncmp(line, "/diff ", 6) == 0) {
             if (strncmp(line, "/diff ", 6) == 0 && line[6]) {
-                char cmd[PATH_MAX + 64];
-                snprintf(cmd, sizeof(cmd), "git diff HEAD -- '%s'", line + 6);
-                coding_shell_result_t sres;
-                coding_shell_run(ws_real,
-                                 NULL,
-                                 cmd,
-                                 AI_SANDBOX_READ_ONLY,
-                                 false,
-                                 4000,
-                                 NULL,
-                                 shell_print_chunk,
-                                 NULL,
-                                 &sres);
-                coding_shell_result_free(&sres);
+                char escaped[PATH_MAX * 2];
+                char cmd[PATH_MAX * 2 + 64];
+                if (shell_escape_single_quoted(line + 6, escaped, sizeof(escaped))) {
+                    snprintf(cmd, sizeof(cmd), "git diff HEAD -- %s", escaped);
+                    coding_shell_result_t sres;
+                    coding_shell_run(ws_real,
+                                     NULL,
+                                     cmd,
+                                     AI_SANDBOX_READ_ONLY,
+                                     false,
+                                     4000,
+                                     NULL,
+                                     shell_print_chunk,
+                                     NULL,
+                                     &sres);
+                    coding_shell_result_free(&sres);
+                } else {
+                    printf("Path too long for /diff.\n");
+                }
             } else {
                 char* br = NULL;
                 char* st = NULL;

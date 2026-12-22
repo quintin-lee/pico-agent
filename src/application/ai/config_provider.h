@@ -29,6 +29,12 @@ void ai_config_provider_shutdown(void);
 int ai_config_provider_reload(csilk_db_pool_t* pool);
 
 /**
+ * @brief 仅当默认 provider 的 api_key 为空或为占位符 "REPLACE_WITH_YOUR_API_KEY" 时，
+ *        使用环境变量提供的 base_url / model 覆盖当前快照（供本地 CLI/TUI 开箱即用）。
+ */
+int ai_config_provider_apply_env_overrides(const char* base_url, const char* model);
+
+/**
  * @brief 读者获取当前配置快照引用（引用计数原子 +1）
  *        调用方在用完后必须显式调用 ai_config_release()！
  * @return ai_config_t* 配置快照指针，未就绪时返回 NULL

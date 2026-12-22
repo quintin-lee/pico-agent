@@ -157,7 +157,8 @@ ai_provider_resolve_api_key(const ai_provider_t* provider, char* out_buf, size_t
     if (!provider) {
         return -1;
     }
-    if (provider->api_key[0] != '\0') {
+    if (provider->api_key[0] != '\0' &&
+        strcmp(provider->api_key, "REPLACE_WITH_YOUR_API_KEY") != 0) {
         snprintf(out_buf, out_sz, "%s", provider->api_key);
         return (out_buf[0] != '\0') ? 0 : -1;
     }

@@ -570,6 +570,11 @@ coding_shell_run(const char*            workspace_root,
                 argv[idx++] = "--bind";
                 argv[idx++] = root_real;
                 argv[idx++] = root_real;
+            } else if (strncmp(root_real, "/tmp/", 5) == 0 || strcmp(root_real, "/tmp") == 0) {
+                /* Preserve read-only access to workspaces under /tmp after --tmpfs /tmp */
+                argv[idx++] = "--ro-bind";
+                argv[idx++] = root_real;
+                argv[idx++] = root_real;
             }
             argv[idx++] = "--chdir";
             argv[idx++] = eff_cwd;

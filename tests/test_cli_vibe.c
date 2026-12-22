@@ -1,4 +1,5 @@
 #include "cli/coding_session.h"
+#include "services/ai/model/provider.h"
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/tools/registry.h"
 #include "services/ai/policy/permission.h"
@@ -140,6 +141,12 @@ main(void)
     assert(strcmp(a_after, "original alpha\n") == 0);
     free(a_after);
     assert(access(f_new, F_OK) != 0);
+
+    /* 2b. pico_undo_discard_turn does not push a restorable entry */
+    pico_undo_begin_turn(&undo, 2);
+    pico_undo_snapshot_file(&undo, ws, "alpha.txt");
+    pico_undo_discard_turn(&undo);
+    assert(pico_undo_pop_and_restore(&undo, usum, sizeof(usum), &hlen) == 0);
     pico_undo_stack_free(&undo);
 
     /* 3. @file mention expansion (valid, traversal blocked, binary skipped) */
@@ -234,6 +241,19 @@ main(void)
     loop_cleanup_env(&env);
     ai_runtime_context_free(&rctx);
     ai_config_provider_shutdown();
+
+    /* 7. Placeholder API key "REPLACE_WITH_YOUR_API_KEY" falls back to AI_API_KEY */
+    ai_provider_t placeholder_prov;
+    memset(&placeholder_prov, 0, sizeof(placeholder_prov));
+    snprintf(placeholder_prov.id, sizeof(placeholder_prov.id), "openai");
+    snprintf(placeholder_prov.driver, sizeof(placeholder_prov.driver), "openai");
+    snprintf(placeholder_prov.api_key, sizeof(placeholder_prov.api_key), "REPLACE_WITH_YOUR_API_KEY");
+    setenv("AI_API_KEY", "sk-env-fallback-test", 1);
+    char resolved_key[128] = {0};
+    assert(ai_provider_resolve_api_key(&placeholder_prov, resolved_key, sizeof(resolved_key)) == 0);
+    assert(strcmp(resolved_key, "sk-env-fallback-test") == 0);
+    unsetenv("AI_API_KEY");
+    assert(ai_provider_resolve_api_key(&placeholder_prov, resolved_key, sizeof(resolved_key)) != 0);
 
     /* Cleanup */
     char cmd[600];

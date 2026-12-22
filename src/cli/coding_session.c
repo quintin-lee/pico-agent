@@ -739,6 +739,16 @@ pico_undo_commit_turn(pico_undo_stack_t* st)
     memset(&st->pending, 0, sizeof(st->pending));
 }
 
+void
+pico_undo_discard_turn(pico_undo_stack_t* st)
+{
+    if (!st) {
+        return;
+    }
+    undo_turn_free(&st->pending);
+    st->in_turn = false;
+}
+
 int
 pico_undo_pop_and_restore(pico_undo_stack_t* st,
                           char*              summary_buf,

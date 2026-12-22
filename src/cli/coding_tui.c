@@ -1398,6 +1398,7 @@ tui_turn_worker(void* arg)
     }
 
     pico_undo_begin_turn(&app->undo_stack, csilk_json_array_size(app->history));
+    app->turn_had_patch_success = false;
 
     csilk_json_t* umsg = csilk_json_object();
     csilk_json_add_string(umsg, "role", "user");
@@ -1427,7 +1428,12 @@ tui_turn_worker(void* arg)
     ai_runtime_status_t status = ai_runtime_execute_stream(NULL, &rctx, &cbs, app);
 
     pthread_mutex_lock(&app->state_lock);
-    pico_undo_commit_turn(&app->undo_stack);
+    if (app->turn_had_patch_success) {
+        pico_undo_commit_turn(&app->undo_stack);
+    } else {
+        pico_undo_discard_turn(&app->undo_stack);
+    }
+    app->turn_had_patch_success = false;
     if (app->active_asst_acc.data && app->active_asst_acc.len > 0) {
         csilk_json_t* amsg = csilk_json_object();
         csilk_json_add_string(amsg, "role", "assistant");
@@ -1686,6 +1692,100 @@ tui_compact_history_locked(tui_app_t* app, const char* focus, size_t* out_before
     *out_after = pico_cli_estimate_history_tokens(app->history);
 }
 
+static bool
+shell_escape_single_quoted(const char* src, char* out, size_t cap)
+{
+    if (!src || !out || cap < 3) {
+        return false;
+    }
+    size_t pos = 0;
+    out[pos++] = '\'';
+    for (const char* p = src; *p; p++) {
+        if (*p == '\'') {
+            if (pos + 4 >= cap) {
+                return false;
+            }
+            memcpy(out + pos, "'\\''", 4);
+            pos += 4;
+        } else {
+            if (pos + 1 >= cap) {
+                return false;
+            }
+            out[pos++] = *p;
+        }
+    }
+    if (pos + 2 > cap) {
+        return false;
+    }
+    out[pos++] = '\'';
+    out[pos] = '\0';
+    return true;
+}
+
+static bool
+parse_sandbox_strict(const char* s, ai_sandbox_mode_t* out)
+{
+    if (!s || !out) {
+        return false;
+    }
+    if (strcmp(s, "read-only") == 0) {
+        *out = AI_SANDBOX_READ_ONLY;
+        return true;
+    }
+    if (strcmp(s, "workspace-write") == 0) {
+        *out = AI_SANDBOX_WORKSPACE_WRITE;
+        return true;
+    }
+    if (strcmp(s, "danger-full-access") == 0) {
+        *out = AI_SANDBOX_DANGER_FULL_ACCESS;
+        return true;
+    }
+    return false;
+}
+
+static bool
+parse_approval_strict(const char* s, ai_approval_policy_t* out)
+{
+    if (!s || !out) {
+        return false;
+    }
+    if (strcmp(s, "untrusted") == 0) {
+        *out = AI_APPROVAL_UNTRUSTED;
+        return true;
+    }
+    if (strcmp(s, "on-request") == 0) {
+        *out = AI_APPROVAL_ON_REQUEST;
+        return true;
+    }
+    if (strcmp(s, "on-failure") == 0) {
+        *out = AI_APPROVAL_ON_FAILURE;
+        return true;
+    }
+    if (strcmp(s, "never") == 0) {
+        *out = AI_APPROVAL_NEVER;
+        return true;
+    }
+    return false;
+}
+
+static bool
+is_exact_slash_cmd(const char* line)
+{
+    static const char* const k_exact[] = {
+        "/help",     "/mode",     "/cwd",      "/sandbox", "/approval",
+        "/model",    "/provider", "/thinking", "/diff",    "/undo",
+        "/compact",  "/status",   "/stats",    "/cost",    "/sessions",
+        "/resume",   "/export",   "/copy",     "/init",    "/clear",
+        "/exit",     "/quit",
+    };
+    for (size_t i = 0; i < sizeof(k_exact) / sizeof(k_exact[0]); i++) {
+        if (strcmp(line, k_exact[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void
 tui_handle_slash(tui_app_t* app, const char* line)
 {
@@ -1785,6 +1885,14 @@ tui_handle_slash(tui_app_t* app, const char* line)
         pthread_mutex_unlock(&app->state_lock);
         return;
     }
+    if (strcmp(line, "/cwd") == 0) {
+        char msg[PATH_MAX + 32];
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(msg, sizeof(msg), "Workspace: %s", app->workspace_root);
+        pthread_mutex_unlock(&app->state_lock);
+        tui_add_system_msg(app, msg);
+        return;
+    }
     if (strncmp(line, "/cwd ", 5) == 0) {
         if (tui_is_running(app)) {
             tui_add_system_msg(app, "Cannot switch workspace while a task is running.");
@@ -1807,8 +1915,24 @@ tui_handle_slash(tui_app_t* app, const char* line)
         }
         return;
     }
+    if (strcmp(line, "/sandbox") == 0) {
+        char msg[192];
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(msg,
+                 sizeof(msg),
+                 "Sandbox: %s (options: read-only | workspace-write | danger-full-access)",
+                 ai_sandbox_mode_to_string(app->sandbox));
+        pthread_mutex_unlock(&app->state_lock);
+        tui_add_system_msg(app, msg);
+        return;
+    }
     if (strncmp(line, "/sandbox ", 9) == 0) {
-        ai_sandbox_mode_t m = ai_sandbox_mode_from_string(line + 9);
+        ai_sandbox_mode_t m = AI_SANDBOX_WORKSPACE_WRITE;
+        if (!parse_sandbox_strict(line + 9, &m)) {
+            tui_add_error_msg(
+                app, "Invalid sandbox mode (expected: read-only | workspace-write | danger-full-access)");
+            return;
+        }
         pthread_mutex_lock(&app->state_lock);
         app->sandbox = m;
         pthread_mutex_unlock(&app->state_lock);
@@ -1817,8 +1941,24 @@ tui_handle_slash(tui_app_t* app, const char* line)
         tui_add_system_msg(app, msg);
         return;
     }
+    if (strcmp(line, "/approval") == 0) {
+        char msg[192];
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(msg,
+                 sizeof(msg),
+                 "Approval: %s (options: untrusted | on-request | on-failure | never)",
+                 ai_approval_policy_to_string(app->approval));
+        pthread_mutex_unlock(&app->state_lock);
+        tui_add_system_msg(app, msg);
+        return;
+    }
     if (strncmp(line, "/approval ", 10) == 0) {
-        ai_approval_policy_t p = ai_approval_policy_from_string(line + 10);
+        ai_approval_policy_t p = AI_APPROVAL_ON_REQUEST;
+        if (!parse_approval_strict(line + 10, &p)) {
+            tui_add_error_msg(
+                app, "Invalid approval policy (expected: untrusted | on-request | on-failure | never)");
+            return;
+        }
         pthread_mutex_lock(&app->state_lock);
         app->approval = p;
         pthread_mutex_unlock(&app->state_lock);
@@ -1972,6 +2112,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
         char                    ws_filter[PATH_MAX];
         pico_cli_session_meta_t items[12];
         pthread_mutex_lock(&app->state_lock);
+        app->last_sessions_all = all;
         snprintf(ws_filter, sizeof(ws_filter), "%s", app->workspace_root);
         pthread_mutex_unlock(&app->state_lock);
         int cnt = pico_cli_session_list(all ? NULL : ws_filter, items, 12);
@@ -1995,6 +2136,10 @@ tui_handle_slash(tui_app_t* app, const char* line)
         }
         return;
     }
+    if (strcmp(line, "/resume") == 0) {
+        tui_add_system_msg(app, "Usage: /resume <index|session-id>. Use /sessions to list saved sessions.");
+        return;
+    }
     if (strncmp(line, "/resume ", 8) == 0) {
         if (tui_is_running(app)) {
             tui_add_system_msg(app, "Cannot /resume while a task is running.");
@@ -2006,10 +2151,12 @@ tui_handle_slash(tui_app_t* app, const char* line)
         if (idx > 0 && idx <= 12) {
             pico_cli_session_meta_t items[12];
             char                    ws_copy[PATH_MAX];
+            bool                    use_all = false;
             pthread_mutex_lock(&app->state_lock);
+            use_all = app->last_sessions_all;
             snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
             pthread_mutex_unlock(&app->state_lock);
-            int cnt = pico_cli_session_list(ws_copy, items, 12);
+            int cnt = pico_cli_session_list(use_all ? NULL : ws_copy, items, 12);
             if (idx <= cnt) {
                 snprintf(target, sizeof(target), "%s", items[idx - 1].id);
             }
@@ -2057,7 +2204,11 @@ tui_handle_slash(tui_app_t* app, const char* line)
         snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
         snprintf(model_copy, sizeof(model_copy), "%s", app->model);
         if (strncmp(line, "/export ", 8) == 0 && line[8]) {
-            snprintf(out_path, sizeof(out_path), "%s", line + 8);
+            if (line[8] == '/') {
+                snprintf(out_path, sizeof(out_path), "%s", line + 8);
+            } else {
+                snprintf(out_path, sizeof(out_path), "%s/%s", ws_copy, line + 8);
+            }
         } else {
             snprintf(out_path, sizeof(out_path), "%s/pico-session-%s.md", ws_copy, app->session_id);
         }
@@ -2136,8 +2287,13 @@ tui_handle_slash(tui_app_t* app, const char* line)
         pthread_mutex_unlock(&app->state_lock);
 
         if (strncmp(line, "/diff ", 6) == 0 && line[6]) {
-            char cmd[PATH_MAX + 64];
-            snprintf(cmd, sizeof(cmd), "git diff HEAD -- '%s'", line + 6);
+            char escaped[PATH_MAX * 2];
+            char cmd[PATH_MAX * 2 + 64];
+            if (!shell_escape_single_quoted(line + 6, escaped, sizeof(escaped))) {
+                tui_add_error_msg(app, "Path too long for /diff.");
+                return;
+            }
+            snprintf(cmd, sizeof(cmd), "git diff HEAD -- %s", escaped);
             coding_shell_result_t sres;
             coding_shell_run(ws_copy, NULL, cmd, AI_SANDBOX_READ_ONLY, false, 4000, NULL, NULL, NULL, &sres);
             df = sres.stdout_buf ? strdup(sres.stdout_buf) : strdup("");
@@ -3759,7 +3915,27 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
             tui_delete_prev_char(app);
             tui_insert_bytes(app, "\n", 1);
         } else {
-            tui_submit_input(app);
+            int          pidx[TUI_MAX_POPUP_ITEMS];
+            int          pcnt = 0;
+            popup_kind_t pk = tui_update_popup(app, pidx, &pcnt);
+            const char*  inp = app->input.data ? app->input.data : "";
+            if (pk == POPUP_SLASH && pcnt > 0 &&
+                (app->popup_sel > 0 || !is_exact_slash_cmd(inp))) {
+                int         sel = (app->popup_sel >= 0 && app->popup_sel < pcnt) ? app->popup_sel : 0;
+                const char* cmd = k_slash_cmds[pidx[sel]].cmd;
+                size_t      clen = strlen(cmd);
+                sb_clear(&app->input);
+                sb_append(&app->input, cmd);
+                app->cursor = app->input.len;
+                app->popup_sel = 0;
+                if (clen > 0 && cmd[clen - 1] != ' ') {
+                    tui_submit_input(app);
+                } else {
+                    app->dirty = true;
+                }
+            } else {
+                tui_submit_input(app);
+            }
         }
         break;
     case EV_TAB:
@@ -4046,19 +4222,20 @@ pico_tui_run(const pico_tui_options_t* opts)
     app.enable_thinking = opts->enable_thinking;
     app.show_thinking = opts->enable_thinking;
     app.bwrap_ok = coding_bwrap_available();
+    char prov_eff[64] = {0};
+    char model_eff[128] = {0};
+    char prov_warn[256] = {0};
+    bool prov_ready = pico_cli_check_provider_ready(
+        opts->provider, prov_eff, sizeof(prov_eff), model_eff, sizeof(model_eff), prov_warn, sizeof(prov_warn));
     if (opts->provider) {
         snprintf(app.provider, sizeof(app.provider), "%s", opts->provider);
+    } else if (prov_eff[0]) {
+        snprintf(app.provider, sizeof(app.provider), "%s", prov_eff);
     }
     if (opts->model) {
         snprintf(app.model, sizeof(app.model), "%s", opts->model);
-    } else {
-        ai_config_t* cfg = ai_config_acquire();
-        if (cfg && cfg->default_model[0]) {
-            snprintf(app.model, sizeof(app.model), "%s", cfg->default_model);
-        }
-        if (cfg) {
-            ai_config_release(cfg);
-        }
+    } else if (model_eff[0]) {
+        snprintf(app.model, sizeof(app.model), "%s", model_eff);
     }
 
     if (pipe(app.wake_pipe) == 0) {
@@ -4140,10 +4317,7 @@ pico_tui_run(const pico_tui_options_t* opts)
              app.session_id);
     tui_add_system_msg(&app, welcome);
 
-    char prov_warn[256] = {0};
-    if (!pico_cli_check_provider_ready(
-            app.provider, NULL, 0, NULL, 0, prov_warn, sizeof(prov_warn)) &&
-        prov_warn[0]) {
+    if (!prov_ready && prov_warn[0]) {
         tui_add_error_msg(&app, prov_warn);
     }
 
