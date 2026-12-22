@@ -330,6 +330,10 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
         cfg->has_bell = true;
         cfg->bell = csilk_json_bool_value(bell_n);
     }
+    const csilk_json_t* tms = csilk_json_get(obj, "tui_mouse_scroll");
+    if (tms && csilk_json_is_bool(tms)) {
+        cfg->tui_mouse_scroll = csilk_json_bool_value(tms);
+    }
     const csilk_json_t* notify_n = csilk_json_get(obj, "notify");
     if (notify_n && restricted) {
         cfg->workspace_trust_restricted = true;
@@ -1504,6 +1508,17 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
         if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0) {
             cfg->has_bell = true;
             cfg->bell = false;
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "tui_mouse_scroll") == 0) {
+        if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0) {
+            cfg->tui_mouse_scroll = true;
+            return 0;
+        }
+        if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0) {
+            cfg->tui_mouse_scroll = false;
             return 0;
         }
         return -1;

@@ -1951,6 +1951,7 @@ run_interactive_with_opts(cli_opts_t* opts)
             .enable_web_search = opts->enable_web_search,
             .auto_compact_pct = cfg.auto_compact_pct,
             .enable_bell = cfg.has_bell ? cfg.bell : false,
+            .enable_mouse_scroll = cfg.tui_mouse_scroll,
             .notify_cmd = cfg.notify_cmd,
             .image_count = opts->image_count,
             .resume_session_id = opts->resume_id,
@@ -3453,6 +3454,7 @@ pico_cli_run_config(int argc, char** argv)
         else if (strcmp(key, "approval") == 0 || strcmp(key, "approval_policy") == 0) printf("%s\n", ai_approval_policy_to_string(cfg.has_approval ? cfg.approval : AI_APPROVAL_ON_REQUEST));
         else if (strcmp(key, "web_search") == 0) printf("%s\n", (cfg.has_web_search && cfg.web_search) ? "true" : "false");
         else if (strcmp(key, "bell") == 0) printf("%s\n", (cfg.has_bell && cfg.bell) ? "true" : "false");
+        else if (strcmp(key, "tui_mouse_scroll") == 0) printf("%s\n", cfg.tui_mouse_scroll ? "true" : "false");
         else if (strcmp(key, "notify") == 0) printf("%s\n", cfg.notify_cmd);
         else if (strcmp(key, "max_turns") == 0) printf("%d\n", cfg.max_turns > 0 ? cfg.max_turns : 40);
         else if (strcmp(key, "context_window") == 0) printf("%d\n", cfg.context_window > 0 ? cfg.context_window : 128000);
@@ -3679,7 +3681,8 @@ pico_cli_run_config(int argc, char** argv)
             strcmp(key, "auto_compact_pct") == 0) {
             csilk_json_add_int(next, key, atoi(val));
         } else if (strcmp(key, "web_search") == 0 || strcmp(key, "bell") == 0 ||
-                   strcmp(key, "thinking") == 0 || strcmp(key, "enable_thinking") == 0) {
+                   strcmp(key, "thinking") == 0 || strcmp(key, "enable_thinking") == 0 ||
+                   strcmp(key, "tui_mouse_scroll") == 0) {
             bool bv = (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 ||
                        strcasecmp(val, "on") == 0);
             csilk_json_add_bool(next, key, bv);
@@ -3778,6 +3781,7 @@ pico_cli_run_config(int argc, char** argv)
         csilk_json_add_bool(o, "web_search", cfg.has_web_search ? cfg.web_search : false);
         csilk_json_add_int(o, "auto_compact_pct", cfg.auto_compact_pct == 0 ? 80 : (cfg.auto_compact_pct < 0 ? 0 : cfg.auto_compact_pct));
         csilk_json_add_bool(o, "bell", cfg.has_bell ? cfg.bell : false);
+        csilk_json_add_bool(o, "tui_mouse_scroll", cfg.tui_mouse_scroll);
         csilk_json_add_string(o, "notify", cfg.notify_cmd);
         csilk_json_add_string(o, "env_policy", ai_env_policy_mode_to_string(cfg.env_policy.mode));
         csilk_json_add_int(o, "max_turns", cfg.max_turns > 0 ? cfg.max_turns : 40);
@@ -3810,6 +3814,7 @@ pico_cli_run_config(int argc, char** argv)
     printf("  auto_compact_pct:  %d\n",
            cfg.auto_compact_pct == 0 ? 80 : (cfg.auto_compact_pct < 0 ? 0 : cfg.auto_compact_pct));
     printf("  bell:              %s\n", (cfg.has_bell && cfg.bell) ? "on" : "off");
+    printf("  tui_mouse_scroll:  %s\n", cfg.tui_mouse_scroll ? "on" : "off");
     printf("  notify:            %s\n", cfg.notify_cmd[0] ? cfg.notify_cmd : "(none)");
     printf("  env_policy:        %s\n", ai_env_policy_mode_to_string(cfg.env_policy.mode));
     printf("  max_turns:         %d\n", cfg.max_turns > 0 ? cfg.max_turns : 40);

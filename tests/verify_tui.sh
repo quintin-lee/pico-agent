@@ -122,6 +122,10 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     assert "pico-agent TUI" in buf, f"Missing TUI header: {buf[:300]!r}"
     assert "workspace-write" in buf, "Missing default sandbox mode in header"
     assert "on-request" in buf, "Missing default approval policy in header"
+    assert "\x1b[?1000h" not in buf, "Default TUI must not enable mouse reporting (native drag selection)"
+    assert "\x1b[?1006h" not in buf, "Default TUI must not enable SGR mouse reporting"
+    assert "\x1b[?2004h" in buf, "Bracketed paste should still be enabled"
+    assert "\x1b[?1007l" in buf, "Alt-screen wheel-to-arrow should be disabled for native selection"
 
     # Shift+Tab cycles mode: EDIT -> AUTO -> PLAN -> EDIT
     os.write(master, b"\x1b[Z")
@@ -254,6 +258,7 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     rc = proc.wait(timeout=5)
     assert rc == 0, f"TUI exited with code {rc}"
     assert "\x1b[?1049l" in buf, "TUI did not restore alternate screen on exit"
+    assert "\x1b[?1007h" in buf, "TUI did not restore alternate-screen scroll mode on exit"
     print("PTY command/vibe/resize/exit test PASSED.")
 
     # Test 2: Ctrl+D exit
@@ -276,7 +281,34 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     rc2 = proc2.wait(timeout=5)
     assert rc2 == 0, f"TUI Ctrl+D exited with {rc2}"
     assert "\x1b[?1049l" in out2, "TUI did not restore terminal on Ctrl+D"
+    assert "\x1b[?1007h" in out2, "TUI Ctrl+D did not restore alternate-screen scroll mode"
     print("PTY Ctrl+D exit test PASSED.")
+
+    # Test 2b: Opt-in mouse reporting with -c tui_mouse_scroll=true
+    master2b, slave2b = pty.openpty()
+    set_winsize(slave2b, 24, 80)
+    proc2b = subprocess.Popen(
+        [f"{root}/build/pico-agent", "cli", "--cwd", root, "-c", "tui_mouse_scroll=true"],
+        stdin=slave2b,
+        stdout=slave2b,
+        stderr=slave2b,
+        close_fds=True,
+        preexec_fn=os.setsid,
+        env=env,
+    )
+    os.close(slave2b)
+    out2b = read_for(master2b, 0.5)
+    assert "\x1b[?1049h" in out2b, "Opt-in TUI did not enter alternate screen"
+    assert "\x1b[?1000h" in out2b and "\x1b[?1006h" in out2b, "Opt-in TUI did not enable mouse reporting"
+    assert "pico-agent TUI" in out2b, "Opt-in TUI did not render header"
+    os.write(master2b, b"/exit\r")
+    tail2b = read_for(master2b, 0.6)
+    out2b += tail2b
+    os.close(master2b)
+    rc2b = proc2b.wait(timeout=5)
+    assert rc2b == 0, f"Opt-in TUI exited with {rc2b}"
+    assert "\x1b[?1049l" in out2b and "\x1b[?1006l" in out2b, "Opt-in TUI did not restore terminal"
+    print("PTY opt-in mouse reporting test PASSED.")
 
     # Test 3: `exec` inside a PTY must NOT enter TUI alternate screen!
     master3, slave3 = pty.openpty()
@@ -496,6 +528,20 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
         assert r.returncode == 0 and json.loads(r.stdout)["model"] == "gpt-5-codex", r.stdout
         r = subprocess.run([bin_path, "config", "profiles", "-C", ws], env=env, capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
+
+        # config tui_mouse_scroll bool set/get/show
+        r = subprocess.run([bin_path, "config", "set", "tui_mouse_scroll", "true"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "config", "get", "tui_mouse_scroll", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and r.stdout.strip() == "true", r.stdout
+        r = subprocess.run([bin_path, "config", "show", "-C", ws, "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and json.loads(r.stdout)["tui_mouse_scroll"] is True, r.stdout
+        r = subprocess.run([bin_path, "config", "show", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and "tui_mouse_scroll:" in r.stdout and "on" in r.stdout, r.stdout
+        r = subprocess.run([bin_path, "config", "set", "tui_mouse_scroll", "false"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "config", "get", "tui_mouse_scroll", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and r.stdout.strip() == "false", r.stdout
 
         # apply subcommand (Codex *** Begin Patch)
         patch_text = "*** Begin Patch\n*** Add File: applied.txt\n+hello_from_apply\n*** End Patch\n"

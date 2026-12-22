@@ -20,6 +20,7 @@ typedef struct {
     bool                 enable_web_search;
     int                  auto_compact_pct; /* 0=default 80, -1=disabled, 40..95=threshold */
     bool                 enable_bell;
+    bool                 enable_mouse_scroll;
     const char*          notify_cmd;
     const char*          image_paths[AI_VISION_MAX_IMAGES];
     size_t               image_count;
