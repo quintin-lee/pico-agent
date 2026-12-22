@@ -8,3 +8,5 @@ web/node_modules/
 web/dist/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
+.cursor/
+.codegraph/
