@@ -56,7 +56,11 @@ find_package_handle_standard_args(csilk
 if(csilk_FOUND)
     set(csilk_INCLUDE_DIRS
         "${CSILK_INCLUDE_DIR}"
-        "${CSILK_INCLUDE_DIR}/csilk")
+        "${CSILK_INCLUDE_DIR}/csilk"
+        # csilk generates version.h into its binary include/ tree at configure
+        # time (see csilk/cmake/dependencies.cmake).  Out-of-source builds keep
+        # it there, so expose it alongside the source headers.
+        "${CSILK_BUILD_DIR}/include")
     set(csilk_LIBRARIES "")
     foreach(_mod IN LISTS _csilk_modules)
         string(TOUPPER "${_mod}" _MOD)
