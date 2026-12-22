@@ -560,6 +560,7 @@ vl_push_wrapped_styled(vlines_t*   vl,
 
 typedef enum {
     ENTRY_SYSTEM = 0,
+    ENTRY_BANNER,
     ENTRY_USER,
     ENTRY_ASSISTANT,
     ENTRY_THINKING,
@@ -575,9 +576,19 @@ typedef struct {
     char         args[512];
     bool         done;
     bool         is_err;
+    int64_t      started_ms;
+    int64_t      elapsed_ms;
     sbuf_t       text;
     sbuf_t       output;
 } tui_entry_t;
+
+static int64_t
+tui_monotonic_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
 
 typedef struct {
     const char* cmd;
@@ -698,6 +709,7 @@ typedef struct {
     int                  git_dirty_count;
     char                 provider[64];
     char                 model[128];
+    char                 reasoning_effort[16];
     ai_sandbox_mode_t    sandbox;
     ai_approval_policy_t approval;
     int                  max_turns;
@@ -717,6 +729,7 @@ typedef struct {
     volatile bool turn_cancel;
     time_t        turn_start_sec;
     int           spinner_idx;
+    char          active_status_text[160];
     sbuf_t        active_prompt;
     sbuf_t        active_display_prompt;
     sbuf_t        active_shell_cmd;
@@ -1099,6 +1112,7 @@ tui_on_thinking_chunk(const char* chunk, void* udata)
         app->has_active_think = true;
     }
     sb_append(&app->entries[app->active_think_idx].text, chunk);
+    snprintf(app->active_status_text, sizeof(app->active_status_text), "Thinking");
     app->dirty = true;
     pthread_mutex_unlock(&app->state_lock);
     tui_wake(app);
@@ -1132,6 +1146,14 @@ tui_on_tool_call(const char* id, const char* name, const char* args_json, void* 
     snprintf(app->entries[idx].tool_id, sizeof(app->entries[idx].tool_id), "%s", id ? id : "");
     snprintf(app->entries[idx].args, sizeof(app->entries[idx].args), "%s", summary);
     app->entries[idx].done = false;
+    app->entries[idx].started_ms = tui_monotonic_ms();
+    app->entries[idx].elapsed_ms = -1;
+    snprintf(app->active_status_text,
+             sizeof(app->active_status_text),
+             "Running %s%s%.60s",
+             name ? name : "tool",
+             summary[0] ? ": " : "",
+             summary);
     app->dirty = true;
     pthread_mutex_unlock(&app->state_lock);
     tui_wake(app);
@@ -1218,8 +1240,15 @@ tui_on_tool_result(const char* id, const char* name, const char* result_json, vo
     if (e) {
         e->done = true;
         e->is_err = is_err;
+        if (e->started_ms > 0) {
+            e->elapsed_ms = tui_monotonic_ms() - e->started_ms;
+            if (e->elapsed_ms < 0) {
+                e->elapsed_ms = 0;
+            }
+        }
         sb_clear(&e->text);
         sb_append(&e->text, summary);
+        snprintf(app->active_status_text, sizeof(app->active_status_text), "Working");
         app->dirty = true;
     }
     pthread_mutex_unlock(&app->state_lock);
@@ -1508,6 +1537,12 @@ tui_shell_worker(void* arg)
         tui_entry_t* e = &app->entries[app->active_shell_entry_idx];
         e->done = true;
         e->is_err = (sres.exit_code != 0 || sres.timed_out || sres.cancelled);
+        if (e->started_ms > 0) {
+            e->elapsed_ms = tui_monotonic_ms() - e->started_ms;
+            if (e->elapsed_ms < 0) {
+                e->elapsed_ms = 0;
+            }
+        }
         sb_clear(&e->text);
         sb_printf(&e->text,
                   "exit %d%s%s",
@@ -1559,6 +1594,7 @@ tui_start_turn(tui_app_t* app, const char* prompt)
     app->turn_running = true;
     app->shell_mode = false;
     app->turn_start_sec = time(NULL);
+    snprintf(app->active_status_text, sizeof(app->active_status_text), "Working");
     if (pthread_create(&app->turn_thread, NULL, tui_turn_worker, app) == 0) {
         app->turn_thread_valid = true;
     } else {
@@ -1585,12 +1621,15 @@ tui_start_shell(tui_app_t* app, const char* cmd)
     size_t idx = tui_add_entry_locked(app, ENTRY_TOOL, "!shell", "");
     snprintf(app->entries[idx].args, sizeof(app->entries[idx].args), "$ %s", cmd);
     app->entries[idx].done = false;
+    app->entries[idx].started_ms = tui_monotonic_ms();
+    app->entries[idx].elapsed_ms = -1;
     app->active_shell_entry_idx = idx;
     app->scroll_offset = 0;
     app->turn_cancel = false;
     app->turn_running = true;
     app->shell_mode = true;
     app->turn_start_sec = time(NULL);
+    snprintf(app->active_status_text, sizeof(app->active_status_text), "Running shell: %.60s", cmd);
     if (pthread_create(&app->turn_thread, NULL, tui_shell_worker, app) == 0) {
         app->turn_thread_valid = true;
     } else {
@@ -2376,12 +2415,118 @@ tui_submit_input(tui_app_t* app)
 /* -------------------------------------------------------------------------- */
 
 static void
+render_banner_card(vlines_t* vl, const tui_app_t* app, int max_cols)
+{
+    int inner = max_cols > 6 ? max_cols - 4 : 10;
+    if (inner > 74) {
+        inner = 74;
+    }
+
+    char title_line[160];
+    snprintf(title_line, sizeof(title_line), " Welcome to pico-agent TUI ");
+    int tw = utf8_display_width(title_line, strlen(title_line));
+    if (tw > inner) {
+        tw = inner;
+    }
+    sbuf_t top = {0};
+    sb_append(&top, "╭─");
+    int tprinted = sb_append_clipped(&top, title_line, inner);
+    for (int k = tprinted; k < inner; k++) {
+        sb_append(&top, "─");
+    }
+    sb_append(&top, "─╮");
+    vl_push_wrapped(vl, "", ANSI_BOLD ANSI_CYAN, top.data ? top.data : "╭──╮", max_cols);
+    sb_free(&top);
+
+    char model_buf[256];
+    snprintf(model_buf,
+             sizeof(model_buf),
+             "model: %s%s%s%s%s",
+             app->provider[0] ? app->provider : "default",
+             app->model[0] ? "/" : "",
+             app->model[0] ? app->model : "",
+             app->reasoning_effort[0] ? "  effort: " : "",
+             app->reasoning_effort[0] ? app->reasoning_effort : "");
+
+    char dir_buf[PATH_MAX + 160];
+    if (app->git_branch[0]) {
+        char dtag[24] = {0};
+        if (app->git_dirty_count > 0) {
+            snprintf(dtag, sizeof(dtag), "*%d", app->git_dirty_count);
+        }
+        snprintf(dir_buf, sizeof(dir_buf), "dir:   %s (git:%s%s)", app->workspace_root, app->git_branch, dtag);
+    } else {
+        snprintf(dir_buf, sizeof(dir_buf), "dir:   %s", app->workspace_root);
+    }
+
+    char mode_buf[256];
+    snprintf(mode_buf,
+             sizeof(mode_buf),
+             "mode:  %s/%s · approval: %s · session: %s",
+             ai_sandbox_mode_to_string(app->sandbox),
+             app->bwrap_ok ? "bwrap" : "direct",
+             ai_approval_policy_to_string(app->approval),
+             app->session_id);
+
+    const char* rows_txt[4] = {
+        model_buf,
+        dir_buf,
+        mode_buf,
+        "tips:  Shift+Tab mode · @file · !cmd · /model · /review · Ctrl+G editor",
+    };
+    for (int r = 0; r < 4; r++) {
+        sbuf_t ln = {0};
+        sb_append(&ln, ANSI_CYAN "│ " ANSI_RESET);
+        sb_append(&ln, r == 3 ? ANSI_DIM : ANSI_WHITE);
+        int w = sb_append_clipped(&ln, rows_txt[r], inner);
+        sb_append(&ln, ANSI_RESET);
+        for (int sp = w; sp < inner; sp++) {
+            sb_append_n(&ln, " ", 1);
+        }
+        sb_append(&ln, ANSI_CYAN " │" ANSI_RESET);
+        vl_push_owned(vl, ln.data ? ln.data : strdup(""));
+    }
+
+    sbuf_t bot = {0};
+    sb_append(&bot, "╰─");
+    for (int k = 0; k < inner; k++) {
+        sb_append(&bot, "─");
+    }
+    sb_append(&bot, "─╯");
+    vl_push_wrapped(vl, "", ANSI_CYAN, bot.data ? bot.data : "╰──╯", max_cols);
+    sb_free(&bot);
+}
+
+static void
 render_diff_lines(vlines_t* vl, const char* title, const char* diff, int max_cols, bool expand)
 {
-    char hdr[192];
-    snprintf(hdr, sizeof(hdr), "┌─ Diff: %s", title && title[0] ? title : "patch");
+    int added = 0;
+    int removed = 0;
+    if (diff && diff[0]) {
+        const char* cp = diff;
+        while (*cp) {
+            const char* nl = strchr(cp, '\n');
+            if (*cp == '+' && strncmp(cp, "+++", 3) != 0) {
+                added++;
+            } else if (*cp == '-' && strncmp(cp, "---", 3) != 0) {
+                removed++;
+            }
+            if (!nl) {
+                break;
+            }
+            cp = nl + 1;
+        }
+    }
+    char hdr[224];
+    snprintf(hdr,
+             sizeof(hdr),
+             "╭─ Diff: %s (+%d -%d)",
+             title && title[0] ? title : "patch",
+             added,
+             removed);
     vl_push_wrapped(vl, "", ANSI_BOLD ANSI_CYAN, hdr, max_cols);
     if (!diff || !diff[0]) {
+        vl_push_wrapped(vl, "", ANSI_DIM ANSI_CYAN, "╰─", max_cols);
         return;
     }
     int         line_count = 0;
@@ -2419,6 +2564,7 @@ render_diff_lines(vlines_t* vl, const char* title, const char* diff, int max_col
         }
         p = nl + 1;
     }
+    vl_push_wrapped(vl, "", ANSI_DIM ANSI_CYAN, "╰─", max_cols);
 }
 
 static void
@@ -2447,10 +2593,217 @@ format_inline_md(const char* src, sbuf_t* out)
                 continue;
             }
         }
+        if (i + 1 < len && src[i] == '~' && src[i + 1] == '~') {
+            const char* close = strstr(src + i + 2, "~~");
+            if (close && close > src + i + 2) {
+                sb_append(out, "\x1b[9m");
+                sb_append_n(out, src + i + 2, (size_t)(close - (src + i + 2)));
+                sb_append(out, ANSI_RESET);
+                i = (size_t)(close - src) + 2;
+                continue;
+            }
+        }
+        if (src[i] == '*' && i + 1 < len && !isspace((unsigned char)src[i + 1])) {
+            const char* close = strchr(src + i + 1, '*');
+            if (close && close > src + i + 1 && !isspace((unsigned char)close[-1])) {
+                sb_append(out, "\x1b[3m");
+                sb_append_n(out, src + i + 1, (size_t)(close - (src + i + 1)));
+                sb_append(out, ANSI_RESET);
+                i = (size_t)(close - src) + 1;
+                continue;
+            }
+        }
+        if (src[i] == '[') {
+            const char* rb = strchr(src + i + 1, ']');
+            if (rb && rb > src + i + 1 && rb[1] == '(') {
+                const char* rp = strchr(rb + 2, ')');
+                if (rp && rp > rb + 2) {
+                    sb_append(out, ANSI_BOLD ANSI_CYAN);
+                    sb_append_n(out, src + i + 1, (size_t)(rb - (src + i + 1)));
+                    sb_append(out, ANSI_RESET ANSI_DIM " (");
+                    sb_append_n(out, rb + 2, (size_t)(rp - (rb + 2)));
+                    sb_append(out, ")" ANSI_RESET);
+                    i = (size_t)(rp - src) + 1;
+                    continue;
+                }
+            }
+        }
         size_t next = utf8_next_char(src, len, i, NULL);
         sb_append_n(out, src + i, next - i);
         i = next;
     }
+}
+
+static bool
+is_md_table_sep_line(const char* s, size_t len)
+{
+    bool saw_dash = false;
+    bool saw_pipe = false;
+    for (size_t i = 0; i < len; i++) {
+        char ch = s[i];
+        if (ch == '-') {
+            saw_dash = true;
+        } else if (ch == '|') {
+            saw_pipe = true;
+        } else if (ch != ':' && ch != ' ' && ch != '\t' && ch != '\r') {
+            return false;
+        }
+    }
+    return saw_dash && saw_pipe;
+}
+
+static int
+split_md_table_row(const char* line, size_t len, char cells[12][160])
+{
+    while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t')) {
+        len--;
+    }
+    size_t pos = 0;
+    while (pos < len && (line[pos] == ' ' || line[pos] == '\t')) {
+        pos++;
+    }
+    if (pos < len && line[pos] == '|') {
+        pos++;
+    }
+    if (len > pos && line[len - 1] == '|') {
+        len--;
+    }
+    int cols = 0;
+    while (pos <= len && cols < 12) {
+        const char* bar = memchr(line + pos, '|', len - pos);
+        size_t      end = bar ? (size_t)(bar - line) : len;
+        size_t      cs = pos;
+        size_t      ce = end;
+        while (cs < ce && isspace((unsigned char)line[cs])) {
+            cs++;
+        }
+        while (ce > cs && isspace((unsigned char)line[ce - 1])) {
+            ce--;
+        }
+        size_t clen = ce - cs;
+        if (clen >= 160) {
+            clen = 159;
+        }
+        memcpy(cells[cols], line + cs, clen);
+        cells[cols][clen] = '\0';
+        cols++;
+        if (!bar) {
+            break;
+        }
+        pos = end + 1;
+    }
+    return cols;
+}
+
+static size_t
+render_md_table(vlines_t* vl, const char* start, int max_cols)
+{
+    /* Collect table lines: header, separator, data rows */
+    char   rows_cells[64][12][160];
+    int    row_count = 0;
+    int    col_count = 0;
+    int    col_w[12] = {0};
+    size_t consumed = 0;
+    const char* p = start;
+    while (*p && row_count < 64) {
+        const char* nl = strchr(p, '\n');
+        size_t      len = nl ? (size_t)(nl - p) : strlen(p);
+        if (row_count == 1 && is_md_table_sep_line(p, len)) {
+            /* skip separator syntax line */
+            consumed = nl ? (size_t)((nl + 1) - start) : (size_t)((p + len) - start);
+            if (!nl) {
+                break;
+            }
+            p = nl + 1;
+            continue;
+        }
+        if (row_count >= 2 && memchr(p, '|', len) == NULL) {
+            break;
+        }
+        int nc = split_md_table_row(p, len, rows_cells[row_count]);
+        if (nc == 0) {
+            break;
+        }
+        if (nc > col_count) {
+            col_count = nc;
+        }
+        for (int c = 0; c < nc; c++) {
+            int w = utf8_display_width(rows_cells[row_count][c], strlen(rows_cells[row_count][c]));
+            if (w > col_w[c]) {
+                col_w[c] = w;
+            }
+        }
+        row_count++;
+        consumed = nl ? (size_t)((nl + 1) - start) : (size_t)((p + len) - start);
+        if (!nl) {
+            break;
+        }
+        p = nl + 1;
+    }
+
+    if (col_count == 0 || row_count == 0) {
+        return 0;
+    }
+
+    int avail = max_cols - 4 - (col_count - 1) * 3;
+    if (avail < col_count * 2) {
+        avail = col_count * 2;
+    }
+    int total_w = 0;
+    for (int c = 0; c < col_count; c++) {
+        if (col_w[c] < 1) {
+            col_w[c] = 1;
+        }
+        total_w += col_w[c];
+    }
+    while (total_w > avail) {
+        int widest = 0;
+        for (int c = 1; c < col_count; c++) {
+            if (col_w[c] > col_w[widest]) {
+                widest = c;
+            }
+        }
+        if (col_w[widest] <= 2) {
+            break;
+        }
+        col_w[widest]--;
+        total_w--;
+    }
+
+    for (int r = 0; r < row_count; r++) {
+        sbuf_t ln = {0};
+        sb_append(&ln, r == 0 ? "  " ANSI_BOLD ANSI_CYAN : "  ");
+        for (int c = 0; c < col_count; c++) {
+            if (c > 0) {
+                sb_append(&ln, ANSI_RESET ANSI_DIM " │ " ANSI_RESET);
+                if (r == 0) {
+                    sb_append(&ln, ANSI_BOLD ANSI_CYAN);
+                }
+            }
+            const char* cell = (c < 12) ? rows_cells[r][c] : "";
+            int         w = sb_append_clipped(&ln, cell, col_w[c]);
+            for (int sp = w; sp < col_w[c]; sp++) {
+                sb_append_n(&ln, " ", 1);
+            }
+        }
+        sb_append(&ln, ANSI_RESET);
+        vl_push_owned(vl, ln.data ? ln.data : strdup(""));
+        if (r == 0) {
+            sbuf_t sep = {0};
+            sb_append(&sep, "  " ANSI_DIM);
+            for (int c = 0; c < col_count; c++) {
+                if (c > 0) {
+                    sb_append(&sep, "─┼─");
+                }
+                for (int k = 0; k < col_w[c]; k++) {
+                    sb_append(&sep, "─");
+                }
+            }
+            sb_append(&sep, ANSI_RESET);
+            vl_push_owned(vl, sep.data ? sep.data : strdup(""));
+        }
+    }
+    return consumed;
 }
 
 static void
@@ -2465,7 +2818,19 @@ render_assistant_markdown(vlines_t* vl, const char* text, int max_cols)
     while (*p) {
         const char* nl = strchr(p, '\n');
         size_t      len = nl ? (size_t)(nl - p) : strlen(p);
-        char*       line = (char*)malloc(len + 1);
+        if (!in_code && nl && memchr(p, '|', len) != NULL) {
+            const char* next_ln = nl + 1;
+            const char* next_nl = strchr(next_ln, '\n');
+            size_t      next_len = next_nl ? (size_t)(next_nl - next_ln) : strlen(next_ln);
+            if (is_md_table_sep_line(next_ln, next_len)) {
+                size_t used = render_md_table(vl, p, max_cols);
+                if (used > 0) {
+                    p += used;
+                    continue;
+                }
+            }
+        }
+        char* line = (char*)malloc(len + 1);
         if (!line) {
             break;
         }
@@ -2475,11 +2840,11 @@ render_assistant_markdown(vlines_t* vl, const char* text, int max_cols)
             if (!in_code) {
                 in_code = true;
                 char hdr[96];
-                snprintf(hdr, sizeof(hdr), "┌─ %.64s", line[3] ? line + 3 : "code");
+                snprintf(hdr, sizeof(hdr), "╭─ %.64s", line[3] ? line + 3 : "code");
                 vl_push_wrapped(vl, "  ", ANSI_DIM ANSI_CYAN, hdr, max_cols);
             } else {
                 in_code = false;
-                vl_push_wrapped(vl, "  ", ANSI_DIM ANSI_CYAN, "└─", max_cols);
+                vl_push_wrapped(vl, "  ", ANSI_DIM ANSI_CYAN, "╰─", max_cols);
             }
         } else if (in_code) {
             vl_push_wrapped(vl, "  │ ", ANSI_WHITE, line, max_cols);
@@ -2846,6 +3211,8 @@ tui_render_frame(tui_app_t* app)
     }
 
     int rem_for_view_and_overlays = avail_body - vis_clines;
+    int status_vis = (running && !ap_pending && rem_for_view_and_overlays >= 2) ? 1 : 0;
+    rem_for_view_and_overlays -= status_vis;
     int min_view = rem_for_view_and_overlays >= 1 ? 1 : 0;
     int max_overlay = rem_for_view_and_overlays - min_view;
     int ap_vis = (int)ap_lines.count;
@@ -2869,6 +3236,10 @@ tui_render_frame(tui_app_t* app)
     for (size_t i = 0; i < app->entry_count; i++) {
         const tui_entry_t* e = &app->entries[i];
         switch (e->kind) {
+        case ENTRY_BANNER:
+            render_banner_card(&vl, app, cols);
+            vl_push_owned(&vl, strdup(""));
+            break;
         case ENTRY_USER:
             vl_push_wrapped(&vl, "› ", ANSI_BOLD ANSI_CYAN, e->text.data ? e->text.data : "", cols);
             vl_push_owned(&vl, strdup(""));
@@ -2887,13 +3258,22 @@ tui_render_frame(tui_app_t* app)
             }
             break;
         case ENTRY_TOOL: {
-            char head[768];
+            char dur[32] = {0};
+            if (e->done && e->elapsed_ms >= 0) {
+                if (e->elapsed_ms < 1000) {
+                    snprintf(dur, sizeof(dur), " (%lldms)", (long long)e->elapsed_ms);
+                } else {
+                    snprintf(dur, sizeof(dur), " (%.1fs)", (double)e->elapsed_ms / 1000.0);
+                }
+            }
+            char head[800];
             snprintf(head,
                      sizeof(head),
-                     "%s %s %s",
+                     "%s %s %s%s",
                      e->done ? (e->is_err ? "✗" : "✓") : "⟳",
                      e->title,
-                     e->args);
+                     e->args,
+                     dur);
             vl_push_wrapped(&vl,
                             "  ",
                             e->is_err ? ANSI_RED : (e->done ? ANSI_GREEN : ANSI_YELLOW),
@@ -3053,6 +3433,25 @@ tui_render_frame(tui_app_t* app)
         }
     }
 
+    /* Live working status row above composer */
+    if (status_vis && cur_row <= rows) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
+        long elapsed = (long)(time(NULL) - turn_start);
+        if (elapsed < 0) {
+            elapsed = 0;
+        }
+        char sline[256];
+        snprintf(sline,
+                 sizeof(sline),
+                 "  %s %s (%lds · esc to interrupt)",
+                 k_spin[spin % 10],
+                 app->active_status_text[0] ? app->active_status_text : "Working",
+                 elapsed);
+        sb_append(&frame, ANSI_CYAN);
+        sb_append_clipped(&frame, sline, cols);
+        sb_append(&frame, ANSI_RESET);
+    }
+
     /* Composer separator */
     if (comp_sep_rows && cur_row <= rows) {
         sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
@@ -3084,42 +3483,63 @@ tui_render_frame(tui_app_t* app)
             }
         }
         if (li >= 0 && li < total_clines) {
-            sbuf_t seg = {0};
-            tui_sanitize_plain(inp_buf + clines[li].start,
-                               clines[li].end - clines[li].start,
-                               &seg,
-                               false);
-            if (seg.data) {
-                sb_append_clipped(&frame, seg.data, comp_avail);
+            if (r == 0 && total_clines == 1 && app->input.len == 0 && !ap_pending && !running) {
+                sb_append(&frame, ANSI_DIM);
+                sb_append_clipped(&frame, "Ask anything · @file · !cmd · /help", comp_avail);
+                sb_append(&frame, ANSI_RESET);
+            } else {
+                sbuf_t seg = {0};
+                tui_sanitize_plain(inp_buf + clines[li].start,
+                                   clines[li].end - clines[li].start,
+                                   &seg,
+                                   false);
+                if (seg.data) {
+                    sb_append_clipped(&frame, seg.data, comp_avail);
+                }
+                sb_free(&seg);
             }
-            sb_free(&seg);
         }
     }
 
     /* Footer (strictly clipped to cols - 1 so bottom-right cell never auto-scrolls) */
     if (footer_rows && cur_row <= rows) {
         sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
+        size_t      ctx_tok = pico_cli_estimate_history_tokens(app->history);
+        long        ctx_win = 128000;
+        const char* env_cw = getenv("PICO_AGENT_CTX_WINDOW");
+        if (env_cw && env_cw[0]) {
+            long v = atol(env_cw);
+            if (v >= 1000) {
+                ctx_win = v;
+            }
+        }
+        int ctx_pct = (int)((ctx_tok * 100) / (size_t)ctx_win);
+        if (ctx_pct > 100) {
+            ctx_pct = 100;
+        }
         char footer[256];
         if (app->ctrl_c_warned) {
             snprintf(footer, sizeof(footer), " Press Ctrl+C again or Ctrl+D to exit");
         } else if (ap_pending) {
-            snprintf(footer, sizeof(footer), " a: allow once  s: session  d: deny  f: feedback  PgUp/PgDn: scroll");
+            snprintf(footer, sizeof(footer), " a/1: once  s/2: session  d/3: deny  f/4: feedback  PgUp/PgDn: scroll");
         } else if (app->session_total_tokens > 0 || app->session_tool_calls > 0) {
             snprintf(footer,
                      sizeof(footer),
-                     " Shift+Tab mode  Ctrl+O %s  Ctrl+J nl  Ctrl+C %s  | %d tools · %d tok · $%.4f",
+                     " Shift+Tab mode  Ctrl+O %s  Ctrl+C %s  | %d tools · %d tok · ctx %d%% · $%.4f",
                      expand ? "collapse" : "expand",
                      running ? "cancel" : "quit",
                      app->session_tool_calls,
                      app->session_total_tokens,
+                     ctx_pct,
                      app->session_cost);
         } else {
             snprintf(footer,
                      sizeof(footer),
-                     " /help  Shift+Tab mode  @file  !cmd  Ctrl+O %s  Ctrl+J nl  Ctrl+D exit",
-                     expand ? "collapse" : "expand");
+                     " /help  Shift+Tab mode  @file  !cmd  Ctrl+O %s  Ctrl+D exit  | ctx %d%%",
+                     expand ? "collapse" : "expand",
+                     ctx_pct);
         }
-        sb_append(&frame, ANSI_DIM);
+        sb_append(&frame, (ctx_pct >= 90) ? ANSI_RED : (ctx_pct >= 75 ? ANSI_YELLOW : ANSI_DIM));
         sb_append_clipped(&frame, footer, cols > 1 ? cols - 1 : 1);
         sb_append(&frame, ANSI_RESET);
     }
@@ -4304,16 +4724,10 @@ pico_tui_run(const pico_tui_options_t* opts)
     tui_refresh_git_summary(&app);
     tui_update_winsize(&app);
 
-    char welcome[384];
-    snprintf(welcome,
-             sizeof(welcome),
-             "Welcome to pico-agent TUI (sandbox: %s/%s, approval: %s, session: %s). "
-             "Shift+Tab cycles mode, @ attaches files, ! runs shell, /help for commands.",
-             ai_sandbox_mode_to_string(app.sandbox),
-             app.bwrap_ok ? "bwrap" : "direct",
-             ai_approval_policy_to_string(app.approval),
-             app.session_id);
-    tui_add_system_msg(&app, welcome);
+    pthread_mutex_lock(&app.state_lock);
+    tui_add_entry_locked(&app, ENTRY_BANNER, "", "");
+    app.scroll_offset = 0;
+    pthread_mutex_unlock(&app.state_lock);
 
     if (!prov_ready && prov_warn[0]) {
         tui_add_error_msg(&app, prov_warn);
