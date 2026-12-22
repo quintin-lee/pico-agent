@@ -5,6 +5,7 @@
 #include "services/ai/coding/coding_context.h"
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai/coding/coding_types.h"
+#include "services/ai/model/provider.h"
 #include "services/ai/runtime/loop.h"
 
 #include <ctype.h>
@@ -598,21 +599,25 @@ typedef struct {
 static const slash_cmd_t k_slash_cmds[] = {
     {"/help", "Show keybindings and slash commands"},
     {"/mode ", "plan | edit | auto (Shift+Tab cycles)"},
+    {"/approvals", "Open interactive approval/sandbox picker"},
+    {"/effort", "Select reasoning effort (auto|low|med|high)"},
+    {"/model", "Interactive model picker (or /model <name>)"},
+    {"/provider ", "Override active provider id"},
+    {"/review", "Review current git diff (/review <ref>)"},
     {"/cwd ", "Switch workspace directory"},
     {"/sandbox ", "read-only | workspace-write | danger-full-access"},
     {"/approval ", "untrusted | on-request | on-failure | never"},
-    {"/model ", "List or switch model (prov/model or name)"},
-    {"/provider ", "Override active provider id"},
     {"/thinking", "Toggle thinking display & reasoning mode"},
     {"/diff", "Show git status and diff (/diff <file>)"},
     {"/undo", "Revert file edits from the last turn"},
     {"/compact", "Compact older conversation history"},
     {"/status", "Show session, token, cost & mode summary"},
     {"/sessions", "List saved sessions (/sessions all)"},
-    {"/resume ", "Resume a saved session by id or index"},
+    {"/resume", "Interactive session resume picker"},
     {"/export", "Export conversation to Markdown"},
     {"/copy", "Copy last assistant reply via OSC52"},
     {"/init", "Create starter AGENTS.md in workspace"},
+    {"/new", "Start a fresh session (alias for /clear)"},
     {"/clear", "Clear conversation and start fresh session"},
     {"/exit", "Quit pico-agent TUI"},
 };
@@ -683,6 +688,23 @@ typedef enum {
     POPUP_SLASH,
     POPUP_AT_FILE
 } popup_kind_t;
+
+typedef enum {
+    MODAL_NONE = 0,
+    MODAL_MODEL,
+    MODAL_RESUME,
+    MODAL_APPROVALS,
+    MODAL_EFFORT,
+    MODAL_HIST_SEARCH
+} tui_modal_kind_t;
+
+typedef struct {
+    char label[160];
+    char desc[200];
+    char value[256];
+    char extra[64];
+    bool active;
+} tui_modal_item_t;
 
 typedef struct {
     pthread_mutex_t state_lock;
@@ -787,6 +809,17 @@ typedef struct {
     bool  at_cache_valid;
     char* at_cache_items[TUI_MAX_POPUP_ITEMS];
     int   at_cache_count;
+
+    /* Interactive modal picker state */
+    tui_modal_kind_t  modal_kind;
+    char              modal_title[96];
+    bool              modal_filterable;
+    sbuf_t            modal_filter;
+    int               modal_sel;
+    int               modal_scroll;
+    tui_modal_item_t* modal_items;
+    size_t            modal_count;
+    size_t            modal_cap;
 } tui_app_t;
 
 static void
@@ -894,6 +927,7 @@ tui_save_session_locked(tui_app_t* app)
     snprintf(meta.workspace_root, sizeof(meta.workspace_root), "%s", app->workspace_root);
     snprintf(meta.provider, sizeof(meta.provider), "%s", app->provider);
     snprintf(meta.model, sizeof(meta.model), "%s", app->model);
+    snprintf(meta.reasoning_effort, sizeof(meta.reasoning_effort), "%s", app->reasoning_effort);
     meta.sandbox = app->sandbox;
     meta.approval = app->approval;
     meta.updated_at = (int64_t)time(NULL);
@@ -1421,6 +1455,9 @@ tui_turn_worker(void* arg)
     if (app->model[0]) {
         snprintf(rctx.model_name, sizeof(rctx.model_name), "%s", app->model);
     }
+    if (app->reasoning_effort[0] && strcmp(app->reasoning_effort, "auto") != 0) {
+        snprintf(rctx.reasoning_effort, sizeof(rctx.reasoning_effort), "%s", app->reasoning_effort);
+    }
     if (app->enable_thinking) {
         rctx.has_enable_thinking = true;
         rctx.enable_thinking = true;
@@ -1808,13 +1845,371 @@ parse_approval_strict(const char* s, ai_approval_policy_t* out)
 }
 
 static bool
+ci_contains(const char* hay, const char* needle)
+{
+    if (!needle || !needle[0]) {
+        return true;
+    }
+    if (!hay || !hay[0]) {
+        return false;
+    }
+    size_t nlen = strlen(needle);
+    for (const char* p = hay; *p; p++) {
+        if (strncasecmp(p, needle, nlen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void
+tui_modal_close(tui_app_t* app)
+{
+    app->modal_kind = MODAL_NONE;
+    app->modal_title[0] = '\0';
+    app->modal_filterable = false;
+    app->modal_sel = 0;
+    app->modal_scroll = 0;
+    app->modal_count = 0;
+    sb_clear(&app->modal_filter);
+    app->dirty = true;
+}
+
+static void
+tui_modal_push(tui_app_t* app, const char* label, const char* desc, const char* value, const char* extra, bool active)
+{
+    if (app->modal_count >= app->modal_cap) {
+        size_t            ncap = (app->modal_cap == 0) ? 16 : app->modal_cap * 2;
+        tui_modal_item_t* ni = (tui_modal_item_t*)realloc(app->modal_items, ncap * sizeof(tui_modal_item_t));
+        if (!ni) {
+            return;
+        }
+        app->modal_items = ni;
+        app->modal_cap = ncap;
+    }
+    tui_modal_item_t* it = &app->modal_items[app->modal_count++];
+    memset(it, 0, sizeof(*it));
+    snprintf(it->label, sizeof(it->label), "%s", label ? label : "");
+    snprintf(it->desc, sizeof(it->desc), "%s", desc ? desc : "");
+    snprintf(it->value, sizeof(it->value), "%s", value ? value : "");
+    snprintf(it->extra, sizeof(it->extra), "%s", extra ? extra : "");
+    it->active = active;
+}
+
+static int
+tui_modal_filtered_indices(const tui_app_t* app, int* out_idx, int max_out)
+{
+    const char* f = (app->modal_filterable && app->modal_filter.data) ? app->modal_filter.data : "";
+    int         cnt = 0;
+    for (size_t i = 0; i < app->modal_count && cnt < max_out; i++) {
+        const tui_modal_item_t* it = &app->modal_items[i];
+        if (!f[0] || ci_contains(it->label, f) || ci_contains(it->desc, f) || ci_contains(it->value, f)) {
+            out_idx[cnt++] = (int)i;
+        }
+    }
+    return cnt;
+}
+
+static void
+tui_modal_open_models(tui_app_t* app)
+{
+    tui_modal_close(app);
+    app->modal_kind = MODAL_MODEL;
+    app->modal_filterable = true;
+    snprintf(app->modal_title, sizeof(app->modal_title), "Select Model (providers)");
+
+    ai_config_t* cfg = ai_config_acquire();
+    if (cfg && cfg->provider_count > 0) {
+        const char* cur_p = app->provider[0] ? app->provider : cfg->default_provider;
+        const char* cur_m = app->model[0] ? app->model : cfg->default_model;
+        for (int i = 0; i < cfg->provider_count; i++) {
+            const ai_provider_t* p = &cfg->providers[i];
+            const char*          drv = ai_provider_resolve_driver(p);
+            for (int j = 0; j < p->model_count; j++) {
+                const char* m = p->models[j];
+                if (!m || !m[0]) {
+                    continue;
+                }
+                char lbl[160];
+                snprintf(lbl, sizeof(lbl), "%s/%s", p->id, m);
+                bool active = (cur_p && strcmp(p->id, cur_p) == 0 && cur_m && strcmp(m, cur_m) == 0);
+                tui_modal_push(app, lbl, drv, m, p->id, active);
+                if (active) {
+                    app->modal_sel = (int)app->modal_count - 1;
+                }
+            }
+        }
+    }
+    if (cfg) {
+        ai_config_release(cfg);
+    }
+    if (app->modal_count == 0) {
+        tui_modal_close(app);
+        tui_add_system_msg(app, "No AI providers/models configured.");
+        return;
+    }
+    app->dirty = true;
+}
+
+static void
+format_rel_age(int64_t ts, char* out, size_t cap)
+{
+    int64_t now = (int64_t)time(NULL);
+    int64_t d = (ts > 0 && now >= ts) ? (now - ts) : 0;
+    if (d < 60) {
+        snprintf(out, cap, "%llds ago", (long long)d);
+    } else if (d < 3600) {
+        snprintf(out, cap, "%lldm ago", (long long)(d / 60));
+    } else if (d < 86400) {
+        snprintf(out, cap, "%lldh ago", (long long)(d / 3600));
+    } else {
+        snprintf(out, cap, "%lldd ago", (long long)(d / 86400));
+    }
+}
+
+static void
+tui_modal_open_resume(tui_app_t* app)
+{
+    char ws_copy[PATH_MAX];
+    pthread_mutex_lock(&app->state_lock);
+    snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
+    pthread_mutex_unlock(&app->state_lock);
+
+    pico_cli_session_meta_t items[24];
+    int                     cnt = pico_cli_session_list(ws_copy, items, 24);
+    if (cnt == 0) {
+        tui_add_system_msg(app, "No saved sessions found.");
+        return;
+    }
+    tui_modal_close(app);
+    app->modal_kind = MODAL_RESUME;
+    app->modal_filterable = true;
+    snprintf(app->modal_title, sizeof(app->modal_title), "Resume Session");
+    for (int i = 0; i < cnt; i++) {
+        char age[32];
+        char desc[200];
+        format_rel_age(items[i].updated_at, age, sizeof(age));
+        snprintf(desc,
+                 sizeof(desc),
+                 "%s · %d msgs · %d tok · %s",
+                 age,
+                 items[i].message_count,
+                 items[i].total_tokens,
+                 items[i].title[0] ? items[i].title : "(untitled)");
+        bool active = (strcmp(items[i].id, app->session_id) == 0);
+        tui_modal_push(app, items[i].id, desc, items[i].id, "", active);
+    }
+    app->dirty = true;
+}
+
+static void
+tui_modal_open_approvals(tui_app_t* app)
+{
+    tui_modal_close(app);
+    app->modal_kind = MODAL_APPROVALS;
+    app->modal_filterable = false;
+    snprintf(app->modal_title, sizeof(app->modal_title), "Approval & Sandbox Preset");
+    tui_modal_push(app,
+                   "PLAN (Read-only)",
+                   "sandbox=read-only, approval=on-request",
+                   "plan",
+                   "",
+                   app->sandbox == AI_SANDBOX_READ_ONLY);
+    tui_modal_push(app,
+                   "EDIT (Ask on write/shell)",
+                   "sandbox=workspace-write, approval=on-request",
+                   "edit",
+                   "",
+                   app->sandbox == AI_SANDBOX_WORKSPACE_WRITE && app->approval == AI_APPROVAL_ON_REQUEST);
+    tui_modal_push(app,
+                   "AUTO (Workspace full auto)",
+                   "sandbox=workspace-write, approval=never",
+                   "auto",
+                   "",
+                   app->sandbox == AI_SANDBOX_WORKSPACE_WRITE && app->approval == AI_APPROVAL_NEVER);
+    tui_modal_push(app,
+                   "FULL ACCESS (Unrestricted)",
+                   "sandbox=danger-full-access, approval=never",
+                   "danger",
+                   "",
+                   app->sandbox == AI_SANDBOX_DANGER_FULL_ACCESS);
+    for (size_t i = 0; i < app->modal_count; i++) {
+        if (app->modal_items[i].active) {
+            app->modal_sel = (int)i;
+            break;
+        }
+    }
+    app->dirty = true;
+}
+
+static void
+tui_modal_open_effort(tui_app_t* app)
+{
+    tui_modal_close(app);
+    app->modal_kind = MODAL_EFFORT;
+    app->modal_filterable = false;
+    snprintf(app->modal_title, sizeof(app->modal_title), "Reasoning Effort");
+    const char* cur = app->reasoning_effort[0] ? app->reasoning_effort : "auto";
+    tui_modal_push(app, "auto", "Provider default reasoning effort", "auto", "", strcmp(cur, "auto") == 0);
+    tui_modal_push(app, "low", "Faster responses, lighter reasoning", "low", "", strcmp(cur, "low") == 0);
+    tui_modal_push(app, "medium", "Balanced speed and reasoning depth", "medium", "", strcmp(cur, "medium") == 0);
+    tui_modal_push(app, "high", "Maximum reasoning depth for hard tasks", "high", "", strcmp(cur, "high") == 0);
+    for (size_t i = 0; i < app->modal_count; i++) {
+        if (app->modal_items[i].active) {
+            app->modal_sel = (int)i;
+            break;
+        }
+    }
+    app->dirty = true;
+}
+
+[[maybe_unused]] static void
+tui_modal_open_hist_search(tui_app_t* app)
+{
+    if (app->hist_count == 0) {
+        tui_add_system_msg(app, "No history entries yet.");
+        return;
+    }
+    tui_modal_close(app);
+    app->modal_kind = MODAL_HIST_SEARCH;
+    app->modal_filterable = true;
+    snprintf(app->modal_title, sizeof(app->modal_title), "Search History (Ctrl+R)");
+    for (int i = app->hist_count - 1; i >= 0; i--) {
+        const char* entry = app->input_hist[i];
+        if (!entry || !entry[0]) {
+            continue;
+        }
+        bool dup = false;
+        for (size_t j = 0; j < app->modal_count; j++) {
+            if (strcmp(app->modal_items[j].value, entry) == 0) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            continue;
+        }
+        char one_line[160];
+        size_t pos = 0;
+        for (const char* p = entry; *p && pos + 1 < sizeof(one_line); p++) {
+            one_line[pos++] = (*p == '\n' || *p == '\r') ? ' ' : *p;
+        }
+        one_line[pos] = '\0';
+        tui_modal_push(app, one_line, "", entry, "", false);
+    }
+    app->dirty = true;
+}
+
+static void
+tui_modal_apply_selected(tui_app_t* app)
+{
+    int idx_map[256];
+    int fcnt = tui_modal_filtered_indices(app, idx_map, 256);
+    if (fcnt == 0) {
+        tui_modal_close(app);
+        return;
+    }
+    if (app->modal_sel >= fcnt) {
+        app->modal_sel = 0;
+    }
+    tui_modal_item_t sel = app->modal_items[idx_map[app->modal_sel]];
+    tui_modal_kind_t kind = app->modal_kind;
+    tui_modal_close(app);
+
+    if (kind == MODAL_MODEL) {
+        char msg[256];
+        pthread_mutex_lock(&app->state_lock);
+        if (sel.extra[0]) {
+            snprintf(app->provider, sizeof(app->provider), "%s", sel.extra);
+        }
+        snprintf(app->model, sizeof(app->model), "%s", sel.value);
+        snprintf(msg, sizeof(msg), "Switched model to: %s/%s", app->provider, app->model);
+        pthread_mutex_unlock(&app->state_lock);
+        tui_add_system_msg(app, msg);
+    } else if (kind == MODAL_RESUME) {
+        if (tui_is_running(app)) {
+            tui_add_system_msg(app, "Cannot /resume while a task is running.");
+            return;
+        }
+        pico_cli_session_meta_t loaded;
+        csilk_json_t*           lhist = NULL;
+        if (pico_cli_session_load(sel.value, &loaded, &lhist) == 0 && lhist) {
+            pthread_mutex_lock(&app->state_lock);
+            csilk_json_free(app->history);
+            app->history = lhist;
+            snprintf(app->session_id, sizeof(app->session_id), "%s", loaded.id);
+            if (loaded.model[0]) {
+                snprintf(app->model, sizeof(app->model), "%s", loaded.model);
+            }
+            if (loaded.provider[0]) {
+                snprintf(app->provider, sizeof(app->provider), "%s", loaded.provider);
+            }
+            if (loaded.reasoning_effort[0]) {
+                snprintf(app->reasoning_effort, sizeof(app->reasoning_effort), "%s", loaded.reasoning_effort);
+            }
+            app->session_total_tokens = loaded.total_tokens;
+            app->session_cost = loaded.total_cost;
+            pico_undo_stack_clear(&app->undo_stack);
+            tui_rebuild_transcript_from_history_locked(app);
+            char msg[160];
+            snprintf(msg,
+                     sizeof(msg),
+                     "Resumed session %s (%zu messages).",
+                     app->session_id,
+                     csilk_json_array_size(app->history));
+            tui_add_entry_locked(app, ENTRY_SYSTEM, "", msg);
+            pthread_mutex_unlock(&app->state_lock);
+        }
+    } else if (kind == MODAL_APPROVALS) {
+        pthread_mutex_lock(&app->state_lock);
+        if (strcmp(sel.value, "plan") == 0) {
+            app->sandbox = AI_SANDBOX_READ_ONLY;
+            app->approval = AI_APPROVAL_ON_REQUEST;
+            tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Preset set to PLAN (read-only + on-request)");
+        } else if (strcmp(sel.value, "edit") == 0) {
+            app->sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+            app->approval = AI_APPROVAL_ON_REQUEST;
+            tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Preset set to EDIT (workspace-write + on-request)");
+        } else if (strcmp(sel.value, "auto") == 0) {
+            app->sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+            app->approval = AI_APPROVAL_NEVER;
+            tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Preset set to AUTO (workspace-write + never)");
+        } else if (strcmp(sel.value, "danger") == 0) {
+            app->sandbox = AI_SANDBOX_DANGER_FULL_ACCESS;
+            app->approval = AI_APPROVAL_NEVER;
+            tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Preset set to FULL ACCESS (danger-full-access + never)");
+        }
+        app->scroll_offset = 0;
+        pthread_mutex_unlock(&app->state_lock);
+    } else if (kind == MODAL_EFFORT) {
+        char msg[96];
+        pthread_mutex_lock(&app->state_lock);
+        if (strcmp(sel.value, "auto") == 0) {
+            app->reasoning_effort[0] = '\0';
+        } else {
+            snprintf(app->reasoning_effort, sizeof(app->reasoning_effort), "%s", sel.value);
+        }
+        snprintf(msg, sizeof(msg), "Reasoning effort set to: %s", sel.value);
+        pthread_mutex_unlock(&app->state_lock);
+        tui_add_system_msg(app, msg);
+    } else if (kind == MODAL_HIST_SEARCH) {
+        sb_clear(&app->input);
+        sb_append(&app->input, sel.value);
+        app->cursor = app->input.len;
+        app->popup_dismissed = true;
+        app->dirty = true;
+    }
+}
+
+static bool
 is_exact_slash_cmd(const char* line)
 {
     static const char* const k_exact[] = {
-        "/help",     "/mode",     "/cwd",      "/sandbox", "/approval",
-        "/model",    "/provider", "/thinking", "/diff",    "/undo",
-        "/compact",  "/status",   "/stats",    "/cost",    "/sessions",
-        "/resume",   "/export",   "/copy",     "/init",    "/clear",
+        "/help",     "/mode",      "/approvals", "/permissions", "/effort",
+        "/review",   "/cwd",       "/sandbox",   "/approval",    "/model",
+        "/provider", "/thinking",  "/diff",      "/undo",        "/compact",
+        "/status",   "/stats",     "/cost",      "/sessions",    "/resume",
+        "/export",   "/copy",      "/init",      "/new",         "/clear",
         "/exit",     "/quit",
     };
     for (size_t i = 0; i < sizeof(k_exact) / sizeof(k_exact[0]); i++) {
@@ -1893,7 +2288,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
         pthread_mutex_unlock(&app->state_lock);
         return;
     }
-    if (strcmp(line, "/clear") == 0) {
+    if (strcmp(line, "/clear") == 0 || strcmp(line, "/new") == 0) {
         if (tui_is_running(app)) {
             tui_add_system_msg(app, "Cannot /clear while a task is running. Press Ctrl+C first.");
             return;
@@ -2006,12 +2401,93 @@ tui_handle_slash(tui_app_t* app, const char* line)
         tui_add_system_msg(app, msg);
         return;
     }
-    if (strcmp(line, "/model") == 0) {
-        char buf[2048];
+    if (strcmp(line, "/approvals") == 0 || strcmp(line, "/permissions") == 0) {
+        tui_modal_open_approvals(app);
+        return;
+    }
+    if (strcmp(line, "/effort") == 0) {
+        tui_modal_open_effort(app);
+        return;
+    }
+    if (strncmp(line, "/effort ", 8) == 0) {
+        const char* ef = line + 8;
+        if (strcmp(ef, "auto") == 0) {
+            pthread_mutex_lock(&app->state_lock);
+            app->reasoning_effort[0] = '\0';
+            pthread_mutex_unlock(&app->state_lock);
+            tui_add_system_msg(app, "Reasoning effort set to: auto");
+        } else if (strcmp(ef, "low") == 0 || strcmp(ef, "medium") == 0 || strcmp(ef, "high") == 0) {
+            char msg[96];
+            pthread_mutex_lock(&app->state_lock);
+            snprintf(app->reasoning_effort, sizeof(app->reasoning_effort), "%s", ef);
+            snprintf(msg, sizeof(msg), "Reasoning effort set to: %s", ef);
+            pthread_mutex_unlock(&app->state_lock);
+            tui_add_system_msg(app, msg);
+        } else {
+            tui_add_error_msg(app, "Invalid effort (expected: auto | low | medium | high)");
+        }
+        return;
+    }
+    if (strcmp(line, "/review") == 0 || strncmp(line, "/review ", 8) == 0) {
+        if (tui_is_running(app)) {
+            tui_add_system_msg(app, "Cannot /review while a task is running.");
+            return;
+        }
+        char* br = NULL;
+        char* st = NULL;
+        char* df = NULL;
+        char  ws_copy[PATH_MAX];
         pthread_mutex_lock(&app->state_lock);
-        pico_cli_format_models_list(app->provider, app->model, buf, sizeof(buf));
+        snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
         pthread_mutex_unlock(&app->state_lock);
-        tui_add_system_msg(app, buf);
+
+        if (strncmp(line, "/review ", 8) == 0 && line[8]) {
+            char escaped[PATH_MAX * 2];
+            char cmd[PATH_MAX * 2 + 64];
+            if (!shell_escape_single_quoted(line + 8, escaped, sizeof(escaped))) {
+                tui_add_error_msg(app, "Ref too long for /review.");
+                return;
+            }
+            snprintf(cmd, sizeof(cmd), "git diff %s", escaped);
+            coding_shell_result_t sres;
+            coding_shell_run(ws_copy, NULL, cmd, AI_SANDBOX_READ_ONLY, false, 6000, NULL, NULL, NULL, &sres);
+            df = sres.stdout_buf ? strdup(sres.stdout_buf) : strdup("");
+            coding_shell_result_free(&sres);
+        } else {
+            coding_get_git_diff(ws_copy, &br, &st, &df);
+        }
+        if (!df || !df[0]) {
+            tui_add_system_msg(app, "Working tree is clean (nothing to review).");
+            free(br);
+            free(st);
+            free(df);
+            return;
+        }
+        sbuf_t rprompt = {0};
+        sb_append(&rprompt,
+                  "Review the following git diff carefully. Prioritize real bugs, regressions, security issues, "
+                  "and edge cases. Cite file names/lines and keep findings concise.\n\n");
+        if (st && st[0]) {
+            sb_printf(&rprompt, "[git status]\n%s\n\n", st);
+        }
+        sb_append(&rprompt, "[git diff]\n```diff\n");
+        size_t dlen = strlen(df);
+        if (dlen > 24000) {
+            sb_append_n(&rprompt, df, 24000);
+            sb_append(&rprompt, "\n... (diff truncated)\n");
+        } else {
+            sb_append_n(&rprompt, df, dlen);
+        }
+        sb_append(&rprompt, "\n```\n");
+        free(br);
+        free(st);
+        free(df);
+        tui_start_turn(app, rprompt.data ? rprompt.data : "Review current changes.");
+        sb_free(&rprompt);
+        return;
+    }
+    if (strcmp(line, "/model") == 0) {
+        tui_modal_open_models(app);
         return;
     }
     if (strncmp(line, "/model ", 7) == 0) {
@@ -2176,7 +2652,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
         return;
     }
     if (strcmp(line, "/resume") == 0) {
-        tui_add_system_msg(app, "Usage: /resume <index|session-id>. Use /sessions to list saved sessions.");
+        tui_modal_open_resume(app);
         return;
     }
     if (strncmp(line, "/resume ", 8) == 0) {
@@ -3064,12 +3540,13 @@ tui_render_frame(tui_app_t* app)
     int      ap_fb_cursor_col = 1;
     if (ap_pending) {
         sbuf_t top_hdr = {0};
-        sb_append(&top_hdr, "┌─ Approval Required ");
+        sb_append(&top_hdr, "╭─ Approval Required ");
         int hw = utf8_display_width(top_hdr.data, top_hdr.len);
-        for (int k = hw; k < cols; k++) {
+        for (int k = hw; k < cols - 1; k++) {
             sb_append(&top_hdr, "─");
         }
-        vl_push_wrapped(&ap_lines, "", ANSI_BOLD ANSI_YELLOW, top_hdr.data ? top_hdr.data : "┌─ Approval", cols);
+        sb_append(&top_hdr, "╮");
+        vl_push_wrapped(&ap_lines, "", ANSI_BOLD ANSI_YELLOW, top_hdr.data ? top_hdr.data : "╭─ Approval╮", cols);
         sb_free(&top_hdr);
         char s1[384];
         snprintf(s1, sizeof(s1), "Tool: %s  Reason: %s", ap_req.tool_name, ap_req.reason);
@@ -3137,7 +3614,7 @@ tui_render_frame(tui_app_t* app)
                     sb_append_n(&bar, " ", 1);
                     used += 1;
                 }
-                if (b < 3 && ap_btn == b) {
+                if (ap_btn == b) {
                     sb_append(&bar, ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE);
                 } else {
                     sb_append(&bar, ANSI_DIM);
@@ -3148,6 +3625,81 @@ tui_render_frame(tui_app_t* app)
             }
             vl_push_owned(&ap_lines, bar.data ? bar.data : strdup(""));
         }
+    } else if (app->modal_kind != MODAL_NONE) {
+        int fidx[256];
+        int fcnt = tui_modal_filtered_indices(app, fidx, 256);
+        if (app->modal_sel >= fcnt) {
+            app->modal_sel = fcnt > 0 ? fcnt - 1 : 0;
+        }
+        if (app->modal_sel < 0) {
+            app->modal_sel = 0;
+        }
+        int max_vis = 8;
+        if (app->modal_sel < app->modal_scroll) {
+            app->modal_scroll = app->modal_sel;
+        }
+        if (app->modal_sel >= app->modal_scroll + max_vis) {
+            app->modal_scroll = app->modal_sel - max_vis + 1;
+        }
+        if (app->modal_scroll < 0) {
+            app->modal_scroll = 0;
+        }
+
+        sbuf_t top_hdr = {0};
+        sb_printf(&top_hdr, "╭─ %s ", app->modal_title);
+        int hw = utf8_display_width(top_hdr.data, top_hdr.len);
+        for (int k = hw; k < cols - 1; k++) {
+            sb_append(&top_hdr, "─");
+        }
+        sb_append(&top_hdr, "╮");
+        vl_push_wrapped(&ap_lines, "", ANSI_BOLD ANSI_CYAN, top_hdr.data ? top_hdr.data : "╭─ Select╮", cols);
+        sb_free(&top_hdr);
+
+        if (app->modal_filterable) {
+            sbuf_t fl = {0};
+            sb_printf(&fl, "Filter: %s", app->modal_filter.data ? app->modal_filter.data : "");
+            vl_push_wrapped(&ap_lines, "│ ", ANSI_WHITE, fl.data ? fl.data : "Filter:", cols);
+            sb_free(&fl);
+        }
+
+        if (fcnt == 0) {
+            vl_push_wrapped(&ap_lines, "│ ", ANSI_DIM, "(no matching items)", cols);
+        } else {
+            int end = app->modal_scroll + max_vis;
+            if (end > fcnt) {
+                end = fcnt;
+            }
+            for (int k = app->modal_scroll; k < end; k++) {
+                const tui_modal_item_t* it = &app->modal_items[fidx[k]];
+                bool                    selected = (k == app->modal_sel);
+                sbuf_t                  row = {0};
+                char                    prefix[8];
+                snprintf(prefix, sizeof(prefix), "%s%s ", selected ? "›" : " ", it->active ? "*" : " ");
+                sb_append(&row, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_WHITE);
+                sb_append(&row, "│ ");
+                int w = sb_append_clipped(&row, prefix, cols - 2);
+                w += sb_append_clipped(&row, it->label, cols - 2 - w > 0 ? cols - 2 - w : 0);
+                if (it->desc[0] && w + 3 < cols - 2) {
+                    if (!selected) {
+                        sb_append(&row, ANSI_DIM);
+                    }
+                    w += sb_append_clipped(&row, "  ", cols - 2 - w);
+                    w += sb_append_clipped(&row, it->desc, cols - 2 - w);
+                }
+                sb_append(&row, ANSI_RESET);
+                vl_push_owned(&ap_lines, row.data ? row.data : strdup(""));
+            }
+        }
+
+        sbuf_t bot = {0};
+        sb_append(&bot, "╰─ ↑/↓ select · Enter confirm · Esc cancel ");
+        int bw = utf8_display_width(bot.data, bot.len);
+        for (int k = bw; k < cols - 1; k++) {
+            sb_append(&bot, "─");
+        }
+        sb_append(&bot, "╯");
+        vl_push_wrapped(&ap_lines, "", ANSI_DIM ANSI_CYAN, bot.data ? bot.data : "╰──╯", cols);
+        sb_free(&bot);
     }
 
     /* Composer lines calculation */
@@ -4275,13 +4827,13 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
 
         if (ev->kind == EV_CHAR && ev->utf8_len == 1) {
             char ch = ev->utf8[0];
-            if (ch == 'a' || ch == 'A' || ch == 'y' || ch == 'Y') {
+            if (ch == 'a' || ch == 'A' || ch == 'y' || ch == 'Y' || ch == '1') {
                 tui_resolve_approval(app, AI_APPROVAL_ALLOW_ONCE, "");
-            } else if (ch == 's' || ch == 'S') {
+            } else if (ch == 's' || ch == 'S' || ch == '2') {
                 tui_resolve_approval(app, AI_APPROVAL_ALLOW_SESSION, "");
-            } else if (ch == 'd' || ch == 'D' || ch == 'n' || ch == 'N') {
+            } else if (ch == 'd' || ch == 'D' || ch == 'n' || ch == 'N' || ch == '3') {
                 tui_resolve_approval(app, AI_APPROVAL_DENY, "Denied by user");
-            } else if (ch == 'f' || ch == 'F') {
+            } else if (ch == 'f' || ch == 'F' || ch == '4') {
                 pthread_mutex_lock(&app->state_lock);
                 app->approval_feedback_mode = true;
                 sb_clear(&app->feedback_input);
@@ -4290,21 +4842,65 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
             }
         } else if (ev->kind == EV_TAB || ev->kind == EV_RIGHT) {
             pthread_mutex_lock(&app->state_lock);
-            app->approval_btn_idx = (ap_btn + 1) % 3;
+            app->approval_btn_idx = (ap_btn + 1) % 4;
             app->dirty = true;
             pthread_mutex_unlock(&app->state_lock);
         } else if (ev->kind == EV_LEFT) {
             pthread_mutex_lock(&app->state_lock);
-            app->approval_btn_idx = (ap_btn + 2) % 3;
+            app->approval_btn_idx = (ap_btn + 3) % 4;
             app->dirty = true;
             pthread_mutex_unlock(&app->state_lock);
         } else if (ev->kind == EV_ENTER) {
-            ai_approval_decision_t dec =
-                ap_btn == 0 ? AI_APPROVAL_ALLOW_ONCE
-                            : (ap_btn == 1 ? AI_APPROVAL_ALLOW_SESSION : AI_APPROVAL_DENY);
-            tui_resolve_approval(app, dec, dec == AI_APPROVAL_DENY ? "Denied by user" : "");
+            if (ap_btn == 3) {
+                pthread_mutex_lock(&app->state_lock);
+                app->approval_feedback_mode = true;
+                sb_clear(&app->feedback_input);
+                app->dirty = true;
+                pthread_mutex_unlock(&app->state_lock);
+            } else {
+                ai_approval_decision_t dec =
+                    ap_btn == 0 ? AI_APPROVAL_ALLOW_ONCE
+                                : (ap_btn == 1 ? AI_APPROVAL_ALLOW_SESSION : AI_APPROVAL_DENY);
+                tui_resolve_approval(app, dec, dec == AI_APPROVAL_DENY ? "Denied by user" : "");
+            }
         }
         /* EV_UP, EV_DOWN, EV_SHIFT_TAB, EV_MOUSE_OTHER, EV_UNKNOWN_SEQ safely ignored */
+        return;
+    }
+
+    /* Interactive modal pickers */
+    if (app->modal_kind != MODAL_NONE) {
+        int idx_map[256];
+        int fcnt = tui_modal_filtered_indices(app, idx_map, 256);
+        if (ev->kind == EV_ESC || ev->kind == EV_CTRL_C) {
+            tui_modal_close(app);
+        } else if (ev->kind == EV_UP) {
+            if (fcnt > 0) {
+                app->modal_sel = (app->modal_sel + fcnt - 1) % fcnt;
+                app->dirty = true;
+            }
+        } else if (ev->kind == EV_DOWN) {
+            if (fcnt > 0) {
+                app->modal_sel = (app->modal_sel + 1) % fcnt;
+                app->dirty = true;
+            }
+        } else if (ev->kind == EV_ENTER) {
+            tui_modal_apply_selected(app);
+        } else if (app->modal_filterable && ev->kind == EV_BACKSPACE) {
+            if (app->modal_filter.len > 0 && app->modal_filter.data) {
+                size_t p = utf8_prev_char(app->modal_filter.data, app->modal_filter.len);
+                app->modal_filter.data[p] = '\0';
+                app->modal_filter.len = p;
+                app->modal_sel = 0;
+                app->modal_scroll = 0;
+                app->dirty = true;
+            }
+        } else if (app->modal_filterable && ev->kind == EV_CHAR && ev->utf8_len > 0) {
+            sb_append_n(&app->modal_filter, ev->utf8, ev->utf8_len);
+            app->modal_sel = 0;
+            app->modal_scroll = 0;
+            app->dirty = true;
+        }
         return;
     }
 
@@ -4655,6 +5251,10 @@ pico_tui_run(const pico_tui_options_t* opts)
     } else if (model_eff[0]) {
         snprintf(app.model, sizeof(app.model), "%s", model_eff);
     }
+    if (opts->reasoning_effort && opts->reasoning_effort[0] &&
+        strcmp(opts->reasoning_effort, "auto") != 0) {
+        snprintf(app.reasoning_effort, sizeof(app.reasoning_effort), "%s", opts->reasoning_effort);
+    }
 
     if (pipe(app.wake_pipe) == 0) {
         for (int k = 0; k < 2; k++) {
@@ -4886,6 +5486,8 @@ pico_tui_run(const pico_tui_options_t* opts)
     sb_free(&app.active_shell_cmd);
     sb_free(&app.active_asst_acc);
     sb_free(&app.feedback_input);
+    sb_free(&app.modal_filter);
+    free(app.modal_items);
     csilk_json_free(app.history);
     pico_undo_stack_free(&app.undo_stack);
     ai_approval_session_cache_free(&app.approval_cache);

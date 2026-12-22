@@ -339,6 +339,9 @@ pico_cli_session_save(const pico_cli_session_meta_t* meta, const csilk_json_t* h
     csilk_json_add_string(root, "workspace_root", meta->workspace_root);
     csilk_json_add_string(root, "provider", meta->provider);
     csilk_json_add_string(root, "model", meta->model);
+    if (meta->reasoning_effort[0]) {
+        csilk_json_add_string(root, "reasoning_effort", meta->reasoning_effort);
+    }
     csilk_json_add_string(root, "sandbox", ai_sandbox_mode_to_string(meta->sandbox));
     csilk_json_add_string(root, "approval", ai_approval_policy_to_string(meta->approval));
     int64_t ts = meta->updated_at > 0 ? meta->updated_at : (int64_t)time(NULL);
@@ -382,6 +385,9 @@ parse_session_meta(const csilk_json_t* root, pico_cli_session_meta_t* out_meta)
     }
     if ((s = csilk_json_get_string(root, "model")) != NULL) {
         snprintf(out_meta->model, sizeof(out_meta->model), "%s", s);
+    }
+    if ((s = csilk_json_get_string(root, "reasoning_effort")) != NULL) {
+        snprintf(out_meta->reasoning_effort, sizeof(out_meta->reasoning_effort), "%s", s);
     }
     s = csilk_json_get_string(root, "sandbox");
     out_meta->sandbox = s ? ai_sandbox_mode_from_string(s) : AI_SANDBOX_WORKSPACE_WRITE;
@@ -976,7 +982,38 @@ cmp_file_cand(const void* a, const void* b)
     if (ca->score != cb->score) {
         return ca->score - cb->score;
     }
+    size_t la = strlen(ca->path);
+    size_t lb = strlen(cb->path);
+    if (la != lb) {
+        return (la < lb) ? -1 : 1;
+    }
     return strcmp(ca->path, cb->path);
+}
+
+/* Case-insensitive fuzzy subsequence score; returns -1 if query is not a subsequence. */
+static int
+fuzzy_subseq_score(const char* rel, const char* query)
+{
+    size_t qi = 0;
+    int    score = 30;
+    int    prev_idx = -1;
+    for (int ri = 0; rel[ri] && query[qi]; ri++) {
+        if (tolower((unsigned char)rel[ri]) == tolower((unsigned char)query[qi])) {
+            if (prev_idx >= 0) {
+                int gap = ri - prev_idx - 1;
+                score += (gap < 8 ? gap : 8);
+            } else {
+                score += (ri < 12 ? ri : 12);
+            }
+            if (ri == 0 || rel[ri - 1] == '/' || rel[ri - 1] == '_' || rel[ri - 1] == '-' ||
+                rel[ri - 1] == '.') {
+                score -= 2;
+            }
+            prev_idx = ri;
+            qi++;
+        }
+    }
+    return query[qi] == '\0' ? (score < 21 ? 21 : score) : -1;
 }
 
 static void
@@ -1023,11 +1060,15 @@ scan_files_walk(const char*   root_real,
             if (strncasecmp(rel, query, qlen) == 0) {
                 score = 0;
             } else if (strncasecmp(ent->d_name, query, qlen) == 0) {
-                score = 1;
+                score = 10;
             } else if (strcasestr_local(rel, query) != NULL) {
-                score = 2;
+                score = 20;
             } else {
-                continue;
+                int fz = fuzzy_subseq_score(rel, query);
+                if (fz < 0) {
+                    continue;
+                }
+                score = fz;
             }
         }
         if (*count >= *cap) {
@@ -1075,6 +1116,129 @@ pico_cli_find_workspace_files(const char* workspace_root,
     }
     free(cands);
     return take;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Persistent input history (~/.pico-agent/history.jsonl)                     */
+/* -------------------------------------------------------------------------- */
+
+static bool
+get_history_path(char* out, size_t cap)
+{
+    const char* env_file = getenv("PICO_AGENT_HISTORY_FILE");
+    if (env_file && env_file[0]) {
+        return snprintf(out, cap, "%s", env_file) < (int)cap;
+    }
+    const char* env_sdir = getenv("PICO_AGENT_SESSION_DIR");
+    if (env_sdir && env_sdir[0]) {
+        return snprintf(out, cap, "%s/history.jsonl", env_sdir) < (int)cap;
+    }
+    const char* home = getenv("HOME");
+    if (home && home[0]) {
+        return snprintf(out, cap, "%s/.pico-agent/history.jsonl", home) < (int)cap;
+    }
+    return snprintf(out, cap, "/tmp/pico-agent-history.jsonl") < (int)cap;
+}
+
+size_t
+pico_cli_history_load(char** out_items, size_t max_items)
+{
+    if (!out_items || max_items == 0) {
+        return 0;
+    }
+    char path[PATH_MAX];
+    if (!get_history_path(path, sizeof(path))) {
+        return 0;
+    }
+    FILE* fp = fopen(path, "rb");
+    if (!fp) {
+        return 0;
+    }
+    size_t cap = max_items;
+    char** ring = (char**)calloc(cap, sizeof(char*));
+    if (!ring) {
+        fclose(fp);
+        return 0;
+    }
+    size_t count = 0;
+    char*  line = NULL;
+    size_t lcap = 0;
+    ssize_t n;
+    while ((n = getline(&line, &lcap, fp)) >= 0) {
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) {
+            line[--n] = '\0';
+        }
+        if (n == 0) {
+            continue;
+        }
+        csilk_json_t* obj = csilk_json_parse(line);
+        const char*   txt = obj ? csilk_json_get_string(obj, "text") : NULL;
+        if (txt && txt[0]) {
+            if (count > 0 && strcmp(ring[(count - 1) % cap], txt) == 0) {
+                csilk_json_free(obj);
+                continue;
+            }
+            size_t slot = count % cap;
+            free(ring[slot]);
+            ring[slot] = strdup(txt);
+            if (ring[slot]) {
+                count++;
+            }
+        }
+        csilk_json_free(obj);
+    }
+    free(line);
+    fclose(fp);
+
+    size_t take = count < cap ? count : cap;
+    size_t start = count > cap ? (count - cap) : 0;
+    for (size_t i = 0; i < take; i++) {
+        out_items[i] = ring[(start + i) % cap];
+        ring[(start + i) % cap] = NULL;
+    }
+    for (size_t i = 0; i < cap; i++) {
+        free(ring[i]);
+    }
+    free(ring);
+    return take;
+}
+
+int
+pico_cli_history_append(const char* line)
+{
+    if (!line || !line[0]) {
+        return 0;
+    }
+    char path[PATH_MAX];
+    if (!get_history_path(path, sizeof(path))) {
+        return -1;
+    }
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s", path);
+    char* slash = strrchr(dir, '/');
+    if (slash && slash != dir) {
+        *slash = '\0';
+        (void)ensure_dir_recursive(dir, 0700);
+    }
+    csilk_json_t* obj = csilk_json_object();
+    csilk_json_add_string(obj, "text", line);
+    size_t jlen = 0;
+    char*  json = csilk_json_serialize(obj, &jlen);
+    csilk_json_free(obj);
+    if (!json || jlen == 0) {
+        free(json);
+        return -1;
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if (fd < 0) {
+        free(json);
+        return -1;
+    }
+    ssize_t w1 = write(fd, json, jlen);
+    ssize_t w2 = write(fd, "\n", 1);
+    close(fd);
+    free(json);
+    return (w1 == (ssize_t)jlen && w2 == 1) ? 0 : -1;
 }
 
 /* -------------------------------------------------------------------------- */

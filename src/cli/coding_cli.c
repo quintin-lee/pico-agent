@@ -157,6 +157,7 @@ typedef struct {
     ai_approval_policy_t approval;
     const char*          model;
     const char*          provider;
+    const char*          reasoning_effort;
     const char*          config_path;
     const char*          resume_id;
     bool                 continue_latest;
@@ -180,6 +181,7 @@ print_exec_usage(void)
            "  --plan              Shortcut: --sandbox read-only --approval on-request\n"
            "  --model <name>      Override model name\n"
            "  --provider <id>     Override provider id\n"
+           "  --effort <level>    Reasoning effort: auto | low | medium | high\n"
            "  --max-turns <n>     Max agent iterations (default: 40)\n"
            "  --config <path>     Path to ai.json config file\n"
            "  --thinking          Enable reasoning/thinking output\n"
@@ -200,6 +202,7 @@ print_cli_usage(void)
            "  --plan              Shortcut: --sandbox read-only --approval on-request\n"
            "  --model <name>      Override model name\n"
            "  --provider <id>     Override provider id\n"
+           "  --effort <level>    Reasoning effort: auto | low | medium | high\n"
            "  --max-turns <n>     Max agent iterations (default: 40)\n"
            "  --config <path>     Path to ai.json config file\n"
            "  --thinking          Enable reasoning/thinking output\n"
@@ -244,6 +247,8 @@ parse_cli_opts(int argc, char** argv, cli_opts_t* opts, bool allow_positional)
             opts->model = argv[++i];
         } else if (strcmp(a, "--provider") == 0 && i + 1 < argc) {
             opts->provider = argv[++i];
+        } else if (strcmp(a, "--effort") == 0 && i + 1 < argc) {
+            opts->reasoning_effort = argv[++i];
         } else if (strcmp(a, "--config") == 0 && i + 1 < argc) {
             opts->config_path = argv[++i];
         } else if ((strcmp(a, "--continue") == 0 || strcmp(a, "-c") == 0)) {
@@ -682,6 +687,7 @@ run_single_turn(const char*                  workspace_root,
                 ai_approval_policy_t         approval,
                 const char*                  provider,
                 const char*                  model,
+                const char*                  reasoning_effort,
                 int                          max_turns,
                 bool                         enable_thinking,
                 bool                         json_output,
@@ -722,6 +728,9 @@ run_single_turn(const char*                  workspace_root,
     }
     if (model && model[0]) {
         snprintf(rctx.model_name, sizeof(rctx.model_name), "%s", model);
+    }
+    if (reasoning_effort && reasoning_effort[0] && strcmp(reasoning_effort, "auto") != 0) {
+        snprintf(rctx.reasoning_effort, sizeof(rctx.reasoning_effort), "%s", reasoning_effort);
     }
     if (enable_thinking) {
         rctx.has_enable_thinking = true;
@@ -894,6 +903,7 @@ pico_cli_run_exec(int argc, char** argv)
                               opts.approval,
                               opts.provider,
                               opts.model,
+                              opts.reasoning_effort,
                               opts.max_turns,
                               opts.enable_thinking,
                               opts.json_output,
@@ -943,6 +953,7 @@ pico_cli_run_interactive(int argc, char** argv)
             .approval = opts.approval,
             .provider = opts.provider,
             .model = opts.model,
+            .reasoning_effort = opts.reasoning_effort,
             .max_turns = opts.max_turns,
             .enable_thinking = opts.enable_thinking,
             .resume_session_id = opts.resume_id,
@@ -970,6 +981,7 @@ pico_cli_run_interactive(int argc, char** argv)
 
     char                 cur_model[128] = {0};
     char                 cur_provider[64] = {0};
+    char                 cur_effort[16] = {0};
     ai_sandbox_mode_t    cur_sandbox = opts.sandbox;
     ai_approval_policy_t cur_approval = opts.approval;
     bool                 cur_thinking = opts.enable_thinking;
@@ -982,6 +994,9 @@ pico_cli_run_interactive(int argc, char** argv)
     }
     if (opts.provider) {
         snprintf(cur_provider, sizeof(cur_provider), "%s", opts.provider);
+    }
+    if (opts.reasoning_effort && strcmp(opts.reasoning_effort, "auto") != 0) {
+        snprintf(cur_effort, sizeof(cur_effort), "%s", opts.reasoning_effort);
     }
 
     if (opts.resume_id || opts.continue_latest) {
@@ -1045,6 +1060,7 @@ pico_cli_run_interactive(int argc, char** argv)
                         cur_approval,
                         cur_provider,
                         cur_model,
+                        cur_effort,
                         opts.max_turns,
                         cur_thinking,
                         false,
@@ -1190,6 +1206,20 @@ pico_cli_run_interactive(int argc, char** argv)
         } else if (strncmp(line, "/provider ", 10) == 0) {
             snprintf(cur_provider, sizeof(cur_provider), "%s", line + 10);
             printf("Provider set to: %s\n", cur_provider);
+        } else if (strcmp(line, "/effort") == 0) {
+            printf("Reasoning effort: %s\n", cur_effort[0] ? cur_effort : "auto");
+        } else if (strncmp(line, "/effort ", 8) == 0) {
+            const char* ef = line + 8;
+            if (strcmp(ef, "auto") == 0) {
+                cur_effort[0] = '\0';
+                printf("Reasoning effort: auto\n");
+            } else if (strcmp(ef, "low") == 0 || strcmp(ef, "medium") == 0 ||
+                       strcmp(ef, "high") == 0) {
+                snprintf(cur_effort, sizeof(cur_effort), "%s", ef);
+                printf("Reasoning effort: %s\n", cur_effort);
+            } else {
+                printf("Invalid effort: %s (expected auto | low | medium | high)\n", ef);
+            }
         } else if (strcmp(line, "/thinking") == 0) {
             cur_thinking = !cur_thinking;
             printf("Thinking mode: %s\n", cur_thinking ? "ON" : "OFF");
@@ -1360,6 +1390,7 @@ pico_cli_run_interactive(int argc, char** argv)
                             cur_approval,
                             cur_provider,
                             cur_model,
+                            cur_effort,
                             opts.max_turns,
                             cur_thinking,
                             false,

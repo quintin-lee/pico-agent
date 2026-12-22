@@ -23,6 +23,7 @@ typedef struct {
     char                 workspace_root[PATH_MAX];
     char                 provider[64];
     char                 model[128];
+    char                 reasoning_effort[16];
     ai_sandbox_mode_t    sandbox;
     ai_approval_policy_t approval;
     int64_t              updated_at;
@@ -97,6 +98,13 @@ size_t pico_cli_find_workspace_files(const char* workspace_root,
                                      const char* query,
                                      char**      out_paths,
                                      size_t      max_results);
+
+/* -------------------------------------------------------------------------- */
+/* Persistent input history (~/.pico-agent/history.jsonl)                     */
+/* -------------------------------------------------------------------------- */
+
+size_t pico_cli_history_load(char** out_items, size_t max_items);
+int    pico_cli_history_append(const char* line);
 
 /* -------------------------------------------------------------------------- */
 /* Formatting, git summary, export, clipboard, provider/model helpers         */

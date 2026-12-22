@@ -13,6 +13,7 @@ typedef struct {
     ai_approval_policy_t approval;
     const char*          provider;
     const char*          model;
+    const char*          reasoning_effort;
     int                  max_turns;
     bool                 enable_thinking;
     const char*          resume_session_id;

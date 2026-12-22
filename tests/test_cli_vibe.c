@@ -168,6 +168,27 @@ main(void)
     assert(strcmp(found[0], "src/hello.c") == 0);
     free(found[0]);
 
+    /* 4b. Fuzzy subsequence @file matching */
+    size_t fz_cnt = pico_cli_find_workspace_files(ws, "shc", found, 16);
+    assert(fz_cnt >= 1);
+    assert(strcmp(found[0], "src/hello.c") == 0);
+    for (size_t i = 0; i < fz_cnt; i++) {
+        free(found[i]);
+    }
+
+    /* 4c. Persistent input history round-trip */
+    assert(pico_cli_history_append("first prompt\nline 2") == 0);
+    assert(pico_cli_history_append("first prompt\nline 2") == 0);
+    assert(pico_cli_history_append("second prompt") == 0);
+    char* hitems[8] = {0};
+    size_t hcnt = pico_cli_history_load(hitems, 8);
+    assert(hcnt == 2);
+    assert(strcmp(hitems[0], "first prompt\nline 2") == 0);
+    assert(strcmp(hitems[1], "second prompt") == 0);
+    for (size_t i = 0; i < hcnt; i++) {
+        free(hitems[i]);
+    }
+
     /* 5. Tool call & result formatting (no false-positive error on file text containing "error") */
     char tbuf[256];
     pico_cli_format_tool_call("read_file", "{\"path\":\"src/main.c\",\"start_line\":10,\"end_line\":20}", tbuf, sizeof(tbuf));

@@ -39,6 +39,7 @@ typedef struct {
     double top_p;
     bool   has_enable_thinking;
     bool   enable_thinking;
+    char   reasoning_effort[16];
     bool   disable_stream;
 
     /* 6. 限制、统计与取消 */

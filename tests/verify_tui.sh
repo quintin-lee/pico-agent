@@ -146,6 +146,8 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     os.write(master, b"/model\r")
     buf += read_for(master, 0.25)
     assert "providers" in buf.lower() or "openai" in buf.lower(), "/model listing missing"
+    os.write(master, b"\x1b")
+    read_for(master, 0.15)
 
     os.write(master, b"/status\r")
     buf += read_for(master, 0.25)
