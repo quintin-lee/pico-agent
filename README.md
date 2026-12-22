@@ -106,19 +106,23 @@ A single binary selects its runtime mode via subcommand:
 | Subcommand | Purpose | Typical scenario |
 |---|---|---|
 | `serve` (default) | Start HTTP/SSE service | Cloud/server deployment, Web & Desktop clients connect |
-| `exec` | Non-interactive one-shot execution | CI / script automation, e.g. `pico-agent exec --auto --output-schema schema.json -o out.json "audit repo"` or `exec resume --last` |
+| `exec` | Non-interactive one-shot execution | CI / script automation, e.g. `pico-agent exec --auto --search -i ui.png --output-schema schema.json -o out.json "audit repo"` or `exec resume --last` |
 | `cli` | Interactive REPL / full-screen TUI | Local development; enters full-screen ANSI/termios TUI in interactive terminals |
 | `resume` / `fork` | Resume or branch a saved session | `pico-agent resume --last`, `pico-agent fork <session-id>` |
 | `review` | Read-only git code review | `pico-agent review --uncommitted`, `--base main`, or `--commit <sha>` |
 | `mcp` | Manage local MCP servers | `pico-agent mcp list\|add\|remove\|test` (stored in `~/.pico-agent/mcp.json`) |
+| `sandbox` | Run a command directly in sandbox | `pico-agent sandbox -s read-only -- make test` (applies `bwrap` + env scrubbing) |
+| `config` | Inspect/update layered coding config | `pico-agent config show --json`, `config set model gpt-5-codex`, `config profiles` |
+| `completion` | Generate shell completions | `pico-agent completion bash\|zsh\|fish` |
+| `apply` | Apply patch directly without LLM | `pico-agent apply -C /repo < change.patch` (supports Codex `*** Begin Patch`) |
 | `app-server` | JSON-RPC sidecar | Tauri desktop local coding workbench, paired with the "Local Workbench" button on login page |
 | `runner` | Cloud service + local Runner | Dev machine as Runner bound to a cloud account; Web/Desktop drives the local codebase |
 
 ### Examples
 
 ```bash
-# Interactive full-screen TUI (Codex-style short flags, profile, extra writable dir)
-./build/pico-agent cli -C /path/to/repo --add-dir /path/to/shared --effort high -p default
+# Interactive full-screen TUI (Codex-style short flags, profile, extra writable dir, web search, image)
+./build/pico-agent cli -C /path/to/repo --add-dir /path/to/shared --effort high --search -i shot.png -p default
 
 # Resume or fork the latest session for the current workspace
 ./build/pico-agent resume -C /path/to/repo --last
@@ -132,15 +136,22 @@ A single binary selects its runtime mode via subcommand:
 ./build/pico-agent mcp list
 ./build/pico-agent mcp test my-server
 
-# Non-interactive one-shot execution with structured JSON output and resume
-./build/pico-agent exec -C /path/to/repo --full-auto --output-schema schema.json -o result.json \
-  -c max_turns=25 "audit build warnings"
+# Run sandboxed commands directly, inspect/update config, generate completions, or apply patches
+./build/pico-agent sandbox -C /path/to/repo -s read-only --verbose -- sh -c 'echo ok'
+./build/pico-agent config set model gpt-5-codex
+./build/pico-agent config show --json
+./build/pico-agent completion bash > /etc/bash_completion.d/pico-agent
+./build/pico-agent apply -C /path/to/repo - < multi_file.patch
+
+# Non-interactive one-shot execution with real JSON Schema validation, web search, image analysis, and notify hook
+./build/pico-agent exec -C /path/to/repo --full-auto --search -i screen.png --output-schema schema.json -o result.json \
+  -c max_turns=25 -c notify='printf "%s\n" "$1" >> ~/.pico-agent/notify.log' "audit build warnings"
 ./build/pico-agent exec resume --last -C /path/to/repo "now summarize the top 2 fixes"
 
 # Non-TTY / piped fallback to line-oriented REPL
 ./build/pico-agent cli -C /path/to/repo --plain
 
-# Desktop local workbench (JSON-RPC sidecar)
+# Desktop local workbench (JSON-RPC sidecar with config/update, session/compact, session/undo, process/*, review/start)
 ./build/pico-agent app-server --cwd /path/to/repo --sandbox workspace-write --approval on-request
 
 # Cloud service + local Runner
@@ -151,23 +162,23 @@ JWT_SECRET='...' ./build/pico-agent serve --port 8080
 
 ### Interactive TUI Highlights
 
-- **Rendering:** Codex-style rounded welcome card, synchronized flicker-free frame rendering, row-positioned clear-first output (no last-column erasure), live working status row with active plan progress, live `update_plan` checklist panel (`✔`/`▶`/`○`), context window gauge (`ctx %`), per-tool elapsed timers, colorized diffs with `(+N -M)` stats, rich Markdown (inline styles, links, aligned tables), and keyword/string/comment syntax highlighting inside fenced code blocks.
+- **Rendering:** Codex-style rounded welcome card, synchronized flicker-free frame rendering, row-positioned clear-first output (no last-column erasure), live working status row with active plan progress, live `update_plan` checklist panel (`✔`/`▶`/`○`), context window gauge (`ctx %`), `[img:N]` attachment badge, per-tool elapsed timers, colorized diffs with `(+N -M)` stats, rich Markdown (inline styles, links, aligned tables), and keyword/string/comment syntax highlighting inside fenced code blocks.
 - **Interactive modal pickers:** `/model` (with live filtering), `/resume` (with relative timestamps), `/approvals` (`/permissions`), `/effort`, `/skills` (inserts `$skill-name`), `/mcp` (inspects & tests local MCP servers), and `Ctrl+R` persistent history search.
-- **Workflow commands:** `/review [ref]`, `/diff [file]`, `/undo`, `/compact` (LLM summary with heuristic fallback), `/fork`, `/status` (shows `AGENTS.md`, skills, MCP, and `--add-dir` counts), `/export`, `/copy`, `/init`, `/new` (`/clear`), `!<cmd>` shell passthrough, fuzzy `@file` Tab completion, and `$skill-name` prompt expansion.
+- **Workflow commands:** `/review [ref]`, `/diff [file]`, `/undo [n]`, `/compact` (LLM summary with heuristic fallback + automatic compaction at `auto_compact_pct`), `/search [on|off]`, `/image <path|clear>`, `/ps [stop <id|all>]`, `/add-dir <dir>`, `/config`, `/fork`, `/status` (shows `AGENTS.md`, skills, MCP, `--add-dir`, web search, bg procs, undo turns, and auto-compact counts), `/export`, `/copy`, `/init`, `/new` (`/clear`), `!<cmd>` shell passthrough, fuzzy `@file` and `$skill` Tab completion, `$skill-name` prompt expansion, and optional terminal bell / `notify` hooks.
 - **Keybindings:** `Shift+Tab` (cycle `PLAN` / `EDIT` / `AUTO`), prompt queueing while a turn is running (`Alt+↑` to edit queued prompt), `Esc` to interrupt, `Ctrl+G` to compose in `$VISUAL` / `$EDITOR`, `Ctrl+O` to expand/collapse outputs & diffs, `Ctrl+T` to toggle thinking, word-wise navigation/deletion (`Ctrl+←/→`, `Alt+B/F/D/Backspace`), and `1`–`4` / `a`/`s`/`d`/`f` approval shortcuts.
 
-Seven built-in coding tools (`read_file` / `list_dir` / `find_files` / `search_files` / `apply_patch` / `shell_exec` / `update_plan`), with atomic multi-file Codex `*** Begin Patch` and fuzzy hunk matching, single-file delete, `search_files` flags (`case_insensitive`, `literal`, `files_only`, `context_lines`), path traversal and `.git` protection (`bwrap` read-only mounts for `.git/hooks` and `.git/config`), `--add-dir` extra writable directories, hardened ExecPolicy rules (`allow` / `prompt` / `forbid` and no prefix caching on chained shell commands), real `on-failure` unsandboxed escalation, hierarchical `AGENTS.override.md` / `AGENTS.md` / `CLAUDE.md` discovery, local `SKILL.md` discovery, layered `config.json` + profiles (`-p` / `-c key=value`), and local stdio/HTTP MCP server integration. Remote HTTP conversation **does not** expose host coding tools by default; they are only enabled in the explicit local modes (`cli`, `exec`, `resume`, `fork`, `review`, `app-server`, `runner`).
+Twelve built-in coding tools (`read_file` / `list_dir` / `find_files` / `search_files` / `apply_patch` / `shell_exec` / `shell_start` / `shell_poll` / `shell_stop` / `view_image` / `delegate_task` / `update_plan`, plus optional `--search` toggle for `web_search` and `fetch_webpage`), featuring atomic multi-file Codex `*** Begin Patch` and fuzzy hunk matching, single-file delete, `search_files` flags (`case_insensitive`, `literal`, `files_only`, `context_lines`), managed background shells with stdin/poll/stop, magic-byte Vision image analysis (`PNG`/`JPEG`/`GIF`/`WEBP`), bounded depth-1 subagent delegation, path traversal and `.git` protection (`bwrap` with `--unshare-pid` and read-only mounts for `.git/hooks` and `.git/config` across workspace & `--add-dir` roots), `shell_environment_policy` secret scrubbing (`core`/`all`/`none` with `include`/`exclude`/`set`), hardened chained ExecPolicy rules (`allow` / `prompt` / `forbid` across `&&`/`||`/`;`/`|` segments with leading env-assignment stripping), real `on-failure` unsandboxed escalation, real JSON Schema validation for `exec --output-schema`, hierarchical `AGENTS.override.md` / `AGENTS.md` / `CLAUDE.md` discovery, local `SKILL.md` discovery, layered `config.json` + profiles (`-p` / `-c key=value` incl. `web_search`, `auto_compact_pct`, `bell`, `notify`, `shell_environment_policy`), and local stdio/HTTP MCP server integration. Remote HTTP conversation **does not** expose host coding tools by default; they are only enabled in the explicit local modes (`cli`, `exec`, `resume`, `fork`, `review`, `app-server`, `runner`).
 
 ### Verification
 
 ```bash
-# Unit tests, real-PTY checks, Codex CLI subcommand checks, and full 14-scenario mock-LLM E2E TUI suite
+# Unit tests, real-PTY checks, Codex CLI subcommand checks (sandbox/config/completion/apply/--search/-i/notify), and full 16-scenario mock-LLM E2E TUI suite
 ./tests/verify_tui.sh
 
-# Coding core, sandbox, hierarchical AGENTS.md, local SKILL.md, config/exec_policy, and local stdio MCP E2E verification
+# Coding core, sandbox env scrubbing, bwrap, chained ExecPolicy, bg shells, image encoding, subagent limits, AGENTS.md, SKILL.md, and local stdio MCP verification
 ./tests/verify_commit1.sh
 
-# app-server JSON-RPC check (plus optional Rust/Web checks)
+# app-server JSON-RPC parity check (config/update, session/compact, session/undo, process/*, plus optional Rust/Web checks)
 ./tests/verify_commit2.sh
 ```
 
