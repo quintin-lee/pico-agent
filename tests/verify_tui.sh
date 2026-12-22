@@ -118,23 +118,18 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     os.close(slave)
 
     buf = read_for(master, 0.5)
-    assert "\x1b[?1049h" in buf, "TUI did not enter alternate screen"
+    assert "\x1b[?1049h" not in buf, "Inline TUI must not enter alternate screen"
     assert "pico-agent TUI" in buf, f"Missing TUI header: {buf[:300]!r}"
     assert "workspace-write" in buf, "Missing default sandbox mode in header"
     assert "on-request" in buf, "Missing default approval policy in header"
-    assert "\x1b[?1000h" in buf, "Default TUI should enable mouse wheel scrolling"
-    assert "\x1b[?1006h" in buf, "Default TUI should enable SGR mouse reporting"
+    assert "\x1b[?1000h" not in buf, "Inline TUI must not enable mouse reporting (native scroll + drag selection)"
+    assert "\x1b[?1006h" not in buf, "Inline TUI must not enable SGR mouse reporting"
     assert "\x1b[?2004h" in buf, "Bracketed paste should still be enabled"
-    assert "\x1b[?1007l" not in buf, "Default TUI must not disable alternate-screen wheel scrolling on startup"
 
-    # Toggle mouse scrolling live via /mouse off and /mouse on
-    os.write(master, b"/mouse off\r")
+    # /mouse explains inline scrollback mode keeps wheel scrolling + drag selection native
+    os.write(master, b"/mouse\r")
     buf += read_for(master, 0.25)
-    assert "Mouse wheel scrolling: OFF" in buf, "/mouse off message missing"
-    assert "\x1b[?1007l" in buf, "/mouse off did not emit alternate scroll disable seq"
-    os.write(master, b"/mouse on\r")
-    buf += read_for(master, 0.25)
-    assert "Mouse wheel scrolling: ON" in buf, "/mouse on message missing"
+    assert "Inline scrollback mode" in buf, "/mouse inline mode message missing"
 
     # Shift+Tab cycles mode: EDIT -> AUTO -> PLAN -> EDIT
     os.write(master, b"\x1b[Z")
@@ -143,7 +138,7 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
 
     os.write(master, b"/help\r")
     buf += read_for(master, 0.25)
-    assert "/sandbox" in buf and "PgUp/PgDn" in buf, "/help output missing in TUI"
+    assert "/sandbox" in buf and "Ctrl+O" in buf, "/help output missing in TUI"
 
     os.write(master, b"/debug-config\r")
     buf += read_for(master, 0.25)
@@ -270,8 +265,8 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
 
     rc = proc.wait(timeout=5)
     assert rc == 0, f"TUI exited with code {rc}"
-    assert "\x1b[?1049l" in buf, "TUI did not restore alternate screen on exit"
-    assert "\x1b[?1007h" in buf, "TUI did not restore alternate-screen scroll mode on exit"
+    assert "\x1b[?1049l" not in buf, "Inline TUI must not emit alternate screen exit seq"
+    assert "\x1b[?2004l" in buf and "\x1b[?25h" in buf, "TUI did not restore bracketed paste/cursor on exit"
     print("PTY command/vibe/resize/exit test PASSED.")
 
     # Test 2: Ctrl+D exit
@@ -293,11 +288,10 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     os.close(master2)
     rc2 = proc2.wait(timeout=5)
     assert rc2 == 0, f"TUI Ctrl+D exited with {rc2}"
-    assert "\x1b[?1049l" in out2, "TUI did not restore terminal on Ctrl+D"
-    assert "\x1b[?1007h" in out2, "TUI Ctrl+D did not restore alternate-screen scroll mode"
+    assert "\x1b[?2004l" in out2 and "\x1b[?25h" in out2, "TUI did not restore terminal on Ctrl+D"
     print("PTY Ctrl+D exit test PASSED.")
 
-    # Test 2b: Opt-out mouse reporting with -c tui_mouse_scroll=false
+    # Test 2b: -c tui_mouse_scroll=false stays cleanly in inline mode
     master2b, slave2b = pty.openpty()
     set_winsize(slave2b, 24, 80)
     proc2b = subprocess.Popen(
@@ -311,18 +305,17 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     )
     os.close(slave2b)
     out2b = read_for(master2b, 0.5)
-    assert "\x1b[?1049h" in out2b, "Opt-out TUI did not enter alternate screen"
-    assert "\x1b[?1000h" not in out2b and "\x1b[?1006h" not in out2b, "Opt-out TUI must not enable mouse reporting"
-    assert "\x1b[?1007l" in out2b, "Opt-out TUI did not disable alternate-screen wheel-to-arrow"
-    assert "pico-agent TUI" in out2b, "Opt-out TUI did not render header"
+    assert "\x1b[?1049h" not in out2b, "Inline TUI must not enter alternate screen"
+    assert "\x1b[?1000h" not in out2b and "\x1b[?1006h" not in out2b, "Inline TUI must not enable mouse reporting"
+    assert "pico-agent TUI" in out2b, "Inline TUI did not render header"
     os.write(master2b, b"/exit\r")
     tail2b = read_for(master2b, 0.6)
     out2b += tail2b
     os.close(master2b)
     rc2b = proc2b.wait(timeout=5)
-    assert rc2b == 0, f"Opt-out TUI exited with {rc2b}"
-    assert "\x1b[?1049l" in out2b and "\x1b[?1006l" in out2b, "Opt-out TUI did not restore terminal"
-    print("PTY opt-out mouse reporting test PASSED.")
+    assert rc2b == 0, f"Inline TUI exited with {rc2b}"
+    assert "\x1b[?2004l" in out2b and "\x1b[?25h" in out2b, "Inline TUI did not restore terminal"
+    print("PTY inline scrollback config test PASSED.")
 
     # Test 2c: Ctrl+Z suspend (SIGSTOP) & SIGCONT resume
     import signal
@@ -339,7 +332,7 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     )
     os.close(slave2c)
     out2c = read_for(master2c, 0.5)
-    assert "\x1b[?1049h" in out2c, "TUI did not enter alt screen before Ctrl+Z"
+    assert "\x1b[?2004h" in out2c, "TUI did not enable bracketed paste before Ctrl+Z"
     os.write(master2c, b"\x1a")
     stopped = False
     for _ in range(30):
@@ -350,10 +343,10 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
         time.sleep(0.05)
     assert stopped, "TUI did not suspend on Ctrl+Z"
     out2c += read_for(master2c, 0.2)
-    assert "\x1b[?1049l" in out2c, "TUI did not restore terminal before suspending"
+    assert "\x1b[?2004l" in out2c, "TUI did not restore terminal before suspending"
     os.kill(proc2c.pid, signal.SIGCONT)
     resumed_out = read_for(master2c, 0.4)
-    assert "\x1b[?1049h" in resumed_out, "TUI did not re-enter alt screen after SIGCONT"
+    assert "\x1b[?2004h" in resumed_out, "TUI did not re-enable bracketed paste after SIGCONT"
     os.write(master2c, b"/exit\r")
     resumed_out += read_for(master2c, 0.6)
     os.close(master2c)
