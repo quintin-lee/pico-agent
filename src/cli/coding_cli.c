@@ -1951,6 +1951,7 @@ run_interactive_with_opts(cli_opts_t* opts)
             .enable_web_search = opts->enable_web_search,
             .auto_compact_pct = cfg.auto_compact_pct,
             .enable_bell = cfg.has_bell ? cfg.bell : false,
+            .enable_mouse_scroll = cfg.tui_mouse_scroll,
             .notify_cmd = cfg.notify_cmd,
             .image_count = opts->image_count,
             .resume_session_id = opts->resume_id,

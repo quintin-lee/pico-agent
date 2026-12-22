@@ -683,7 +683,7 @@ tui_restore_terminal(void)
         return;
     }
     g_term_raw_active = 0;
-    const char* seq = "\x1b[?2026l\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l";
+    const char* seq = "\x1b[?2026l\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?1007h\x1b[?25h\x1b[?1049l";
     ssize_t     r = write(STDOUT_FILENO, seq, strlen(seq));
     (void)r;
     if (g_orig_stderr_fd >= 0) {
@@ -811,6 +811,7 @@ typedef struct {
     bool          enable_web_search;
     int           auto_compact_pct;
     bool          enable_bell;
+    bool          mouse_scroll_enabled;
     char          notify_cmd[512];
     char          pending_images[AI_VISION_MAX_IMAGES][PATH_MAX];
     size_t        pending_image_count;
@@ -6877,7 +6878,7 @@ tui_delete_next_word(tui_app_t* app)
 }
 
 static void
-tui_enter_raw_screen(void)
+tui_enter_raw_screen(bool enable_mouse_scroll)
 {
     struct termios raw = g_orig_termios;
     raw.c_iflag &= ~(unsigned long)(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
@@ -6908,7 +6909,9 @@ tui_enter_raw_screen(void)
                 close(saved_err);
             }
         }
-        const char* enter = "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h";
+        const char* enter = enable_mouse_scroll
+                                ? "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h"
+                                : "\x1b[?1049h\x1b[?2004h\x1b[?1007l";
         ssize_t     r = write(STDOUT_FILENO, enter, strlen(enter));
         (void)r;
     }
@@ -6970,7 +6973,7 @@ tui_open_external_editor(tui_app_t* app)
         }
     }
 
-    tui_enter_raw_screen();
+    tui_enter_raw_screen(app->mouse_scroll_enabled);
     tui_update_winsize(app);
 
     FILE* fp = fopen(tmp_path, "rb");
@@ -7779,6 +7782,7 @@ pico_tui_run(const pico_tui_options_t* opts)
     app.enable_web_search = opts->enable_web_search;
     app.auto_compact_pct = (opts->auto_compact_pct == 0) ? 80 : opts->auto_compact_pct;
     app.enable_bell = opts->enable_bell;
+    app.mouse_scroll_enabled = opts->enable_mouse_scroll;
     coding_context_get_personality(app.personality, sizeof(app.personality));
     if (opts->notify_cmd && opts->notify_cmd[0]) {
         snprintf(app.notify_cmd, sizeof(app.notify_cmd), "%s", opts->notify_cmd);
@@ -7830,7 +7834,7 @@ pico_tui_run(const pico_tui_options_t* opts)
 
     atexit(tui_restore_terminal);
     app.hist_count = (int)pico_cli_history_load(app.input_hist, TUI_MAX_INPUT_HIST);
-    tui_enter_raw_screen();
+    tui_enter_raw_screen(app.mouse_scroll_enabled);
 
     g_fatal_sig = 0;
     g_resize_flag = 0;
