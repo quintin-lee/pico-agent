@@ -230,7 +230,8 @@ def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
             if scenario == "basic_md":
                 emit(make_sse_chunk({"reasoning_content": "THINK_MARKER_STEP1 "}), 0.01)
                 emit(make_sse_chunk({"content": "# 标题测试\n\n"}), 0.01)
-                emit(make_sse_chunk({"content": "这是 **加粗** 和 `inline_code` 中文测试。\n"}), 0.01)
+                emit(make_sse_chunk({"content": "这是 **加粗** *斜体* 和 `inline_code` [文档](https://example.com) 中文测试。\n"}), 0.01)
+                emit(make_sse_chunk({"content": "| Name | Value |\n| --- | --- |\n| foo | 42 |\n| bar | 99 |\n"}), 0.01)
                 emit(make_sse_chunk({"content": "1. 第一项\n2. 第二项\n---\n```c\nint x = 1;\n```\n"}), 0.01)
                 emit(make_sse_chunk({"content": ("X" * 78) + "\n"}), 0.01)
                 emit(
@@ -439,6 +440,19 @@ def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
                 emit(b"data: [DONE]\n\n")
                 return
 
+            if scenario == "queue_test":
+                if step == 1:
+                    for i in range(6):
+                        if not emit(make_sse_chunk({"content": f"q1_{i} "}), 0.08):
+                            return
+                    emit(make_sse_chunk({}, finish="stop"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                emit(make_sse_chunk({"content": f"Q2_REPLY_{step}"}))
+                emit(make_sse_chunk({}, finish="stop"))
+                emit(b"data: [DONE]\n\n")
+                return
+
             if scenario == "resume_extra":
                 emit(make_sse_chunk({"content": f"TURN_REPLY_{step}"}))
                 emit(make_sse_chunk({}, finish="stop"))
@@ -494,7 +508,7 @@ def main() -> int:
                                 "driver": "openai",
                                 "api_key": "sk-mock-key",
                                 "base_url": base_url,
-                                "models": ["mock-coder-1"],
+                                "models": ["mock-coder-1", "mock-coder-2"],
                             }
                         ],
                         "default_provider": "mock",
@@ -523,6 +537,9 @@ def main() -> int:
             s.wait_for("第一项", timeout=8, start_pos=p)
             s.wait_for("int x = 1;", timeout=8, start_pos=p)
             s.wait_for("X" * 78, timeout=8, start_pos=p)
+            s.wait_for("─┼─", timeout=8, start_pos=p)
+            s.wait_for("ctx ", timeout=5, start_pos=p)
+            assert "╭─" in s.raw.decode("utf-8", errors="replace"), "Missing rounded welcome card"
             p_think = s.mark()
             s.write(b"\x14")  # Ctrl+T toggle thinking on
             s.wait_for("THINK_MARKER_STEP1", timeout=5, start_pos=p_think)
@@ -785,6 +802,141 @@ def main() -> int:
             rc_term, out_term = s.close_wait(timeout=5)
             assert rc_term == 0 and "\x1b[?1049l" in out_term and "\x1b[?25h" in out_term
             print("[PASS] 9. Exit paths (double Ctrl+C, PTY EOF, SIGTERM) + full terminal restore")
+
+            # ----------------------------------------------------------------
+            # 10. Codex interactive modals (/model, /effort, /approvals, /resume)
+            # ----------------------------------------------------------------
+            state.set_scenario("resume_extra")
+            s = PtySession([bin_path, "cli", "--cwd", ws], env, rows=24, cols=80)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            # /model modal: filter to mock-coder-2 and select
+            pm = s.mark()
+            s.write(b"/model\r")
+            s.wait_for("Select Model (providers)", timeout=4, start_pos=pm)
+            s.write(b"coder-2\r")
+            s.wait_for("Switched model to: mock/mock-coder-2", timeout=4, start_pos=pm)
+            # /effort modal: move down to high (auto->low->med->high) and select
+            pef = s.mark()
+            s.write(b"/effort\r")
+            s.wait_for("Reasoning Effort", timeout=4, start_pos=pef)
+            s.write(b"\x1b[B\x1b[B\x1b[B\r")
+            s.wait_for("Reasoning effort set to: high", timeout=4, start_pos=pef)
+            # /approvals modal: select AUTO preset (edit -> auto)
+            pap = s.mark()
+            s.write(b"/approvals\r")
+            s.wait_for("Approval & Sandbox Preset", timeout=4, start_pos=pap)
+            s.write(b"\x1b[B\r")
+            s.wait_for("Preset set to AUTO", timeout=4, start_pos=pap)
+            # Send turn and verify model + reasoning_effort transmitted to mock LLM
+            pt = s.mark()
+            s.write(b"modal check prompt\r")
+            s.wait_for("TURN_REPLY_1", timeout=8, start_pos=pt)
+            s.wait_for("● AUTO", timeout=5, start_pos=pt)
+            reqs = state.get_requests()
+            assert reqs[-1].get("model") == "mock-coder-2", f"Expected mock-coder-2, got {reqs[-1].get('model')}"
+            assert reqs[-1].get("reasoning_effort") == "high", (
+                f"Expected reasoning_effort=high, got {reqs[-1].get('reasoning_effort')!r}"
+            )
+            # /resume modal opens and resumes cleanly
+            pr = s.mark()
+            s.write(b"/resume\r")
+            s.wait_for("Resume Session", timeout=4, start_pos=pr)
+            s.write(b"\r")
+            s.wait_for("Resumed session", timeout=4, start_pos=pr)
+            check_sync_frames(s.raw.decode("utf-8", errors="replace"), 24, 80)
+            s.write(b"/exit\r")
+            rc, _ = s.close_wait()
+            assert rc == 0
+            print("[PASS] 10. Interactive modals (/model, /effort, /approvals, /resume) + wire reasoning_effort")
+
+            # ----------------------------------------------------------------
+            # 11. Prompt queueing + Alt+Up edit + Esc-to-interrupt
+            # ----------------------------------------------------------------
+            state.set_scenario("queue_test")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env, rows=24, cols=80)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            pq = s.mark()
+            s.write(b"first slow turn\r")
+            s.wait_for("q1_0", timeout=8, start_pos=pq)
+            s.write(b"queued follow up\r")
+            s.wait_for("Queued: queued follow up", timeout=4, start_pos=pq)
+            s.wait_for("Q2_REPLY_2", timeout=8, start_pos=pq)
+            s.wait_for("● AUTO", timeout=5, start_pos=pq)
+            # Start slow_cancel and interrupt with bare Esc
+            state.set_scenario("slow_cancel")
+            pe = s.mark()
+            s.write(b"interrupt via esc\r")
+            s.wait_for("slow_1", timeout=8, start_pos=pe)
+            s.write(b"\x1b")
+            s.wait_for("Cancelling active task", timeout=4, start_pos=pe)
+            s.wait_for("● AUTO", timeout=6, start_pos=pe)
+            check_sync_frames(s.raw.decode("utf-8", errors="replace"), 24, 80)
+            s.write(b"/exit\r")
+            rc, _ = s.close_wait()
+            assert rc == 0
+            print("[PASS] 11. Prompt queueing auto-dispatch + Esc-to-interrupt")
+
+            # ----------------------------------------------------------------
+            # 12. Word edit, fuzzy @file, /review, Ctrl+G $EDITOR, persistent Ctrl+R
+            # ----------------------------------------------------------------
+            state.set_scenario("resume_extra")
+            fake_ed = os.path.join(tmpdir, "fake_editor.sh")
+            with open(fake_ed, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\nprintf 'EDITED_IN_EXTERNAL_EDITOR\\n' > \"$1\"\n")
+            os.chmod(fake_ed, 0o755)
+            env_ed = env.copy()
+            env_ed["EDITOR"] = fake_ed
+            env_ed.pop("VISUAL", None)
+
+            # Dirty demo.txt for /review
+            with open(demo_file, "w", encoding="utf-8") as f:
+                f.write("hello review change\n")
+
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env_ed, rows=24, cols=80)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            # Word edit: "alpha beta gamma" -> Ctrl+Left -> Alt+D (deletes "gamma")
+            s.write(b"alpha beta gamma\x1b[1;5D\x1bd")
+            s.read_for(0.15)
+            s.write(b"\x03")  # clear
+            # Fuzzy @file completion: @dmt + Tab -> @demo.txt
+            pfz = s.mark()
+            s.write(b"@dmt\t")
+            s.wait_for("@demo.txt", timeout=4, start_pos=pfz)
+            s.write(b"\x03")  # clear
+            # /review sends git diff to LLM
+            prev = s.mark()
+            s.write(b"/review\r")
+            s.wait_for("TURN_REPLY_1", timeout=8, start_pos=prev)
+            s.wait_for("● AUTO", timeout=5, start_pos=prev)
+            rev_req = json.dumps(state.get_requests()[-1], ensure_ascii=False)
+            assert "hello review change" in rev_req, "Diff missing in /review prompt"
+            # Ctrl+G external editor
+            ped = s.mark()
+            s.write(b"\x07")
+            s.wait_for("EDITED_IN_EXTERNAL_EDITOR", timeout=5, start_pos=ped)
+            s.write(b"\r")
+            s.wait_for("TURN_REPLY_2", timeout=8, start_pos=ped)
+            s.wait_for("● AUTO", timeout=5, start_pos=ped)
+            s.write(b"/exit\r")
+            rc, _ = s.close_wait()
+            assert rc == 0
+
+            # Restart TUI and verify Ctrl+R recalls persistent history entry
+            s2 = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env_ed, rows=24, cols=80)
+            s2.wait_for("Welcome to pico-agent TUI", timeout=5)
+            ph = s2.mark()
+            s2.write(b"\x12EXTERNAL_EDITOR")
+            s2.wait_for("Search History (Ctrl+R)", timeout=4, start_pos=ph)
+            s2.write(b"\r")
+            s2.wait_for("EDITED_IN_EXTERNAL_EDITOR", timeout=4, start_pos=ph)
+            s2.write(b"\x03")
+            s2.write(b"/exit\r")
+            rc2, _ = s2.close_wait()
+            assert rc2 == 0
+            # Restore demo.txt
+            with open(demo_file, "w", encoding="utf-8") as f:
+                f.write("hello original\n")
+            print("[PASS] 12. Word edit + fuzzy @dmt + /review + Ctrl+G $EDITOR + persistent Ctrl+R")
 
         print("ALL E2E PTY + MOCK-LLM TUI TESTS PASSED.")
         return 0
