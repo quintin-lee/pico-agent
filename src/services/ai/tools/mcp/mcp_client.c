@@ -553,3 +553,94 @@ mf_mcp_client_call_tool(
     csilk_json_free(rj);
     return out ? out : strdup("{\"error\":\"empty tools/call result\"}");
 }
+
+char*
+mf_mcp_client_request(mf_mcp_client_t*    c,
+                      const char*         method,
+                      const csilk_json_t* params,
+                      char*               out_err,
+                      size_t              err_sz)
+{
+    if (out_err && err_sz > 0) {
+        out_err[0] = '\0';
+    }
+    if (!c || !method || !method[0]) {
+        if (out_err && err_sz > 0) {
+            snprintf(out_err, err_sz, "invalid MCP request arguments");
+        }
+        return NULL;
+    }
+    char* req = build_request(method, (csilk_json_t*)params);
+    if (!req) {
+        if (out_err && err_sz > 0) {
+            snprintf(out_err, err_sz, "failed to build MCP request");
+        }
+        return NULL;
+    }
+    char  err[256] = {0};
+    char* resp = NULL;
+    if (c->server->transport == MCP_TRANSPORT_HTTP) {
+        int http_code = 0;
+        resp = mf_mcp_http_call(c, req, c->server->timeout_ms, NULL, err, sizeof(err), &http_code);
+    } else {
+        resp = mf_mcp_stdio_call(c, req, err, sizeof(err));
+    }
+    free(req);
+    if (!resp) {
+        if (out_err && err_sz > 0) {
+            snprintf(out_err, err_sz, "%s", err[0] ? err : "MCP transport failed");
+        }
+        return NULL;
+    }
+    csilk_json_t* rj = csilk_json_parse(resp);
+    free(resp);
+    if (!rj) {
+        if (out_err && err_sz > 0) {
+            snprintf(out_err, err_sz, "MCP response invalid JSON");
+        }
+        return NULL;
+    }
+    csilk_json_t* result = csilk_json_get(rj, "result");
+    if (!result) {
+        const csilk_json_t* err_node = csilk_json_get(rj, "error");
+        const char* emsg = (err_node && csilk_json_is_object(err_node))
+                               ? csilk_json_get_string(err_node, "message")
+                               : NULL;
+        if (out_err && err_sz > 0) {
+            snprintf(out_err, err_sz, "%s", (emsg && emsg[0]) ? emsg : "MCP RPC error");
+        }
+        csilk_json_free(rj);
+        return NULL;
+    }
+    char* out = csilk_json_serialize(result, NULL);
+    csilk_json_free(rj);
+    return out;
+}
+
+char*
+mf_mcp_client_list_resources(mf_mcp_client_t* c, char* out_err, size_t err_sz)
+{
+    csilk_json_t* params = csilk_json_object();
+    char*         res = mf_mcp_client_request(c, "resources/list", params, out_err, err_sz);
+    csilk_json_free(params);
+    return res;
+}
+
+char*
+mf_mcp_client_read_resource(mf_mcp_client_t* c,
+                            const char*      uri,
+                            char*            out_err,
+                            size_t           err_sz)
+{
+    if (!uri || !uri[0]) {
+        if (out_err && err_sz > 0) {
+            snprintf(out_err, err_sz, "resource uri is required");
+        }
+        return NULL;
+    }
+    csilk_json_t* params = csilk_json_object();
+    csilk_json_add_string(params, "uri", uri);
+    char* res = mf_mcp_client_request(c, "resources/read", params, out_err, err_sz);
+    csilk_json_free(params);
+    return res;
+}

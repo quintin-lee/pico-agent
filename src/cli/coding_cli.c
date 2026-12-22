@@ -221,6 +221,7 @@ typedef struct {
     int                  max_turns;
     bool                 has_max_turns;
     bool                 json_output;
+    bool                 codex_events;
     bool                 enable_thinking;
     bool                 has_thinking;
     bool                 enable_web_search;
@@ -267,6 +268,7 @@ print_exec_usage(void)
            "  --color <mode>         auto | always | never\n"
            "  --skip-git-repo-check  Allow running outside a git repository\n"
            "  --json                 Emit NDJSON events on stdout\n"
+           "  --experimental-json    Emit Codex-canonical JSONL events (thread/turn/item)\n"
            "  --help                 Show this help message\n"
            "Tips: Use @path to attach files and $skill-name to invoke local SKILL.md.\n");
 }
@@ -396,6 +398,9 @@ parse_cli_opts(int argc, char** argv, cli_opts_t* opts, bool allow_positional)
             }
         } else if (strcmp(a, "--json") == 0) {
             opts->json_output = true;
+        } else if (strcmp(a, "--experimental-json") == 0 || strcmp(a, "--codex-events") == 0) {
+            opts->json_output = true;
+            opts->codex_events = true;
         } else if (strcmp(a, "--thinking") == 0) {
             opts->enable_thinking = true;
             opts->has_thinking = true;
@@ -480,6 +485,7 @@ apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_coding_config_t
 
 typedef struct {
     bool               json_output;
+    bool               codex_events;
     bool               interactive_tty;
     bool               had_patch_success;
     const char*        workspace_root;
@@ -489,6 +495,24 @@ typedef struct {
     size_t             acc_len;
     size_t             acc_cap;
 } cli_stream_state_t;
+
+static bool g_cli_codex_events = false;
+static char g_cli_thread_id[64] = {0};
+
+static const char*
+codex_item_type_for_tool(const char* tool_name)
+{
+    if (!tool_name) {
+        return "tool_call";
+    }
+    if (strcmp(tool_name, "shell_exec") == 0 || strcmp(tool_name, "shell_start") == 0) {
+        return "command_execution";
+    }
+    if (strcmp(tool_name, "apply_patch") == 0) {
+        return "file_change";
+    }
+    return "tool_call";
+}
 
 static void
 emit_ndjson_event(const char* type, csilk_json_t* obj)
@@ -531,6 +555,9 @@ cli_on_text_chunk(const char* chunk, void* udata)
     cli_stream_state_t* st = (cli_stream_state_t*)udata;
     cli_acc_append(st, chunk);
     if (st->json_output) {
+        if (st->codex_events) {
+            return; /* Codex canonical events emit complete agent_message on turn end */
+        }
         csilk_json_t* o = csilk_json_object();
         csilk_json_add_string(o, "content", chunk ? chunk : "");
         emit_ndjson_event("delta", o);
@@ -564,11 +591,23 @@ cli_on_tool_call(const char* id, const char* name, const char* args_json, void* 
     }
 
     if (st->json_output) {
-        csilk_json_t* o = csilk_json_object();
-        csilk_json_add_string(o, "id", id ? id : "");
-        csilk_json_add_string(o, "name", name ? name : "");
-        csilk_json_add_string(o, "arguments", args_json ? args_json : "");
-        emit_ndjson_event("tool_call", o);
+        if (st->codex_events) {
+            csilk_json_t* o = csilk_json_object();
+            csilk_json_t* item = csilk_json_object();
+            csilk_json_add_string(item, "id", id ? id : "");
+            csilk_json_add_string(item, "type", codex_item_type_for_tool(name));
+            csilk_json_add_string(item, "name", name ? name : "");
+            csilk_json_add_string(item, "arguments", args_json ? args_json : "");
+            csilk_json_add_string(item, "status", "in_progress");
+            csilk_json_add_object(o, "item", item);
+            emit_ndjson_event("item.started", o);
+        } else {
+            csilk_json_t* o = csilk_json_object();
+            csilk_json_add_string(o, "id", id ? id : "");
+            csilk_json_add_string(o, "name", name ? name : "");
+            csilk_json_add_string(o, "arguments", args_json ? args_json : "");
+            emit_ndjson_event("tool_call", o);
+        }
     } else {
         char summary[512];
         pico_cli_format_tool_call(name, args_json, summary, sizeof(summary));
@@ -663,11 +702,23 @@ cli_on_tool_result(const char* id, const char* name, const char* result_json, vo
         st->had_patch_success = true;
     }
     if (st->json_output) {
-        csilk_json_t* o = csilk_json_object();
-        csilk_json_add_string(o, "id", id ? id : "");
-        csilk_json_add_string(o, "name", name ? name : "");
-        csilk_json_add_string(o, "result", result_json ? result_json : "");
-        emit_ndjson_event("tool_result", o);
+        if (st->codex_events) {
+            csilk_json_t* o = csilk_json_object();
+            csilk_json_t* item = csilk_json_object();
+            csilk_json_add_string(item, "id", id ? id : "");
+            csilk_json_add_string(item, "type", codex_item_type_for_tool(name));
+            csilk_json_add_string(item, "name", name ? name : "");
+            csilk_json_add_string(item, "status", is_err ? "failed" : "completed");
+            csilk_json_add_string(item, "output", summary);
+            csilk_json_add_object(o, "item", item);
+            emit_ndjson_event("item.completed", o);
+        } else {
+            csilk_json_t* o = csilk_json_object();
+            csilk_json_add_string(o, "id", id ? id : "");
+            csilk_json_add_string(o, "name", name ? name : "");
+            csilk_json_add_string(o, "result", result_json ? result_json : "");
+            emit_ndjson_event("tool_result", o);
+        }
     } else {
         fprintf(stderr,
                 "[%s] %s: %s\n",
@@ -757,10 +808,18 @@ cli_on_error(const ai_runtime_status_t* status, void* udata)
                           ? status->detail
                           : ((status && status->message[0]) ? status->message : "error");
     if (st->json_output) {
-        csilk_json_t* o = csilk_json_object();
-        csilk_json_add_number(o, "code", status ? (double)status->code : -1);
-        csilk_json_add_string(o, "message", msg);
-        emit_ndjson_event("error", o);
+        if (st->codex_events) {
+            csilk_json_t* o = csilk_json_object();
+            csilk_json_t* err = csilk_json_object();
+            csilk_json_add_string(err, "message", msg);
+            csilk_json_add_object(o, "error", err);
+            emit_ndjson_event("turn.failed", o);
+        } else {
+            csilk_json_t* o = csilk_json_object();
+            csilk_json_add_number(o, "code", status ? (double)status->code : -1);
+            csilk_json_add_string(o, "message", msg);
+            emit_ndjson_event("error", o);
+        }
     } else {
         fprintf(stderr, "\n[error] %s\n", msg);
         fflush(stderr);
@@ -775,16 +834,35 @@ cli_on_done(const ai_runtime_stats_t* stats, void* udata)
         st->last_stats = *stats;
     }
     if (st->json_output) {
-        csilk_json_t* o = csilk_json_object();
-        csilk_json_add_string(o, "finish_reason", stats ? stats->finish_reason : "stop");
-        csilk_json_add_number(o, "iterations", stats ? (double)stats->iterations_done : 0);
-        csilk_json_add_number(o, "tool_calls", stats ? (double)stats->tool_calls_count : 0);
-        csilk_json_add_number(o, "total_tokens", stats ? (double)stats->total_tokens : 0);
-        csilk_json_add_number(o, "prompt_tokens", stats ? (double)stats->prompt_tokens : 0);
-        csilk_json_add_number(o, "completion_tokens", stats ? (double)stats->completion_tokens : 0);
-        csilk_json_add_number(o, "cost_usd", stats ? stats->total_cost : 0.0);
-        csilk_json_add_number(o, "elapsed_ms", stats ? (double)stats->elapsed_ms : 0);
-        emit_ndjson_event("done", o);
+        if (st->codex_events) {
+            if (st->accumulated && st->accumulated[0]) {
+                csilk_json_t* mo = csilk_json_object();
+                csilk_json_t* item = csilk_json_object();
+                csilk_json_add_string(item, "id", "msg_final");
+                csilk_json_add_string(item, "type", "agent_message");
+                csilk_json_add_string(item, "text", st->accumulated);
+                csilk_json_add_object(mo, "item", item);
+                emit_ndjson_event("item.completed", mo);
+            }
+            csilk_json_t* o = csilk_json_object();
+            csilk_json_t* usage = csilk_json_object();
+            csilk_json_add_number(usage, "input_tokens", stats ? (double)stats->prompt_tokens : 0);
+            csilk_json_add_number(usage, "output_tokens", stats ? (double)stats->completion_tokens : 0);
+            csilk_json_add_number(usage, "total_tokens", stats ? (double)stats->total_tokens : 0);
+            csilk_json_add_object(o, "usage", usage);
+            emit_ndjson_event("turn.completed", o);
+        } else {
+            csilk_json_t* o = csilk_json_object();
+            csilk_json_add_string(o, "finish_reason", stats ? stats->finish_reason : "stop");
+            csilk_json_add_number(o, "iterations", stats ? (double)stats->iterations_done : 0);
+            csilk_json_add_number(o, "tool_calls", stats ? (double)stats->tool_calls_count : 0);
+            csilk_json_add_number(o, "total_tokens", stats ? (double)stats->total_tokens : 0);
+            csilk_json_add_number(o, "prompt_tokens", stats ? (double)stats->prompt_tokens : 0);
+            csilk_json_add_number(o, "completion_tokens", stats ? (double)stats->completion_tokens : 0);
+            csilk_json_add_number(o, "cost_usd", stats ? stats->total_cost : 0.0);
+            csilk_json_add_number(o, "elapsed_ms", stats ? (double)stats->elapsed_ms : 0);
+            emit_ndjson_event("done", o);
+        }
     } else {
         fprintf(stdout, "\n");
         fflush(stdout);
@@ -1028,6 +1106,7 @@ run_single_turn(const char*                  workspace_root,
 
     cli_stream_state_t st = {
         .json_output = json_output,
+        .codex_events = json_output && g_cli_codex_events,
         .interactive_tty = interactive_tty,
         .had_patch_success = false,
         .workspace_root = workspace_root,
@@ -1037,6 +1116,12 @@ run_single_turn(const char*                  workspace_root,
         .acc_cap = 0,
     };
     memset(&st.last_stats, 0, sizeof(st.last_stats));
+    if (st.codex_events) {
+        csilk_json_t* th = csilk_json_object();
+        csilk_json_add_string(th, "thread_id", g_cli_thread_id[0] ? g_cli_thread_id : "ephemeral");
+        emit_ndjson_event("thread.started", th);
+        emit_ndjson_event("turn.started", csilk_json_object());
+    }
 
     ai_runtime_callbacks_t cbs = {
         .on_text_chunk = cli_on_text_chunk,
@@ -1523,6 +1608,9 @@ pico_cli_run_exec(int argc, char** argv)
                 opts.ephemeral = true;
             } else if (strcmp(a, "--json") == 0) {
                 opts.json_output = true;
+            } else if (strcmp(a, "--experimental-json") == 0 || strcmp(a, "--codex-events") == 0) {
+                opts.json_output = true;
+                opts.codex_events = true;
             } else if (strcmp(a, "--thinking") == 0) {
                 opts.enable_thinking = true;
                 opts.has_thinking = true;
@@ -1674,6 +1762,9 @@ pico_cli_run_exec(int argc, char** argv)
         }
     }
 
+    g_cli_codex_events = opts.codex_events;
+    snprintf(g_cli_thread_id, sizeof(g_cli_thread_id), "%s", session_id);
+
     bool               has_tty = (access("/dev/tty", R_OK | W_OK) == 0);
     ai_runtime_stats_t stats;
     memset(&stats, 0, sizeof(stats));
@@ -1817,6 +1908,8 @@ pico_cli_run_exec(int argc, char** argv)
         }
     }
 
+    g_cli_codex_events = false;
+    g_cli_thread_id[0] = '\0';
     csilk_json_free(parsed_output_schema);
     free(last_msg);
     csilk_json_free(history);
@@ -3741,9 +3834,9 @@ pico_cli_run_completion(int argc, char** argv)
         printf("_pico_agent_completions() {\n"
                "  local cur=\"${COMP_WORDS[COMP_CWORD]}\"\n"
                "  if [[ ${COMP_CWORD} -eq 1 ]]; then\n"
-               "    COMPREPLY=( $(compgen -W \"serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features app-server runner\" -- \"${cur}\") )\n"
+               "    COMPREPLY=( $(compgen -W \"serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor app-server runner\" -- \"${cur}\") )\n"
                "  else\n"
-               "    COMPREPLY=( $(compgen -W \"-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --env --header --bearer-env --with-api-key --base-url --rule --rules --rules-file --allow-network --ephemeral --json --thinking --plain --version --help\" -- \"${cur}\") )\n"
+               "    COMPREPLY=( $(compgen -W \"-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --env --header --bearer-env --with-api-key --base-url --rule --rules --rules-file --allow-network --ephemeral --json --experimental-json --codex-events --thinking --plain --version --help\" -- \"${cur}\") )\n"
                "  fi\n"
                "}\n"
                "complete -F _pico_agent_completions pico-agent\n");
@@ -3752,8 +3845,8 @@ pico_cli_run_completion(int argc, char** argv)
     if (strcmp(sh, "zsh") == 0) {
         printf("#compdef pico-agent\n"
                "_pico_agent() {\n"
-               "  local -a cmds=(serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features app-server runner)\n"
-               "  local -a flags=(-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --env --header --bearer-env --with-api-key --base-url --rule --rules --rules-file --allow-network --ephemeral --json --thinking --plain --version --help)\n"
+               "  local -a cmds=(serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor app-server runner)\n"
+               "  local -a flags=(-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --env --header --bearer-env --with-api-key --base-url --rule --rules --rules-file --allow-network --ephemeral --json --experimental-json --codex-events --thinking --plain --version --help)\n"
                "  if (( CURRENT == 2 )); then\n"
                "    _describe 'command' cmds\n"
                "  else\n"
@@ -3764,7 +3857,7 @@ pico_cli_run_completion(int argc, char** argv)
         return 0;
     }
     if (strcmp(sh, "fish") == 0) {
-        printf("set -l cmds serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features app-server runner\n"
+        printf("set -l cmds serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor app-server runner\n"
                "complete -c pico-agent -n \"not __fish_seen_subcommand_from $cmds\" -a \"$cmds\"\n"
                "complete -c pico-agent -l cwd -s C -d 'Workspace directory'\n"
                "complete -c pico-agent -l sandbox -s s -a 'read-only workspace-write danger-full-access'\n"
@@ -4369,6 +4462,183 @@ pico_cli_run_features(int argc, char** argv)
         printf("  auto_compact  %s  (Auto-compact history near context threshold)\n", f_ac ? "on " : "off");
         printf("  bell          %s  (Ring terminal bell on turn completion)\n", f_bl ? "on " : "off");
         printf("  thinking      %s  (Enable reasoning/thinking output by default)\n", f_th ? "on " : "off");
+    }
+    return 0;
+}
+
+static bool
+binary_on_path(const char* name)
+{
+    if (!name || !name[0]) {
+        return false;
+    }
+    const char* path_env = getenv("PATH");
+    if (!path_env || !path_env[0]) {
+        return false;
+    }
+    const char* p = path_env;
+    while (*p) {
+        const char* sep = strchr(p, ':');
+        size_t      len = sep ? (size_t)(sep - p) : strlen(p);
+        if (len > 0 && len < PATH_MAX - 64) {
+            char cand[PATH_MAX];
+            memcpy(cand, p, len);
+            cand[len] = '/';
+            snprintf(cand + len + 1, sizeof(cand) - len - 1, "%s", name);
+            if (access(cand, X_OK) == 0) {
+                return true;
+            }
+        }
+        if (!sep) {
+            break;
+        }
+        p = sep + 1;
+    }
+    return false;
+}
+
+int
+pico_cli_run_doctor(int argc, char** argv)
+{
+    const char* cwd = ".";
+    const char* profile = NULL;
+    const char* config_path = NULL;
+    bool        json_out = false;
+
+    for (int i = 0; i < argc; i++) {
+        const char* a = argv[i];
+        if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
+            printf("Usage: pico-agent doctor [-C <dir>] [-p <profile>] [--config <path>] [--json]\n");
+            return 0;
+        } else if ((strcmp(a, "-C") == 0 || strcmp(a, "--cwd") == 0) && i + 1 < argc) {
+            cwd = argv[++i];
+        } else if ((strcmp(a, "-p") == 0 || strcmp(a, "--profile") == 0) && i + 1 < argc) {
+            profile = argv[++i];
+        } else if (strcmp(a, "--config") == 0 && i + 1 < argc) {
+            config_path = argv[++i];
+        } else if (strcmp(a, "--json") == 0) {
+            json_out = true;
+        } else {
+            fprintf(stderr, "Error: unknown option '%s'\n", a);
+            return 1;
+        }
+    }
+
+    char ws_real[PATH_MAX];
+    if (!realpath(cwd, ws_real)) {
+        snprintf(ws_real, sizeof(ws_real), "%s", cwd);
+    }
+
+    pico_coding_config_t cfg;
+    pico_coding_config_load(ws_real, profile, &cfg);
+
+    char init_err[256] = {0};
+    bool runtime_ok = (pico_local_runtime_init(config_path, init_err, sizeof(init_err)) == 0);
+    char prov[64] = {0};
+    char model[128] = {0};
+    char pwarn[256] = {0};
+    bool prov_ready = false;
+    if (runtime_ok) {
+        prov_ready = pico_cli_check_provider_ready(
+            cfg.provider[0] ? cfg.provider : NULL, prov, sizeof(prov), model, sizeof(model), pwarn, sizeof(pwarn));
+        pico_local_runtime_shutdown();
+    } else {
+        snprintf(pwarn, sizeof(pwarn), "%s", init_err[0] ? init_err : "runtime init failed");
+    }
+
+    char branch[128] = {0};
+    int  dirty = 0;
+    pico_cli_git_summary(ws_real, branch, sizeof(branch), &dirty);
+
+    bool bwrap_ok = coding_bwrap_available();
+    bool bwrap_pid = bwrap_ok && coding_bwrap_unshare_pid_available();
+    bool rg_ok = binary_on_path("rg");
+
+    char   instr_files[16][PATH_MAX];
+    size_t instr_cnt = coding_discover_instruction_files(ws_real, instr_files, 16);
+
+    coding_skill_meta_t skills[64];
+    size_t              skill_cnt = coding_skills_discover(ws_real, skills, 64);
+
+    coding_prompt_meta_t prompts[64];
+    size_t               prompt_cnt = coding_prompts_discover(ws_real, prompts, 64);
+
+    coding_local_mcp_server_info_t mcp_srvs[32];
+    size_t                         mcp_cnt = coding_local_mcp_list_servers(ws_real, mcp_srvs, 32);
+
+    ai_sandbox_mode_t    sb = cfg.has_sandbox ? cfg.sandbox : AI_SANDBOX_WORKSPACE_WRITE;
+    ai_approval_policy_t ap = cfg.has_approval ? cfg.approval : AI_APPROVAL_ON_REQUEST;
+    const char*          pers = cfg.personality[0] ? cfg.personality : "pragmatic";
+    bool                 f_ws = cfg.has_web_search ? cfg.web_search : false;
+    bool                 f_hk = cfg.has_hooks_enabled ? cfg.hooks_enabled : true;
+    bool                 f_mp = cfg.has_mcp_pool ? cfg.mcp_pool : true;
+
+    if (json_out) {
+        csilk_json_t* o = csilk_json_object();
+        csilk_json_add_string(o, "version", "1.0.0");
+        csilk_json_add_string(o, "workspace_root", ws_real);
+        csilk_json_add_string(o, "git_branch", branch);
+        csilk_json_add_number(o, "git_dirty_count", (double)dirty);
+        csilk_json_add_bool(o, "bwrap_available", bwrap_ok);
+        csilk_json_add_bool(o, "bwrap_unshare_pid", bwrap_pid);
+        csilk_json_add_bool(o, "ripgrep_available", rg_ok);
+        csilk_json_add_bool(o, "runtime_ok", runtime_ok);
+        csilk_json_add_string(o, "provider", prov[0] ? prov : cfg.provider);
+        csilk_json_add_string(o, "model", cfg.model[0] ? cfg.model : model);
+        csilk_json_add_bool(o, "provider_ready", prov_ready);
+        csilk_json_add_string(o, "provider_warning", pwarn);
+        csilk_json_add_string(o, "trust_level", cfg.workspace_trust_level);
+        csilk_json_add_string(o, "sandbox_mode", ai_sandbox_mode_to_string(sb));
+        csilk_json_add_string(o, "approval_policy", ai_approval_policy_to_string(ap));
+        csilk_json_add_string(o, "personality", pers);
+        csilk_json_add_bool(o, "web_search", f_ws);
+        csilk_json_add_bool(o, "hooks_enabled", f_hk);
+        csilk_json_add_bool(o, "mcp_pool", f_mp);
+        csilk_json_t* ifarr = csilk_json_array();
+        for (size_t i = 0; i < instr_cnt; i++) {
+            csilk_json_array_append(ifarr, csilk_json_string_new(instr_files[i]));
+        }
+        csilk_json_add_array(o, "instruction_files", ifarr);
+        csilk_json_add_number(o, "exec_policy_rules_count", (double)cfg.exec_rule_count);
+        csilk_json_add_number(o, "skills_count", (double)skill_cnt);
+        csilk_json_add_number(o, "prompts_count", (double)prompt_cnt);
+        csilk_json_add_number(o, "mcp_servers_count", (double)mcp_cnt);
+        char* s = csilk_json_serialize(o, NULL);
+        csilk_json_free(o);
+        if (s) {
+            printf("%s\n", s);
+            free(s);
+        }
+    } else {
+        printf("pico-agent doctor (v1.0.0)\n");
+        if (branch[0]) {
+            printf("  workspace:     %s (git:%s, dirty=%d)\n", ws_real, branch, dirty);
+        } else {
+            printf("  workspace:     %s\n", ws_real);
+        }
+        printf("  sandbox:       %s (bwrap=%s, unshare_pid=%s)\n",
+               ai_sandbox_mode_to_string(sb),
+               bwrap_ok ? "yes" : "no",
+               bwrap_pid ? "yes" : "no");
+        printf("  approval:      %s (trust=%s)\n",
+               ai_approval_policy_to_string(ap),
+               cfg.workspace_trust_level);
+        printf("  ripgrep (rg):  %s\n", rg_ok ? "yes" : "no");
+        printf("  provider:      %s / %s (%s)\n",
+               (prov[0] ? prov : (cfg.provider[0] ? cfg.provider : "none")),
+               (cfg.model[0] ? cfg.model : (model[0] ? model : "none")),
+               prov_ready ? "ready" : (pwarn[0] ? pwarn : "not ready"));
+        printf("  personality:   %s (web_search=%s, hooks=%s, mcp_pool=%s)\n",
+               pers,
+               f_ws ? "on" : "off",
+               f_hk ? "on" : "off",
+               f_mp ? "on" : "off");
+        printf("  discovery:     instructions=%zu rules=%zu skills=%zu prompts=%zu mcp=%zu\n",
+               instr_cnt,
+               cfg.exec_rule_count,
+               skill_cnt,
+               prompt_cnt,
+               mcp_cnt);
     }
     return 0;
 }

@@ -687,6 +687,7 @@ def main() -> int:
                 )
 
             env = os.environ.copy()
+            env["PICO_AGENT_HOME"] = os.path.join(tmpdir, "home")
             env["PICO_AGENT_SESSION_DIR"] = sess_dir
             env["MINEFOLIO_AI_ALLOW_LOCAL"] = "1"
             env["AI_CONFIG"] = cfg_path

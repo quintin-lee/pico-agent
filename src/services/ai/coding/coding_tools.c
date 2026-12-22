@@ -1,6 +1,7 @@
 #include "services/ai/coding/coding_tools.h"
 #include "services/ai/coding/coding_bg_proc.h"
 #include "services/ai/coding/coding_image.h"
+#include "services/ai/coding/coding_local_mcp.h"
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai/runtime/loop.h"
 #include "services/ai/tools/registry.h"
@@ -2574,6 +2575,46 @@ exec_request_user_input(const ai_tool_t*         tool,
 }
 
 /* -------------------------------------------------------------------------- */
+/* Tool 14-15: list_mcp_resources / read_mcp_resource                         */
+/* -------------------------------------------------------------------------- */
+
+static char*
+exec_list_mcp_resources(const ai_tool_t*         tool,
+                        const ai_tool_context_t* ctx,
+                        const csilk_json_t*      args)
+{
+    (void)tool;
+    const char* server = args ? csilk_json_get_string(args, "server") : NULL;
+    char        err_buf[256] = {0};
+    char*       res = coding_local_mcp_list_resources(
+        ctx ? ctx->workspace_root : NULL, server, err_buf, sizeof(err_buf));
+    if (!res) {
+        return ai_tool_json_error(err_buf[0] ? err_buf : "failed to list MCP resources", 0);
+    }
+    return res;
+}
+
+static char*
+exec_read_mcp_resource(const ai_tool_t*         tool,
+                       const ai_tool_context_t* ctx,
+                       const csilk_json_t*      args)
+{
+    (void)tool;
+    const char* server = args ? csilk_json_get_string(args, "server") : NULL;
+    const char* uri = args ? csilk_json_get_string(args, "uri") : NULL;
+    if (!server || !server[0] || !uri || !uri[0]) {
+        return ai_tool_json_error("server and uri are required", 0);
+    }
+    char  err_buf[256] = {0};
+    char* res = coding_local_mcp_read_resource(
+        ctx ? ctx->workspace_root : NULL, server, uri, err_buf, sizeof(err_buf));
+    if (!res) {
+        return ai_tool_json_error(err_buf[0] ? err_buf : "failed to read MCP resource", 0);
+    }
+    return res;
+}
+
+/* -------------------------------------------------------------------------- */
 /* Registration                                                               */
 /* -------------------------------------------------------------------------- */
 
@@ -2589,7 +2630,9 @@ ai_tool_coding_is_coding_tool(const char* tool_name)
            strcmp(tool_name, "shell_start") == 0 || strcmp(tool_name, "shell_poll") == 0 ||
            strcmp(tool_name, "shell_stop") == 0 || strcmp(tool_name, "view_image") == 0 ||
            strcmp(tool_name, "delegate_task") == 0 || strcmp(tool_name, "update_plan") == 0 ||
-           strcmp(tool_name, "request_user_input") == 0;
+           strcmp(tool_name, "request_user_input") == 0 ||
+           strcmp(tool_name, "list_mcp_resources") == 0 ||
+           strcmp(tool_name, "read_mcp_resource") == 0;
 }
 
 void
@@ -2880,6 +2923,41 @@ ai_tool_coding_register_all(void)
             .is_coding_tool = true,
             .parallel_safe = false,
             .execute = exec_request_user_input,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "server", "string", "Optional local MCP server name filter");
+        ai_tool_t t = {
+            .name = "list_mcp_resources",
+            .description = "List resources exposed by enabled local MCP servers.",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_READ_ONLY,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = true,
+            .execute = exec_list_mcp_resources,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "server", "string", "Local MCP server name");
+        ai_schema_add_prop(s, "uri", "string", "Resource URI to read");
+        ai_schema_add_required(s, "server");
+        ai_schema_add_required(s, "uri");
+        ai_tool_t t = {
+            .name = "read_mcp_resource",
+            .description = "Read a resource by URI from a named local MCP server.",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_READ_ONLY,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = true,
+            .execute = exec_read_mcp_resource,
         };
         ai_tool_register(&t);
     }

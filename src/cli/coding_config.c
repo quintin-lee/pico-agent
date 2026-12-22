@@ -243,6 +243,9 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
         return;
     }
     const char* s = csilk_json_get_string(obj, "provider");
+    if (!s || !s[0]) {
+        s = csilk_json_get_string(obj, "model_provider");
+    }
     if (s && s[0]) {
         snprintf(cfg->provider, sizeof(cfg->provider), "%s", s);
     }
@@ -251,6 +254,9 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
         snprintf(cfg->model, sizeof(cfg->model), "%s", s);
     }
     s = csilk_json_get_string(obj, "reasoning_effort");
+    if (!s || !s[0]) {
+        s = csilk_json_get_string(obj, "model_reasoning_effort");
+    }
     if (!s || !s[0]) {
         s = csilk_json_get_string(obj, "effort");
     }
@@ -545,6 +551,353 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
     }
 }
 
+/* -------------------------------------------------------------------------- */
+/* Zero-dependency Codex-compatible TOML subset parser                        */
+/* -------------------------------------------------------------------------- */
+
+static void
+toml_skip_ws(const char** pp)
+{
+    while (**pp == ' ' || **pp == '\t') {
+        (*pp)++;
+    }
+}
+
+static void
+toml_skip_ws_nl_comments(const char** pp)
+{
+    const char* p = *pp;
+    while (*p) {
+        if (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+            p++;
+            continue;
+        }
+        if (*p == '#') {
+            while (*p && *p != '\n') {
+                p++;
+            }
+            continue;
+        }
+        break;
+    }
+    *pp = p;
+}
+
+static bool
+toml_parse_string(const char** pp, char* out, size_t cap)
+{
+    toml_skip_ws(pp);
+    const char* p = *pp;
+    if (*p != '"' && *p != '\'') {
+        return false;
+    }
+    char   q = *p++;
+    size_t pos = 0;
+    while (*p && *p != q) {
+        char ch = *p++;
+        if (q == '"' && ch == '\\' && *p) {
+            char esc = *p++;
+            if (esc == 'n') {
+                ch = '\n';
+            } else if (esc == 't') {
+                ch = '\t';
+            } else if (esc == 'r') {
+                ch = '\r';
+            } else {
+                ch = esc;
+            }
+        }
+        if (out && pos + 1 < cap) {
+            out[pos++] = ch;
+        }
+    }
+    if (*p != q) {
+        return false;
+    }
+    p++;
+    if (out && cap > 0) {
+        out[pos] = '\0';
+    }
+    *pp = p;
+    return true;
+}
+
+static bool
+toml_parse_key_segment(const char** pp, char* out, size_t cap)
+{
+    toml_skip_ws(pp);
+    if (**pp == '"' || **pp == '\'') {
+        return toml_parse_string(pp, out, cap);
+    }
+    const char* p = *pp;
+    size_t      pos = 0;
+    while (*p && (isalnum((unsigned char)*p) || *p == '_' || *p == '-')) {
+        if (pos + 1 < cap) {
+            out[pos++] = *p;
+        }
+        p++;
+    }
+    if (pos == 0) {
+        return false;
+    }
+    out[pos] = '\0';
+    *pp = p;
+    return true;
+}
+
+static csilk_json_t*
+toml_ensure_child_object(csilk_json_t* parent, const char* key)
+{
+    csilk_json_t* child = csilk_json_get_object(parent, key);
+    if (child && csilk_json_is_object(child)) {
+        return child;
+    }
+    csilk_json_t* created = csilk_json_object();
+    if (!created) {
+        return NULL;
+    }
+    if (csilk_json_get(parent, key)) {
+        csilk_json_replace_object(parent, key, created);
+    } else {
+        csilk_json_add_object(parent, key, created);
+    }
+    return csilk_json_get_object(parent, key);
+}
+
+static void
+toml_set_object_value(csilk_json_t* obj, const char* key, csilk_json_t* val)
+{
+    if (!obj || !key || !key[0] || !val) {
+        csilk_json_free(val);
+        return;
+    }
+    if (csilk_json_get(obj, key)) {
+        csilk_json_replace_object(obj, key, val);
+    } else {
+        csilk_json_add_object(obj, key, val);
+    }
+}
+
+static csilk_json_t*
+toml_parse_value(const char** pp, int depth)
+{
+    if (depth > 8) {
+        return NULL;
+    }
+    toml_skip_ws(pp);
+    const char* p = *pp;
+    if (*p == '"' || *p == '\'') {
+        char buf[4096];
+        if (!toml_parse_string(&p, buf, sizeof(buf))) {
+            return NULL;
+        }
+        *pp = p;
+        return csilk_json_string_new(buf);
+    }
+    if (*p == '[') {
+        p++;
+        csilk_json_t* arr = csilk_json_array();
+        while (*p) {
+            toml_skip_ws_nl_comments(&p);
+            if (*p == ']') {
+                p++;
+                *pp = p;
+                return arr;
+            }
+            if (*p == ',') {
+                p++;
+                continue;
+            }
+            csilk_json_t* elem = toml_parse_value(&p, depth + 1);
+            if (!elem) {
+                break;
+            }
+            csilk_json_array_append(arr, elem);
+        }
+        *pp = p;
+        return arr;
+    }
+    if (*p == '{') {
+        p++;
+        csilk_json_t* tbl = csilk_json_object();
+        while (*p) {
+            toml_skip_ws(&p);
+            if (*p == '}') {
+                p++;
+                *pp = p;
+                return tbl;
+            }
+            if (*p == ',') {
+                p++;
+                continue;
+            }
+            char key[256];
+            if (!toml_parse_key_segment(&p, key, sizeof(key))) {
+                break;
+            }
+            toml_skip_ws(&p);
+            if (*p != '=') {
+                break;
+            }
+            p++;
+            csilk_json_t* v = toml_parse_value(&p, depth + 1);
+            if (!v) {
+                break;
+            }
+            toml_set_object_value(tbl, key, v);
+        }
+        *pp = p;
+        return tbl;
+    }
+    if (strncmp(p, "true", 4) == 0 &&
+        (!p[4] || isspace((unsigned char)p[4]) || p[4] == ',' || p[4] == ']' || p[4] == '}' || p[4] == '#')) {
+        *pp = p + 4;
+        return csilk_json_bool(true);
+    }
+    if (strncmp(p, "false", 5) == 0 &&
+        (!p[5] || isspace((unsigned char)p[5]) || p[5] == ',' || p[5] == ']' || p[5] == '}' || p[5] == '#')) {
+        *pp = p + 5;
+        return csilk_json_bool(false);
+    }
+    char*  endptr = NULL;
+    double dval = strtod(p, &endptr);
+    if (endptr && endptr != p) {
+        *pp = endptr;
+        return csilk_json_number(dval);
+    }
+    /* Bare word fallback */
+    const char* s = p;
+    while (*p && *p != '\n' && *p != '\r' && *p != '#' && *p != ',' && *p != ']' && *p != '}') {
+        p++;
+    }
+    size_t len = (size_t)(p - s);
+    while (len > 0 && isspace((unsigned char)s[len - 1])) {
+        len--;
+    }
+    if (len == 0) {
+        return NULL;
+    }
+    char* tmp = (char*)malloc(len + 1);
+    if (!tmp) {
+        return NULL;
+    }
+    memcpy(tmp, s, len);
+    tmp[len] = '\0';
+    csilk_json_t* node = csilk_json_string_new(tmp);
+    free(tmp);
+    *pp = p;
+    return node;
+}
+
+csilk_json_t*
+pico_coding_toml_parse_file(const char* path)
+{
+    if (!path || !path[0]) {
+        return NULL;
+    }
+    FILE* fp = fopen(path, "rb");
+    if (!fp) {
+        return NULL;
+    }
+    struct stat st;
+    if (fstat(fileno(fp), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
+        st.st_size > 512 * 1024) {
+        fclose(fp);
+        return NULL;
+    }
+    char* buf = (char*)malloc((size_t)st.st_size + 1);
+    if (!buf) {
+        fclose(fp);
+        return NULL;
+    }
+    size_t n = (st.st_size > 0) ? fread(buf, 1, (size_t)st.st_size, fp) : 0;
+    fclose(fp);
+    buf[n] = '\0';
+
+    csilk_json_t* root = csilk_json_object();
+    csilk_json_t* cur_tbl = root;
+    const char*   p = buf;
+
+    while (*p) {
+        toml_skip_ws_nl_comments(&p);
+        if (!*p) {
+            break;
+        }
+        if (*p == '[') {
+            p++;
+            bool is_arr_tbl = (*p == '[');
+            if (is_arr_tbl) {
+                p++;
+            }
+            csilk_json_t* tbl = root;
+            while (*p && *p != ']' && *p != '\n') {
+                char seg[PATH_MAX];
+                if (!toml_parse_key_segment(&p, seg, sizeof(seg))) {
+                    break;
+                }
+                tbl = toml_ensure_child_object(tbl, seg);
+                if (!tbl) {
+                    tbl = root;
+                    break;
+                }
+                toml_skip_ws(&p);
+                if (*p == '.') {
+                    p++;
+                    continue;
+                }
+                break;
+            }
+            while (*p && *p != '\n') {
+                p++;
+            }
+            cur_tbl = is_arr_tbl ? root : tbl;
+            continue;
+        }
+
+        /* Dotted key path = value */
+        char   segs[6][PATH_MAX];
+        size_t scnt = 0;
+        while (*p && scnt < 6) {
+            if (!toml_parse_key_segment(&p, segs[scnt], sizeof(segs[0]))) {
+                break;
+            }
+            scnt++;
+            toml_skip_ws(&p);
+            if (*p == '.') {
+                p++;
+                continue;
+            }
+            break;
+        }
+        toml_skip_ws(&p);
+        if (scnt == 0 || *p != '=') {
+            while (*p && *p != '\n') {
+                p++;
+            }
+            continue;
+        }
+        p++;
+        csilk_json_t* val = toml_parse_value(&p, 0);
+        if (val) {
+            csilk_json_t* dst = cur_tbl;
+            for (size_t i = 0; i + 1 < scnt && dst; i++) {
+                dst = toml_ensure_child_object(dst, segs[i]);
+            }
+            if (dst) {
+                toml_set_object_value(dst, segs[scnt - 1], val);
+            } else {
+                csilk_json_free(val);
+            }
+        }
+        while (*p && *p != '\n') {
+            p++;
+        }
+    }
+
+    free(buf);
+    return root;
+}
+
 const char*
 pico_coding_config_get_trust(const char* workspace_root, char* out_buf, size_t cap)
 {
@@ -562,6 +915,32 @@ pico_coding_config_get_trust(const char* workspace_root, char* out_buf, size_t c
         char path[PATH_MAX];
         if (snprintf(path, sizeof(path), "%s/config.json", pico_home) < (int)sizeof(path)) {
             csilk_json_t* doc = read_json_file(path);
+            const csilk_json_t* projects = doc ? csilk_json_get_object(doc, "projects") : NULL;
+            const csilk_json_t* entry = projects ? csilk_json_get_object(projects, ws_canon) : NULL;
+            const char* tl = entry ? csilk_json_get_string(entry, "trust_level") : NULL;
+            if (tl && (strcasecmp(tl, "trusted") == 0 || strcasecmp(tl, "untrusted") == 0)) {
+                level = (strcasecmp(tl, "trusted") == 0) ? "trusted" : "untrusted";
+            }
+            csilk_json_free(doc);
+        }
+        if (strcmp(level, "unset") == 0 &&
+            snprintf(path, sizeof(path), "%s/config.toml", pico_home) < (int)sizeof(path)) {
+            csilk_json_t* doc = pico_coding_toml_parse_file(path);
+            const csilk_json_t* projects = doc ? csilk_json_get_object(doc, "projects") : NULL;
+            const csilk_json_t* entry = projects ? csilk_json_get_object(projects, ws_canon) : NULL;
+            const char* tl = entry ? csilk_json_get_string(entry, "trust_level") : NULL;
+            if (tl && (strcasecmp(tl, "trusted") == 0 || strcasecmp(tl, "untrusted") == 0)) {
+                level = (strcasecmp(tl, "trusted") == 0) ? "trusted" : "untrusted";
+            }
+            csilk_json_free(doc);
+        }
+    }
+    if (strcmp(level, "unset") == 0 && !getenv("PICO_AGENT_HOME")) {
+        const char* home = getenv("HOME");
+        char path[PATH_MAX];
+        if (home && home[0] &&
+            snprintf(path, sizeof(path), "%s/.codex/config.toml", home) < (int)sizeof(path)) {
+            csilk_json_t* doc = pico_coding_toml_parse_file(path);
             const csilk_json_t* projects = doc ? csilk_json_get_object(doc, "projects") : NULL;
             const csilk_json_t* entry = projects ? csilk_json_get_object(projects, ws_canon) : NULL;
             const char* tl = entry ? csilk_json_get_string(entry, "trust_level") : NULL;
@@ -863,24 +1242,54 @@ pico_coding_config_load(const char*           workspace_root,
     memset(out, 0, sizeof(*out));
     snprintf(out->workspace_trust_level, sizeof(out->workspace_trust_level), "unset");
 
+    csilk_json_t* codex_user_toml = NULL;
+    csilk_json_t* user_toml = NULL;
     csilk_json_t* user_doc = NULL;
+    csilk_json_t* ws_codex_toml = NULL;
+    csilk_json_t* ws_toml = NULL;
     csilk_json_t* ws_doc = NULL;
 
-    char pico_home[PATH_MAX];
+    if (!getenv("PICO_AGENT_HOME")) {
+        const char* home = getenv("HOME");
+        char path[PATH_MAX];
+        if (home && home[0] &&
+            snprintf(path, sizeof(path), "%s/.codex/config.toml", home) < (int)sizeof(path)) {
+            codex_user_toml = pico_coding_toml_parse_file(path);
+        }
+    }
+
+    char pico_home[PATH_MAX] = {0};
     if (get_pico_home(pico_home, sizeof(pico_home))) {
         char path[PATH_MAX];
+        if (snprintf(path, sizeof(path), "%s/config.toml", pico_home) < (int)sizeof(path)) {
+            user_toml = pico_coding_toml_parse_file(path);
+        }
         if (snprintf(path, sizeof(path), "%s/config.json", pico_home) < (int)sizeof(path)) {
             user_doc = read_json_file(path);
         }
     }
     if (workspace_root && workspace_root[0]) {
         char path[PATH_MAX];
+        if (snprintf(path, sizeof(path), "%s/.codex/config.toml", workspace_root) <
+            (int)sizeof(path)) {
+            ws_codex_toml = pico_coding_toml_parse_file(path);
+        }
+        if (snprintf(path, sizeof(path), "%s/.pico-agent/config.toml", workspace_root) <
+            (int)sizeof(path)) {
+            ws_toml = pico_coding_toml_parse_file(path);
+        }
         if (snprintf(path, sizeof(path), "%s/.pico-agent/config.json", workspace_root) <
             (int)sizeof(path)) {
             ws_doc = read_json_file(path);
         }
     }
 
+    if (codex_user_toml) {
+        apply_json_layer(codex_user_toml, out, false);
+    }
+    if (user_toml) {
+        apply_json_layer(user_toml, out, false);
+    }
     if (user_doc) {
         apply_json_layer(user_doc, out, false);
     }
@@ -889,11 +1298,15 @@ pico_coding_config_load(const char*           workspace_root,
     if (workspace_root && workspace_root[0]) {
         char ws_canon[PATH_MAX];
         canonicalize_ws(workspace_root, ws_canon, sizeof(ws_canon));
-        const csilk_json_t* projects =
-            user_doc ? csilk_json_get_object(user_doc, "projects") : NULL;
-        const csilk_json_t* pentry =
-            projects ? csilk_json_get_object(projects, ws_canon) : NULL;
-        const char* tl = pentry ? csilk_json_get_string(pentry, "trust_level") : NULL;
+        const csilk_json_t* trust_docs[3] = {user_doc, user_toml, codex_user_toml};
+        const char*         tl = NULL;
+        for (int ti = 0; ti < 3 && !tl; ti++) {
+            const csilk_json_t* projects =
+                trust_docs[ti] ? csilk_json_get_object(trust_docs[ti], "projects") : NULL;
+            const csilk_json_t* pentry =
+                projects ? csilk_json_get_object(projects, ws_canon) : NULL;
+            tl = pentry ? csilk_json_get_string(pentry, "trust_level") : NULL;
+        }
         if (tl && strcasecmp(tl, "trusted") == 0) {
             snprintf(out->workspace_trust_level, sizeof(out->workspace_trust_level), "trusted");
         } else if (tl && strcasecmp(tl, "untrusted") == 0) {
@@ -907,6 +1320,12 @@ pico_coding_config_load(const char*           workspace_root,
         }
     }
 
+    if (ws_codex_toml) {
+        apply_json_layer(ws_codex_toml, out, ws_restricted);
+    }
+    if (ws_toml) {
+        apply_json_layer(ws_toml, out, ws_restricted);
+    }
     if (ws_doc) {
         apply_json_layer(ws_doc, out, ws_restricted);
     }
@@ -915,20 +1334,18 @@ pico_coding_config_load(const char*           workspace_root,
         (profile_override && profile_override[0]) ? profile_override : out->profile;
     if (active_profile && active_profile[0]) {
         snprintf(out->profile, sizeof(out->profile), "%s", active_profile);
-        if (user_doc) {
-            const csilk_json_t* profiles = csilk_json_get_object(user_doc, "profiles");
-            const csilk_json_t* prof =
-                profiles ? csilk_json_get_object(profiles, active_profile) : NULL;
-            if (prof) {
-                apply_json_layer(prof, out, false);
+        csilk_json_t* pdocs[6] = {
+            codex_user_toml, user_toml, user_doc, ws_codex_toml, ws_toml, ws_doc};
+        bool          prestr[6] = {false, false, false, ws_restricted, ws_restricted, ws_restricted};
+        for (int pi = 0; pi < 6; pi++) {
+            if (!pdocs[pi]) {
+                continue;
             }
-        }
-        if (ws_doc) {
-            const csilk_json_t* profiles = csilk_json_get_object(ws_doc, "profiles");
+            const csilk_json_t* profiles = csilk_json_get_object(pdocs[pi], "profiles");
             const csilk_json_t* prof =
                 profiles ? csilk_json_get_object(profiles, active_profile) : NULL;
             if (prof) {
-                apply_json_layer(prof, out, ws_restricted);
+                apply_json_layer(prof, out, prestr[pi]);
             }
         }
     }
@@ -964,7 +1381,11 @@ pico_coding_config_load(const char*           workspace_root,
         }
     }
 
+    csilk_json_free(codex_user_toml);
+    csilk_json_free(user_toml);
     csilk_json_free(user_doc);
+    csilk_json_free(ws_codex_toml);
+    csilk_json_free(ws_toml);
     csilk_json_free(ws_doc);
 }
 

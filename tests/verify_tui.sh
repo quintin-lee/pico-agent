@@ -629,7 +629,24 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
         # shell completions include new subcommands
         for sh in ("bash", "zsh", "fish"):
             r = subprocess.run([bin_path, "completion", sh], env=env, capture_output=True, text=True)
-            assert r.returncode == 0 and "mcp-server" in r.stdout and "execpolicy" in r.stdout and "features" in r.stdout and "login" in r.stdout, f"{sh}: {r.stdout}"
+            assert r.returncode == 0 and "mcp-server" in r.stdout and "execpolicy" in r.stdout and "features" in r.stdout and "login" in r.stdout and "doctor" in r.stdout, f"{sh}: {r.stdout}"
+
+        # doctor --json
+        r = subprocess.run([bin_path, "doctor", "-C", ws, "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        doc = json.loads(r.stdout)
+        for k in ("version", "bwrap_available", "trust_level", "exec_policy_rules_count", "skills_count", "mcp_servers_count"):
+            assert k in doc, f"doctor missing {k}: {doc}"
+
+        # exec --experimental-json (Codex canonical JSONL events)
+        r = subprocess.run([bin_path, "exec", "--experimental-json", "-C", ws, "--config", ai_cfg, "--skip-git-repo-check", "hello codex events"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, f"exec --experimental-json failed: {r.stderr}\n{r.stdout}"
+        evs = [json.loads(ln) for ln in r.stdout.splitlines() if ln.strip()]
+        etypes = [e.get("type") for e in evs]
+        assert "thread.started" in etypes and "turn.started" in etypes and "turn.completed" in etypes, etypes
+        assert any(e.get("type") == "item.completed" and e.get("item", {}).get("type") == "agent_message" for e in evs), evs
+        tc_ev = [e for e in evs if e.get("type") == "turn.completed"][0]
+        assert "input_tokens" in tc_ev.get("usage", {}), tc_ev
 
         # mcp-server stdio JSON-RPC live test (codex + codex-reply session continuity)
         mp = subprocess.Popen(

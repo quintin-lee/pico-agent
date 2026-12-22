@@ -111,6 +111,23 @@ char* coding_local_mcp_dispatch(const char*         workspace_root,
                                 const char*         qualified_name,
                                 const csilk_json_t* args);
 
+/**
+ * @brief List MCP resources across all enabled local MCP servers (or one filtered server).
+ */
+char* coding_local_mcp_list_resources(const char* workspace_root,
+                                      const char* server_filter,
+                                      char*       err_buf,
+                                      size_t      err_cap);
+
+/**
+ * @brief Read a single MCP resource URI from a named local MCP server.
+ */
+char* coding_local_mcp_read_resource(const char* workspace_root,
+                                     const char* server_name,
+                                     const char* uri,
+                                     char*       err_buf,
+                                     size_t      err_cap);
+
 #ifdef __cplusplus
 }
 #endif

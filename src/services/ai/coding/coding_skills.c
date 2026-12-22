@@ -246,6 +246,9 @@ coding_skills_discover(const char*          workspace_root,
         if (snprintf(d, sizeof(d), "%s/.pico-agent/skills", workspace_root) < (int)sizeof(d)) {
             scan_skills_dir(d, "workspace", out, &count, max_items);
         }
+        if (snprintf(d, sizeof(d), "%s/.codex/skills", workspace_root) < (int)sizeof(d)) {
+            scan_skills_dir(d, "workspace", out, &count, max_items);
+        }
     }
 
     char pico_home[PATH_MAX];
@@ -256,11 +259,16 @@ coding_skills_discover(const char*          workspace_root,
         }
     }
 
-    const char* home = getenv("HOME");
-    if (home && home[0]) {
-        char d[PATH_MAX];
-        if (snprintf(d, sizeof(d), "%s/.agents/skills", home) < (int)sizeof(d)) {
-            scan_skills_dir(d, "user", out, &count, max_items);
+    if (!getenv("PICO_AGENT_HOME")) {
+        const char* home = getenv("HOME");
+        if (home && home[0]) {
+            char d[PATH_MAX];
+            if (snprintf(d, sizeof(d), "%s/.agents/skills", home) < (int)sizeof(d)) {
+                scan_skills_dir(d, "user", out, &count, max_items);
+            }
+            if (snprintf(d, sizeof(d), "%s/.codex/skills", home) < (int)sizeof(d)) {
+                scan_skills_dir(d, "user", out, &count, max_items);
+            }
         }
     }
     return count;

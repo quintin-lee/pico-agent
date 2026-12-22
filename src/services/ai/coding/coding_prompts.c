@@ -249,10 +249,21 @@ coding_prompts_discover(const char*           workspace_root,
             (int)sizeof(dir)) {
             scan_prompts_dir(dir, "workspace", out, &count, max_items);
         }
+        if (snprintf(dir, sizeof(dir), "%s/.codex/prompts", workspace_root) <
+            (int)sizeof(dir)) {
+            scan_prompts_dir(dir, "workspace", out, &count, max_items);
+        }
     }
     char pico_home[PATH_MAX];
     if (get_pico_home(pico_home, sizeof(pico_home))) {
         if (snprintf(dir, sizeof(dir), "%s/prompts", pico_home) < (int)sizeof(dir)) {
+            scan_prompts_dir(dir, "user", out, &count, max_items);
+        }
+    }
+    if (!getenv("PICO_AGENT_HOME")) {
+        const char* home = getenv("HOME");
+        if (home && home[0] &&
+            snprintf(dir, sizeof(dir), "%s/.codex/prompts", home) < (int)sizeof(dir)) {
             scan_prompts_dir(dir, "user", out, &count, max_items);
         }
     }

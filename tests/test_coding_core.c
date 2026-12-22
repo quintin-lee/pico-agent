@@ -1286,6 +1286,160 @@ main(void)
         free(rui_ok);
     }
 
+    /* 33. Phase 3: TOML config parser, .codex skills/prompts compat, MCP resources tools */
+    {
+        /* Remove config.json from earlier test so config.toml is tested directly */
+        char jpath[PATH_MAX];
+        snprintf(jpath, sizeof(jpath), "%s/config.json", fake_home);
+        (void)unlink(jpath);
+
+        char tpath[PATH_MAX];
+        snprintf(tpath, sizeof(tpath), "%s/config.toml", fake_home);
+        FILE* tfp = fopen(tpath, "wb");
+        assert(tfp != NULL);
+        fprintf(tfp,
+                "# Codex-style config.toml\n"
+                "model = \"codex-toml-model\"\n"
+                "model_provider = \"openai\"\n"
+                "model_reasoning_effort = \"high\"\n"
+                "sandbox_mode = \"workspace-write\"\n"
+                "approval_policy = \"on-request\"\n"
+                "personality = \"terse\"\n"
+                "\n"
+                "[features]\n"
+                "web_search = true\n"
+                "hooks = false\n"
+                "\n"
+                "[shell_environment_policy]\n"
+                "inherit = \"core\"\n"
+                "exclude = [\"SECRET_*\"]\n"
+                "\n"
+                "[profiles.fast]\n"
+                "model = \"fast-toml-model\"\n"
+                "\n"
+                "[projects.\"%s\"]\n"
+                "trust_level = \"trusted\"\n"
+                "\n"
+                "[mcp_servers.toml_srv]\n"
+                "command = \"echo\"\n"
+                "args = [\"ok\"]\n"
+                "env = { FOO = \"bar\" }\n",
+                ws);
+        fclose(tfp);
+
+        pico_coding_config_t tcfg;
+        pico_coding_config_load(ws, NULL, &tcfg);
+        assert(strcmp(tcfg.model, "codex-toml-model") == 0);
+        assert(strcmp(tcfg.provider, "openai") == 0);
+        assert(strcmp(tcfg.reasoning_effort, "high") == 0);
+        assert(strcmp(tcfg.personality, "terse") == 0);
+        assert(tcfg.has_web_search && tcfg.web_search);
+        assert(tcfg.has_hooks_enabled && !tcfg.hooks_enabled);
+        assert(tcfg.has_env_policy && tcfg.env_policy.exclude_count == 1);
+        assert(strcmp(tcfg.workspace_trust_level, "trusted") == 0);
+
+        pico_coding_config_load(ws, "fast", &tcfg);
+        assert(strcmp(tcfg.model, "fast-toml-model") == 0);
+
+        coding_local_mcp_server_info_t tsrvs[16];
+        size_t tsn = coding_local_mcp_list_servers(ws, tsrvs, 16);
+        bool saw_toml_srv = false;
+        for (size_t i = 0; i < tsn; i++) {
+            if (strcmp(tsrvs[i].name, "toml_srv") == 0) {
+                saw_toml_srv = true;
+            }
+        }
+        assert(saw_toml_srv);
+        (void)unlink(tpath);
+
+        /* .codex/skills and .codex/prompts discovery */
+        char csk_dir[PATH_MAX], csk_file[PATH_MAX + 32], cpr_dir[PATH_MAX], cpr_file[PATH_MAX + 32];
+        snprintf(csk_dir, sizeof(csk_dir), "%s/.codex/skills/codex-demo", ws);
+        snprintf(csk_file, sizeof(csk_file), "%s/SKILL.md", csk_dir);
+        snprintf(cpr_dir, sizeof(cpr_dir), "%s/.codex/prompts", ws);
+        snprintf(cpr_file, sizeof(cpr_file), "%s/codex_greet.md", cpr_dir);
+        char mk[PATH_MAX * 2 + 64];
+        snprintf(mk, sizeof(mk), "mkdir -p '%s' '%s'", csk_dir, cpr_dir);
+        int ign_mk = system(mk);
+        (void)ign_mk;
+        FILE* skf = fopen(csk_file, "wb");
+        assert(skf != NULL);
+        fputs("---\ndescription: Codex compat skill\n---\n# Body\n", skf);
+        fclose(skf);
+        FILE* prf = fopen(cpr_file, "wb");
+        assert(prf != NULL);
+        fputs("---\ndescription: Codex compat prompt\n---\nHello $1\n", prf);
+        fclose(prf);
+
+        coding_skill_meta_t dsk[32];
+        size_t dsk_n = coding_skills_discover(ws, dsk, 32);
+        bool saw_csk = false;
+        for (size_t i = 0; i < dsk_n; i++) {
+            if (strcmp(dsk[i].name, "codex-demo") == 0) saw_csk = true;
+        }
+        assert(saw_csk);
+
+        coding_prompt_meta_t dpr[32];
+        size_t dpr_n = coding_prompts_discover(ws, dpr, 32);
+        bool saw_cpr = false;
+        for (size_t i = 0; i < dpr_n; i++) {
+            if (strcmp(dpr[i].name, "codex_greet") == 0) saw_cpr = true;
+        }
+        assert(saw_cpr);
+
+        /* MCP resources tool registration & policy fast-path */
+        assert(ai_tool_find("list_mcp_resources") != NULL);
+        assert(ai_tool_find("read_mcp_resource") != NULL);
+        assert(ai_tool_coding_is_coding_tool("list_mcp_resources"));
+        assert(ai_tool_coding_is_coding_tool("read_mcp_resource"));
+        coding_exec_policy_eval_t mev;
+        coding_exec_policy_evaluate("list_mcp_resources", NULL, AI_SANDBOX_READ_ONLY,
+                                    AI_APPROVAL_UNTRUSTED, NULL, &mev);
+        assert(mev.is_safe_readonly && !mev.needs_approval);
+        coding_exec_policy_evaluate("read_mcp_resource", NULL, AI_SANDBOX_READ_ONLY,
+                                    AI_APPROVAL_UNTRUSTED, NULL, &mev);
+        assert(mev.is_safe_readonly && !mev.needs_approval);
+
+        /* Live local stdio MCP mock server for resources/list and resources/read */
+        char mpy[PATH_MAX];
+        snprintf(mpy, sizeof(mpy), "%s/mock_res_mcp.py", fake_home);
+        FILE* mfp = fopen(mpy, "wb");
+        assert(mfp != NULL);
+        fputs("import json, sys\n"
+              "for line in sys.stdin:\n"
+              "    line = line.strip()\n"
+              "    if not line: continue\n"
+              "    msg = json.loads(line)\n"
+              "    m = msg.get('method')\n"
+              "    mid = msg.get('id')\n"
+              "    if mid is None: continue\n"
+              "    if m == 'initialize':\n"
+              "        res = {'protocolVersion':'2024-11-05','capabilities':{'resources':{}},'serverInfo':{'name':'mock-res','version':'1.0'}}\n"
+              "    elif m == 'resources/list':\n"
+              "        res = {'resources':[{'uri':'demo://hello','name':'hello','mimeType':'text/plain'}]}\n"
+              "    elif m == 'resources/read':\n"
+              "        res = {'contents':[{'uri':msg['params']['uri'],'text':'MCP_RESOURCE_BODY_OK'}]}\n"
+              "    elif m == 'tools/list':\n"
+              "        res = {'tools':[]}\n"
+              "    else:\n"
+              "        res = {}\n"
+              "    sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':mid,'result':res}) + '\\n')\n"
+              "    sys.stdout.flush()\n", mfp);
+        fclose(mfp);
+
+        const char* margs[] = {mpy};
+        char merr[256] = {0};
+        assert(coding_local_mcp_add_server("res_mock", "python3", margs, 1, false, merr, sizeof(merr)) == 0);
+        char* rlist = coding_local_mcp_list_resources(ws, "res_mock", merr, sizeof(merr));
+        assert(rlist && strstr(rlist, "demo://hello") != NULL && strstr(rlist, "res_mock") != NULL);
+        free(rlist);
+        char* rread = coding_local_mcp_read_resource(ws, "res_mock", "demo://hello", merr, sizeof(merr));
+        assert(rread && strstr(rread, "MCP_RESOURCE_BODY_OK") != NULL);
+        free(rread);
+        coding_local_mcp_invalidate_cache();
+        (void)coding_local_mcp_remove_server("res_mock", merr, sizeof(merr));
+    }
+
     unsetenv("PICO_AGENT_HOME");
 
     char hcleanup[600];

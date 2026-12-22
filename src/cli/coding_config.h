@@ -1,5 +1,6 @@
 #pragma once
 
+#include "csilk/csilk.h"
 #include "services/ai/coding/coding_types.h"
 
 #include <limits.h>
@@ -46,6 +47,12 @@ typedef struct {
     ai_exec_policy_rule_t exec_rules[AI_MAX_EXEC_POLICY_RULES];
     size_t                exec_rule_count;
 } pico_coding_config_t;
+
+/**
+ * @brief Parse a Codex-compatible TOML subset file into a csilk_json_t object tree.
+ *        Caller owns the returned object and frees it with csilk_json_free().
+ */
+csilk_json_t* pico_coding_toml_parse_file(const char* path);
 
 /**
  * @brief Load layered config from <pico_home>/config.json and

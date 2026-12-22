@@ -68,6 +68,22 @@ int mf_mcp_client_list_tools(mf_mcp_client_t*       c,
 char* mf_mcp_client_call_tool(
     mf_mcp_client_t* c, const char* tool_name, const char* args_json, char* out_err, size_t err_sz);
 
+/**
+ * @brief 发送任意 MCP JSON-RPC 方法请求，返回序列化后的 result JSON 字符串（调用方 free）。
+ */
+char* mf_mcp_client_request(mf_mcp_client_t*    c,
+                            const char*         method,
+                            const csilk_json_t* params,
+                            char*               out_err,
+                            size_t              err_sz);
+
+char* mf_mcp_client_list_resources(mf_mcp_client_t* c, char* out_err, size_t err_sz);
+
+char* mf_mcp_client_read_resource(mf_mcp_client_t* c,
+                                  const char*      uri,
+                                  char*            out_err,
+                                  size_t           err_sz);
+
 /* ---- 句柄生命周期 ---- */
 
 /**
