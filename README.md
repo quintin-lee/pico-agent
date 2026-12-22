@@ -88,6 +88,8 @@ Accessing `/api/*` without a token returns 401.
 | `AI_API_KEY` | API key fallback when `config/ai.json` is empty or uses the placeholder value | none |
 | `AI_API_ENDPOINT` / `OPENAI_BASE_URL` | Base URL override in CLI/TUI when auto-loading the default placeholder config | none |
 | `AI_MODEL` | Model override in CLI/TUI when auto-loading the default placeholder config | none |
+| `PICO_AGENT_HOME` | Base directory for global `AGENTS.md`, `config.json`, `mcp.json`, and `skills/` | `~/.pico-agent` |
+| `PICO_AGENT_DOC_MAX_BYTES` | Combined byte budget for hierarchical `AGENTS.md` instruction loading | `32768` |
 | `PICO_AGENT_SESSION_DIR` | Directory for persisted CLI/TUI sessions | `~/.pico-agent/sessions` |
 | `PICO_AGENT_HISTORY_FILE` | Path to persistent JSONL input history | `<session_dir>/history.jsonl` |
 | `PICO_AGENT_CTX_WINDOW` | Context window size used for the TUI `ctx %` gauge | `128000` |
@@ -104,25 +106,39 @@ A single binary selects its runtime mode via subcommand:
 | Subcommand | Purpose | Typical scenario |
 |---|---|---|
 | `serve` (default) | Start HTTP/SSE service | Cloud/server deployment, Web & Desktop clients connect |
-| `exec` | Non-interactive one-shot execution | CI / script automation, e.g. `pico-agent exec --cwd /repo --auto "fix build errors"` |
+| `exec` | Non-interactive one-shot execution | CI / script automation, e.g. `pico-agent exec --auto --output-schema schema.json -o out.json "audit repo"` or `exec resume --last` |
 | `cli` | Interactive REPL / full-screen TUI | Local development; enters full-screen ANSI/termios TUI in interactive terminals |
+| `resume` / `fork` | Resume or branch a saved session | `pico-agent resume --last`, `pico-agent fork <session-id>` |
+| `review` | Read-only git code review | `pico-agent review --uncommitted`, `--base main`, or `--commit <sha>` |
+| `mcp` | Manage local MCP servers | `pico-agent mcp list\|add\|remove\|test` (stored in `~/.pico-agent/mcp.json`) |
 | `app-server` | JSON-RPC sidecar | Tauri desktop local coding workbench, paired with the "Local Workbench" button on login page |
 | `runner` | Cloud service + local Runner | Dev machine as Runner bound to a cloud account; Web/Desktop drives the local codebase |
 
 ### Examples
 
 ```bash
-# Interactive full-screen TUI (with optional reasoning effort override)
-./build/pico-agent cli --cwd /path/to/repo --effort high
+# Interactive full-screen TUI (Codex-style short flags, profile, extra writable dir)
+./build/pico-agent cli -C /path/to/repo --add-dir /path/to/shared --effort high -p default
+
+# Resume or fork the latest session for the current workspace
+./build/pico-agent resume -C /path/to/repo --last
+./build/pico-agent fork -C /path/to/repo --last
+
+# Read-only automated code review
+./build/pico-agent review -C /path/to/repo --uncommitted -o review.md
+
+# Manage local stdio / HTTP MCP servers
+./build/pico-agent mcp add my-server -- npx -y @modelcontextprotocol/server-filesystem .
+./build/pico-agent mcp list
+./build/pico-agent mcp test my-server
+
+# Non-interactive one-shot execution with structured JSON output and resume
+./build/pico-agent exec -C /path/to/repo --full-auto --output-schema schema.json -o result.json \
+  -c max_turns=25 "audit build warnings"
+./build/pico-agent exec resume --last -C /path/to/repo "now summarize the top 2 fixes"
 
 # Non-TTY / piped fallback to line-oriented REPL
-./build/pico-agent cli --cwd /path/to/repo --plain
-
-# Resume the latest session for the current workspace
-./build/pico-agent cli --cwd /path/to/repo --continue
-
-# Non-interactive one-shot execution
-./build/pico-agent exec --cwd /path/to/repo --auto --effort medium "investigate and fix build errors"
+./build/pico-agent cli -C /path/to/repo --plain
 
 # Desktop local workbench (JSON-RPC sidecar)
 ./build/pico-agent app-server --cwd /path/to/repo --sandbox workspace-write --approval on-request
@@ -135,21 +151,24 @@ JWT_SECRET='...' ./build/pico-agent serve --port 8080
 
 ### Interactive TUI Highlights
 
-- **Rendering:** Codex-style rounded welcome card, synchronized flicker-free frame rendering, row-positioned clear-first output (no last-column erasure), live working status row, context window gauge (`ctx %`), per-tool elapsed timers, colorized diffs with `(+N -M)` stats, and rich Markdown (code blocks, inline styles, links, aligned tables).
-- **Interactive modal pickers:** `/model` (with live filtering), `/resume` (with relative timestamps), `/approvals` (`/permissions`), `/effort`, and `Ctrl+R` persistent history search.
-- **Workflow commands:** `/review [ref]`, `/diff [file]`, `/undo`, `/compact`, `/export`, `/copy`, `/init`, `/new` (`/clear`), `!<cmd>` shell passthrough, and fuzzy `@file` Tab completion.
+- **Rendering:** Codex-style rounded welcome card, synchronized flicker-free frame rendering, row-positioned clear-first output (no last-column erasure), live working status row with active plan progress, live `update_plan` checklist panel (`✔`/`▶`/`○`), context window gauge (`ctx %`), per-tool elapsed timers, colorized diffs with `(+N -M)` stats, rich Markdown (inline styles, links, aligned tables), and keyword/string/comment syntax highlighting inside fenced code blocks.
+- **Interactive modal pickers:** `/model` (with live filtering), `/resume` (with relative timestamps), `/approvals` (`/permissions`), `/effort`, `/skills` (inserts `$skill-name`), `/mcp` (inspects & tests local MCP servers), and `Ctrl+R` persistent history search.
+- **Workflow commands:** `/review [ref]`, `/diff [file]`, `/undo`, `/compact` (LLM summary with heuristic fallback), `/fork`, `/status` (shows `AGENTS.md`, skills, MCP, and `--add-dir` counts), `/export`, `/copy`, `/init`, `/new` (`/clear`), `!<cmd>` shell passthrough, fuzzy `@file` Tab completion, and `$skill-name` prompt expansion.
 - **Keybindings:** `Shift+Tab` (cycle `PLAN` / `EDIT` / `AUTO`), prompt queueing while a turn is running (`Alt+↑` to edit queued prompt), `Esc` to interrupt, `Ctrl+G` to compose in `$VISUAL` / `$EDITOR`, `Ctrl+O` to expand/collapse outputs & diffs, `Ctrl+T` to toggle thinking, word-wise navigation/deletion (`Ctrl+←/→`, `Alt+B/F/D/Backspace`), and `1`–`4` / `a`/`s`/`d`/`f` approval shortcuts.
 
-Five built-in orthogonal coding tools (`read_file` / `list_dir` / `search_files` / `apply_patch` / `shell_exec`), with path traversal and `.git` protection, Linux `bwrap` sandbox (auto-degraded while preserving process-group timeout/cancellation when unavailable), `AGENTS.md` context auto-injection, and long-message compression. Remote HTTP conversation **does not** expose host coding tools by default; they are only enabled in the four explicit modes: `cli`, `exec`, `app-server`, `runner`.
+Seven built-in coding tools (`read_file` / `list_dir` / `find_files` / `search_files` / `apply_patch` / `shell_exec` / `update_plan`), with atomic multi-file Codex `*** Begin Patch` and fuzzy hunk matching, single-file delete, `search_files` flags (`case_insensitive`, `literal`, `files_only`, `context_lines`), path traversal and `.git` protection (`bwrap` read-only mounts for `.git/hooks` and `.git/config`), `--add-dir` extra writable directories, hardened ExecPolicy rules (`allow` / `prompt` / `forbid` and no prefix caching on chained shell commands), real `on-failure` unsandboxed escalation, hierarchical `AGENTS.override.md` / `AGENTS.md` / `CLAUDE.md` discovery, local `SKILL.md` discovery, layered `config.json` + profiles (`-p` / `-c key=value`), and local stdio/HTTP MCP server integration. Remote HTTP conversation **does not** expose host coding tools by default; they are only enabled in the explicit local modes (`cli`, `exec`, `resume`, `fork`, `review`, `app-server`, `runner`).
 
 ### Verification
 
 ```bash
-# Unit tests, real-PTY checks, and full 12-scenario mock-LLM E2E TUI suite
+# Unit tests, real-PTY checks, Codex CLI subcommand checks, and full 14-scenario mock-LLM E2E TUI suite
 ./tests/verify_tui.sh
 
-# Coding core & sandbox verification
+# Coding core, sandbox, hierarchical AGENTS.md, local SKILL.md, config/exec_policy, and local stdio MCP E2E verification
 ./tests/verify_commit1.sh
+
+# app-server JSON-RPC check (plus optional Rust/Web checks)
+./tests/verify_commit2.sh
 ```
 
 ---
