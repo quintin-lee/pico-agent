@@ -238,20 +238,55 @@ split_lines(const char* text, bool* had_trailing_nl)
     return lv;
 }
 
+static bool
+buffer_looks_binary(const char* buf, size_t len)
+{
+    if (!buf || len == 0) {
+        return false;
+    }
+    size_t scan = len > 8192 ? 8192 : len;
+    return memchr(buf, '\0', scan) != NULL;
+}
+
+static void
+strip_trailing_cr(line_vec_t* lv)
+{
+    if (!lv) {
+        return;
+    }
+    for (size_t i = 0; i < lv->count; i++) {
+        char*  s = lv->lines[i];
+        size_t len = strlen(s);
+        if (len > 0 && s[len - 1] == '\r') {
+            s[len - 1] = '\0';
+        }
+    }
+}
+
 static char*
-join_lines(const line_vec_t* lv, bool trailing_nl, size_t* out_len)
+join_lines_ex(const line_vec_t* lv, bool trailing_nl, bool use_crlf, size_t* out_len)
 {
     tbuf_t b = {0};
     for (size_t i = 0; i < lv->count; i++) {
         tb_append(&b, lv->lines[i]);
         if (i + 1 < lv->count || trailing_nl) {
-            tb_append_n(&b, "\n", 1);
+            if (use_crlf) {
+                tb_append_n(&b, "\r\n", 2);
+            } else {
+                tb_append_n(&b, "\n", 1);
+            }
         }
     }
     if (out_len) {
         *out_len = b.len;
     }
     return b.data ? b.data : strdup("");
+}
+
+static char*
+join_lines(const line_vec_t* lv, bool trailing_nl, size_t* out_len)
+{
+    return join_lines_ex(lv, trailing_nl, false, out_len);
 }
 
 static char*
@@ -335,18 +370,114 @@ generate_simple_diff(const char* path,
     return diff.data ? diff.data : strdup("");
 }
 
+static void
+normalize_line_fuzzy(const char* src, char* out, size_t cap, int level)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (!src) {
+        return;
+    }
+    size_t len = strlen(src);
+    size_t start = 0;
+    size_t end = len;
+    if (level >= 2) {
+        while (start < end && (src[start] == ' ' || src[start] == '\t')) {
+            start++;
+        }
+    }
+    if (level >= 1) {
+        while (end > start && (src[end - 1] == ' ' || src[end - 1] == '\t' || src[end - 1] == '\r')) {
+            end--;
+        }
+    }
+    size_t pos = 0;
+    size_t i = start;
+    while (i < end && pos + 1 < cap) {
+        unsigned char c = (unsigned char)src[i];
+        if (level >= 3 && c == 0xe2 && i + 2 < end) {
+            unsigned char c1 = (unsigned char)src[i + 1];
+            unsigned char c2 = (unsigned char)src[i + 2];
+            if (c1 == 0x80 && (c2 == 0x98 || c2 == 0x99)) {
+                out[pos++] = '\'';
+                i += 3;
+                continue;
+            }
+            if (c1 == 0x80 && (c2 == 0x9c || c2 == 0x9d)) {
+                out[pos++] = '"';
+                i += 3;
+                continue;
+            }
+            if (c1 == 0x80 && (c2 == 0x93 || c2 == 0x94)) {
+                out[pos++] = '-';
+                i += 3;
+                continue;
+            }
+        } else if (level >= 3 && c == 0xc2 && i + 1 < end && (unsigned char)src[i + 1] == 0xa0) {
+            out[pos++] = ' ';
+            i += 2;
+            continue;
+        }
+        out[pos++] = (char)c;
+        i++;
+    }
+    out[pos] = '\0';
+}
+
 static bool
-match_lines_at(const line_vec_t* orig, size_t at, const line_vec_t* expected)
+lines_equal_level(const char* a, const char* b, int level)
+{
+    if (level == 0) {
+        return strcmp(a, b) == 0;
+    }
+    char na[2048];
+    char nb[2048];
+    normalize_line_fuzzy(a, na, sizeof(na), level);
+    normalize_line_fuzzy(b, nb, sizeof(nb), level);
+    return strcmp(na, nb) == 0;
+}
+
+static bool
+match_lines_at(const line_vec_t* orig, size_t at, const line_vec_t* expected, int level)
 {
     if (at + expected->count > orig->count) {
         return false;
     }
     for (size_t i = 0; i < expected->count; i++) {
-        if (strcmp(orig->lines[at + i], expected->lines[i]) != 0) {
+        if (!lines_equal_level(orig->lines[at + i], expected->lines[i], level)) {
             return false;
         }
     }
     return true;
+}
+
+static bool
+find_anchor_line(const line_vec_t* orig, size_t min_idx, const char* anchor, size_t* out_idx)
+{
+    if (!orig || !anchor || !anchor[0] || min_idx >= orig->count) {
+        return false;
+    }
+    for (size_t i = min_idx; i < orig->count; i++) {
+        if (strstr(orig->lines[i], anchor) != NULL) {
+            *out_idx = i;
+            return true;
+        }
+    }
+    char norm_a[512];
+    normalize_line_fuzzy(anchor, norm_a, sizeof(norm_a), 2);
+    if (norm_a[0]) {
+        for (size_t i = min_idx; i < orig->count; i++) {
+            char norm_l[2048];
+            normalize_line_fuzzy(orig->lines[i], norm_l, sizeof(norm_l), 2);
+            if (strstr(norm_l, norm_a) != NULL) {
+                *out_idx = i;
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 static bool
@@ -372,33 +503,35 @@ find_hunk_position(const line_vec_t* orig,
         return false;
     }
     size_t max_pos = orig->count - expected->count;
-    if (has_hint) {
-        size_t center = hint_idx;
-        if (center < min_idx) {
-            center = min_idx;
-        }
-        if (center > max_pos) {
-            center = max_pos;
-        }
-        if (match_lines_at(orig, center, expected)) {
-            *out_pos = center;
-            return true;
-        }
-        for (size_t delta = 1; delta <= 50; delta++) {
-            if (center >= min_idx + delta && match_lines_at(orig, center - delta, expected)) {
-                *out_pos = center - delta;
+    for (int level = 0; level <= 3; level++) {
+        if (has_hint) {
+            size_t center = hint_idx;
+            if (center < min_idx) {
+                center = min_idx;
+            }
+            if (center > max_pos) {
+                center = max_pos;
+            }
+            if (match_lines_at(orig, center, expected, level)) {
+                *out_pos = center;
                 return true;
             }
-            if (center + delta <= max_pos && match_lines_at(orig, center + delta, expected)) {
-                *out_pos = center + delta;
-                return true;
+            for (size_t delta = 1; delta <= 50; delta++) {
+                if (center >= min_idx + delta && match_lines_at(orig, center - delta, expected, level)) {
+                    *out_pos = center - delta;
+                    return true;
+                }
+                if (center + delta <= max_pos && match_lines_at(orig, center + delta, expected, level)) {
+                    *out_pos = center + delta;
+                    return true;
+                }
             }
         }
-    }
-    for (size_t pos = min_idx; pos <= max_pos; pos++) {
-        if (match_lines_at(orig, pos, expected)) {
-            *out_pos = pos;
-            return true;
+        for (size_t pos = min_idx; pos <= max_pos; pos++) {
+            if (match_lines_at(orig, pos, expected, level)) {
+                *out_pos = pos;
+                return true;
+            }
         }
     }
     return false;
@@ -412,10 +545,13 @@ apply_unified_diff_hunks(const char* old_text,
                          char*       err_buf,
                          size_t      err_cap)
 {
+    bool       had_crlf = (old_text && strstr(old_text, "\r\n") != NULL);
     bool       trailing_nl = false;
     line_vec_t orig = split_lines(old_text, &trailing_nl);
     line_vec_t out = {0};
     line_vec_t pl = split_lines(patch, NULL);
+    strip_trailing_cr(&orig);
+    strip_trailing_cr(&pl);
 
     size_t orig_idx = 0;
     size_t pi = 0;
@@ -427,17 +563,42 @@ apply_unified_diff_hunks(const char* old_text,
             pi++;
             continue;
         }
-        int  old_start = 0;
-        int  old_count = 1;
-        int  new_start = 0;
-        int  new_count = 1;
-        bool has_hint = false;
+        int    old_start = 0;
+        int    old_count = 1;
+        int    new_start = 0;
+        int    new_count = 1;
+        bool   has_hint = false;
+        size_t anchor_idx = 0;
+        bool   has_anchor = false;
         if (sscanf(line, "@@ -%d,%d +%d,%d @@", &old_start, &old_count, &new_start, &new_count) >= 1) {
             has_hint = (old_start > 0);
         } else if (sscanf(line, "@@ -%d +%d @@", &old_start, &new_start) >= 1) {
             has_hint = (old_start > 0);
-        } else if (strcmp(line, "@@") == 0 || strncmp(line, "@@ ", 3) == 0) {
+        } else if (strcmp(line, "@@") == 0) {
             has_hint = false;
+        } else if (strncmp(line, "@@ ", 3) == 0) {
+            /* Codex V4A context anchor header: "@@ <symbol or line>" */
+            const char* a = line + 3;
+            while (*a == ' ' || *a == '\t') {
+                a++;
+            }
+            size_t alen = strlen(a);
+            if (alen >= 3 && strcmp(a + alen - 3, " @@") == 0) {
+                alen -= 3;
+            }
+            while (alen > 0 && (a[alen - 1] == ' ' || a[alen - 1] == '\t')) {
+                alen--;
+            }
+            if (alen > 0) {
+                char anchor[512];
+                size_t copy = alen < sizeof(anchor) - 1 ? alen : sizeof(anchor) - 1;
+                memcpy(anchor, a, copy);
+                anchor[copy] = '\0';
+                if (find_anchor_line(&orig, orig_idx, anchor, &anchor_idx)) {
+                    has_anchor = true;
+                    has_hint = true;
+                }
+            }
         } else {
             snprintf(err_buf, err_cap, "invalid hunk header: %.100s", line);
             lv_free(&orig);
@@ -477,10 +638,10 @@ apply_unified_diff_hunks(const char* old_text,
         }
         size_t hunk_end_pi = pi;
 
-        size_t hint_idx = has_hint ? (size_t)(old_start - 1) : orig_idx;
+        size_t hint_idx = has_anchor ? anchor_idx : (has_hint ? (size_t)(old_start - 1) : orig_idx);
         size_t target_idx = orig_idx;
         if (!find_hunk_position(&orig, orig_idx, hint_idx, has_hint, &expected, &target_idx)) {
-            if (has_hint) {
+            if (has_hint && !has_anchor) {
                 snprintf(err_buf, err_cap, "patch context mismatch near line %d", old_start);
             } else {
                 snprintf(err_buf, err_cap, "patch context mismatch for hunk %d", hunk_count);
@@ -504,7 +665,11 @@ apply_unified_diff_hunks(const char* old_text,
                 continue;
             }
             if (hl[0] == ' ') {
-                lv_push(&out, hl + 1, strlen(hl + 1));
+                if (orig_idx < orig.count) {
+                    lv_push(&out, orig.lines[orig_idx], strlen(orig.lines[orig_idx]));
+                } else {
+                    lv_push(&out, hl + 1, strlen(hl + 1));
+                }
                 orig_idx++;
             } else if (hl[0] == '-') {
                 orig_idx++;
@@ -528,7 +693,7 @@ apply_unified_diff_hunks(const char* old_text,
     }
 
     bool keep_nl = trailing_nl || (out.count > 0 && strchr(patch, '\n') != NULL);
-    *out_new_text = join_lines(&out, keep_nl, out_new_len);
+    *out_new_text = join_lines_ex(&out, keep_nl, had_crlf, out_new_len);
     lv_free(&orig);
     lv_free(&out);
     lv_free(&pl);
@@ -641,6 +806,17 @@ exec_read_file(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_
     FILE* fp = fopen(resolved, "rb");
     if (!fp) {
         return ai_tool_json_error("failed to open file", 0);
+    }
+
+    char   peek[8192];
+    size_t pn = fread(peek, 1, sizeof(peek), fp);
+    if (buffer_looks_binary(peek, pn)) {
+        fclose(fp);
+        return ai_tool_json_error("file appears to be binary; use shell_exec or view_image instead", 0);
+    }
+    if (fseeko(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        return ai_tool_json_error("failed to rewind file", 0);
     }
 
     tbuf_t  out = {0};
@@ -1361,9 +1537,15 @@ apply_codex_patch(const ai_tool_context_t* ctx, const char* patch, bool dry_run)
                 codex_ops_free(ops, op_count);
                 return ai_tool_json_error(err_buf, 0);
             }
-            op->orig_content = read_entire_file(op->resolved, 8 * 1024 * 1024, NULL);
+            size_t orig_len = 0;
+            op->orig_content = read_entire_file(op->resolved, 8 * 1024 * 1024, &orig_len);
             if (!op->orig_content) {
                 snprintf(err_buf, sizeof(err_buf), "failed to read update target: %.200s", op->path);
+                codex_ops_free(ops, op_count);
+                return ai_tool_json_error(err_buf, 0);
+            }
+            if (buffer_looks_binary(op->orig_content, orig_len)) {
+                snprintf(err_buf, sizeof(err_buf), "binary file cannot be patched as text: %.200s", op->path);
                 codex_ops_free(ops, op_count);
                 return ai_tool_json_error(err_buf, 0);
             }
@@ -1532,6 +1714,11 @@ exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
     char*  orig_content = existed ? read_entire_file(resolved, 8 * 1024 * 1024, &old_len) : strdup("");
     if (!orig_content) {
         return ai_tool_json_error("failed to read target file (missing or too large)", 0);
+    }
+    if (existed && ((patch && patch[0]) || (old_text && old_text[0])) &&
+        buffer_looks_binary(orig_content, old_len)) {
+        free(orig_content);
+        return ai_tool_json_error("binary file cannot be patched as text", 0);
     }
 
     char*  updated = NULL;
@@ -1975,6 +2162,7 @@ exec_shell_start(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
     const char* command = csilk_json_get_string(args, "command");
     const char* cwd = csilk_json_get_string(args, "cwd");
     bool        allow_net = (csilk_json_get_bool(args, "allow_network") != 0);
+    bool        use_pty = (csilk_json_get_bool(args, "tty") != 0);
     int         wait_ms = (int)db_get_int(args, "wait_ms");
     if (!command || !command[0]) {
         return ai_tool_json_error("command is required", 0);
@@ -1984,21 +2172,22 @@ exec_shell_start(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
     bool  running = false;
     int   exit_code = -1;
     char  err_buf[256] = {0};
-    if (coding_bg_proc_start(ctx->workspace_root,
-                             (const char* const*)ctx->extra_writable_dirs,
-                             ctx->extra_writable_dir_count,
-                             cwd,
-                             command,
-                             ctx->sandbox_mode,
-                             allow_net,
-                             wait_ms > 0 ? wait_ms : 500,
-                             proc_id,
-                             sizeof(proc_id),
-                             &initial_out,
-                             &running,
-                             &exit_code,
-                             err_buf,
-                             sizeof(err_buf)) != 0) {
+    if (coding_bg_proc_start_ex(ctx->workspace_root,
+                                (const char* const*)ctx->extra_writable_dirs,
+                                ctx->extra_writable_dir_count,
+                                cwd,
+                                command,
+                                ctx->sandbox_mode,
+                                allow_net,
+                                use_pty,
+                                wait_ms > 0 ? wait_ms : 500,
+                                proc_id,
+                                sizeof(proc_id),
+                                &initial_out,
+                                &running,
+                                &exit_code,
+                                err_buf,
+                                sizeof(err_buf)) != 0) {
         free(initial_out);
         return ai_tool_json_error(err_buf[0] ? err_buf : "failed to start background process", 0);
     }
@@ -2006,6 +2195,7 @@ exec_shell_start(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
     csilk_json_add_bool(res, "ok", true);
     csilk_json_add_string(res, "proc_id", proc_id);
     csilk_json_add_bool(res, "running", running);
+    csilk_json_add_bool(res, "tty", use_pty);
     csilk_json_add_number(res, "exit_code", (double)exit_code);
     csilk_json_add_string(res, "output", initial_out ? initial_out : "");
     free(initial_out);
@@ -2273,6 +2463,117 @@ exec_delegate_task(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
 }
 
 /* -------------------------------------------------------------------------- */
+/* Tool 13: request_user_input                                                */
+/* -------------------------------------------------------------------------- */
+
+static char*
+exec_request_user_input(const ai_tool_t*         tool,
+                        const ai_tool_context_t* ctx,
+                        const csilk_json_t*      args)
+{
+    (void)tool;
+    const csilk_json_t* questions = args ? csilk_json_get_array(args, "questions") : NULL;
+    if (!questions || !csilk_json_is_array(questions) || csilk_json_array_size(questions) == 0) {
+        return ai_tool_json_error("questions array (1..3 items) is required", 0);
+    }
+    size_t n = csilk_json_array_size(questions);
+    if (n > 3) {
+        return ai_tool_json_error("at most 3 questions are allowed per request_user_input call", 0);
+    }
+
+    csilk_json_t* norm_q = csilk_json_array();
+    for (size_t i = 0; i < n; i++) {
+        const csilk_json_t* q = csilk_json_array_get(questions, i);
+        if (!q || !csilk_json_is_object(q)) {
+            csilk_json_free(norm_q);
+            return ai_tool_json_error("each question must be an object", 0);
+        }
+        const char* qtext = csilk_json_get_string(q, "question");
+        if (!qtext || !qtext[0]) {
+            csilk_json_free(norm_q);
+            return ai_tool_json_error("each question requires a non-empty 'question' field", 0);
+        }
+        const char* qid = csilk_json_get_string(q, "id");
+        char        auto_id[16];
+        if (!qid || !qid[0]) {
+            snprintf(auto_id, sizeof(auto_id), "q%zu", i + 1);
+            qid = auto_id;
+        }
+        const char* header = csilk_json_get_string(q, "header");
+        csilk_json_t* nq = csilk_json_object();
+        csilk_json_add_string(nq, "id", qid);
+        csilk_json_add_string(nq, "header", (header && header[0]) ? header : qid);
+        csilk_json_add_string(nq, "question", qtext);
+        const csilk_json_t* opts = csilk_json_get_array(q, "options");
+        if (opts && csilk_json_is_array(opts)) {
+            csilk_json_t* nopts = csilk_json_array();
+            size_t on = csilk_json_array_size(opts);
+            for (size_t oi = 0; oi < on && oi < 6; oi++) {
+                const csilk_json_t* o = csilk_json_array_get(opts, oi);
+                if (!o || !csilk_json_is_object(o)) {
+                    continue;
+                }
+                const char* label = csilk_json_get_string(o, "label");
+                if (!label || !label[0]) {
+                    continue;
+                }
+                const char* desc = csilk_json_get_string(o, "description");
+                csilk_json_t* no = csilk_json_object();
+                csilk_json_add_string(no, "label", label);
+                csilk_json_add_string(no, "description", desc ? desc : "");
+                csilk_json_array_append(nopts, no);
+            }
+            csilk_json_add_array(nq, "options", nopts);
+        }
+        csilk_json_array_append(norm_q, nq);
+    }
+
+    if (!ctx || ctx->subagent_depth > 0 || !ctx->on_user_input_request) {
+        csilk_json_free(norm_q);
+        csilk_json_t* res = csilk_json_object();
+        csilk_json_add_bool(res, "ok", false);
+        csilk_json_add_bool(res, "non_interactive", true);
+        csilk_json_add_string(
+            res,
+            "error",
+            "request_user_input is unavailable in non-interactive mode; proceed with a sensible default");
+        return ai_tool_json_serialize_free(res);
+    }
+
+    csilk_json_t* payload = csilk_json_object();
+    csilk_json_add_array(payload, "questions", norm_q);
+    size_t qlen = 0;
+    char*  qjson = csilk_json_serialize(payload, &qlen);
+    csilk_json_free(payload);
+    if (!qjson) {
+        return ai_tool_json_error("out of memory serializing questions", 0);
+    }
+
+    char ans_buf[4096] = {0};
+    int  rc = ctx->on_user_input_request(
+        ctx->tool_call_id, qjson, ans_buf, sizeof(ans_buf), ctx->callback_udata);
+    free(qjson);
+
+    if (rc != 0) {
+        csilk_json_t* res = csilk_json_object();
+        csilk_json_add_bool(res, "ok", false);
+        csilk_json_add_bool(res, "cancelled", true);
+        csilk_json_add_string(res, "error", "user cancelled input");
+        return ai_tool_json_serialize_free(res);
+    }
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", true);
+    csilk_json_t* parsed = csilk_json_parse(ans_buf);
+    if (parsed) {
+        csilk_json_add_object(res, "answers", parsed);
+    } else {
+        csilk_json_add_string(res, "answers", ans_buf);
+    }
+    return ai_tool_json_serialize_free(res);
+}
+
+/* -------------------------------------------------------------------------- */
 /* Registration                                                               */
 /* -------------------------------------------------------------------------- */
 
@@ -2287,7 +2588,8 @@ ai_tool_coding_is_coding_tool(const char* tool_name)
            strcmp(tool_name, "apply_patch") == 0 || strcmp(tool_name, "shell_exec") == 0 ||
            strcmp(tool_name, "shell_start") == 0 || strcmp(tool_name, "shell_poll") == 0 ||
            strcmp(tool_name, "shell_stop") == 0 || strcmp(tool_name, "view_image") == 0 ||
-           strcmp(tool_name, "delegate_task") == 0 || strcmp(tool_name, "update_plan") == 0;
+           strcmp(tool_name, "delegate_task") == 0 || strcmp(tool_name, "update_plan") == 0 ||
+           strcmp(tool_name, "request_user_input") == 0;
 }
 
 void
@@ -2449,6 +2751,7 @@ ai_tool_coding_register_all(void)
         ai_schema_add_prop(s, "command", "string", "Long-running shell command to start in the background");
         ai_schema_add_prop(s, "cwd", "string", "Working directory relative to workspace root");
         ai_schema_add_prop(s, "allow_network", "boolean", "Allow network access inside sandbox (default false)");
+        ai_schema_add_prop(s, "tty", "boolean", "Allocate a pseudo-terminal (PTY) for interactive commands/REPLs (default false)");
         ai_schema_add_prop(s, "wait_ms", "integer", "Initial wait for output in ms (default 500, max 10000)");
         ai_schema_add_required(s, "command");
         ai_tool_t t = {
@@ -2540,6 +2843,43 @@ ai_tool_coding_register_all(void)
             .is_coding_tool = true,
             .parallel_safe = true,
             .execute = exec_delegate_task,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        csilk_json_t* props = csilk_json_get(s, "properties");
+        csilk_json_t* qs_prop = csilk_json_object();
+        csilk_json_add_string(qs_prop, "type", "array");
+        csilk_json_add_string(qs_prop, "description", "1 to 3 short clarifying questions for the user");
+        csilk_json_t* q_schema = ai_schema_create_object();
+        ai_schema_add_prop(q_schema, "id", "string", "Short identifier (default q1..q3)");
+        ai_schema_add_prop(q_schema, "header", "string", "Short label shown above the question");
+        ai_schema_add_prop(q_schema, "question", "string", "Question text to ask the user");
+        csilk_json_t* q_props = csilk_json_get(q_schema, "properties");
+        csilk_json_t* opts_prop = csilk_json_object();
+        csilk_json_add_string(opts_prop, "type", "array");
+        csilk_json_add_string(opts_prop, "description", "Optional suggested choices");
+        csilk_json_t* opt_schema = ai_schema_create_object();
+        ai_schema_add_prop(opt_schema, "label", "string", "Concise choice label");
+        ai_schema_add_prop(opt_schema, "description", "string", "Brief tradeoff or explanation");
+        ai_schema_add_required(opt_schema, "label");
+        csilk_json_add_object(opts_prop, "items", opt_schema);
+        csilk_json_add_object(q_props, "options", opts_prop);
+        ai_schema_add_required(q_schema, "question");
+        csilk_json_add_object(qs_prop, "items", q_schema);
+        csilk_json_add_object(props, "questions", qs_prop);
+        ai_schema_add_required(s, "questions");
+        ai_tool_t t = {
+            .name = "request_user_input",
+            .description = "Ask the user 1-3 short clarifying questions (with optional choices) when interactive input is needed.",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_READ_ONLY,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = false,
+            .execute = exec_request_user_input,
         };
         ai_tool_register(&t);
     }

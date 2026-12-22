@@ -32,6 +32,14 @@ typedef struct {
     void (*on_file_diff)(const char* call_id, const char* path, const char* diff_text, void* udata);
     /** Coding 任务计划更新回调（可为 NULL） */
     void (*on_plan_update)(const char* call_id, const char* plan_json, void* udata);
+    /** Coding 结构化用户问答回调（request_user_input，返回 0 表示已写入 out_answers_json，可为 NULL） */
+    int (*on_user_input_request)(const char* call_id,
+                                 const char* questions_json,
+                                 char*       out_answers_json,
+                                 size_t      answers_cap,
+                                 void*       udata);
+    /** 轮中 Steering 轮询回调（每批工具执行完毕后调用；返回 true 且写入非空 out_msg 时立即注入 user 消息） */
+    bool (*on_steer_poll)(char* out_msg, size_t cap, void* udata);
 } ai_runtime_callbacks_t;
 
 typedef struct {

@@ -81,6 +81,20 @@ test_on_plan_update(const char* cid, const char* pjson, void* udata)
     snprintf(g_last_plan, sizeof(g_last_plan), "%s", pjson ? pjson : "");
 }
 
+static int
+test_user_input_cb(const char* call_id,
+                   const char* questions_json,
+                   char*       out_answers_json,
+                   size_t      answers_cap,
+                   void*       udata)
+{
+    (void)call_id;
+    (void)udata;
+    assert(questions_json && strstr(questions_json, "Which framework?") != NULL);
+    snprintf(out_answers_json, answers_cap, "{\"q1\":\"react\"}");
+    return 0;
+}
+
 int
 main(void)
 {
@@ -1132,6 +1146,144 @@ main(void)
             assert(sres.exit_code != 0);
             coding_shell_result_free(&sres);
         }
+    }
+
+    /* 32. Phase 2: PTY bg_proc, V4A @@ anchor + fuzzy + CRLF + binary guard, request_user_input */
+    {
+        /* 32a. PTY-backed background shell */
+        char  pid_pty[32] = {0};
+        char* out_pty = NULL;
+        bool  running = false;
+        int   ec = -1;
+        char  perr[256] = {0};
+        int   rc = coding_bg_proc_start_ex(ws, NULL, 0, NULL,
+                                           "sh -c 'test -t 0 && echo IS_TTY_OK; read line; echo GOT:$line'",
+                                           AI_SANDBOX_DANGER_FULL_ACCESS, false, true, 500,
+                                           pid_pty, sizeof(pid_pty), &out_pty, &running, &ec,
+                                           perr, sizeof(perr));
+        assert(rc == 0 && pid_pty[0]);
+        coding_bg_proc_info_t plist[8];
+        size_t pcnt = coding_bg_proc_list(plist, 8);
+        bool saw_pty = false;
+        for (size_t i = 0; i < pcnt; i++) {
+            if (strcmp(plist[i].proc_id, pid_pty) == 0 && plist[i].is_pty) {
+                saw_pty = true;
+            }
+        }
+        assert(saw_pty);
+        char* poll_out = NULL;
+        if (running) {
+            rc = coding_bg_proc_poll(pid_pty, "hello_pty\n", 1500, &poll_out, &running, &ec, perr, sizeof(perr));
+            assert(rc == 0);
+        }
+        char combined[4096] = {0};
+        snprintf(combined, sizeof(combined), "%s%s", out_pty ? out_pty : "", poll_out ? poll_out : "");
+        free(poll_out);
+        for (int tries = 0; running && tries < 20; tries++) {
+            char* extra = NULL;
+            rc = coding_bg_proc_poll(pid_pty, NULL, 200, &extra, &running, &ec, perr, sizeof(perr));
+            assert(rc == 0);
+            if (extra && extra[0]) {
+                size_t cl = strlen(combined);
+                if (cl + 1 < sizeof(combined)) {
+                    snprintf(combined + cl, sizeof(combined) - cl, "%s", extra);
+                }
+            }
+            free(extra);
+        }
+        assert(strstr(combined, "IS_TTY_OK") != NULL);
+        assert(strstr(combined, "GOT:hello_pty") != NULL);
+        assert(!running && ec == 0);
+        free(out_pty);
+
+        /* 32b. V4A @@ <context_anchor> + fuzzy trailing ws/smart quotes + CRLF preservation */
+        char crlf_path[PATH_MAX];
+        snprintf(crlf_path, sizeof(crlf_path), "%s/crlf_test.c", ws);
+        FILE* cfp = fopen(crlf_path, "wb");
+        assert(cfp != NULL);
+        const char* crlf_orig =
+            "int other_fn(void) {\r\n"
+            "    return 1;\r\n"
+            "}\r\n"
+            "int target_fn(void) {\r\n"
+            "    // it's kept   \r\n"
+            "    int x = 10;\r\n"
+            "    return x;\r\n"
+            "}\r\n";
+        fwrite(crlf_orig, 1, strlen(crlf_orig), cfp);
+        fclose(cfp);
+
+        csilk_json_t* pa = csilk_json_object();
+        csilk_json_add_string(pa, "patch",
+            "*** Begin Patch\n"
+            "*** Update File: crlf_test.c\n"
+            "@@ int target_fn(void)\n"
+            "     // it\xe2\x80\x99s kept\n"
+            "-    int x = 10;\n"
+            "+    int x = 42;\n"
+            "     return x;\n"
+            "*** End Patch\n");
+        char* pres = ai_tool_dispatch_parsed(ctx, "apply_patch", pa);
+        csilk_json_free(pa);
+        assert(pres && strstr(pres, "\"ok\":true") != NULL);
+        free(pres);
+
+        FILE* rcf = fopen(crlf_path, "rb");
+        assert(rcf != NULL);
+        char cbuf[1024] = {0};
+        size_t cn = fread(cbuf, 1, sizeof(cbuf) - 1, rcf);
+        fclose(rcf);
+        cbuf[cn] = '\0';
+        assert(strstr(cbuf, "\r\n") != NULL);
+        assert(strstr(cbuf, "int x = 42;\r\n") != NULL);
+        assert(strstr(cbuf, "// it's kept   \r\n") != NULL); /* original context preserved */
+
+        /* 32c. Binary file guard in read_file & apply_patch */
+        char bin_path[PATH_MAX];
+        snprintf(bin_path, sizeof(bin_path), "%s/blob.bin", ws);
+        FILE* bfp = fopen(bin_path, "wb");
+        assert(bfp != NULL);
+        const unsigned char bdata[] = {'\x7f', 'E', 'L', 'F', 0, 1, 2, 3};
+        fwrite(bdata, 1, sizeof(bdata), bfp);
+        fclose(bfp);
+
+        csilk_json_t* rba = csilk_json_object();
+        csilk_json_add_string(rba, "path", "blob.bin");
+        char* rbres = ai_tool_dispatch_parsed(ctx, "read_file", rba);
+        csilk_json_free(rba);
+        assert(rbres && strstr(rbres, "binary") != NULL);
+        free(rbres);
+
+        csilk_json_t* pba = csilk_json_object();
+        csilk_json_add_string(pba, "path", "blob.bin");
+        csilk_json_add_string(pba, "old_text", "ELF");
+        csilk_json_add_string(pba, "new_text", "TXT");
+        char* pbres = ai_tool_dispatch_parsed(ctx, "apply_patch", pba);
+        csilk_json_free(pba);
+        assert(pbres && strstr(pbres, "binary") != NULL);
+        free(pbres);
+
+        /* 32d. request_user_input tool + policy fast-path */
+        assert(ai_tool_find("request_user_input") != NULL);
+        assert(ai_tool_coding_is_coding_tool("request_user_input"));
+        coding_exec_policy_eval_t ev;
+        coding_exec_policy_evaluate("request_user_input", NULL, AI_SANDBOX_READ_ONLY,
+                                    AI_APPROVAL_UNTRUSTED, NULL, &ev);
+        assert(ev.is_safe_readonly && !ev.needs_approval);
+
+        csilk_json_t* rui_args = csilk_json_parse(
+            "{\"questions\":[{\"id\":\"q1\",\"header\":\"Framework\",\"question\":\"Which framework?\"}]}");
+        ctx->on_user_input_request = NULL;
+        char* rui_ni = ai_tool_dispatch_parsed(ctx, "request_user_input", rui_args);
+        assert(rui_ni && strstr(rui_ni, "\"non_interactive\":true") != NULL);
+        free(rui_ni);
+
+        ctx->on_user_input_request = test_user_input_cb;
+        char* rui_ok = ai_tool_dispatch_parsed(ctx, "request_user_input", rui_args);
+        ctx->on_user_input_request = NULL;
+        csilk_json_free(rui_args);
+        assert(rui_ok && strstr(rui_ok, "\"ok\":true") != NULL && strstr(rui_ok, "react") != NULL);
+        free(rui_ok);
     }
 
     unsetenv("PICO_AGENT_HOME");

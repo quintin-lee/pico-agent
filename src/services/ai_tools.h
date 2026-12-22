@@ -71,6 +71,11 @@ typedef struct {
     void (*on_output_chunk)(const char* call_id, const char* stream, const char* chunk, void* udata);
     void (*on_file_diff)(const char* call_id, const char* path, const char* diff_text, void* udata);
     void (*on_plan_update)(const char* call_id, const char* plan_json, void* udata);
+    int (*on_user_input_request)(const char* call_id,
+                                 const char* questions_json,
+                                 char*       out_answers_json,
+                                 size_t      answers_cap,
+                                 void*       udata);
     void* callback_udata;
 } ai_tool_coding_exec_opts_t;
 

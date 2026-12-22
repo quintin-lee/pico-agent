@@ -9,8 +9,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -22,6 +24,7 @@
 typedef struct {
     bool    used;
     bool    running;
+    bool    is_pty;
     char    proc_id[32];
     pid_t   pid;
     int     in_fd;
@@ -108,7 +111,9 @@ slot_drain_locked(bg_slot_t* s)
         if (n > 0 && (size_t)n <= sizeof(tmp)) {
             slot_append_locked(s, tmp, (size_t)n);
         } else if (n == 0) {
-            close(s->out_fd);
+            if (s->out_fd != s->in_fd) {
+                close(s->out_fd);
+            }
             s->out_fd = -1;
             break;
         } else {
@@ -118,7 +123,17 @@ slot_drain_locked(bg_slot_t* s)
             if (errno == EINTR) {
                 continue;
             }
-            close(s->out_fd);
+            if (errno == EIO && s->is_pty) {
+                /* Linux PTY returns EIO once the slave side closes */
+                if (s->out_fd != s->in_fd) {
+                    close(s->out_fd);
+                }
+                s->out_fd = -1;
+                break;
+            }
+            if (s->out_fd != s->in_fd) {
+                close(s->out_fd);
+            }
             s->out_fd = -1;
             break;
         }
@@ -143,7 +158,9 @@ slot_reap_locked(bg_slot_t* s)
             s->exit_code = -1;
         }
         if (s->in_fd >= 0) {
-            close(s->in_fd);
+            if (s->in_fd != s->out_fd) {
+                close(s->in_fd);
+            }
             s->in_fd = -1;
         }
     }
@@ -183,14 +200,14 @@ find_slot_locked(const char* proc_id)
 static void
 slot_free_locked(bg_slot_t* s)
 {
+    if (s->out_fd >= 0 && s->out_fd != s->in_fd) {
+        close(s->out_fd);
+    }
     if (s->in_fd >= 0) {
         close(s->in_fd);
-        s->in_fd = -1;
     }
-    if (s->out_fd >= 0) {
-        close(s->out_fd);
-        s->out_fd = -1;
-    }
+    s->in_fd = -1;
+    s->out_fd = -1;
     free(s->buf);
     memset(s, 0, sizeof(*s));
     s->in_fd = -1;
@@ -198,21 +215,22 @@ slot_free_locked(bg_slot_t* s)
 }
 
 int
-coding_bg_proc_start(const char*        workspace_root,
-                     const char* const* extra_dirs,
-                     size_t             extra_cnt,
-                     const char*        cwd,
-                     const char*        command,
-                     ai_sandbox_mode_t  sandbox_mode,
-                     bool               allow_network,
-                     int                wait_ms,
-                     char*              out_proc_id,
-                     size_t             id_cap,
-                     char**             out_initial_output,
-                     bool*              out_running,
-                     int*               out_exit_code,
-                     char*              err_buf,
-                     size_t             err_cap)
+coding_bg_proc_start_ex(const char*        workspace_root,
+                        const char* const* extra_dirs,
+                        size_t             extra_cnt,
+                        const char*        cwd,
+                        const char*        command,
+                        ai_sandbox_mode_t  sandbox_mode,
+                        bool               allow_network,
+                        bool               use_pty,
+                        int                wait_ms,
+                        char*              out_proc_id,
+                        size_t             id_cap,
+                        char**             out_initial_output,
+                        bool*              out_running,
+                        int*               out_exit_code,
+                        char*              err_buf,
+                        size_t             err_cap)
 {
     if (out_initial_output) {
         *out_initial_output = NULL;
@@ -340,9 +358,40 @@ coding_bg_proc_start(const char*        workspace_root,
         return -1;
     }
 
-    int in_pipe[2] = {-1, -1};
-    int out_pipe[2] = {-1, -1};
-    if (pipe(in_pipe) != 0 || pipe(out_pipe) != 0) {
+    int  in_pipe[2] = {-1, -1};
+    int  out_pipe[2] = {-1, -1};
+    int  pty_master = -1;
+    int  pty_slave = -1;
+    bool pty_ok = false;
+
+    if (use_pty) {
+        int m = posix_openpt(O_RDWR | O_NOCTTY);
+        if (m >= 0) {
+            char sname[128] = {0};
+            if (grantpt(m) == 0 && unlockpt(m) == 0 &&
+                ptsname_r(m, sname, sizeof(sname)) == 0) {
+                int sl = open(sname, O_RDWR | O_NOCTTY);
+                if (sl >= 0) {
+                    struct winsize ws = {.ws_row = 24, .ws_col = 120};
+                    (void)ioctl(sl, TIOCSWINSZ, &ws);
+                    struct termios tio;
+                    if (tcgetattr(sl, &tio) == 0) {
+                        tio.c_lflag &= ~(tcflag_t)ECHO;
+                        (void)tcsetattr(sl, TCSANOW, &tio);
+                    }
+                    pty_master = m;
+                    pty_slave = sl;
+                    pty_ok = true;
+                } else {
+                    close(m);
+                }
+            } else {
+                close(m);
+            }
+        }
+    }
+
+    if (!pty_ok && (pipe(in_pipe) != 0 || pipe(out_pipe) != 0)) {
         if (in_pipe[0] >= 0) {
             close(in_pipe[0]);
             close(in_pipe[1]);
@@ -358,10 +407,15 @@ coding_bg_proc_start(const char*        workspace_root,
 
     char* buf = (char*)calloc(BG_BUF_CAP, 1);
     if (!buf) {
-        close(in_pipe[0]);
-        close(in_pipe[1]);
-        close(out_pipe[0]);
-        close(out_pipe[1]);
+        if (pty_ok) {
+            close(pty_master);
+            close(pty_slave);
+        } else {
+            close(in_pipe[0]);
+            close(in_pipe[1]);
+            close(out_pipe[0]);
+            close(out_pipe[1]);
+        }
         pthread_mutex_unlock(&s_bg_lock);
         set_err(err_buf, err_cap, "out of memory");
         return -1;
@@ -383,13 +437,29 @@ coding_bg_proc_start(const char*        workspace_root,
 
     if (pid == 0) {
         (void)setpgid(0, 0);
-        close(in_pipe[1]);
-        close(out_pipe[0]);
-        dup2(in_pipe[0], STDIN_FILENO);
-        dup2(out_pipe[1], STDOUT_FILENO);
-        dup2(out_pipe[1], STDERR_FILENO);
-        close(in_pipe[0]);
-        close(out_pipe[1]);
+        if (pty_ok) {
+            (void)setsid();
+            if (!use_bwrap) {
+                (void)ioctl(pty_slave, TIOCSCTTY, 0);
+            }
+            dup2(pty_slave, STDIN_FILENO);
+            dup2(pty_slave, STDOUT_FILENO);
+            dup2(pty_slave, STDERR_FILENO);
+            if (pty_master > STDERR_FILENO) {
+                close(pty_master);
+            }
+            if (pty_slave > STDERR_FILENO) {
+                close(pty_slave);
+            }
+        } else {
+            close(in_pipe[1]);
+            close(out_pipe[0]);
+            dup2(in_pipe[0], STDIN_FILENO);
+            dup2(out_pipe[1], STDOUT_FILENO);
+            dup2(out_pipe[1], STDERR_FILENO);
+            close(in_pipe[0]);
+            close(out_pipe[1]);
+        }
 
         if (use_bwrap) {
             const char* argv[128];
@@ -481,18 +551,24 @@ coding_bg_proc_start(const char*        workspace_root,
 
     (void)setpgid(pid, pid);
     coding_shell_free_child_env(child_env);
-    close(in_pipe[0]);
-    close(out_pipe[1]);
-    set_nb_cloexec(in_pipe[1]);
-    set_nb_cloexec(out_pipe[0]);
+    if (pty_ok) {
+        close(pty_slave);
+        set_nb_cloexec(pty_master);
+    } else {
+        close(in_pipe[0]);
+        close(out_pipe[1]);
+        set_nb_cloexec(in_pipe[1]);
+        set_nb_cloexec(out_pipe[0]);
+    }
 
     bg_slot_t* s = &s_slots[slot_idx];
     memset(s, 0, sizeof(*s));
     s->used = true;
     s->running = true;
+    s->is_pty = pty_ok;
     s->pid = pid;
-    s->in_fd = in_pipe[1];
-    s->out_fd = out_pipe[0];
+    s->in_fd = pty_ok ? pty_master : in_pipe[1];
+    s->out_fd = pty_ok ? pty_master : out_pipe[0];
     s->buf = buf;
     s->exit_code = -1;
     s->started_at = (int64_t)time(NULL);
@@ -523,6 +599,41 @@ coding_bg_proc_start(const char*        workspace_root,
                                out_exit_code,
                                err_buf,
                                err_cap);
+}
+
+int
+coding_bg_proc_start(const char*        workspace_root,
+                     const char* const* extra_dirs,
+                     size_t             extra_cnt,
+                     const char*        cwd,
+                     const char*        command,
+                     ai_sandbox_mode_t  sandbox_mode,
+                     bool               allow_network,
+                     int                wait_ms,
+                     char*              out_proc_id,
+                     size_t             id_cap,
+                     char**             out_initial_output,
+                     bool*              out_running,
+                     int*               out_exit_code,
+                     char*              err_buf,
+                     size_t             err_cap)
+{
+    return coding_bg_proc_start_ex(workspace_root,
+                                   extra_dirs,
+                                   extra_cnt,
+                                   cwd,
+                                   command,
+                                   sandbox_mode,
+                                   allow_network,
+                                   false,
+                                   wait_ms,
+                                   out_proc_id,
+                                   id_cap,
+                                   out_initial_output,
+                                   out_running,
+                                   out_exit_code,
+                                   err_buf,
+                                   err_cap);
 }
 
 int
@@ -650,7 +761,9 @@ coding_bg_proc_stop(const char* proc_id, int* out_exit_code, char* err_buf, size
     pid_t pid = s->pid;
     bool  was_running = s->running;
     if (s->in_fd >= 0) {
-        close(s->in_fd);
+        if (s->in_fd != s->out_fd) {
+            close(s->in_fd);
+        }
         s->in_fd = -1;
     }
     if (was_running && pid > 0) {
@@ -733,6 +846,7 @@ coding_bg_proc_list(coding_bg_proc_info_t* out, size_t max_items)
         snprintf(out[count].command, sizeof(out[count].command), "%s", s_slots[i].command);
         snprintf(out[count].cwd, sizeof(out[count].cwd), "%s", s_slots[i].cwd);
         out[count].running = s_slots[i].running;
+        out[count].is_pty = s_slots[i].is_pty;
         out[count].exit_code = s_slots[i].exit_code;
         out[count].started_at = s_slots[i].started_at;
         out[count].total_output_bytes = s_slots[i].total_output_bytes;

@@ -107,6 +107,7 @@ ai_tools_execute_with_coding(csilk_db_pool_t*                  pool,
             ctx->on_output_chunk = coding_opts->on_output_chunk;
             ctx->on_file_diff = coding_opts->on_file_diff;
             ctx->on_plan_update = coding_opts->on_plan_update;
+            ctx->on_user_input_request = coding_opts->on_user_input_request;
             ctx->callback_udata = coding_opts->callback_udata;
         }
     }

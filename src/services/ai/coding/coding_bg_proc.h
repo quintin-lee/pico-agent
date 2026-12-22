@@ -18,10 +18,28 @@ typedef struct {
     char    command[256];
     char    cwd[PATH_MAX];
     bool    running;
+    bool    is_pty;
     int     exit_code;
     int64_t started_at;
     size_t  total_output_bytes;
 } coding_bg_proc_info_t;
+
+int coding_bg_proc_start_ex(const char*        workspace_root,
+                            const char* const* extra_dirs,
+                            size_t             extra_cnt,
+                            const char*        cwd,
+                            const char*        command,
+                            ai_sandbox_mode_t  sandbox_mode,
+                            bool               allow_network,
+                            bool               use_pty,
+                            int                wait_ms,
+                            char*              out_proc_id,
+                            size_t             id_cap,
+                            char**             out_initial_output,
+                            bool*              out_running,
+                            int*               out_exit_code,
+                            char*              err_buf,
+                            size_t             err_cap);
 
 int coding_bg_proc_start(const char*        workspace_root,
                          const char* const* extra_dirs,

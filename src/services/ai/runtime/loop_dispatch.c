@@ -109,6 +109,7 @@ ai_parallel_tool_worker(void* arg)
         .on_output_chunk = task->cbs ? task->cbs->on_tool_output_chunk : NULL,
         .on_file_diff = task->cbs ? task->cbs->on_file_diff : NULL,
         .on_plan_update = task->cbs ? task->cbs->on_plan_update : NULL,
+        .on_user_input_request = task->cbs ? task->cbs->on_user_input_request : NULL,
         .callback_udata = task->cb_udata,
     };
     const bool has_coding = (task->workspace_root[0] != '\0' || task->runner_id[0] != '\0');
@@ -359,6 +360,25 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
                            "be invoked directly by model\"}");
                 tasks[t].executed = false;
                 continue;
+            }
+            if (reg_tool && reg_tool->is_coding_tool) {
+                if (!ctx->enable_coding_tools || (!ctx->workspace_root[0] && !ctx->runner_id[0])) {
+                    tasks[t].result_str = strdup(
+                        "{\"error\":\"coding_tools_disabled\",\"reason\":\"no workspace or runner configured\"}");
+                    tasks[t].executed = false;
+                    continue;
+                }
+                if (coding_exec_policy_needs_approval(tasks[t].tool_name,
+                                                      tasks[t].args,
+                                                      ctx->sandbox_mode,
+                                                      ctx->approval_policy,
+                                                      ctx->approval_cache,
+                                                      NULL, 0, NULL, 0)) {
+                    tasks[t].result_str = strdup(
+                        "{\"error\":\"approval_required\",\"reason\":\"tool requires interactive approval and cannot run in parallel batch\"}");
+                    tasks[t].executed = false;
+                    continue;
+                }
             }
 
             ai_policy_decision_t* decision = ai_policy_evaluate(ctx->user_id,
@@ -620,6 +640,7 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                            strcmp(tc->name, "shell_stop") != 0 &&
                            strcmp(tc->name, "apply_patch") != 0 &&
                            strcmp(tc->name, "update_plan") != 0 &&
+                           strcmp(tc->name, "request_user_input") != 0 &&
                            strcmp(tc->name, "delegate_task") != 0) {
                     result_str = strdup("{\"error\":\"duplicate_call\",\"note\":\"identical tool "
                                         "call already executed in this run; reuse the previous "
@@ -795,6 +816,7 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                             .on_output_chunk = cbs ? cbs->on_tool_output_chunk : NULL,
                             .on_file_diff = cbs ? cbs->on_file_diff : NULL,
                             .on_plan_update = cbs ? cbs->on_plan_update : NULL,
+                            .on_user_input_request = cbs ? cbs->on_user_input_request : NULL,
                             .callback_udata = user_data,
                         };
                         result_str = ai_tools_execute_with_coding(pool,

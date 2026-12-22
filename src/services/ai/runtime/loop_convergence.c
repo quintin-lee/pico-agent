@@ -612,6 +612,29 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
         }
 
         csilk_ai_chat_response_free(&ai_res);
+        if (cbs && cbs->on_steer_poll && !(ctx->cancel_token && *(ctx->cancel_token))) {
+            char steer_buf[4096] = {0};
+            if (cbs->on_steer_poll(steer_buf, sizeof(steer_buf), user_data) && steer_buf[0]) {
+                csilk_ai_message_t* grown =
+                    (csilk_ai_message_t*)realloc(env.msgs, sizeof(csilk_ai_message_t) * (env.mc + 1));
+                if (grown) {
+                    char* scopy = strdup(steer_buf);
+                    if (scopy) {
+                        env.msgs = grown;
+                        env.msgs[env.mc++] = (csilk_ai_message_t){
+                            .role = "user",
+                            .content = scopy,
+                            .tool_call_id = NULL,
+                            .tool_calls = NULL,
+                            .tool_call_count = 0,
+                        };
+                        seen_count = 0;
+                    } else {
+                        env.msgs = grown;
+                    }
+                }
+            }
+        }
         ctx->stats.iterations_done++;
     }
 

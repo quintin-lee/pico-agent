@@ -2682,7 +2682,8 @@ coding_exec_policy_evaluate(const char*                  tool_name,
         strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "find_files") == 0 ||
         strcmp(tool_name, "update_plan") == 0 || strcmp(tool_name, "shell_poll") == 0 ||
         strcmp(tool_name, "shell_stop") == 0 || strcmp(tool_name, "view_image") == 0 ||
-        strcmp(tool_name, "delegate_task") == 0) {
+        strcmp(tool_name, "delegate_task") == 0 ||
+        strcmp(tool_name, "request_user_input") == 0) {
         out->is_safe_readonly = true;
         return;
     }
