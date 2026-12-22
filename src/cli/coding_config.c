@@ -671,6 +671,22 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
                 cfg->subagent_default_max_turns = v;
             }
         }
+        const char* am = csilk_json_get_string(sa_obj, "auto_mode");
+        if (am && am[0]) {
+            if (strcasecmp(am, "off") == 0 || strcasecmp(am, "manual") == 0 ||
+                strcasecmp(am, "false") == 0 || strcmp(am, "0") == 0) {
+                cfg->has_subagent_auto_mode = true;
+                snprintf(cfg->subagent_auto_mode, sizeof(cfg->subagent_auto_mode), "off");
+            } else if (strcasecmp(am, "aggressive") == 0 || strcasecmp(am, "eager") == 0) {
+                cfg->has_subagent_auto_mode = true;
+                snprintf(cfg->subagent_auto_mode, sizeof(cfg->subagent_auto_mode), "aggressive");
+            } else if (strcasecmp(am, "auto") == 0 || strcasecmp(am, "balanced") == 0 ||
+                       strcasecmp(am, "on") == 0 || strcasecmp(am, "true") == 0 ||
+                       strcmp(am, "1") == 0) {
+                cfg->has_subagent_auto_mode = true;
+                snprintf(cfg->subagent_auto_mode, sizeof(cfg->subagent_auto_mode), "auto");
+            }
+        }
     }
 
     const csilk_json_t* add_dirs = csilk_json_get_array(obj, "add_dirs");
@@ -1799,6 +1815,27 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
         cfg->subagent_default_max_turns = v;
         return 0;
     }
+    if (strcmp(key, "subagents.auto_mode") == 0) {
+        if (strcasecmp(val, "off") == 0 || strcasecmp(val, "manual") == 0 ||
+            strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0) {
+            cfg->has_subagent_auto_mode = true;
+            snprintf(cfg->subagent_auto_mode, sizeof(cfg->subagent_auto_mode), "off");
+            return 0;
+        }
+        if (strcasecmp(val, "aggressive") == 0 || strcasecmp(val, "eager") == 0) {
+            cfg->has_subagent_auto_mode = true;
+            snprintf(cfg->subagent_auto_mode, sizeof(cfg->subagent_auto_mode), "aggressive");
+            return 0;
+        }
+        if (strcasecmp(val, "auto") == 0 || strcasecmp(val, "balanced") == 0 ||
+            strcasecmp(val, "on") == 0 || strcasecmp(val, "true") == 0 ||
+            strcmp(val, "1") == 0) {
+            cfg->has_subagent_auto_mode = true;
+            snprintf(cfg->subagent_auto_mode, sizeof(cfg->subagent_auto_mode), "auto");
+            return 0;
+        }
+        return -1;
+    }
     if (strncmp(key, "features.", 9) == 0) {
         const char* fn = key + 9;
         bool        on = false;
@@ -1847,6 +1884,84 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
         return -1;
     }
     return -1;
+}
+
+int
+pico_coding_config_set_subagent_auto_mode(const char* mode,
+                                          bool        workspace,
+                                          const char* workspace_root,
+                                          char*       err_buf,
+                                          size_t      err_cap)
+{
+    const char* norm = NULL;
+    if (mode && mode[0]) {
+        if (strcasecmp(mode, "off") == 0 || strcasecmp(mode, "manual") == 0 ||
+            strcasecmp(mode, "false") == 0 || strcmp(mode, "0") == 0) {
+            norm = "off";
+        } else if (strcasecmp(mode, "aggressive") == 0 || strcasecmp(mode, "eager") == 0) {
+            norm = "aggressive";
+        } else if (strcasecmp(mode, "auto") == 0 || strcasecmp(mode, "balanced") == 0 ||
+                   strcasecmp(mode, "on") == 0 || strcasecmp(mode, "true") == 0 ||
+                   strcmp(mode, "1") == 0) {
+            norm = "auto";
+        }
+    }
+    if (!norm) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "invalid subagents.auto_mode (expected off|auto|aggressive)");
+        }
+        return -1;
+    }
+    char dir[PATH_MAX];
+    char cfg_path[PATH_MAX];
+    if (resolve_config_target_path(workspace, workspace_root, dir, sizeof(dir),
+                                   cfg_path, sizeof(cfg_path), err_buf, err_cap) != 0) {
+        return -1;
+    }
+    csilk_json_t* doc = read_json_file(cfg_path);
+    if (!doc || !csilk_json_is_object(doc)) {
+        csilk_json_free(doc);
+        doc = csilk_json_object();
+    }
+    csilk_json_t* next = csilk_json_object();
+    csilk_json_t* next_sa = csilk_json_object();
+    size_t        n = csilk_json_object_size(doc);
+    for (size_t i = 0; i < n; i++) {
+        const char*         k = csilk_json_object_key(doc, i);
+        const csilk_json_t* v = csilk_json_object_val(doc, i);
+        if (!k || !v) {
+            continue;
+        }
+        if (strcmp(k, "subagents") == 0 && csilk_json_is_object(v)) {
+            size_t sn = csilk_json_object_size(v);
+            for (size_t si = 0; si < sn; si++) {
+                const char*         sk = csilk_json_object_key(v, si);
+                const csilk_json_t* sv = csilk_json_object_val(v, si);
+                if (!sk || !sv || strcmp(sk, "auto_mode") == 0) {
+                    continue;
+                }
+                csilk_json_t* scp = csilk_json_copy(sv);
+                if (scp) {
+                    csilk_json_add_object(next_sa, sk, scp);
+                }
+            }
+            continue;
+        }
+        csilk_json_t* cp = csilk_json_copy(v);
+        if (cp) {
+            csilk_json_add_object(next, k, cp);
+        }
+    }
+    csilk_json_free(doc);
+    csilk_json_add_string(next_sa, "auto_mode", norm);
+    csilk_json_add_object(next, "subagents", next_sa);
+
+    int rc = write_json_file_atomic(cfg_path, next);
+    csilk_json_free(next);
+    if (rc != 0 && err_buf && err_cap > 0) {
+        snprintf(err_buf, err_cap, "failed to write %s", cfg_path);
+    }
+    return rc;
 }
 
 int

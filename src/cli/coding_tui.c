@@ -626,7 +626,7 @@ static const slash_cmd_t k_slash_cmds[] = {
     {"/search", "Toggle web_search / fetch_webpage (/search on|off)"},
     {"/image ", "Attach image file for next turn (/image clear)"},
     {"/ps", "List or stop background shell processes"},
-    {"/agents", "Manage subagents (/agents defs|inspect <id>|stop <id|all>)"},
+    {"/agents", "Manage subagents (/agents defs|auto [off|auto|aggressive]|route <task>|inspect <id>|stop <id|all>)"},
     {"/add-dir ", "Add extra writable directory to sandbox"},
     {"/config", "Show effective runtime configuration"},
     {"/debug-config", "Inspect config layers, rules, docs & trust"},
@@ -835,6 +835,7 @@ typedef struct {
     int64_t       turn_started_ms;
     bool          enable_web_search;
     bool          enable_subagents;
+    char          subagent_auto_mode[16];
     int           auto_compact_pct;
     bool          enable_bell;
     bool          mouse_scroll_enabled;
@@ -2092,6 +2093,12 @@ tui_turn_worker(void* arg)
         snprintf(rctx.disallowed_tools,
                  sizeof(rctx.disallowed_tools),
                  "delegate_task,spawn_agent,send_to_agent,wait_agent,list_agents,close_agent");
+    }
+    if (app->subagent_auto_mode[0]) {
+        snprintf(rctx.subagent_auto_mode,
+                 sizeof(rctx.subagent_auto_mode),
+                 "%s",
+                 app->subagent_auto_mode);
     }
     snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", app->workspace_root);
     for (size_t ei = 0;
@@ -4137,6 +4144,108 @@ tui_handle_slash(tui_app_t* app, const char* line)
         while (*arg == ' ') {
             arg++;
         }
+        if (strcmp(arg, "auto") == 0 || strncmp(arg, "auto ", 5) == 0) {
+            const char* m = (strncmp(arg, "auto ", 5) == 0) ? arg + 5 : "";
+            while (*m == ' ') {
+                m++;
+            }
+            if (!m[0]) {
+                char cur[16];
+                pthread_mutex_lock(&app->state_lock);
+                snprintf(cur,
+                         sizeof(cur),
+                         "%s",
+                         app->subagent_auto_mode[0] ? app->subagent_auto_mode : "auto");
+                pthread_mutex_unlock(&app->state_lock);
+                char msg[96];
+                snprintf(msg, sizeof(msg), "Subagent auto_mode: %s (off | auto | aggressive)", cur);
+                tui_add_system_msg(app, msg);
+                return;
+            }
+            if (!coding_subagent_auto_mode_is_valid(m)) {
+                tui_add_error_msg(app, "Invalid auto mode. Use: off | auto | aggressive");
+                return;
+            }
+            coding_subagent_auto_mode_t parsed = coding_subagent_auto_mode_from_string(m);
+            const char*                 norm = coding_subagent_auto_mode_to_string(parsed);
+            char                        serr[256] = {0};
+            if (pico_coding_config_set_subagent_auto_mode(norm, false, NULL, serr, sizeof(serr)) != 0) {
+                tui_add_error_msg(app, serr[0] ? serr : "Failed to save subagents.auto_mode.");
+                return;
+            }
+            pthread_mutex_lock(&app->state_lock);
+            snprintf(app->subagent_auto_mode, sizeof(app->subagent_auto_mode), "%s", norm);
+            pthread_mutex_unlock(&app->state_lock);
+            coding_subagent_set_auto_mode(parsed);
+            char msg[96];
+            snprintf(msg, sizeof(msg), "Subagent auto_mode updated to: %s", norm);
+            tui_add_system_msg(app, msg);
+            return;
+        }
+        if (strncmp(arg, "route ", 6) == 0) {
+            const char* task_txt = arg + 6;
+            while (*task_txt == ' ') {
+                task_txt++;
+            }
+            if (!task_txt[0]) {
+                tui_add_error_msg(app, "Usage: /agents route <task>");
+                return;
+            }
+            char                 ws_copy[PATH_MAX];
+            char                 am_copy[16];
+            ai_sandbox_mode_t    sb_copy;
+            ai_approval_policy_t ap_copy;
+            size_t               hcnt = 0;
+            size_t               est_tok = 0;
+            int                  cw = 0;
+            pthread_mutex_lock(&app->state_lock);
+            snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
+            snprintf(am_copy,
+                     sizeof(am_copy),
+                     "%s",
+                     app->subagent_auto_mode[0] ? app->subagent_auto_mode : "auto");
+            sb_copy = app->sandbox;
+            ap_copy = app->approval;
+            hcnt = app->history ? csilk_json_array_size(app->history) : 0;
+            est_tok = app->history ? coding_compact_estimate_history_tokens(app->history) : 0;
+            cw = coding_compact_resolve_context_window(app->context_window);
+            pthread_mutex_unlock(&app->state_lock);
+
+            coding_subagent_route_input_t rin = {
+                .workspace_root = ws_copy,
+                .user_prompt = task_txt,
+                .parent_sandbox = sb_copy,
+                .parent_approval = ap_copy,
+                .auto_mode = coding_subagent_auto_mode_from_string(am_copy),
+                .history_msg_count = hcnt,
+                .estimated_context_tokens = est_tok,
+                .context_window = cw,
+                .subagent_depth = 0,
+            };
+            coding_subagent_route_t route;
+            coding_subagent_route_task(&rin, &route);
+            sbuf_t b = {0};
+            sb_printf(&b,
+                      "Route preview (auto_mode=%s):\n"
+                      "  delegate: %s  strategy=%s  confidence=%d%%\n"
+                      "  role:     %s%s%s  mode=%s  write_capable=%s\n"
+                      "  signals:  %s\n"
+                      "  reason:   %s",
+                      am_copy,
+                      route.should_delegate ? "yes" : "no",
+                      coding_subagent_strategy_to_string(route.strategy),
+                      route.confidence,
+                      route.recommended_role,
+                      route.secondary_role[0] ? " + " : "",
+                      route.secondary_role[0] ? route.secondary_role : "",
+                      ai_sandbox_mode_to_string(route.recommended_mode),
+                      route.write_capable ? "yes" : "no",
+                      route.matched_signals[0] ? route.matched_signals : "-",
+                      route.reason);
+            tui_add_system_msg(app, b.data ? b.data : "");
+            sb_free(&b);
+            return;
+        }
         if (strcmp(arg, "defs") == 0) {
             char ws_copy[PATH_MAX];
             pthread_mutex_lock(&app->state_lock);
@@ -4148,11 +4257,18 @@ tui_handle_slash(tui_app_t* app, const char* line)
             sb_printf(&b, "Available agent definitions (%zu):\n", dn);
             for (size_t i = 0; i < dn; i++) {
                 sb_printf(&b,
-                          "  %-12s [%s, %s] %s\n",
+                          "  %-12s [%s, %s%s] %s\n",
                           defs[i].name,
                           defs[i].source,
                           ai_sandbox_mode_to_string(defs[i].mode),
+                          defs[i].auto_invoke ? "" : ", manual",
                           defs[i].description);
+                if (defs[i].when_to_use[0]) {
+                    sb_printf(&b, "    when: %s\n", defs[i].when_to_use);
+                }
+                if (defs[i].triggers[0] && strcmp(defs[i].source, "builtin") != 0) {
+                    sb_printf(&b, "    triggers: %s\n", defs[i].triggers);
+                }
             }
             tui_add_system_msg(app, b.data ? b.data : "");
             sb_free(&b);
@@ -4216,11 +4332,23 @@ tui_handle_slash(tui_app_t* app, const char* line)
         }
         coding_subagent_info_t infos[CODING_SUBAGENT_MAX_SLOTS];
         size_t                 n = coding_subagent_list(infos, CODING_SUBAGENT_MAX_SLOTS);
+        char                   am_cur[16];
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(am_cur,
+                 sizeof(am_cur),
+                 "%s",
+                 app->subagent_auto_mode[0] ? app->subagent_auto_mode : "auto");
+        pthread_mutex_unlock(&app->state_lock);
         if (n == 0) {
-            tui_add_system_msg(app, "No active or recent subagents. Use /agents defs to view available roles.");
+            char msg[160];
+            snprintf(msg,
+                     sizeof(msg),
+                     "No active or recent subagents (auto_mode=%s). Use /agents defs, /agents auto <mode>, or /agents route <task>.",
+                     am_cur);
+            tui_add_system_msg(app, msg);
         } else {
             sbuf_t b = {0};
-            sb_printf(&b, "Subagents (%zu):\n", n);
+            sb_printf(&b, "Subagents (%zu, auto_mode=%s):\n", n, am_cur);
             for (size_t i = 0; i < n; i++) {
                 sb_printf(&b,
                           "  %s  %-10s  %-9s  %dT/%dI/%dtok  %s%s\n",
@@ -4233,7 +4361,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
                           infos[i].current_tool[0] ? "-> " : "",
                           infos[i].current_tool[0] ? infos[i].current_tool : infos[i].task_preview);
             }
-            sb_append(&b, "Use /agents inspect <id>, /agents stop <id|all>, or /agents defs.");
+            sb_append(&b, "Use /agents inspect <id>, /agents stop <id|all>, /agents auto <mode>, /agents route <task>, or /agents defs.");
             tui_add_system_msg(app, b.data ? b.data : "");
             sb_free(&b);
         }
@@ -8707,9 +8835,15 @@ pico_tui_run(const pico_tui_options_t* opts)
         pico_coding_config_t scfg;
         pico_coding_config_load(app.workspace_root, NULL, &scfg);
         app.enable_subagents = scfg.has_subagents_enabled ? scfg.subagents_enabled : true;
+        snprintf(app.subagent_auto_mode,
+                 sizeof(app.subagent_auto_mode),
+                 "%s",
+                 scfg.has_subagent_auto_mode ? scfg.subagent_auto_mode : "auto");
         coding_subagent_set_limits(scfg.subagent_max_concurrent,
                                    scfg.subagent_max_depth,
                                    scfg.subagent_default_max_turns);
+        coding_subagent_set_auto_mode(
+            coding_subagent_auto_mode_from_string(app.subagent_auto_mode));
     }
     app.auto_compact_pct = (opts->auto_compact_pct == 0) ? 80 : opts->auto_compact_pct;
     app.enable_bell = opts->enable_bell;

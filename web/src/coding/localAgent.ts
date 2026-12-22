@@ -18,6 +18,8 @@ export interface FeatureFlags {
   subagents?: boolean;
 }
 
+export type SubagentAutoMode = 'off' | 'auto' | 'aggressive';
+
 export interface SubagentInfo {
   agent_id: string;
   role: string;
@@ -34,6 +36,7 @@ export interface SubagentInfo {
   total_tokens: number;
   error?: string;
   downgraded?: boolean;
+  auto_routed_role?: boolean;
   started_at: number;
   finished_at: number;
 }
@@ -43,6 +46,9 @@ export interface SubagentDef {
   source: string;
   mode: SandboxMode;
   description: string;
+  when_to_use?: string;
+  triggers?: string;
+  auto_invoke?: boolean;
   tools?: string;
   model?: string;
   max_turns: number;
@@ -52,12 +58,28 @@ export interface SubagentLimits {
   max_concurrent: number;
   max_depth: number;
   default_max_turns: number;
+  auto_mode?: SubagentAutoMode;
 }
 
 export interface SubagentListResult {
   agents: SubagentInfo[];
   defs: SubagentDef[];
   limits: SubagentLimits;
+  auto_mode?: SubagentAutoMode;
+}
+
+export interface SubagentRouteResult {
+  should_delegate: boolean;
+  strategy: 'direct' | 'delegate_task' | 'spawn_parallel';
+  confidence: number;
+  recommended_role: string;
+  secondary_role?: string;
+  recommended_mode: SandboxMode;
+  write_capable: boolean;
+  fork_context: boolean;
+  matched_signals?: string;
+  reason: string;
+  auto_mode: SubagentAutoMode;
 }
 
 export interface SubagentDetailResult {
@@ -178,6 +200,7 @@ export interface ConfigReadResult {
   model_verbosity?: string;
   history_persistence?: string;
   tui_mouse_scroll?: boolean;
+  subagent_auto_mode?: SubagentAutoMode;
   add_dirs?: string[];
   instruction_files?: string[];
 }

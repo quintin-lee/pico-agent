@@ -2362,6 +2362,7 @@ subagent_info_to_json(const coding_subagent_info_t* info, const char* summary)
     if (info->downgraded) {
         csilk_json_add_bool(o, "downgraded", true);
     }
+    csilk_json_add_bool(o, "auto_routed_role", info->auto_routed_role);
     if (info->error[0]) {
         csilk_json_add_string(o, "error", info->error);
     }
@@ -2597,11 +2598,15 @@ exec_list_agents(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
     }
     csilk_json_add_array(res, "agents", agents);
 
+    const char* auto_mode_str =
+        coding_subagent_auto_mode_to_string(coding_subagent_get_auto_mode());
     csilk_json_t* lim = csilk_json_object();
     csilk_json_add_number(lim, "max_concurrent", (double)max_c);
     csilk_json_add_number(lim, "max_depth", (double)max_d);
     csilk_json_add_number(lim, "default_max_turns", (double)def_t);
+    csilk_json_add_string(lim, "auto_mode", auto_mode_str);
     csilk_json_add_object(res, "limits", lim);
+    csilk_json_add_string(res, "auto_mode", auto_mode_str);
 
     if (include_defs) {
         coding_subagent_def_t defs[32];
@@ -2613,6 +2618,13 @@ exec_list_agents(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
             csilk_json_add_string(d, "source", defs[i].source);
             csilk_json_add_string(d, "mode", ai_sandbox_mode_to_string(defs[i].mode));
             csilk_json_add_string(d, "description", defs[i].description);
+            if (defs[i].when_to_use[0]) {
+                csilk_json_add_string(d, "when_to_use", defs[i].when_to_use);
+            }
+            if (defs[i].triggers[0]) {
+                csilk_json_add_string(d, "triggers", defs[i].triggers);
+            }
+            csilk_json_add_bool(d, "auto_invoke", defs[i].auto_invoke);
             if (defs[i].tools[0]) {
                 csilk_json_add_string(d, "tools", defs[i].tools);
             }
@@ -3060,7 +3072,7 @@ ai_tool_coding_register_all(void)
         ai_schema_add_prop_enum(s, "mode", "Sandbox mode (default read-only)", k_modes, 2);
         ai_schema_add_prop(s, "max_turns", "integer", "Maximum iterations for the subagent (default 10, max 30)");
         ai_schema_add_prop(s, "model", "string", "Optional model override for the subagent");
-        ai_schema_add_prop(s, "role", "string", "Subagent role preset (default, explorer, reviewer, worker) or custom agent name");
+        ai_schema_add_prop(s, "role", "string", "Subagent role preset ('auto' or omit to auto-infer from task, or default, explorer, reviewer, worker, custom agent name)");
         static const char* const k_efforts[] = {"auto", "low", "medium", "high"};
         ai_schema_add_prop_enum(s, "reasoning_effort", "Optional reasoning effort override", k_efforts, 4);
         ai_schema_add_prop(s, "background", "boolean", "Run asynchronously in background (default false)");
@@ -3069,7 +3081,7 @@ ai_tool_coding_register_all(void)
         ai_schema_add_required(s, "task");
         ai_tool_t t = {
             .name = "delegate_task",
-            .description = "Delegate a bounded sub-task to a nested coding agent (supports built-in and custom roles) and return its summary.",
+            .description = "Delegate a bounded sub-task to a nested coding agent (proactively use for broad exploration, code/security review, or custom specialist tasks; omit role or pass 'auto' to auto-infer).",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_LOW,
@@ -3083,7 +3095,7 @@ ai_tool_coding_register_all(void)
     {
         csilk_json_t* s = ai_schema_create_object();
         ai_schema_add_prop(s, "task", "string", "Clear, self-contained sub-task prompt");
-        ai_schema_add_prop(s, "role", "string", "Subagent role preset (default, explorer, reviewer, worker) or custom agent name");
+        ai_schema_add_prop(s, "role", "string", "Subagent role preset ('auto' or omit to auto-infer from task, or default, explorer, reviewer, worker, custom agent name)");
         static const char* const k_modes[] = {"read-only", "workspace-write"};
         ai_schema_add_prop_enum(s, "mode", "Sandbox mode (default from role or read-only)", k_modes, 2);
         ai_schema_add_prop(s, "max_turns", "integer", "Maximum iterations per turn (default 10, max 30)");
@@ -3097,7 +3109,7 @@ ai_tool_coding_register_all(void)
         ai_schema_add_required(s, "task");
         ai_tool_t t = {
             .name = "spawn_agent",
-            .description = "Spawn a managed subagent (async by default). Collect results with wait_agent or send follow-up turns with send_to_agent.",
+            .description = "Spawn a managed subagent (async by default). Proactively spawn in parallel for independent exploration, review, or multi-part tracks; omit role or pass 'auto' to auto-infer. Collect via wait_agent and close via close_agent.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_LOW,

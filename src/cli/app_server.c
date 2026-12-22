@@ -621,6 +621,11 @@ turn_worker_thread(void* arg)
     pthread_mutex_lock(&srv->state_lock);
     bool sa_on =
         !srv->coding_cfg.has_subagents_enabled || srv->coding_cfg.subagents_enabled;
+    char sa_auto_copy[16];
+    snprintf(sa_auto_copy,
+             sizeof(sa_auto_copy),
+             "%s",
+             srv->coding_cfg.has_subagent_auto_mode ? srv->coding_cfg.subagent_auto_mode : "auto");
     int    cfg_cw = srv->coding_cfg.context_window;
     int    cfg_ac_pct = srv->coding_cfg.auto_compact_pct;
     int    last_pt = srv->last_prompt_tokens;
@@ -687,6 +692,7 @@ turn_worker_thread(void* arg)
                  sizeof(rctx.disallowed_tools),
                  "delegate_task,spawn_agent,send_to_agent,wait_agent,list_agents,close_agent");
     }
+    snprintf(rctx.subagent_auto_mode, sizeof(rctx.subagent_auto_mode), "%s", sa_auto_copy);
     snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", job->workspace_root);
     for (size_t ei = 0;
          ei < job->extra_writable_dir_count && ei < AI_MAX_EXTRA_WRITABLE_DIRS;
@@ -1376,6 +1382,9 @@ handle_config_read(app_server_t* srv, const csilk_json_t* id_node)
     csilk_json_add_string(res, "model_verbosity", cfg_copy.model_verbosity[0] ? cfg_copy.model_verbosity : "default");
     csilk_json_add_string(res, "history_persistence", cfg_copy.history_disabled ? "none" : "save-all");
     csilk_json_add_bool(res, "tui_mouse_scroll", cfg_copy.tui_mouse_scroll);
+    csilk_json_add_string(res,
+                          "subagent_auto_mode",
+                          cfg_copy.has_subagent_auto_mode ? cfg_copy.subagent_auto_mode : "auto");
     csilk_json_add_array(res, "add_dirs", add_arr);
     csilk_json_add_array(res, "instruction_files", inst_arr);
     send_result_with_id(srv, id_node, res);
@@ -1459,6 +1468,17 @@ handle_config_update(app_server_t* srv, const csilk_json_t* id_node, const csilk
             srv->coding_cfg.model_verbosity[0] = '\0';
         }
         coding_context_set_verbosity(srv->coding_cfg.model_verbosity);
+    }
+    s = csilk_json_get_string(params, "subagent_auto_mode");
+    if (s && s[0] && coding_subagent_auto_mode_is_valid(s)) {
+        coding_subagent_auto_mode_t am = coding_subagent_auto_mode_from_string(s);
+        const char*                 norm = coding_subagent_auto_mode_to_string(am);
+        srv->coding_cfg.has_subagent_auto_mode = true;
+        snprintf(srv->coding_cfg.subagent_auto_mode,
+                 sizeof(srv->coding_cfg.subagent_auto_mode),
+                 "%s",
+                 norm);
+        coding_subagent_set_auto_mode(am);
     }
     const csilk_json_t* pdmb_n = csilk_json_get(params, "project_doc_max_bytes");
     if (pdmb_n && csilk_json_is_number(pdmb_n)) {
@@ -2254,6 +2274,7 @@ app_subagent_info_json(const coding_subagent_info_t* info)
     csilk_json_add_int(o, "total_tokens", info->total_tokens);
     csilk_json_add_string(o, "error", info->error);
     csilk_json_add_bool(o, "downgraded", info->downgraded);
+    csilk_json_add_bool(o, "auto_routed_role", info->auto_routed_role);
     csilk_json_add_int(o, "started_at", info->started_at);
     csilk_json_add_int(o, "finished_at", info->finished_at);
     return o;
@@ -2271,6 +2292,9 @@ app_subagent_defs_json(const char* ws)
         csilk_json_add_string(d, "source", defs[i].source);
         csilk_json_add_string(d, "mode", ai_sandbox_mode_to_string(defs[i].mode));
         csilk_json_add_string(d, "description", defs[i].description);
+        csilk_json_add_string(d, "when_to_use", defs[i].when_to_use);
+        csilk_json_add_string(d, "triggers", defs[i].triggers);
+        csilk_json_add_bool(d, "auto_invoke", defs[i].auto_invoke);
         csilk_json_add_string(d, "tools", defs[i].tools);
         csilk_json_add_string(d, "model", defs[i].model);
         csilk_json_add_int(d, "max_turns", defs[i].max_turns);
@@ -2319,15 +2343,127 @@ handle_subagent_list(app_server_t* srv, const csilk_json_t* id_node)
     }
     int max_c = 0, max_d = 0, def_t = 0;
     coding_subagent_get_limits(&max_c, &max_d, &def_t);
+    const char* auto_mode_s =
+        coding_subagent_auto_mode_to_string(coding_subagent_get_auto_mode());
     csilk_json_t* lim = csilk_json_object();
     csilk_json_add_int(lim, "max_concurrent", max_c);
     csilk_json_add_int(lim, "max_depth", max_d);
     csilk_json_add_int(lim, "default_max_turns", def_t);
+    csilk_json_add_string(lim, "auto_mode", auto_mode_s);
 
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_array(res, "agents", arr);
     csilk_json_add_array(res, "defs", app_subagent_defs_json(ws));
     csilk_json_add_object(res, "limits", lim);
+    csilk_json_add_string(res, "auto_mode", auto_mode_s);
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_subagent_route(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* task = params ? csilk_json_get_string(params, "task") : NULL;
+    if (!task || !task[0]) {
+        send_error_with_id(srv, id_node, -32602, "task is required");
+        return;
+    }
+    const char* req_am = params ? csilk_json_get_string(params, "auto_mode") : NULL;
+    if (req_am && req_am[0] && !coding_subagent_auto_mode_is_valid(req_am)) {
+        send_error_with_id(srv, id_node, -32602, "invalid auto_mode (expected off|auto|aggressive)");
+        return;
+    }
+
+    char                 ws[PATH_MAX];
+    char                 am_copy[16];
+    ai_sandbox_mode_t    sb;
+    ai_approval_policy_t ap;
+    size_t               hcnt = 0;
+    size_t               est_tok = 0;
+    int                  cw = 0;
+    pthread_mutex_lock(&srv->state_lock);
+    snprintf(ws, sizeof(ws), "%s", srv->workspace_root);
+    snprintf(am_copy,
+             sizeof(am_copy),
+             "%s",
+             srv->coding_cfg.has_subagent_auto_mode ? srv->coding_cfg.subagent_auto_mode : "auto");
+    sb = srv->sandbox;
+    ap = srv->approval;
+    hcnt = srv->history ? csilk_json_array_size(srv->history) : 0;
+    est_tok = srv->history ? coding_compact_estimate_history_tokens(srv->history) : 0;
+    cw = coding_compact_resolve_context_window(srv->coding_cfg.context_window);
+    pthread_mutex_unlock(&srv->state_lock);
+
+    coding_subagent_auto_mode_t eff_auto =
+        (req_am && req_am[0])
+            ? coding_subagent_auto_mode_from_string(req_am)
+            : coding_subagent_auto_mode_from_string(am_copy);
+
+    coding_subagent_route_input_t rin = {
+        .workspace_root = ws,
+        .user_prompt = task,
+        .parent_sandbox = sb,
+        .parent_approval = ap,
+        .auto_mode = eff_auto,
+        .history_msg_count = hcnt,
+        .estimated_context_tokens = est_tok,
+        .context_window = cw,
+        .subagent_depth = 0,
+    };
+    coding_subagent_route_t route;
+    coding_subagent_route_task(&rin, &route);
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "should_delegate", route.should_delegate);
+    csilk_json_add_string(res, "strategy", coding_subagent_strategy_to_string(route.strategy));
+    csilk_json_add_int(res, "confidence", route.confidence);
+    csilk_json_add_string(res, "recommended_role", route.recommended_role);
+    csilk_json_add_string(res, "secondary_role", route.secondary_role);
+    csilk_json_add_string(res, "recommended_mode", ai_sandbox_mode_to_string(route.recommended_mode));
+    csilk_json_add_bool(res, "write_capable", route.write_capable);
+    csilk_json_add_bool(res, "fork_context", route.fork_context);
+    csilk_json_add_string(res, "matched_signals", route.matched_signals);
+    csilk_json_add_string(res, "reason", route.reason);
+    csilk_json_add_string(res, "auto_mode", coding_subagent_auto_mode_to_string(eff_auto));
+    send_result_with_id(srv, id_node, res);
+}
+
+static void
+handle_subagent_set_auto_mode(app_server_t*       srv,
+                              const csilk_json_t* id_node,
+                              const csilk_json_t* params)
+{
+    const char* mode = params ? csilk_json_get_string(params, "mode") : NULL;
+    if (!mode || !mode[0] || !coding_subagent_auto_mode_is_valid(mode)) {
+        send_error_with_id(srv, id_node, -32602, "mode is required (off|auto|aggressive)");
+        return;
+    }
+    bool workspace = params ? csilk_json_as_bool(csilk_json_get(params, "workspace"), false) : false;
+    coding_subagent_auto_mode_t parsed = coding_subagent_auto_mode_from_string(mode);
+    const char*                 norm = coding_subagent_auto_mode_to_string(parsed);
+
+    char ws[PATH_MAX];
+    pthread_mutex_lock(&srv->state_lock);
+    snprintf(ws, sizeof(ws), "%s", srv->workspace_root);
+    pthread_mutex_unlock(&srv->state_lock);
+
+    char err[256] = {0};
+    if (pico_coding_config_set_subagent_auto_mode(norm, workspace, ws, err, sizeof(err)) != 0) {
+        send_error_with_id(srv, id_node, -32000, err[0] ? err : "failed to persist auto_mode");
+        return;
+    }
+
+    pthread_mutex_lock(&srv->state_lock);
+    srv->coding_cfg.has_subagent_auto_mode = true;
+    snprintf(srv->coding_cfg.subagent_auto_mode,
+             sizeof(srv->coding_cfg.subagent_auto_mode),
+             "%s",
+             norm);
+    pthread_mutex_unlock(&srv->state_lock);
+    coding_subagent_set_auto_mode(parsed);
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", true);
+    csilk_json_add_string(res, "auto_mode", norm);
     send_result_with_id(srv, id_node, res);
 }
 
@@ -2940,6 +3076,9 @@ pico_app_server_run(int argc, char** argv)
     coding_subagent_set_limits(srv.coding_cfg.subagent_max_concurrent,
                                srv.coding_cfg.subagent_max_depth,
                                srv.coding_cfg.subagent_default_max_turns);
+    coding_subagent_set_auto_mode(srv.coding_cfg.has_subagent_auto_mode
+                                      ? coding_subagent_auto_mode_from_string(srv.coding_cfg.subagent_auto_mode)
+                                      : CODING_SUBAGENT_AUTO_BALANCED);
     coding_subagent_set_event_callback(srv_on_subagent_event, &srv);
     coding_context_set_overrides(srv.coding_cfg.personality,
                                  srv.coding_cfg.developer_instructions,
@@ -3091,6 +3230,10 @@ pico_app_server_run(int argc, char** argv)
             handle_subagent_cancel(&srv, id_node, params);
         } else if (strcmp(method, "subagent/close") == 0) {
             handle_subagent_close(&srv, id_node, params);
+        } else if (strcmp(method, "subagent/route") == 0) {
+            handle_subagent_route(&srv, id_node, params);
+        } else if (strcmp(method, "subagent/auto_mode") == 0) {
+            handle_subagent_set_auto_mode(&srv, id_node, params);
         } else if (strcmp(method, "review/start") == 0) {
             handle_review_start(&srv, id_node, params);
         } else if (strcmp(method, "shutdown") == 0) {

@@ -2,6 +2,8 @@
 #include "cli/coding_config.h"
 #include "services/ai/coding/coding_subagent.h"
 #include "services/ai/coding/coding_tools.h"
+#include "services/ai/runtime/context.h"
+#include "services/ai/runtime/loop.h"
 #include "services/ai/tools/context.h"
 #include "services/ai/tools/dispatcher.h"
 #include "services/ai/tools/registry.h"
@@ -35,6 +37,7 @@ typedef struct {
     int             req_count;
     char            last_model[128];
     char            last_tools_csv[2048];
+    char            last_system_prompt[32768];
     char            last_messages_dump[16384];
     bool            saw_fork_marker;
     bool            saw_steer_marker;
@@ -281,6 +284,7 @@ handle_client_conn(void* arg)
     char   first_user[1024] = {0};
     char   last_user[1024] = {0};
     char   last_tool[1024] = {0};
+    char   sys_prompt[32768] = {0};
     char   all_users[4096] = {0};
     size_t aupos = 0;
     for (size_t i = 0; i < mcnt; i++) {
@@ -290,7 +294,9 @@ handle_client_conn(void* arg)
         if (!role) {
             continue;
         }
-        if (strcmp(role, "tool") == 0) {
+        if (strcmp(role, "system") == 0 && content && !sys_prompt[0]) {
+            snprintf(sys_prompt, sizeof(sys_prompt), "%s", content);
+        } else if (strcmp(role, "tool") == 0) {
             tool_msg_cnt++;
             snprintf(last_tool, sizeof(last_tool), "%s", content ? content : "");
         } else if (strcmp(role, "user") == 0) {
@@ -310,6 +316,7 @@ handle_client_conn(void* arg)
     g_mock.req_count++;
     snprintf(g_mock.last_model, sizeof(g_mock.last_model), "%s", model ? model : "");
     snprintf(g_mock.last_tools_csv, sizeof(g_mock.last_tools_csv), "%s", tools_csv);
+    snprintf(g_mock.last_system_prompt, sizeof(g_mock.last_system_prompt), "%s", sys_prompt);
     snprintf(g_mock.last_messages_dump, sizeof(g_mock.last_messages_dump), "%s", all_users);
     if ((int)mcnt > g_mock.max_msg_count) {
         g_mock.max_msg_count = (int)mcnt;
@@ -909,6 +916,336 @@ main(void)
         coding_subagent_info_t rem[CODING_SUBAGENT_MAX_SLOTS];
         assert(coding_subagent_list(rem, CODING_SUBAGENT_MAX_SLOTS) == 0);
         printf("[PASS] 11. coding_subagent_shutdown_all leaves 0 active slots\n");
+    }
+
+    /* 12. Frontmatter metadata: when_to_use, triggers (inline + YAML list), auto_invoke: false */
+    {
+        char billing_def[600], manual_def[600];
+        snprintf(billing_def, sizeof(billing_def), "%s/billing_bot.md", ws_agents);
+        snprintf(manual_def, sizeof(manual_def), "%s/manual_only.md", ws_agents);
+        write_file_text(billing_def,
+                        "---\n"
+                        "name: billing_bot\n"
+                        "description: Billing specialist\n"
+                        "when_to_use: Questions about billing, invoices, or payments\n"
+                        "triggers:\n"
+                        "  - billing\n"
+                        "  - invoice\n"
+                        "  - 账单\n"
+                        "mode: read-only\n"
+                        "auto_invoke: true\n"
+                        "---\n"
+                        "BILLING_BOT_PROMPT\n");
+        write_file_text(manual_def,
+                        "---\n"
+                        "name: manual_only\n"
+                        "description: Manual specialist\n"
+                        "triggers: secret_manual_kw\n"
+                        "auto_invoke: false\n"
+                        "---\n"
+                        "MANUAL_PROMPT\n");
+        coding_subagent_def_t def;
+        assert(coding_subagent_find_def(ws, "billing_bot", &def));
+        assert(def.auto_invoke == true);
+        assert(strstr(def.when_to_use, "invoices") != NULL);
+        assert(strstr(def.triggers, "billing") != NULL);
+        assert(strstr(def.triggers, "invoice") != NULL);
+        assert(strstr(def.triggers, "账单") != NULL);
+
+        assert(coding_subagent_find_def(ws, "manual_only", &def));
+        assert(def.auto_invoke == false);
+        assert(strstr(def.triggers, "secret_manual_kw") != NULL);
+
+        char ex_path[PATH_MAX] = {0};
+        char ex_err[256] = {0};
+        assert(coding_subagent_create_def_file_ex(ws,
+                                                  true,
+                                                  "perf_bot",
+                                                  "Perf specialist",
+                                                  "Latency profiling and flamegraphs",
+                                                  "latency,profiler,性能优化",
+                                                  AI_SANDBOX_READ_ONLY,
+                                                  ex_path,
+                                                  sizeof(ex_path),
+                                                  ex_err,
+                                                  sizeof(ex_err)) == 0);
+        assert(coding_subagent_find_def(ws, "perf_bot", &def));
+        assert(strstr(def.when_to_use, "flamegraphs") != NULL);
+        assert(strstr(def.triggers, "性能优化") != NULL);
+        printf("[PASS] 12. Frontmatter when_to_use, triggers & auto_invoke parsing + create_ex\n");
+    }
+
+    /* 13. Task routing engine (auto_mode, opt-out, EN/ZH, parallel, custom triggers, write gating, ctx pressure) */
+    {
+        coding_subagent_route_t r;
+        coding_subagent_route_input_t in;
+
+        /* auto_mode = off -> direct */
+        memset(&in, 0, sizeof(in));
+        in.workspace_root = ws;
+        in.user_prompt = "请梳理整个项目的架构和调用链";
+        in.parent_sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+        in.parent_approval = AI_APPROVAL_ON_REQUEST;
+        in.auto_mode = CODING_SUBAGENT_AUTO_OFF;
+        coding_subagent_route_task(&in, &r);
+        assert(!r.should_delegate);
+        assert(r.strategy == CODING_SUBAGENT_STRATEGY_DIRECT);
+
+        /* Trivial greeting & opt-out -> direct */
+        in.auto_mode = CODING_SUBAGENT_AUTO_BALANCED;
+        in.user_prompt = "你好";
+        coding_subagent_route_task(&in, &r);
+        assert(!r.should_delegate);
+
+        in.user_prompt = "请梳理整个项目架构，不要用 subagent";
+        coding_subagent_route_task(&in, &r);
+        assert(!r.should_delegate);
+
+        /* Broad exploration EN & ZH -> explorer */
+        in.user_prompt = "Please trace the call chain across the codebase architecture";
+        coding_subagent_route_task(&in, &r);
+        assert(r.should_delegate);
+        assert(r.strategy == CODING_SUBAGENT_STRATEGY_DELEGATE_SYNC);
+        assert(strcmp(r.recommended_role, "explorer") == 0);
+        assert(r.recommended_mode == AI_SANDBOX_READ_ONLY);
+
+        in.user_prompt = "请排查并梳理整个项目的源码调用链和模块架构";
+        coding_subagent_route_task(&in, &r);
+        assert(r.should_delegate);
+        assert(strcmp(r.recommended_role, "explorer") == 0);
+
+        /* Security / diff review -> reviewer */
+        in.user_prompt = "Please do a security code review on git diff for memory leak bugs";
+        coding_subagent_route_task(&in, &r);
+        assert(r.should_delegate);
+        assert(strcmp(r.recommended_role, "reviewer") == 0);
+
+        /* Multi-part parallel prompt -> spawn_parallel with explorer + reviewer */
+        in.user_prompt = "1. 梳理整个项目架构和调用链 2. 审查安全漏洞和死锁隐患，请并行分析";
+        coding_subagent_route_task(&in, &r);
+        assert(r.should_delegate);
+        assert(r.strategy == CODING_SUBAGENT_STRATEGY_SPAWN_PARALLEL);
+        assert(r.secondary_role[0] != '\0');
+
+        /* Custom trigger routes to billing_bot; manual_only is skipped */
+        in.user_prompt = "帮我检查最近的账单 invoice 计算逻辑";
+        coding_subagent_route_task(&in, &r);
+        assert(r.should_delegate);
+        assert(strcmp(r.recommended_role, "billing_bot") == 0);
+
+        in.user_prompt = "Please check secret_manual_kw in this repo";
+        coding_subagent_route_task(&in, &r);
+        assert(strcmp(r.recommended_role, "manual_only") != 0);
+
+        /* Write-capability gating for worker */
+        in.user_prompt = "Please refactor multiple files across the module to clean up handlers";
+        in.parent_approval = AI_APPROVAL_ON_REQUEST;
+        coding_subagent_route_task(&in, &r);
+        assert(!r.write_capable);
+        assert(strcmp(r.recommended_role, "worker") != 0);
+
+        in.parent_approval = AI_APPROVAL_NEVER;
+        in.parent_sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+        coding_subagent_route_task(&in, &r);
+        assert(r.write_capable);
+        assert(r.should_delegate);
+        assert(strcmp(r.recommended_role, "worker") == 0);
+        assert(r.recommended_mode == AI_SANDBOX_WORKSPACE_WRITE);
+
+        /* Aggressive vs balanced threshold */
+        in.parent_approval = AI_APPROVAL_ON_REQUEST;
+        in.user_prompt = "where is the main loop function defined";
+        in.auto_mode = CODING_SUBAGENT_AUTO_BALANCED;
+        coding_subagent_route_task(&in, &r);
+        assert(!r.should_delegate);
+        in.auto_mode = CODING_SUBAGENT_AUTO_AGGRESSIVE;
+        coding_subagent_route_task(&in, &r);
+        assert(r.should_delegate);
+        assert(strcmp(r.recommended_role, "explorer") == 0);
+
+        /* Context pressure boost & fork_context detection */
+        in.auto_mode = CODING_SUBAGENT_AUTO_BALANCED;
+        in.user_prompt = "Based on that earlier discussion, trace the call chain here";
+        in.history_msg_count = 16;
+        in.estimated_context_tokens = 80000;
+        in.context_window = 128000;
+        coding_subagent_route_task(&in, &r);
+        assert(r.should_delegate);
+        assert(r.fork_context == true);
+        assert(strstr(r.matched_signals, "context_pressure") != NULL);
+        printf("[PASS] 13. Task routing engine (EN/ZH, parallel, triggers, write gating, ctx pressure)\n");
+    }
+
+    /* 14. Automatic role inference through delegate_task */
+    {
+        coding_subagent_set_auto_mode(CODING_SUBAGENT_AUTO_BALANCED);
+        char* r_omit = ai_tool_dispatch(
+            ctx,
+            "delegate_task",
+            "{\"task\":\"Please review git diff for security vulnerabilities and memory leak\"}");
+        csilk_json_t* o1 = csilk_json_parse(r_omit);
+        assert(o1 && csilk_json_as_bool(csilk_json_get(o1, "ok"), false));
+        assert(strcmp(csilk_json_get_string(o1, "role"), "reviewer") == 0);
+        assert(csilk_json_as_bool(csilk_json_get(o1, "auto_routed_role"), false) == true);
+        csilk_json_free(o1);
+        free(r_omit);
+
+        char* r_auto = ai_tool_dispatch(
+            ctx,
+            "delegate_task",
+            "{\"task\":\"Check invoice billing calculation\",\"role\":\"auto\"}");
+        csilk_json_t* o2 = csilk_json_parse(r_auto);
+        assert(o2 && csilk_json_as_bool(csilk_json_get(o2, "ok"), false));
+        assert(strcmp(csilk_json_get_string(o2, "role"), "billing_bot") == 0);
+        assert(csilk_json_as_bool(csilk_json_get(o2, "auto_routed_role"), false) == true);
+        csilk_json_free(o2);
+        free(r_auto);
+
+        char* r_exp = ai_tool_dispatch(
+            ctx,
+            "delegate_task",
+            "{\"task\":\"Inspect hello.txt\",\"role\":\"explorer\"}");
+        csilk_json_t* o3 = csilk_json_parse(r_exp);
+        assert(o3 && csilk_json_as_bool(csilk_json_get(o3, "ok"), false));
+        assert(strcmp(csilk_json_get_string(o3, "role"), "explorer") == 0);
+        assert(csilk_json_as_bool(csilk_json_get(o3, "auto_routed_role"), false) == false);
+        csilk_json_free(o3);
+        free(r_exp);
+        coding_subagent_shutdown_all();
+        printf("[PASS] 14. Automatic role inference via delegate_task & auto_routed_role flag\n");
+    }
+
+    /* 15. Runtime loop_env.c prompt injection E2E */
+    {
+        ai_runtime_context_t rctx;
+        ai_runtime_result_t  rres;
+
+        /* Case A: complex prompt + auto_mode=auto -> roles + policy + routing hint */
+        ai_runtime_context_init(&rctx);
+        rctx.user_id = 1;
+        rctx.enable_coding_tools = true;
+        rctx.disable_stream = true;
+        rctx.sandbox_mode = AI_SANDBOX_WORKSPACE_WRITE;
+        rctx.approval_policy = AI_APPROVAL_ON_REQUEST;
+        rctx.limits.max_iterations = 2;
+        snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", ws);
+        snprintf(rctx.provider_id, sizeof(rctx.provider_id), "mock");
+        snprintf(rctx.model_name, sizeof(rctx.model_name), "parent-model");
+        snprintf(rctx.subagent_auto_mode, sizeof(rctx.subagent_auto_mode), "auto");
+        csilk_json_t* u1 = csilk_json_object();
+        csilk_json_add_string(u1, "role", "user");
+        csilk_json_add_string(u1, "content", "请并行梳理整个项目架构并审查安全漏洞");
+        csilk_json_array_append(rctx.messages, u1);
+        rres = ai_runtime_execute_with_callbacks(NULL, &rctx, NULL, NULL, NULL);
+        free(rres.final_content);
+        ai_runtime_context_free(&rctx);
+        pthread_mutex_lock(&g_mock.lock);
+        assert(strstr(g_mock.last_system_prompt, "[AVAILABLE SUBAGENT ROLES]") != NULL);
+        assert(strstr(g_mock.last_system_prompt, "[AUTONOMOUS DELEGATION POLICY]") != NULL);
+        assert(strstr(g_mock.last_system_prompt, "[SUBAGENT AUTO-ROUTING HINT]") != NULL);
+        assert(strstr(g_mock.last_system_prompt, "spawn_parallel") != NULL);
+        pthread_mutex_unlock(&g_mock.lock);
+
+        /* Case B: trivial prompt -> roles + policy, NO routing hint */
+        ai_runtime_context_init(&rctx);
+        rctx.user_id = 1;
+        rctx.enable_coding_tools = true;
+        rctx.disable_stream = true;
+        rctx.limits.max_iterations = 2;
+        snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", ws);
+        snprintf(rctx.provider_id, sizeof(rctx.provider_id), "mock");
+        snprintf(rctx.model_name, sizeof(rctx.model_name), "parent-model");
+        snprintf(rctx.subagent_auto_mode, sizeof(rctx.subagent_auto_mode), "auto");
+        csilk_json_t* u2 = csilk_json_object();
+        csilk_json_add_string(u2, "role", "user");
+        csilk_json_add_string(u2, "content", "hello");
+        csilk_json_array_append(rctx.messages, u2);
+        rres = ai_runtime_execute_with_callbacks(NULL, &rctx, NULL, NULL, NULL);
+        free(rres.final_content);
+        ai_runtime_context_free(&rctx);
+        pthread_mutex_lock(&g_mock.lock);
+        assert(strstr(g_mock.last_system_prompt, "[AVAILABLE SUBAGENT ROLES]") != NULL);
+        assert(strstr(g_mock.last_system_prompt, "[SUBAGENT AUTO-ROUTING HINT]") == NULL);
+        pthread_mutex_unlock(&g_mock.lock);
+
+        /* Case C: auto_mode=off -> NO routing hint & disabled message */
+        ai_runtime_context_init(&rctx);
+        rctx.user_id = 1;
+        rctx.enable_coding_tools = true;
+        rctx.disable_stream = true;
+        rctx.limits.max_iterations = 2;
+        snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", ws);
+        snprintf(rctx.provider_id, sizeof(rctx.provider_id), "mock");
+        snprintf(rctx.model_name, sizeof(rctx.model_name), "parent-model");
+        snprintf(rctx.subagent_auto_mode, sizeof(rctx.subagent_auto_mode), "off");
+        csilk_json_t* u3 = csilk_json_object();
+        csilk_json_add_string(u3, "role", "user");
+        csilk_json_add_string(u3, "content", "请并行梳理整个项目架构并审查安全漏洞");
+        csilk_json_array_append(rctx.messages, u3);
+        rres = ai_runtime_execute_with_callbacks(NULL, &rctx, NULL, NULL, NULL);
+        free(rres.final_content);
+        ai_runtime_context_free(&rctx);
+        pthread_mutex_lock(&g_mock.lock);
+        assert(strstr(g_mock.last_system_prompt, "Automatic delegation is disabled") != NULL);
+        assert(strstr(g_mock.last_system_prompt, "[SUBAGENT AUTO-ROUTING HINT]") == NULL);
+        pthread_mutex_unlock(&g_mock.lock);
+
+        /* Case D: subagent tools disabled -> NEITHER roles NOR hint */
+        ai_runtime_context_init(&rctx);
+        rctx.user_id = 1;
+        rctx.enable_coding_tools = true;
+        rctx.disable_stream = true;
+        rctx.limits.max_iterations = 2;
+        snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", ws);
+        snprintf(rctx.provider_id, sizeof(rctx.provider_id), "mock");
+        snprintf(rctx.model_name, sizeof(rctx.model_name), "parent-model");
+        snprintf(rctx.subagent_auto_mode, sizeof(rctx.subagent_auto_mode), "auto");
+        snprintf(rctx.disallowed_tools,
+                 sizeof(rctx.disallowed_tools),
+                 "delegate_task,spawn_agent,send_to_agent,wait_agent,list_agents,close_agent");
+        csilk_json_t* u4 = csilk_json_object();
+        csilk_json_add_string(u4, "role", "user");
+        csilk_json_add_string(u4, "content", "请并行梳理整个项目架构并审查安全漏洞");
+        csilk_json_array_append(rctx.messages, u4);
+        rres = ai_runtime_execute_with_callbacks(NULL, &rctx, NULL, NULL, NULL);
+        free(rres.final_content);
+        ai_runtime_context_free(&rctx);
+        pthread_mutex_lock(&g_mock.lock);
+        assert(strstr(g_mock.last_system_prompt, "[AVAILABLE SUBAGENT ROLES]") == NULL);
+        assert(strstr(g_mock.last_system_prompt, "[SUBAGENT AUTO-ROUTING HINT]") == NULL);
+        pthread_mutex_unlock(&g_mock.lock);
+        printf("[PASS] 15. Runtime loop_env.c prompt & routing hint injection E2E\n");
+    }
+
+    /* 16. Layered config, override & persistence for subagents.auto_mode */
+    {
+        write_file_text(ws_toml,
+                        "[subagents]\n"
+                        "max_concurrent = 3\n"
+                        "max_depth = 2\n"
+                        "default_max_turns = 14\n"
+                        "auto_mode = \"aggressive\"\n");
+        pico_coding_config_t cfg;
+        pico_coding_config_load(ws, NULL, &cfg);
+        assert(cfg.has_subagent_auto_mode);
+        assert(strcmp(cfg.subagent_auto_mode, "aggressive") == 0);
+        assert(pico_coding_config_apply_override(&cfg, "subagents.auto_mode=off") == 0);
+        assert(strcmp(cfg.subagent_auto_mode, "off") == 0);
+        assert(pico_coding_config_apply_override(&cfg, "subagents.auto_mode=bogus") == -1);
+
+        char aerr[256] = {0};
+        assert(pico_coding_config_set_subagent_auto_mode("aggressive", true, ws, aerr, sizeof(aerr)) == 0);
+        unlink(ws_toml);
+        pico_coding_config_load(ws, NULL, &cfg);
+        assert(cfg.has_subagent_auto_mode);
+        assert(strcmp(cfg.subagent_auto_mode, "aggressive") == 0);
+
+        /* Ensure sibling keys inside subagents are preserved */
+        assert(pico_coding_config_set_subagent_auto_mode("off", true, ws, aerr, sizeof(aerr)) == 0);
+        pico_coding_config_load(ws, NULL, &cfg);
+        assert(strcmp(cfg.subagent_auto_mode, "off") == 0);
+        coding_subagent_set_auto_mode(CODING_SUBAGENT_AUTO_BALANCED);
+        printf("[PASS] 16. Layered config, override & persistence for subagents.auto_mode\n");
     }
 
     ai_tool_context_free(ctx);

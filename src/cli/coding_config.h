@@ -51,6 +51,8 @@ typedef struct {
     bool                  mcp_pool;
     bool                  has_subagents_enabled;
     bool                  subagents_enabled;
+    bool                  has_subagent_auto_mode;
+    char                  subagent_auto_mode[16];
     int                   subagent_max_concurrent;
     int                   subagent_max_depth;
     int                   subagent_default_max_turns;
@@ -100,6 +102,11 @@ int         pico_coding_config_remove_exec_rule(const char* prefix,
                                                 const char* workspace_root,
                                                 char*       err_buf,
                                                 size_t      err_cap);
+int pico_coding_config_set_subagent_auto_mode(const char* mode,
+                                              bool        workspace,
+                                              const char* workspace_root,
+                                              char*       err_buf,
+                                              size_t      err_cap);
 int         pico_coding_config_set_feature(const char* name,
                                            bool        enabled,
                                            bool        workspace,

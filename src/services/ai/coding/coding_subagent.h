@@ -26,9 +26,57 @@ typedef enum {
 
 const char* coding_subagent_status_to_string(coding_subagent_status_t st);
 
+typedef enum {
+    CODING_SUBAGENT_AUTO_OFF = 0,
+    CODING_SUBAGENT_AUTO_BALANCED = 1,   /* canonical string: "auto" */
+    CODING_SUBAGENT_AUTO_AGGRESSIVE = 2  /* canonical string: "aggressive" */
+} coding_subagent_auto_mode_t;
+
+const char*                 coding_subagent_auto_mode_to_string(coding_subagent_auto_mode_t mode);
+coding_subagent_auto_mode_t coding_subagent_auto_mode_from_string(const char* s);
+bool                        coding_subagent_auto_mode_is_valid(const char* s);
+void                        coding_subagent_set_auto_mode(coding_subagent_auto_mode_t mode);
+coding_subagent_auto_mode_t coding_subagent_get_auto_mode(void);
+
+typedef enum {
+    CODING_SUBAGENT_STRATEGY_DIRECT = 0,
+    CODING_SUBAGENT_STRATEGY_DELEGATE_SYNC = 1,
+    CODING_SUBAGENT_STRATEGY_SPAWN_PARALLEL = 2
+} coding_subagent_strategy_t;
+
+const char* coding_subagent_strategy_to_string(coding_subagent_strategy_t st);
+
+typedef struct {
+    bool                       should_delegate;
+    coding_subagent_strategy_t strategy;
+    int                        confidence; /* 0..100 */
+    char                       recommended_role[64];
+    char                       secondary_role[64];
+    ai_sandbox_mode_t          recommended_mode;
+    bool                       write_capable;
+    bool                       fork_context;
+    char                       matched_signals[256];
+    char                       reason[384];
+} coding_subagent_route_t;
+
+typedef struct {
+    const char*                 workspace_root;
+    const char*                 user_prompt;
+    ai_sandbox_mode_t           parent_sandbox;
+    ai_approval_policy_t        parent_approval;
+    coding_subagent_auto_mode_t auto_mode;
+    size_t                      history_msg_count;
+    size_t                      estimated_context_tokens;
+    int                         context_window;
+    int                         subagent_depth;
+} coding_subagent_route_input_t;
+
 typedef struct {
     char              name[64];
     char              description[512];
+    char              when_to_use[384];
+    char              triggers[384];
+    bool              auto_invoke;
     ai_sandbox_mode_t mode;
     bool              has_mode;
     char              model[128];
@@ -64,6 +112,7 @@ typedef struct {
     char                     current_tool[64];
     char                     error[256];
     bool                     downgraded;
+    bool                     auto_routed_role;
     int64_t                  started_at;
     int64_t                  updated_at;
     int64_t                  finished_at;
@@ -127,7 +176,37 @@ bool coding_subagent_find_def(const char*            workspace_root,
                               const char*            name,
                               coding_subagent_def_t* out);
 
+void coding_subagent_route_task(const coding_subagent_route_input_t* in,
+                                coding_subagent_route_t*             out);
+
+bool coding_subagent_infer_role(const char*          workspace_root,
+                                const char*          task_text,
+                                ai_sandbox_mode_t    parent_sandbox,
+                                ai_approval_policy_t parent_approval,
+                                char*                out_role,
+                                size_t               role_cap);
+
 char* coding_subagent_build_l1_prompt(const char* workspace_root);
+
+char* coding_subagent_build_l1_prompt_ex(const char*                 workspace_root,
+                                         coding_subagent_auto_mode_t auto_mode,
+                                         ai_sandbox_mode_t           parent_sandbox,
+                                         ai_approval_policy_t        parent_approval);
+
+char* coding_subagent_build_routing_hint(const coding_subagent_route_input_t* in,
+                                         const coding_subagent_route_t*       route);
+
+int coding_subagent_create_def_file_ex(const char*       workspace_root,
+                                       bool              workspace_scope,
+                                       const char*       name,
+                                       const char*       description,
+                                       const char*       when_to_use,
+                                       const char*       triggers,
+                                       ai_sandbox_mode_t mode,
+                                       char*             out_path,
+                                       size_t            path_cap,
+                                       char*             err_buf,
+                                       size_t            err_cap);
 
 int coding_subagent_create_def_file(const char*       workspace_root,
                                     bool              workspace_scope,

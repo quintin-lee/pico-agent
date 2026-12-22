@@ -69,6 +69,7 @@ typedef struct {
     int                          subagent_depth;
     int                          subagent_max_depth;
     char                         subagent_id[32];
+    char                         subagent_auto_mode[16];
     char                         allowed_tools[512];
     char                         disallowed_tools[512];
 } ai_runtime_context_t;
