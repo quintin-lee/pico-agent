@@ -49,6 +49,11 @@ typedef struct {
     bool                  hooks_enabled;
     bool                  has_mcp_pool;
     bool                  mcp_pool;
+    bool                  has_subagents_enabled;
+    bool                  subagents_enabled;
+    int                   subagent_max_concurrent;
+    int                   subagent_max_depth;
+    int                   subagent_default_max_turns;
     char                  profile[64];
     char                  workspace_trust_level[16]; /* "trusted", "untrusted", or "unset" */
     bool                  workspace_trust_restricted;

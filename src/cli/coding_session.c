@@ -1941,10 +1941,37 @@ pico_cli_format_tool_call(const char* name,
     } else if (strcmp(nm, "view_image") == 0) {
         const char* path = csilk_json_get_string(args, "path");
         snprintf(out, cap, "%s", path ? path : "");
-    } else if (strcmp(nm, "delegate_task") == 0) {
+    } else if (strcmp(nm, "delegate_task") == 0 || strcmp(nm, "spawn_agent") == 0) {
         const char* task = csilk_json_get_string(args, "task");
+        const char* role = csilk_json_get_string(args, "role");
         const char* mode = csilk_json_get_string(args, "mode");
-        snprintf(out, cap, "[%s] %.120s", (mode && mode[0]) ? mode : "read-only", task ? task : "");
+        snprintf(out,
+                 cap,
+                 "[%s%s%s] %.120s",
+                 (role && role[0]) ? role : "default",
+                 (mode && mode[0]) ? "/" : "",
+                 (mode && mode[0]) ? mode : "",
+                 task ? task : "");
+    } else if (strcmp(nm, "send_to_agent") == 0) {
+        const char* aid = csilk_json_get_string(args, "agent_id");
+        const char* msg = csilk_json_get_string(args, "message");
+        snprintf(out, cap, "%s: %.100s", aid ? aid : "", msg ? msg : "");
+    } else if (strcmp(nm, "wait_agent") == 0) {
+        const char* aid = csilk_json_get_string(args, "agent_id");
+        if (aid && aid[0]) {
+            snprintf(out, cap, "%s", aid);
+        } else {
+            csilk_json_t* ids = csilk_json_get_array(args, "agent_ids");
+            size_t        cnt = (ids && csilk_json_is_array(ids)) ? csilk_json_array_size(ids) : 0;
+            snprintf(out, cap, cnt > 0 ? "%zu agent(s)" : "all agents", cnt);
+        }
+    } else if (strcmp(nm, "list_agents") == 0) {
+        bool inc = csilk_json_get_bool(args, "include_defs") != 0;
+        snprintf(out, cap, "%s", inc ? "with defs" : "");
+    } else if (strcmp(nm, "close_agent") == 0) {
+        const char* aid = csilk_json_get_string(args, "agent_id");
+        bool        co = csilk_json_get_bool(args, "cancel_only") != 0;
+        snprintf(out, cap, "%s%s", aid ? aid : "", co ? " (cancel)" : "");
     } else if (strcmp(nm, "web_search") == 0) {
         const char* q = csilk_json_get_string(args, "query");
         snprintf(out, cap, "\"%s\"", q ? q : "");
@@ -2070,11 +2097,47 @@ pico_cli_format_tool_result(const char* name,
     } else if (strcmp(nm, "view_image") == 0) {
         const char* an = csilk_json_get_string(obj, "analysis");
         snprintf(out, cap, "analyzed (%zu B)", an ? strlen(an) : 0);
-    } else if (strcmp(nm, "delegate_task") == 0) {
+    } else if (strcmp(nm, "delegate_task") == 0 || strcmp(nm, "spawn_agent") == 0) {
+        const char* aid = csilk_json_get_string(obj, "agent_id");
+        const char* st = csilk_json_get_string(obj, "status");
         int64_t     it = db_get_int(obj, "iterations");
         int64_t     tc = db_get_int(obj, "tool_calls");
         const char* mode = csilk_json_get_string(obj, "mode");
-        snprintf(out, cap, "%s · %lld turns · %lld tools", mode ? mode : "read-only", (long long)it, (long long)tc);
+        if (st && strcmp(st, "running") == 0) {
+            snprintf(out, cap, "%s %s (%s)", aid ? aid : "", st, mode ? mode : "read-only");
+        } else {
+            snprintf(out,
+                     cap,
+                     "%s%s%s · %lld turns · %lld tools",
+                     aid ? aid : "",
+                     aid && aid[0] ? " " : "",
+                     mode ? mode : "read-only",
+                     (long long)it,
+                     (long long)tc);
+        }
+    } else if (strcmp(nm, "send_to_agent") == 0) {
+        const char* aid = csilk_json_get_string(obj, "agent_id");
+        const char* st = csilk_json_get_string(obj, "status");
+        bool        steered = csilk_json_as_bool(csilk_json_get(obj, "steered"), false);
+        snprintf(out,
+                 cap,
+                 "%s %s%s",
+                 aid ? aid : "",
+                 st ? st : "ok",
+                 steered ? " (steered)" : "");
+    } else if (strcmp(nm, "wait_agent") == 0) {
+        csilk_json_t* arr = csilk_json_get_array(obj, "agents");
+        size_t        cnt = (arr && csilk_json_is_array(arr)) ? csilk_json_array_size(arr) : 0;
+        bool          to = csilk_json_as_bool(csilk_json_get(obj, "timed_out"), false);
+        snprintf(out, cap, "%zu agent(s)%s", cnt, to ? " (timed out)" : "");
+    } else if (strcmp(nm, "list_agents") == 0) {
+        csilk_json_t* arr = csilk_json_get_array(obj, "agents");
+        size_t        cnt = (arr && csilk_json_is_array(arr)) ? csilk_json_array_size(arr) : 0;
+        snprintf(out, cap, "%zu agent(s)", cnt);
+    } else if (strcmp(nm, "close_agent") == 0) {
+        const char* aid = csilk_json_get_string(obj, "agent_id");
+        const char* act = csilk_json_get_string(obj, "action");
+        snprintf(out, cap, "%s %s", aid ? aid : "", act ? act : "closed");
     } else if (strcmp(nm, "web_search") == 0) {
         csilk_json_t* items = csilk_json_get(obj, "results");
         size_t        cnt = (items && csilk_json_is_array(items)) ? csilk_json_array_size(items) : 0;

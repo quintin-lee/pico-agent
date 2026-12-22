@@ -600,6 +600,11 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
             cfg->has_mcp_pool = true;
             cfg->mcp_pool = csilk_json_bool_value(fv);
         }
+        fv = csilk_json_get(feats, "subagents");
+        if (fv && csilk_json_is_bool(fv)) {
+            cfg->has_subagents_enabled = true;
+            cfg->subagents_enabled = csilk_json_bool_value(fv);
+        }
         fv = csilk_json_get(feats, "auto_compact");
         if (fv && csilk_json_is_bool(fv)) {
             if (!csilk_json_bool_value(fv)) {
@@ -617,6 +622,39 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
         if (fv && csilk_json_is_bool(fv)) {
             cfg->has_thinking = true;
             cfg->enable_thinking = csilk_json_bool_value(fv);
+        }
+    }
+
+    const csilk_json_t* sa_obj = csilk_json_get_object(obj, "subagents");
+    if (sa_obj && csilk_json_is_object(sa_obj)) {
+        const csilk_json_t* sv = csilk_json_get(sa_obj, "max_concurrent");
+        if (sv && csilk_json_is_number(sv)) {
+            int v = (int)csilk_json_int_value(sv);
+            if (v >= 1 && v <= 8) {
+                if (restricted && v > 4) {
+                    v = 4;
+                    cfg->workspace_trust_restricted = true;
+                }
+                cfg->subagent_max_concurrent = v;
+            }
+        }
+        sv = csilk_json_get(sa_obj, "max_depth");
+        if (sv && csilk_json_is_number(sv)) {
+            int v = (int)csilk_json_int_value(sv);
+            if (v >= 1 && v <= 3) {
+                if (restricted && v > 1) {
+                    v = 1;
+                    cfg->workspace_trust_restricted = true;
+                }
+                cfg->subagent_max_depth = v;
+            }
+        }
+        sv = csilk_json_get(sa_obj, "default_max_turns");
+        if (sv && csilk_json_is_number(sv)) {
+            int v = (int)csilk_json_int_value(sv);
+            if (v >= 1 && v <= 30) {
+                cfg->subagent_default_max_turns = v;
+            }
         }
     }
 
@@ -1722,6 +1760,30 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
         snprintf(cfg->model_instructions_file, sizeof(cfg->model_instructions_file), "%s", val);
         return 0;
     }
+    if (strcmp(key, "subagents.max_concurrent") == 0) {
+        int v = atoi(val);
+        if (v < 1 || v > 8) {
+            return -1;
+        }
+        cfg->subagent_max_concurrent = v;
+        return 0;
+    }
+    if (strcmp(key, "subagents.max_depth") == 0) {
+        int v = atoi(val);
+        if (v < 1 || v > 3) {
+            return -1;
+        }
+        cfg->subagent_max_depth = v;
+        return 0;
+    }
+    if (strcmp(key, "subagents.default_max_turns") == 0) {
+        int v = atoi(val);
+        if (v < 1 || v > 30) {
+            return -1;
+        }
+        cfg->subagent_default_max_turns = v;
+        return 0;
+    }
     if (strncmp(key, "features.", 9) == 0) {
         const char* fn = key + 9;
         bool        on = false;
@@ -1746,6 +1808,11 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
         if (strcmp(fn, "mcp_pool") == 0) {
             cfg->has_mcp_pool = true;
             cfg->mcp_pool = on;
+            return 0;
+        }
+        if (strcmp(fn, "subagents") == 0) {
+            cfg->has_subagents_enabled = true;
+            cfg->subagents_enabled = on;
             return 0;
         }
         if (strcmp(fn, "auto_compact") == 0) {
@@ -1783,7 +1850,8 @@ pico_coding_config_set_feature(const char* name,
     }
     if (strcmp(name, "web_search") != 0 && strcmp(name, "hooks") != 0 &&
         strcmp(name, "mcp_pool") != 0 && strcmp(name, "auto_compact") != 0 &&
-        strcmp(name, "bell") != 0 && strcmp(name, "thinking") != 0) {
+        strcmp(name, "bell") != 0 && strcmp(name, "thinking") != 0 &&
+        strcmp(name, "subagents") != 0) {
         if (err_buf && err_cap > 0) {
             snprintf(err_buf, err_cap, "unknown feature: %s", name);
         }
