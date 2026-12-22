@@ -26,6 +26,7 @@ services:
       PICO_AGENT_READ_TIMEOUT_MS: "${PICO_AGENT_READ_TIMEOUT_MS:-0}"
       CORS_ORIGIN: "${CORS_ORIGIN:-}"
       TZ: "${TZ:-Asia/Shanghai}"
+      AI_API_KEY: "${AI_API_KEY:-}"
     volumes:
       - pico-agent-data:/app/data
       # Edit model providers / system prompt on the host without rebuilding.
@@ -39,6 +40,23 @@ services:
     restart: unless-stopped
     mem_limit: 512m
     cpus: 1.0
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: /
+    image: pico-agent-web:local
+    container_name: pico-agent-web
+    ports:
+      - "${WEB_PORT:-8081}:80"
+    depends_on:
+      pico-agent:
+        condition: service_healthy
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.5
 
 volumes:
   pico-agent-data:

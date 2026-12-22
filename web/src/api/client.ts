@@ -1,10 +1,14 @@
 import { clearAuth, loadAuth, saveAuth, type AuthTokens } from '../auth/store';
 import type { ChatStreamEvent, Envelope, RunnerInfo } from './types';
 
-const DEFAULT_API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080').replace(
-  /\/+$/,
-  '',
-);
+const ENV_API_BASE = import.meta.env.VITE_API_BASE_URL;
+// "/" (or empty) means same-origin, e.g. behind the bundled nginx reverse proxy.
+const DEFAULT_API_BASE = (ENV_API_BASE === '/' || ENV_API_BASE === ''
+  ? typeof window !== 'undefined'
+    ? window.location.origin
+    : ''
+  : ENV_API_BASE || 'http://localhost:8080'
+).replace(/\/+$/, '');
 const API_BASE_KEY = 'pico-agent-api-base';
 
 export function getDefaultApiBaseUrl(): string {

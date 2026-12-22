@@ -259,13 +259,14 @@ cp .env.example .env
 # Edit .env, set a strong random JWT_SECRET (e.g. openssl rand -hex 32)
 docker compose up -d --build
 curl http://localhost:8080/healthz
+# Web UI: http://localhost:8081 (nginx proxies /api and /healthz to pico-agent)
 ```
 
-- Port: `HOST_PORT` (default 8080) mapped to container port 8080.
+- Ports: `HOST_PORT` (default `8080`) maps to the backend API (`8080/tcp`); `WEB_PORT` (default `8081`) maps to the Web UI (`80/tcp`). The Web UI is built from `web/Dockerfile` and served by nginx with SPA fallback, same-origin API/SSE proxying, and unbuffered streaming.
 - Data: SQLite database lives in the named volume `pico-agent-data` at `/app/data/pico-agent.db`.
-- Config: `config/ai.json` mounted read-only; edit model config on the host and restart the container to take effect.
+- Config: `config/ai.json` mounted read-only; edit model config on the host and restart the container to take effect. Optional `AI_API_KEY` in `.env` overrides the placeholder provider key from `config/ai.json`.
 - See `.env.example` for additional environment variables; authentication remains enabled in the container and `JWT_SECRET` is required.
-- Health check: `GET /healthz`.
+- Health check: `GET /healthz` (backend and via the Web UI origin).
 
 ---
 
