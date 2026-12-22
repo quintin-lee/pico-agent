@@ -324,7 +324,11 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
     }
   }
 
-  async function updateRuntimeConfig(patch: { reasoning_effort?: ReasoningEffort; web_search?: boolean }) {
+  async function updateRuntimeConfig(patch: {
+    reasoning_effort?: ReasoningEffort;
+    personality?: Personality;
+    web_search?: boolean;
+  }) {
     if (!engineReady) return;
     try {
       await localAgentRpc('config/update', patch);
