@@ -790,32 +790,55 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
         tc_ev = [e for e in evs if e.get("type") == "turn.completed"][0]
         assert "input_tokens" in tc_ev.get("usage", {}), tc_ev
 
-        # mcp-server stdio JSON-RPC live test (codex + codex-reply session continuity)
+        # mcp-server stdio JSON-RPC live test (capabilities, prompts, resources, progress, session continuity)
+        pdir = os.path.join(env["PICO_AGENT_HOME"], "prompts")
+        os.makedirs(pdir, exist_ok=True)
+        with open(os.path.join(pdir, "mcp_hi.md"), "w") as f:
+            f.write("---\ndescription: Greet via MCP\nargument_hint: <name>\n---\nHello $1 from MCP prompt\n")
         mp = subprocess.Popen(
             [bin_path, "mcp-server", "-C", ws, "--config", ai_cfg, "-s", "read-only"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
         )
         try:
             def mrpc(rid, method, params=None):
+                notifs = []
                 mp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}}) + "\n")
                 mp.stdin.flush()
-                ln = mp.stdout.readline()
-                assert ln, f"EOF on mcp-server {method}"
-                resp = json.loads(ln)
-                assert resp.get("id") == rid and "result" in resp, resp
-                return resp["result"]
-            ir = mrpc(1, "initialize", {"protocolVersion": "2024-11-05"})
+                while True:
+                    ln = mp.stdout.readline()
+                    assert ln, f"EOF on mcp-server {method}"
+                    resp = json.loads(ln)
+                    if "id" not in resp:
+                        notifs.append(resp)
+                        continue
+                    assert resp.get("id") == rid and "result" in resp, resp
+                    return resp["result"], notifs
+            ir, _ = mrpc(1, "initialize", {"protocolVersion": "2024-11-05"})
             assert ir["serverInfo"]["name"] == "pico-agent-mcp-server"
+            caps = ir.get("capabilities", {})
+            assert {"tools", "logging", "prompts", "resources"}.issubset(caps.keys()), caps
             mp.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
             mp.stdin.flush()
             mrpc(2, "ping")
-            tl = mrpc(3, "tools/list")
+            mrpc(20, "logging/setLevel", {"level": "info"})
+            pl, _ = mrpc(21, "prompts/list")
+            assert any(p["name"] == "mcp_hi" for p in pl.get("prompts", [])), pl
+            pg, _ = mrpc(22, "prompts/get", {"name": "mcp_hi", "arguments": {"arguments": "Codex"}})
+            assert "Hello Codex from MCP prompt" in pg["messages"][0]["content"]["text"], pg
+            rl, _ = mrpc(23, "resources/list")
+            ruris = {r["uri"] for r in rl.get("resources", [])}
+            assert {"workspace://git/status", "workspace://git/diff", "workspace://config"}.issubset(ruris), ruris
+            rr, _ = mrpc(24, "resources/read", {"uri": "workspace://config"})
+            assert '"workspace"' in rr["contents"][0]["text"], rr
+            tl, _ = mrpc(3, "tools/list")
             tnames = {t["name"] for t in tl["tools"]}
             assert "codex" in tnames and "codex-reply" in tnames, tnames
-            c1 = mrpc(4, "tools/call", {"name": "codex", "arguments": {"prompt": "MCP_FIRST_TURN"}})
+            c1, n1 = mrpc(4, "tools/call", {"name": "codex", "arguments": {"prompt": "MCP_FIRST_TURN"}, "_meta": {"progressToken": "tok-1"}})
             assert c1["isError"] is False and "session_id" in c1["structuredContent"]
+            assert any(n.get("method") == "notifications/message" for n in n1), n1
+            assert any(n.get("method") == "notifications/progress" and n["params"].get("progressToken") == "tok-1" for n in n1), n1
             sid = c1["structuredContent"]["session_id"]
-            c2 = mrpc(5, "tools/call", {"name": "codex-reply", "arguments": {"session_id": sid, "prompt": "MCP_SECOND_TURN"}})
+            c2, _ = mrpc(5, "tools/call", {"name": "codex-reply", "arguments": {"session_id": sid, "prompt": "MCP_SECOND_TURN"}})
             assert c2["isError"] is False and c2["structuredContent"]["session_id"] == sid
             assert any("MCP_FIRST_TURN" in (m.get("content") or "") for m in seen_msgs[-1]), "mcp-server codex-reply did not preserve session history!"
         finally:

@@ -1559,6 +1559,59 @@ main(void)
         fclose(brf);
         assert(coding_exec_policy_validate_rules_file(bad_rules, &vr, &vp, &vf, verr, sizeof(verr)) != 0);
         assert(vr == 1 && vp == 0 && vf == 2 && verr[0] != '\0');
+
+        /* Phase 4: read_file offset/limit + long-line truncation + sorted list_dir */
+        char rf_off[PATH_MAX];
+        snprintf(rf_off, sizeof(rf_off), "%s/offset_demo.txt", ws);
+        FILE* rof = fopen(rf_off, "wb");
+        assert(rof != NULL);
+        fputs("a1\nb2\nc3\nd4\n", rof);
+        fclose(rof);
+        csilk_json_t* rfa = csilk_json_object();
+        csilk_json_add_string(rfa, "path", "offset_demo.txt");
+        csilk_json_add_int(rfa, "offset", 2);
+        csilk_json_add_int(rfa, "limit", 2);
+        char* rfr = ai_tool_dispatch_parsed(ctx, "read_file", rfa);
+        csilk_json_free(rfa);
+        assert(rfr && strstr(rfr, "2: b2") && strstr(rfr, "3: c3") && !strstr(rfr, "1: a1") && !strstr(rfr, "4: d4"));
+        free(rfr);
+
+        char rf_long[PATH_MAX];
+        snprintf(rf_long, sizeof(rf_long), "%s/long_line.txt", ws);
+        FILE* rlf = fopen(rf_long, "wb");
+        assert(rlf != NULL);
+        for (int li = 0; li < 4000; li++) fputc('X', rlf);
+        fputc('\n', rlf);
+        fclose(rlf);
+        csilk_json_t* rla = csilk_json_object();
+        csilk_json_add_string(rla, "path", "long_line.txt");
+        char* rlr = ai_tool_dispatch_parsed(ctx, "read_file", rla);
+        csilk_json_free(rla);
+        assert(rlr && strstr(rlr, "[line truncated") != NULL && strstr(rlr, "\"truncated\":true") != NULL);
+        free(rlr);
+
+        char sort_dir[PATH_MAX];
+        snprintf(sort_dir, sizeof(sort_dir), "%s/sorted_dir", ws);
+        mkdir(sort_dir, 0700);
+        const char* snames[3] = {"z_file.txt", "a_file.txt", "m_file.txt"};
+        for (int si = 0; si < 3; si++) {
+            char sp[PATH_MAX + 32];
+            snprintf(sp, sizeof(sp), "%s/%s", sort_dir, snames[si]);
+            FILE* sf = fopen(sp, "wb");
+            assert(sf != NULL);
+            fputs("x\n", sf);
+            fclose(sf);
+        }
+        csilk_json_t* lda = csilk_json_object();
+        csilk_json_add_string(lda, "path", "sorted_dir");
+        char* ldr = ai_tool_dispatch_parsed(ctx, "list_dir", lda);
+        csilk_json_free(lda);
+        assert(ldr != NULL);
+        const char* pa = strstr(ldr, "a_file.txt");
+        const char* pm = strstr(ldr, "m_file.txt");
+        const char* pz = strstr(ldr, "z_file.txt");
+        assert(pa && pm && pz && pa < pm && pm < pz);
+        free(ldr);
     }
 
     unsetenv("PICO_AGENT_HOME");

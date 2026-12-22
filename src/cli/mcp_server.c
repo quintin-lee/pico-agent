@@ -6,17 +6,22 @@
 #include "services/ai/coding/coding_context.h"
 #include "services/ai/coding/coding_hooks.h"
 #include "services/ai/coding/coding_local_mcp.h"
+#include "services/ai/coding/coding_prompts.h"
 #include "services/ai/coding/coding_sandbox.h"
+#include "services/ai/coding/coding_skills.h"
 #include "services/ai/coding/coding_types.h"
 #include "services/ai/runtime/loop.h"
 
 #include "csilk/csilk.h"
 
 #include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+static pthread_mutex_t s_mcp_stdout_lock = PTHREAD_MUTEX_INITIALIZER;
 
 typedef struct {
     char                 default_cwd[PATH_MAX];
@@ -38,10 +43,246 @@ send_json_line(const csilk_json_t* obj)
     if (!raw) {
         return;
     }
+    pthread_mutex_lock(&s_mcp_stdout_lock);
     fwrite(raw, 1, len, stdout);
     fputc('\n', stdout);
     fflush(stdout);
+    pthread_mutex_unlock(&s_mcp_stdout_lock);
     free(raw);
+}
+
+static void send_result(const csilk_json_t* id_node, csilk_json_t* result);
+static void send_error(const csilk_json_t* id_node, int code, const char* msg);
+
+static void
+send_notification(const char* method, csilk_json_t* params)
+{
+    csilk_json_t* n = csilk_json_object();
+    csilk_json_add_string(n, "jsonrpc", "2.0");
+    csilk_json_add_string(n, "method", method ? method : "");
+    csilk_json_add_object(n, "params", params ? params : csilk_json_object());
+    send_json_line(n);
+    csilk_json_free(n);
+}
+
+typedef struct {
+    char                session_id[64];
+    const csilk_json_t* progress_token;
+    int                 step;
+} mcp_prog_ctx_t;
+
+static void
+mcp_emit_event(mcp_prog_ctx_t* pc, const char* kind, const char* detail)
+{
+    if (!pc) {
+        return;
+    }
+    pc->step++;
+    csilk_json_t* np = csilk_json_object();
+    csilk_json_add_string(np, "level", "info");
+    csilk_json_add_string(np, "logger", "pico-agent");
+    csilk_json_t* data = csilk_json_object();
+    csilk_json_add_string(data, "session_id", pc->session_id);
+    csilk_json_add_string(data, "event", kind ? kind : "event");
+    csilk_json_add_string(data, "detail", detail ? detail : "");
+    csilk_json_add_object(np, "data", data);
+    send_notification("notifications/message", np);
+
+    if (pc->progress_token) {
+        csilk_json_t* pp = csilk_json_object();
+        csilk_json_add_object(pp, "progressToken", csilk_json_copy(pc->progress_token));
+        csilk_json_add_int(pp, "progress", pc->step);
+        csilk_json_add_string(pp, "message", detail ? detail : "");
+        send_notification("notifications/progress", pp);
+    }
+}
+
+static void
+mcp_on_tool_call(const char* id, const char* name, const char* args_json, void* udata)
+{
+    (void)id;
+    char summary[256] = {0};
+    pico_cli_format_tool_call(name ? name : "tool", args_json ? args_json : "{}", summary, sizeof(summary));
+    mcp_emit_event((mcp_prog_ctx_t*)udata, "tool_call", summary[0] ? summary : (name ? name : "tool"));
+}
+
+static void
+mcp_on_tool_result(const char* id, const char* name, const char* result_json, void* udata)
+{
+    (void)id;
+    (void)result_json;
+    mcp_emit_event((mcp_prog_ctx_t*)udata, "tool_result", name ? name : "tool");
+}
+
+static void
+handle_prompts_list(const mcp_srv_opts_t* opts, const csilk_json_t* id_node)
+{
+    char ws_real[PATH_MAX];
+    if (!realpath(opts->default_cwd, ws_real)) {
+        snprintf(ws_real, sizeof(ws_real), "%s", opts->default_cwd);
+    }
+    coding_prompt_meta_t items[64];
+    size_t               n = coding_prompts_discover(ws_real, items, 64);
+    csilk_json_t*        res = csilk_json_object();
+    csilk_json_t*        arr = csilk_json_array();
+    for (size_t i = 0; i < n; i++) {
+        csilk_json_t* o = csilk_json_object();
+        csilk_json_add_string(o, "name", items[i].name);
+        csilk_json_add_string(o, "description", items[i].description);
+        if (items[i].argument_hint[0]) {
+            csilk_json_t* args = csilk_json_array();
+            csilk_json_t* a = csilk_json_object();
+            csilk_json_add_string(a, "name", "arguments");
+            csilk_json_add_string(a, "description", items[i].argument_hint);
+            csilk_json_add_bool(a, "required", false);
+            csilk_json_array_append(args, a);
+            csilk_json_add_array(o, "arguments", args);
+        }
+        csilk_json_array_append(arr, o);
+    }
+    csilk_json_add_array(res, "prompts", arr);
+    send_result(id_node, res);
+}
+
+static void
+handle_prompts_get(const mcp_srv_opts_t* opts,
+                   const csilk_json_t*   id_node,
+                   const csilk_json_t*   params)
+{
+    const char* name = params ? csilk_json_get_string(params, "name") : NULL;
+    if (!name || !name[0]) {
+        send_error(id_node, -32602, "params.name is required");
+        return;
+    }
+    char ws_real[PATH_MAX];
+    if (!realpath(opts->default_cwd, ws_real)) {
+        snprintf(ws_real, sizeof(ws_real), "%s", opts->default_cwd);
+    }
+    char line_buf[2048];
+    int  pos = snprintf(line_buf, sizeof(line_buf), "/prompts:%s", name);
+    const csilk_json_t* args_obj = params ? csilk_json_get_object(params, "arguments") : NULL;
+    if (args_obj && csilk_json_is_object(args_obj) && pos > 0 && pos < (int)sizeof(line_buf)) {
+        size_t n = csilk_json_object_size(args_obj);
+        for (size_t i = 0; i < n && pos + 4 < (int)sizeof(line_buf); i++) {
+            const char*         k = csilk_json_object_key(args_obj, i);
+            const csilk_json_t* v = csilk_json_object_val(args_obj, i);
+            const char*         vs = v ? csilk_json_string_value(v) : NULL;
+            if (!k || !vs) {
+                continue;
+            }
+            if (strcmp(k, "arguments") == 0) {
+                pos += snprintf(line_buf + pos, sizeof(line_buf) - (size_t)pos, " %s", vs);
+            } else {
+                pos += snprintf(line_buf + pos, sizeof(line_buf) - (size_t)pos, " %s=%s", k, vs);
+            }
+        }
+    }
+    char  out_name[128] = {0};
+    char  err_buf[256] = {0};
+    char* expanded = coding_prompts_expand(ws_real, line_buf, out_name, sizeof(out_name), err_buf, sizeof(err_buf));
+    if (!expanded) {
+        send_error(id_node, -32602, err_buf[0] ? err_buf : "prompt not found");
+        return;
+    }
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_string(res, "description", out_name[0] ? out_name : name);
+    csilk_json_t* msgs = csilk_json_array();
+    csilk_json_t* m = csilk_json_object();
+    csilk_json_add_string(m, "role", "user");
+    csilk_json_t* c = csilk_json_object();
+    csilk_json_add_string(c, "type", "text");
+    csilk_json_add_string(c, "text", expanded);
+    csilk_json_add_object(m, "content", c);
+    csilk_json_array_append(msgs, m);
+    csilk_json_add_array(res, "messages", msgs);
+    free(expanded);
+    send_result(id_node, res);
+}
+
+static void
+handle_resources_list(const csilk_json_t* id_node)
+{
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_t* arr = csilk_json_array();
+    static const char* const k_uris[3][3] = {
+        {"workspace://git/status", "Git Status", "text/plain"},
+        {"workspace://git/diff", "Git Diff", "text/x-diff"},
+        {"workspace://config", "Workspace Config", "application/json"},
+    };
+    for (int i = 0; i < 3; i++) {
+        csilk_json_t* o = csilk_json_object();
+        csilk_json_add_string(o, "uri", k_uris[i][0]);
+        csilk_json_add_string(o, "name", k_uris[i][1]);
+        csilk_json_add_string(o, "mimeType", k_uris[i][2]);
+        csilk_json_array_append(arr, o);
+    }
+    csilk_json_add_array(res, "resources", arr);
+    send_result(id_node, res);
+}
+
+static void
+handle_resources_read(const mcp_srv_opts_t* opts,
+                      const csilk_json_t*   id_node,
+                      const csilk_json_t*   params)
+{
+    const char* uri = params ? csilk_json_get_string(params, "uri") : NULL;
+    if (!uri || !uri[0]) {
+        send_error(id_node, -32602, "params.uri is required");
+        return;
+    }
+    char ws_real[PATH_MAX];
+    if (!realpath(opts->default_cwd, ws_real)) {
+        snprintf(ws_real, sizeof(ws_real), "%s", opts->default_cwd);
+    }
+    const char* mime = "text/plain";
+    char*       text = NULL;
+    if (strcmp(uri, "workspace://git/status") == 0) {
+        char* branch = NULL;
+        char* status = NULL;
+        coding_get_git_diff(ws_real, &branch, &status, NULL);
+        size_t cap = (branch ? strlen(branch) : 0) + (status ? strlen(status) : 0) + 64;
+        text = (char*)malloc(cap);
+        if (text) {
+            snprintf(text, cap, "branch: %s\n%s",
+                     (branch && branch[0]) ? branch : "(none)",
+                     (status && status[0]) ? status : "(clean)");
+        }
+        free(branch);
+        free(status);
+    } else if (strcmp(uri, "workspace://git/diff") == 0) {
+        mime = "text/x-diff";
+        char* diff = NULL;
+        coding_get_git_diff(ws_real, NULL, NULL, &diff);
+        text = (diff && diff[0]) ? diff : (free(diff), strdup("(clean)"));
+    } else if (strcmp(uri, "workspace://config") == 0) {
+        mime = "application/json";
+        pico_coding_config_t cfg;
+        pico_coding_config_load(ws_real, opts->profile, &cfg);
+        csilk_json_t* o = csilk_json_object();
+        csilk_json_add_string(o, "workspace", ws_real);
+        csilk_json_add_string(o, "sandbox", ai_sandbox_mode_to_string(cfg.has_sandbox ? cfg.sandbox : opts->sandbox));
+        csilk_json_add_string(o, "approval", ai_approval_policy_to_string(cfg.has_approval ? cfg.approval : opts->approval));
+        csilk_json_add_string(o, "provider", cfg.provider);
+        csilk_json_add_string(o, "model", cfg.model);
+        csilk_json_add_string(o, "trust_level", cfg.workspace_trust_level[0] ? cfg.workspace_trust_level : "unset");
+        csilk_json_add_bool(o, "sandbox_network_access", cfg.has_sandbox_network ? cfg.sandbox_network_access : false);
+        csilk_json_add_string(o, "model_verbosity", cfg.model_verbosity[0] ? cfg.model_verbosity : "default");
+        text = csilk_json_serialize_pretty(o, NULL);
+        csilk_json_free(o);
+    } else {
+        send_error(id_node, -32602, "unknown resource URI");
+        return;
+    }
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_t* contents = csilk_json_array();
+    csilk_json_t* item = csilk_json_object();
+    csilk_json_add_string(item, "uri", uri);
+    csilk_json_add_string(item, "mimeType", mime);
+    csilk_json_add_string(item, "text", text ? text : "");
+    csilk_json_array_append(contents, item);
+    csilk_json_add_array(res, "contents", contents);
+    free(text);
+    send_result(id_node, res);
 }
 
 static void
@@ -335,10 +576,16 @@ handle_tools_call(const mcp_srv_opts_t* opts,
         }
     }
 
+    char* expanded_at = pico_cli_expand_at_mentions(ws_real, prompt, NULL, 0);
+    char* expanded_prompt = coding_skills_expand_dollar_mentions(
+        ws_real, expanded_at ? expanded_at : prompt, NULL, 0);
+    free(expanded_at);
+
     csilk_json_t* umsg = csilk_json_object();
     csilk_json_add_string(umsg, "role", "user");
-    csilk_json_add_string(umsg, "content", prompt);
+    csilk_json_add_string(umsg, "content", expanded_prompt ? expanded_prompt : prompt);
     csilk_json_array_append(history, umsg);
+    free(expanded_prompt);
 
     ai_runtime_context_t rctx;
     ai_runtime_context_init(&rctx);
@@ -371,8 +618,20 @@ handle_tools_call(const mcp_srv_opts_t* opts,
     csilk_json_free(rctx.messages);
     rctx.messages = csilk_json_copy(history);
 
-    ai_runtime_result_t rres = ai_runtime_execute(NULL, &rctx, NULL);
+    const csilk_json_t* meta_obj = params ? csilk_json_get_object(params, "_meta") : NULL;
+    const csilk_json_t* prog_tok = meta_obj ? csilk_json_get(meta_obj, "progressToken") : NULL;
+    mcp_prog_ctx_t      pctx;
+    memset(&pctx, 0, sizeof(pctx));
+    snprintf(pctx.session_id, sizeof(pctx.session_id), "%s", session_id);
+    pctx.progress_token = prog_tok;
+
+    ai_runtime_callbacks_t cbs = {
+        .on_tool_call = mcp_on_tool_call,
+        .on_tool_result = mcp_on_tool_result,
+    };
+    ai_runtime_result_t rres = ai_runtime_execute_with_callbacks(NULL, &rctx, &cbs, &pctx, NULL);
     bool                ok = (rres.status.code == AI_RUNTIME_ERR_OK);
+    mcp_emit_event(&pctx, "turn_complete", ok ? "completed" : "failed");
     const char*         reply = ok ? (rres.final_content ? rres.final_content : "")
                                    : (rres.status.detail[0] ? rres.status.detail
                                                             : (rres.status.message[0]
@@ -516,6 +775,9 @@ pico_mcp_server_run(int argc, char** argv)
             csilk_json_add_string(res, "protocolVersion", "2024-11-05");
             csilk_json_t* caps = csilk_json_object();
             csilk_json_add_object(caps, "tools", csilk_json_object());
+            csilk_json_add_object(caps, "logging", csilk_json_object());
+            csilk_json_add_object(caps, "prompts", csilk_json_object());
+            csilk_json_add_object(caps, "resources", csilk_json_object());
             csilk_json_add_object(res, "capabilities", caps);
             csilk_json_t* info = csilk_json_object();
             csilk_json_add_string(info, "name", "pico-agent-mcp-server");
@@ -524,10 +786,20 @@ pico_mcp_server_run(int argc, char** argv)
             send_result(id_node, res);
         } else if (strcmp(method, "ping") == 0) {
             send_result(id_node, csilk_json_object());
+        } else if (strcmp(method, "logging/setLevel") == 0) {
+            send_result(id_node, csilk_json_object());
         } else if (strcmp(method, "tools/list") == 0) {
             send_result(id_node, build_tools_list_result());
         } else if (strcmp(method, "tools/call") == 0) {
             handle_tools_call(&opts, id_node, params);
+        } else if (strcmp(method, "prompts/list") == 0) {
+            handle_prompts_list(&opts, id_node);
+        } else if (strcmp(method, "prompts/get") == 0) {
+            handle_prompts_get(&opts, id_node, params);
+        } else if (strcmp(method, "resources/list") == 0) {
+            handle_resources_list(id_node);
+        } else if (strcmp(method, "resources/read") == 0) {
+            handle_resources_read(&opts, id_node, params);
         } else {
             send_error(id_node, -32601, "method not found");
         }

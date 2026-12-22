@@ -26,6 +26,7 @@
 
 #define READ_FILE_DEFAULT_MAX_LINES 400
 #define READ_FILE_MAX_BYTES 32768
+#define READ_FILE_MAX_LINE_BYTES 2048
 #define LIST_DIR_DEFAULT_MAX_ENTRIES 150
 #define SEARCH_DEFAULT_MAX_RESULTS 50
 #define DIFF_PREVIEW_MAX_BYTES 12288
@@ -776,7 +777,14 @@ exec_read_file(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_
     int64_t start_line = db_get_int(args, "start_line");
     int64_t end_line = db_get_int(args, "end_line");
     if (start_line < 1) {
-        start_line = 1;
+        int64_t offset = db_get_int(args, "offset");
+        start_line = (offset >= 1) ? offset : 1;
+    }
+    if (end_line < start_line) {
+        int64_t limit = db_get_int(args, "limit");
+        if (limit > 0) {
+            end_line = start_line + limit - 1;
+        }
     }
 
     char resolved[PATH_MAX];
@@ -850,9 +858,21 @@ exec_read_file(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_
         char prefix[32];
         snprintf(prefix, sizeof(prefix), "%lld: ", (long long)line_no);
         tb_append(&out, prefix);
-        tb_append_n(&out, line, (size_t)len);
-        if (len == 0 || line[len - 1] != '\n') {
-            tb_append_n(&out, "\n", 1);
+        if ((size_t)len > READ_FILE_MAX_LINE_BYTES) {
+            size_t cut = READ_FILE_MAX_LINE_BYTES;
+            while (cut > 0 && ((unsigned char)line[cut] & 0xC0) == 0x80) {
+                cut--;
+            }
+            tb_append_n(&out, line, cut);
+            char note[64];
+            snprintf(note, sizeof(note), " ... [line truncated, %zd bytes total]\n", len);
+            tb_append(&out, note);
+            truncated = true;
+        } else {
+            tb_append_n(&out, line, (size_t)len);
+            if (len == 0 || line[len - 1] != '\n') {
+                tb_append_n(&out, "\n", 1);
+            }
         }
         if (first_out == 0) {
             first_out = line_no;
@@ -893,43 +913,42 @@ list_dir_walk(const char*   root_real,
         }
         return;
     }
-    DIR* d = opendir(dir_path);
-    if (!d) {
+    struct dirent** namelist = NULL;
+    int             n = scandir(dir_path, &namelist, NULL, alphasort);
+    if (n < 0) {
         return;
     }
-    struct dirent* ent;
-    while ((ent = readdir(d)) != NULL) {
-        if (should_skip_dir(ent->d_name)) {
-            continue;
+    for (int i = 0; i < n; i++) {
+        struct dirent* ent = namelist[i];
+        if (!should_skip_dir(ent->d_name)) {
+            if (*count >= max_entries) {
+                *truncated = true;
+            } else {
+                char full[PATH_MAX];
+                if (snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name) < (int)sizeof(full)) {
+                    struct stat st;
+                    if (lstat(full, &st) == 0) {
+                        csilk_json_t* obj = csilk_json_object();
+                        csilk_json_add_string(obj, "path", make_relative_display(root_real, full));
+                        if (S_ISDIR(st.st_mode)) {
+                            csilk_json_add_string(obj, "type", "dir");
+                            csilk_json_add_number(obj, "size", 0);
+                        } else {
+                            csilk_json_add_string(obj, "type", S_ISLNK(st.st_mode) ? "symlink" : "file");
+                            csilk_json_add_number(obj, "size", (double)st.st_size);
+                        }
+                        csilk_json_array_append(entries, obj);
+                        (*count)++;
+                        if (S_ISDIR(st.st_mode) && depth < max_depth) {
+                            list_dir_walk(root_real, full, depth + 1, max_depth, max_entries, count, truncated, entries);
+                        }
+                    }
+                }
+            }
         }
-        if (*count >= max_entries) {
-            *truncated = true;
-            break;
-        }
-        char full[PATH_MAX];
-        if (snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name) >= (int)sizeof(full)) {
-            continue;
-        }
-        struct stat st;
-        if (lstat(full, &st) != 0) {
-            continue;
-        }
-        csilk_json_t* obj = csilk_json_object();
-        csilk_json_add_string(obj, "path", make_relative_display(root_real, full));
-        if (S_ISDIR(st.st_mode)) {
-            csilk_json_add_string(obj, "type", "dir");
-            csilk_json_add_number(obj, "size", 0);
-        } else {
-            csilk_json_add_string(obj, "type", S_ISLNK(st.st_mode) ? "symlink" : "file");
-            csilk_json_add_number(obj, "size", (double)st.st_size);
-        }
-        csilk_json_array_append(entries, obj);
-        (*count)++;
-        if (S_ISDIR(st.st_mode) && depth < max_depth) {
-            list_dir_walk(root_real, full, depth + 1, max_depth, max_entries, count, truncated, entries);
-        }
+        free(ent);
     }
-    closedir(d);
+    free(namelist);
 }
 
 static char*
@@ -2647,6 +2666,8 @@ ai_tool_coding_register_all(void)
         ai_schema_add_prop(s, "path", "string", "File path relative to workspace root");
         ai_schema_add_prop(s, "start_line", "integer", "1-based start line (default 1)");
         ai_schema_add_prop(s, "end_line", "integer", "1-based inclusive end line (optional)");
+        ai_schema_add_prop(s, "offset", "integer", "Alias for start_line (1-based line offset)");
+        ai_schema_add_prop(s, "limit", "integer", "Optional maximum number of lines to read from start_line/offset");
         ai_schema_add_required(s, "path");
         ai_tool_t t = {
             .name = "read_file",
