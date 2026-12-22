@@ -1,0 +1,774 @@
+#include "services/ai/coding/coding_local_mcp.h"
+#include "services/ai/tools/mcp/mcp_client.h"
+
+#include <errno.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define LOCAL_MCP_MAX_SERVERS 32
+
+typedef struct {
+    mf_mcp_server_t servers[LOCAL_MCP_MAX_SERVERS];
+    size_t          count;
+    char            fingerprint[512];
+} local_mcp_cfg_t;
+
+typedef struct {
+    bool             valid;
+    char             workspace_root[PATH_MAX];
+    char             fingerprint[512];
+    csilk_ai_tool_t* tools;
+    size_t           count;
+} local_mcp_cache_t;
+
+static pthread_mutex_t   s_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static local_mcp_cache_t s_cache;
+
+static bool
+get_pico_home(char* out, size_t cap)
+{
+    const char* env_home = getenv("PICO_AGENT_HOME");
+    if (env_home && env_home[0]) {
+        return snprintf(out, cap, "%s", env_home) < (int)cap;
+    }
+    const char* home = getenv("HOME");
+    if (home && home[0]) {
+        return snprintf(out, cap, "%s/.pico-agent", home) < (int)cap;
+    }
+    return false;
+}
+
+static int
+ensure_dir(const char* path)
+{
+    char tmp[PATH_MAX];
+    if (snprintf(tmp, sizeof(tmp), "%s", path) >= (int)sizeof(tmp)) {
+        return -1;
+    }
+    size_t len = strlen(tmp);
+    while (len > 1 && tmp[len - 1] == '/') {
+        tmp[--len] = '\0';
+    }
+    for (char* p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, 0700) != 0 && errno != EEXIST) {
+                return -1;
+            }
+            *p = '/';
+        }
+    }
+    if (mkdir(tmp, 0700) != 0 && errno != EEXIST) {
+        return -1;
+    }
+    return 0;
+}
+
+static csilk_json_t*
+read_json_file(const char* path)
+{
+    if (!path || !path[0]) {
+        return NULL;
+    }
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+        st.st_size > 1024 * 1024) {
+        return NULL;
+    }
+    FILE* fp = fopen(path, "rb");
+    if (!fp) {
+        return NULL;
+    }
+    size_t sz = (size_t)st.st_size;
+    char*  buf = (char*)malloc(sz + 1);
+    if (!buf) {
+        fclose(fp);
+        return NULL;
+    }
+    size_t got = fread(buf, 1, sz, fp);
+    fclose(fp);
+    buf[got] = '\0';
+    csilk_json_t* doc = csilk_json_parse(buf);
+    free(buf);
+    return doc;
+}
+
+static int
+write_json_atomic(const char* path, const csilk_json_t* doc)
+{
+    size_t len = 0;
+    char*  s = csilk_json_serialize_pretty(doc, &len);
+    if (!s) {
+        return -1;
+    }
+    char tmp[PATH_MAX];
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp-%ld", path, (long)getpid()) >= (int)sizeof(tmp)) {
+        free(s);
+        return -1;
+    }
+    FILE* fp = fopen(tmp, "wb");
+    if (!fp) {
+        free(s);
+        return -1;
+    }
+    size_t w = fwrite(s, 1, len, fp);
+    fputc('\n', fp);
+    free(s);
+    if (fclose(fp) != 0 || w != len) {
+        unlink(tmp);
+        return -1;
+    }
+    if (rename(tmp, path) != 0) {
+        unlink(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+static void
+append_file_stat_fp(char* fp_buf, size_t cap, const char* path)
+{
+    struct stat st;
+    size_t      cur = strlen(fp_buf);
+    if (cur + 64 >= cap) {
+        return;
+    }
+    if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) {
+        snprintf(fp_buf + cur,
+                 cap - cur,
+                 "%lld:%lld;",
+                 (long long)st.st_mtime,
+                 (long long)st.st_size);
+    } else {
+        snprintf(fp_buf + cur, cap - cur, "-;");
+    }
+}
+
+static void
+serialize_node_into(const csilk_json_t* node, char* out, size_t cap)
+{
+    out[0] = '\0';
+    if (!node) {
+        return;
+    }
+    size_t len = 0;
+    char*  s = csilk_json_serialize(node, &len);
+    if (s) {
+        snprintf(out, cap, "%s", s);
+        free(s);
+    }
+}
+
+static void
+merge_servers_object(const csilk_json_t* map, local_mcp_cfg_t* cfg)
+{
+    if (!map || !csilk_json_is_object(map)) {
+        return;
+    }
+    size_t n = csilk_json_object_size(map);
+    for (size_t i = 0; i < n; i++) {
+        const char*         name = csilk_json_object_key(map, i);
+        const csilk_json_t* entry = csilk_json_object_val(map, i);
+        if (!name || !name[0] || !entry || !csilk_json_is_object(entry)) {
+            continue;
+        }
+        if (strchr(name, ':') != NULL) {
+            continue; /* ':' is reserved delimiter in qualified tool names */
+        }
+        const char* cmd = csilk_json_get_string(entry, "command");
+        const char* url = csilk_json_get_string(entry, "url");
+        if ((!cmd || !cmd[0]) && (!url || !url[0])) {
+            continue;
+        }
+
+        size_t slot = cfg->count;
+        for (size_t j = 0; j < cfg->count; j++) {
+            if (strcmp(cfg->servers[j].name, name) == 0) {
+                slot = j;
+                break;
+            }
+        }
+        if (slot >= LOCAL_MCP_MAX_SERVERS) {
+            continue;
+        }
+        mf_mcp_server_t* s = &cfg->servers[slot];
+        memset(s, 0, sizeof(*s));
+        s->id = (int64_t)(slot + 1);
+        s->user_id = 1;
+        snprintf(s->name, sizeof(s->name), "%s", name);
+        if (cmd && cmd[0]) {
+            s->transport = MCP_TRANSPORT_STDIO;
+            snprintf(s->command, sizeof(s->command), "%s", cmd);
+        } else {
+            s->transport = MCP_TRANSPORT_HTTP;
+            snprintf(s->url, sizeof(s->url), "%s", url);
+        }
+        const csilk_json_t* args_n = csilk_json_get_array(entry, "args");
+        if (args_n) {
+            serialize_node_into(args_n, s->args_json, sizeof(s->args_json));
+        }
+        const csilk_json_t* env_n = csilk_json_get_object(entry, "env");
+        if (env_n) {
+            serialize_node_into(env_n, s->env_json, sizeof(s->env_json));
+        }
+        const csilk_json_t* hdr_n = csilk_json_get_object(entry, "headers");
+        if (hdr_n) {
+            serialize_node_into(hdr_n, s->headers_json, sizeof(s->headers_json));
+        }
+        const csilk_json_t* en = csilk_json_get(entry, "enabled");
+        s->enabled = en ? csilk_json_as_bool(en, true) : true;
+        const csilk_json_t* to = csilk_json_get(entry, "timeout_ms");
+        int tmo = to ? (int)csilk_json_as_int64(to, 15000) : 15000;
+        s->timeout_ms = (tmo > 0 && tmo <= 120000) ? tmo : 15000;
+
+        if (slot == cfg->count) {
+            cfg->count++;
+        }
+    }
+}
+
+static void
+load_mcp_from_file(const char* path, bool is_config_json, local_mcp_cfg_t* cfg)
+{
+    append_file_stat_fp(cfg->fingerprint, sizeof(cfg->fingerprint), path);
+    csilk_json_t* doc = read_json_file(path);
+    if (!doc || !csilk_json_is_object(doc)) {
+        csilk_json_free(doc);
+        return;
+    }
+    const csilk_json_t* map = csilk_json_get_object(doc, "mcp_servers");
+    if (!map) {
+        map = csilk_json_get_object(doc, "mcpServers");
+    }
+    if (map) {
+        merge_servers_object(map, cfg);
+    } else if (!is_config_json) {
+        merge_servers_object(doc, cfg);
+    }
+    csilk_json_free(doc);
+}
+
+static void
+load_all_servers(const char* workspace_root, local_mcp_cfg_t* cfg)
+{
+    memset(cfg, 0, sizeof(*cfg));
+    char pico_home[PATH_MAX];
+    char path[PATH_MAX];
+    if (get_pico_home(pico_home, sizeof(pico_home))) {
+        if (snprintf(path, sizeof(path), "%s/mcp.json", pico_home) < (int)sizeof(path)) {
+            load_mcp_from_file(path, false, cfg);
+        }
+        if (snprintf(path, sizeof(path), "%s/config.json", pico_home) < (int)sizeof(path)) {
+            load_mcp_from_file(path, true, cfg);
+        }
+    }
+    if (workspace_root && workspace_root[0]) {
+        if (snprintf(path, sizeof(path), "%s/.pico-agent/mcp.json", workspace_root) <
+            (int)sizeof(path)) {
+            load_mcp_from_file(path, false, cfg);
+        }
+        if (snprintf(path, sizeof(path), "%s/.pico-agent/config.json", workspace_root) <
+            (int)sizeof(path)) {
+            load_mcp_from_file(path, true, cfg);
+        }
+    }
+}
+
+static const mf_mcp_server_t*
+find_server_by_name(const local_mcp_cfg_t* cfg, const char* name)
+{
+    for (size_t i = 0; i < cfg->count; i++) {
+        if (strcmp(cfg->servers[i].name, name) == 0) {
+            return &cfg->servers[i];
+        }
+    }
+    return NULL;
+}
+
+size_t
+coding_local_mcp_list_servers(const char*                     workspace_root,
+                              coding_local_mcp_server_info_t* out,
+                              size_t                          max_items)
+{
+    if (!out || max_items == 0) {
+        return 0;
+    }
+    local_mcp_cfg_t cfg;
+    load_all_servers(workspace_root, &cfg);
+    size_t n = cfg.count < max_items ? cfg.count : max_items;
+    for (size_t i = 0; i < n; i++) {
+        memset(&out[i], 0, sizeof(out[i]));
+        snprintf(out[i].name, sizeof(out[i].name), "%s", cfg.servers[i].name);
+        snprintf(out[i].transport,
+                 sizeof(out[i].transport),
+                 "%s",
+                 cfg.servers[i].transport == MCP_TRANSPORT_HTTP ? "http" : "stdio");
+        snprintf(out[i].target,
+                 sizeof(out[i].target),
+                 "%s",
+                 cfg.servers[i].transport == MCP_TRANSPORT_HTTP ? cfg.servers[i].url
+                                                                : cfg.servers[i].command);
+        out[i].enabled = cfg.servers[i].enabled;
+        out[i].timeout_ms = cfg.servers[i].timeout_ms;
+    }
+    return n;
+}
+
+static bool
+is_valid_server_name(const char* name)
+{
+    if (!name || !name[0] || strlen(name) >= 120) {
+        return false;
+    }
+    for (const char* p = name; *p; p++) {
+        if (*p == ':' || *p == '/' || *p == ' ' || *p == '\t' || *p == '\n') {
+            return false;
+        }
+    }
+    return true;
+}
+
+int
+coding_local_mcp_add_server(const char*        name,
+                            const char*        command_or_url,
+                            const char* const* args,
+                            size_t             arg_count,
+                            bool               is_http,
+                            char*              err_buf,
+                            size_t             err_cap)
+{
+    if (!is_valid_server_name(name)) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "invalid server name");
+        }
+        return -1;
+    }
+    if (!command_or_url || !command_or_url[0]) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "command or url is required");
+        }
+        return -1;
+    }
+    char pico_home[PATH_MAX];
+    if (!get_pico_home(pico_home, sizeof(pico_home)) || ensure_dir(pico_home) != 0) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "cannot access PICO_AGENT_HOME");
+        }
+        return -1;
+    }
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/mcp.json", pico_home) >= (int)sizeof(path)) {
+        return -1;
+    }
+
+    csilk_json_t* doc = read_json_file(path);
+    const csilk_json_t* src_map = NULL;
+    if (doc && csilk_json_is_object(doc)) {
+        src_map = csilk_json_get_object(doc, "mcp_servers");
+        if (!src_map) {
+            src_map = csilk_json_get_object(doc, "mcpServers");
+        }
+    }
+
+    csilk_json_t* next_doc = csilk_json_object();
+    csilk_json_t* next_map = csilk_json_object();
+    if (src_map) {
+        size_t n = csilk_json_object_size(src_map);
+        for (size_t i = 0; i < n; i++) {
+            const char*         k = csilk_json_object_key(src_map, i);
+            const csilk_json_t* v = csilk_json_object_val(src_map, i);
+            if (!k || !v || strcmp(k, name) == 0) {
+                continue;
+            }
+            size_t vl = 0;
+            char*  vs = csilk_json_serialize(v, &vl);
+            if (vs) {
+                csilk_json_t* cp = csilk_json_parse(vs);
+                free(vs);
+                if (cp) {
+                    csilk_json_add_object(next_map, k, cp);
+                }
+            }
+        }
+    }
+    csilk_json_free(doc);
+
+    csilk_json_t* entry = csilk_json_object();
+    if (is_http) {
+        csilk_json_add_string(entry, "url", command_or_url);
+    } else {
+        csilk_json_add_string(entry, "command", command_or_url);
+        if (args && arg_count > 0) {
+            csilk_json_t* arr = csilk_json_array();
+            for (size_t i = 0; i < arg_count; i++) {
+                if (args[i]) {
+                    csilk_json_array_append(arr, csilk_json_string_new(args[i]));
+                }
+            }
+            csilk_json_add_array(entry, "args", arr);
+        }
+    }
+    csilk_json_add_bool(entry, "enabled", true);
+    csilk_json_add_int(entry, "timeout_ms", 15000);
+    csilk_json_add_object(next_map, name, entry);
+    csilk_json_add_object(next_doc, "mcp_servers", next_map);
+
+    int rc = write_json_atomic(path, next_doc);
+    csilk_json_free(next_doc);
+    if (rc != 0) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "failed to write %s", path);
+        }
+        return -1;
+    }
+    coding_local_mcp_invalidate_cache();
+    return 0;
+}
+
+int
+coding_local_mcp_remove_server(const char* name, char* err_buf, size_t err_cap)
+{
+    if (!name || !name[0]) {
+        return -1;
+    }
+    char pico_home[PATH_MAX];
+    if (!get_pico_home(pico_home, sizeof(pico_home))) {
+        return -1;
+    }
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/mcp.json", pico_home) >= (int)sizeof(path)) {
+        return -1;
+    }
+    csilk_json_t* doc = read_json_file(path);
+    if (!doc || !csilk_json_is_object(doc)) {
+        csilk_json_free(doc);
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "server '%s' not found", name);
+        }
+        return -1;
+    }
+    const csilk_json_t* src_map = csilk_json_get_object(doc, "mcp_servers");
+    if (!src_map) {
+        src_map = csilk_json_get_object(doc, "mcpServers");
+    }
+    if (!src_map) {
+        csilk_json_free(doc);
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "server '%s' not found", name);
+        }
+        return -1;
+    }
+
+    csilk_json_t* next_doc = csilk_json_object();
+    csilk_json_t* next_map = csilk_json_object();
+    bool          found = false;
+    size_t        n = csilk_json_object_size(src_map);
+    for (size_t i = 0; i < n; i++) {
+        const char*         k = csilk_json_object_key(src_map, i);
+        const csilk_json_t* v = csilk_json_object_val(src_map, i);
+        if (!k || !v) {
+            continue;
+        }
+        if (strcmp(k, name) == 0) {
+            found = true;
+            continue;
+        }
+        size_t vl = 0;
+        char*  vs = csilk_json_serialize(v, &vl);
+        if (vs) {
+            csilk_json_t* cp = csilk_json_parse(vs);
+            free(vs);
+            if (cp) {
+                csilk_json_add_object(next_map, k, cp);
+            }
+        }
+    }
+    csilk_json_free(doc);
+    if (!found) {
+        csilk_json_free(next_map);
+        csilk_json_free(next_doc);
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "server '%s' not found in mcp.json", name);
+        }
+        return -1;
+    }
+    csilk_json_add_object(next_doc, "mcp_servers", next_map);
+    int rc = write_json_atomic(path, next_doc);
+    csilk_json_free(next_doc);
+    if (rc != 0) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "failed to update %s", path);
+        }
+        return -1;
+    }
+    coding_local_mcp_invalidate_cache();
+    return 0;
+}
+
+int
+coding_local_mcp_test_server(const char* workspace_root,
+                             const char* name,
+                             size_t*     out_tool_count,
+                             char*       err_buf,
+                             size_t      err_cap)
+{
+    if (out_tool_count) {
+        *out_tool_count = 0;
+    }
+    local_mcp_cfg_t cfg;
+    load_all_servers(workspace_root, &cfg);
+    const mf_mcp_server_t* srv = find_server_by_name(&cfg, name);
+    if (!srv) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "MCP server '%s' not found", name ? name : "");
+        }
+        return -1;
+    }
+    mf_mcp_client_t* client = mf_mcp_client_new(srv);
+    if (!client) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "failed to allocate MCP client");
+        }
+        return -1;
+    }
+    char ierr[512] = {0};
+    if (mf_mcp_client_initialize(client, ierr, sizeof(ierr)) != 0) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "%s", ierr[0] ? ierr : "MCP initialize failed");
+        }
+        mf_mcp_client_free(client);
+        return -1;
+    }
+    mf_mcp_server_tool_t* tools = NULL;
+    size_t                tcnt = 0;
+    if (mf_mcp_client_list_tools(client, srv->id, 1, &tools, &tcnt) != 0) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf,
+                     err_cap,
+                     "%s",
+                     client->last_error[0] ? client->last_error : "MCP tools/list failed");
+        }
+        mf_mcp_client_free(client);
+        return -1;
+    }
+    free(tools);
+    mf_mcp_client_free(client);
+    if (out_tool_count) {
+        *out_tool_count = tcnt;
+    }
+    return 0;
+}
+
+static csilk_ai_tool_t*
+clone_tools_array(const csilk_ai_tool_t* src, size_t count)
+{
+    if (!src || count == 0) {
+        return NULL;
+    }
+    csilk_ai_tool_t* dst = (csilk_ai_tool_t*)calloc(count, sizeof(csilk_ai_tool_t));
+    if (!dst) {
+        return NULL;
+    }
+    for (size_t i = 0; i < count; i++) {
+        dst[i].type = "function";
+        dst[i].function.name = strdup(src[i].function.name ? src[i].function.name : "");
+        dst[i].function.description =
+            strdup(src[i].function.description ? src[i].function.description : "");
+        if (src[i].function.parameters_json) {
+            size_t sl = 0;
+            char*  ss = csilk_json_serialize((csilk_json_t*)src[i].function.parameters_json, &sl);
+            if (ss) {
+                dst[i].function.parameters_json = csilk_json_parse(ss);
+                free(ss);
+            }
+        }
+        if (!dst[i].function.parameters_json) {
+            dst[i].function.parameters_json = csilk_json_object();
+        }
+    }
+    return dst;
+}
+
+void
+coding_local_mcp_free_tools(csilk_ai_tool_t* tools, size_t count)
+{
+    if (!tools) {
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        free((void*)tools[i].function.name);
+        free((void*)tools[i].function.description);
+        if (tools[i].function.parameters_json) {
+            csilk_json_free((csilk_json_t*)tools[i].function.parameters_json);
+        }
+    }
+    free(tools);
+}
+
+void
+coding_local_mcp_invalidate_cache(void)
+{
+    pthread_mutex_lock(&s_cache_lock);
+    coding_local_mcp_free_tools(s_cache.tools, s_cache.count);
+    memset(&s_cache, 0, sizeof(s_cache));
+    pthread_mutex_unlock(&s_cache_lock);
+}
+
+csilk_ai_tool_t*
+coding_local_mcp_build_tools(const char* workspace_root, size_t* out_count)
+{
+    if (out_count) {
+        *out_count = 0;
+    }
+    local_mcp_cfg_t cfg;
+    load_all_servers(workspace_root, &cfg);
+    if (cfg.count == 0) {
+        return NULL;
+    }
+
+    const char* ws_key = workspace_root ? workspace_root : "";
+    pthread_mutex_lock(&s_cache_lock);
+    if (s_cache.valid && strcmp(s_cache.workspace_root, ws_key) == 0 &&
+        strcmp(s_cache.fingerprint, cfg.fingerprint) == 0) {
+        csilk_ai_tool_t* cloned = clone_tools_array(s_cache.tools, s_cache.count);
+        if (out_count) {
+            *out_count = cloned ? s_cache.count : 0;
+        }
+        pthread_mutex_unlock(&s_cache_lock);
+        return cloned;
+    }
+    pthread_mutex_unlock(&s_cache_lock);
+
+    csilk_ai_tool_t* built = NULL;
+    size_t           total = 0;
+
+    for (size_t i = 0; i < cfg.count; i++) {
+        const mf_mcp_server_t* srv = &cfg.servers[i];
+        if (!srv->enabled) {
+            continue;
+        }
+        mf_mcp_client_t* client = mf_mcp_client_new(srv);
+        if (!client) {
+            continue;
+        }
+        char ierr[256] = {0};
+        if (mf_mcp_client_initialize(client, ierr, sizeof(ierr)) != 0) {
+            mf_mcp_client_free(client);
+            continue;
+        }
+        mf_mcp_server_tool_t* tools = NULL;
+        size_t                tcnt = 0;
+        if (mf_mcp_client_list_tools(client, srv->id, 1, &tools, &tcnt) != 0 || !tools) {
+            mf_mcp_client_free(client);
+            continue;
+        }
+        csilk_ai_tool_t* nb =
+            (csilk_ai_tool_t*)realloc(built, (total + tcnt) * sizeof(csilk_ai_tool_t));
+        if (nb) {
+            built = nb;
+            for (size_t j = 0; j < tcnt; j++) {
+                char qname[320];
+                snprintf(qname,
+                         sizeof(qname),
+                         "mcp_local:%s:%s",
+                         srv->name,
+                         tools[j].tool_name);
+                csilk_json_t* schema = tools[j].input_schema[0]
+                                           ? csilk_json_parse(tools[j].input_schema)
+                                           : NULL;
+                if (!schema) {
+                    schema = csilk_json_object();
+                }
+                built[total++] = (csilk_ai_tool_t){
+                    .type = "function",
+                    .function =
+                        {
+                            .name = strdup(qname),
+                            .description = strdup(tools[j].description[0]
+                                                      ? tools[j].description
+                                                      : "(local MCP tool)"),
+                            .parameters_json = schema,
+                        },
+                };
+            }
+        }
+        free(tools);
+        mf_mcp_client_free(client);
+    }
+
+    pthread_mutex_lock(&s_cache_lock);
+    coding_local_mcp_free_tools(s_cache.tools, s_cache.count);
+    s_cache.tools = built;
+    s_cache.count = total;
+    s_cache.valid = true;
+    snprintf(s_cache.workspace_root, sizeof(s_cache.workspace_root), "%s", ws_key);
+    snprintf(s_cache.fingerprint, sizeof(s_cache.fingerprint), "%s", cfg.fingerprint);
+    csilk_ai_tool_t* out = clone_tools_array(s_cache.tools, s_cache.count);
+    if (out_count) {
+        *out_count = out ? s_cache.count : 0;
+    }
+    pthread_mutex_unlock(&s_cache_lock);
+    return out;
+}
+
+char*
+coding_local_mcp_dispatch(const char*         workspace_root,
+                          const char*         qualified_name,
+                          const csilk_json_t* args)
+{
+    if (!qualified_name || strncmp(qualified_name, "mcp_local:", 10) != 0) {
+        return strdup("{\"error\":\"malformed local MCP tool name\"}");
+    }
+    const char* rest = qualified_name + 10;
+    const char* sep = strchr(rest, ':');
+    if (!sep || sep == rest || !sep[1]) {
+        return strdup("{\"error\":\"malformed local MCP tool name (expected mcp_local:<server>:<tool>)\"}");
+    }
+    char server_name[128];
+    size_t slen = (size_t)(sep - rest);
+    if (slen >= sizeof(server_name)) {
+        return strdup("{\"error\":\"local MCP server name too long\"}");
+    }
+    memcpy(server_name, rest, slen);
+    server_name[slen] = '\0';
+    const char* tool_name = sep + 1;
+
+    local_mcp_cfg_t cfg;
+    load_all_servers(workspace_root, &cfg);
+    const mf_mcp_server_t* srv = find_server_by_name(&cfg, server_name);
+    if (!srv || !srv->enabled) {
+        return strdup("{\"error\":\"local MCP server not found or disabled\"}");
+    }
+
+    mf_mcp_client_t* client = mf_mcp_client_new(srv);
+    if (!client) {
+        return strdup("{\"error\":\"failed to allocate local MCP client\"}");
+    }
+    char err_buf[512] = {0};
+    if (mf_mcp_client_initialize(client, err_buf, sizeof(err_buf)) != 0) {
+        csilk_json_t* eo = csilk_json_object();
+        csilk_json_add_string(eo, "error", err_buf[0] ? err_buf : "MCP initialize failed");
+        char* out = csilk_json_serialize(eo, NULL);
+        csilk_json_free(eo);
+        mf_mcp_client_free(client);
+        return out ? out : strdup("{\"error\":\"MCP initialize failed\"}");
+    }
+    char* args_json = args ? csilk_json_serialize(args, NULL) : strdup("{}");
+    char* res = mf_mcp_client_call_tool(
+        client, tool_name, args_json ? args_json : "{}", err_buf, sizeof(err_buf));
+    free(args_json);
+    mf_mcp_client_free(client);
+    if (!res) {
+        csilk_json_t* eo = csilk_json_object();
+        csilk_json_add_string(eo, "error", err_buf[0] ? err_buf : "MCP tool call failed");
+        char* out = csilk_json_serialize(eo, NULL);
+        csilk_json_free(eo);
+        return out ? out : strdup("{\"error\":\"MCP tool call failed\"}");
+    }
+    return res;
+}

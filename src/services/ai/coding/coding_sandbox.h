@@ -97,6 +97,12 @@ bool coding_exec_policy_needs_approval(const char*                  tool_name,
                                        char*                        out_reason,
                                        size_t                       reason_cap);
 
+void                  coding_exec_policy_set_rules(const ai_exec_policy_rule_t* rules,
+                                                     size_t                       count);
+void                  coding_exec_policy_clear_rules(void);
+size_t                coding_exec_policy_get_rules(ai_exec_policy_rule_t* out, size_t max_rules);
+ai_exec_rule_action_t coding_exec_policy_match_rule(const char* command);
+
 /**
  * @brief Check whether a path is inside canonical workspace root.
  */

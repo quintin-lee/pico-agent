@@ -14,6 +14,8 @@
 #include "services/ai/tools/registry.h"
 #include "services/ai/tools/tool_router.h"
 #include "services/ai/coding/coding_context.h"
+#include "services/ai/coding/coding_local_mcp.h"
+#include "services/ai/coding/coding_skills.h"
 #include "services/ai_tools.h"
 #include "common/http_safety.h"
 #include "domain/ai/rules.h"
@@ -319,15 +321,68 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
                 env->merged_tools =
                     mcp_bridge_merge_tools(mcp_pool, ctx->user_id, &env->merged_tool_count);
                 env->mcp_merged = (env->merged_tools != NULL);
-            }
-            size_t coding_merged_count = 0;
-            env->coding_merged_tools = ai_tool_merge_with_coding_definitions(
-                env->merged_tools, env->merged_tool_count, &coding_merged_count);
-            if (env->coding_merged_tools && coding_merged_count > 0) {
-                env->tools = env->coding_merged_tools;
-                env->tool_count = coding_merged_count;
+                size_t coding_merged_count = 0;
+                env->coding_merged_tools = ai_tool_merge_with_coding_definitions(
+                    env->merged_tools, env->merged_tool_count, &coding_merged_count);
+                if (env->coding_merged_tools && coding_merged_count > 0) {
+                    env->tools = env->coding_merged_tools;
+                    env->tool_count = coding_merged_count;
+                } else {
+                    env->tools = ai_tool_get_coding_csilk_definitions(&env->tool_count);
+                }
             } else {
-                env->tools = ai_tool_get_coding_csilk_definitions(&env->tool_count);
+                size_t                 base_cnt = 0;
+                const csilk_ai_tool_t* coding_defs = ai_tool_get_coding_csilk_definitions(&base_cnt);
+                if (ctx->workspace_root[0]) {
+                    env->local_mcp_tools = coding_local_mcp_build_tools(
+                        ctx->workspace_root, &env->local_mcp_tool_count);
+                }
+                coding_skill_meta_t tmp_sk;
+                bool                has_local_skills =
+                    ctx->workspace_root[0] &&
+                    coding_skills_discover(ctx->workspace_root, &tmp_sk, 1) > 0;
+                const ai_tool_t* sk_use = has_local_skills ? ai_tool_find("use_skill") : NULL;
+                const ai_tool_t* sk_list = has_local_skills ? ai_tool_find("list_skills") : NULL;
+                size_t           extra_sk = (sk_use ? 1 : 0) + (sk_list ? 1 : 0);
+                size_t           tot = base_cnt + env->local_mcp_tool_count + extra_sk;
+                if (env->local_mcp_tool_count > 0 || extra_sk > 0) {
+                    csilk_ai_tool_t* combined =
+                        (csilk_ai_tool_t*)calloc(tot, sizeof(csilk_ai_tool_t));
+                    if (combined) {
+                        size_t pos = 0;
+                        for (size_t i = 0; i < base_cnt; i++) {
+                            combined[pos++] = coding_defs[i];
+                        }
+                        if (sk_use) {
+                            combined[pos++] = (csilk_ai_tool_t){
+                                .type = "function",
+                                .function = {.name = sk_use->name,
+                                             .description = sk_use->description,
+                                             .parameters_json = sk_use->parameters_schema},
+                            };
+                        }
+                        if (sk_list) {
+                            combined[pos++] = (csilk_ai_tool_t){
+                                .type = "function",
+                                .function = {.name = sk_list->name,
+                                             .description = sk_list->description,
+                                             .parameters_json = sk_list->parameters_schema},
+                            };
+                        }
+                        for (size_t i = 0; i < env->local_mcp_tool_count; i++) {
+                            combined[pos++] = env->local_mcp_tools[i];
+                        }
+                        env->coding_merged_tools = combined;
+                        env->tools = combined;
+                        env->tool_count = pos;
+                    } else {
+                        env->tools = coding_defs;
+                        env->tool_count = base_cnt;
+                    }
+                } else {
+                    env->tools = coding_defs;
+                    env->tool_count = base_cnt;
+                }
             }
         } else {
             env->merged_tools =
@@ -367,8 +422,14 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
     }
 
     /* 5. 组装初始消息结构数组 */
-    char* skills_l1 =
-        (ctx->disable_tools || !db_get_pool()) ? NULL : loop_build_skills_l1_prompt(db_get_pool(), ctx->user_id);
+    char* skills_l1 = NULL;
+    if (!ctx->disable_tools) {
+        if (db_get_pool()) {
+            skills_l1 = loop_build_skills_l1_prompt(db_get_pool(), ctx->user_id);
+        } else if (ctx->enable_coding_tools && ctx->workspace_root[0]) {
+            skills_l1 = coding_skills_build_l1_prompt(ctx->workspace_root);
+        }
+    }
     char* ws_prompt = NULL;
     if (ctx->enable_coding_tools) {
         if (ctx->runner_id[0]) {
@@ -574,6 +635,11 @@ loop_cleanup_env(loop_exec_env_t* env)
     if (env->coding_merged_tools) {
         free(env->coding_merged_tools);
         env->coding_merged_tools = NULL;
+    }
+    if (env->local_mcp_tools) {
+        coding_local_mcp_free_tools(env->local_mcp_tools, env->local_mcp_tool_count);
+        env->local_mcp_tools = NULL;
+        env->local_mcp_tool_count = 0;
     }
     if (env->mcp_merged && env->merged_tools) {
         mcp_bridge_free_merged(env->merged_tools, env->merged_tool_count);

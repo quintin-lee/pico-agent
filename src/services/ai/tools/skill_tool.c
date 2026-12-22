@@ -1,3 +1,4 @@
+#include "services/ai/coding/coding_skills.h"
 #include "services/ai/tools/skill_tool.h"
 #include "services/ai/tools/registry.h"
 #include "services/ai/tools/tool_helpers.h"
@@ -15,13 +16,36 @@ static char*
 exec_use_skill(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
 {
     (void)tool;
-    if (!ctx || !ctx->pool || ctx->user_id <= 0) {
+    if (!ctx || ctx->user_id <= 0) {
         return strdup("{\"error\":\"invalid context\"}");
     }
 
     const char* skill_name = args ? csilk_json_get_string(args, "skill_name") : NULL;
     if (!skill_name || !skill_name[0]) {
         return strdup("{\"error\":\"skill_name is required\"}");
+    }
+
+    if (!ctx->pool && ctx->workspace_root[0]) {
+        coding_skill_meta_t meta;
+        memset(&meta, 0, sizeof(meta));
+        char* content = coding_skills_read_content(ctx->workspace_root, skill_name, &meta);
+        if (!content) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "Skill '%s' not found", skill_name);
+            return ai_tool_json_error(msg, 0);
+        }
+        csilk_json_t* res = csilk_json_object();
+        csilk_json_add_bool(res, "ok", true);
+        csilk_json_add_string(res, "name", meta.name);
+        csilk_json_add_string(res, "source", meta.source);
+        csilk_json_add_string(res, "path", meta.path);
+        csilk_json_add_string(res, "instructions", content);
+        free(content);
+        return ai_tool_json_serialize_free(res);
+    }
+
+    if (!ctx->pool) {
+        return strdup("{\"error\":\"invalid context\"}");
     }
 
     const char* skill_args = args ? csilk_json_get_string(args, "arguments") : NULL;
@@ -179,7 +203,26 @@ exec_list_skills(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
 {
     (void)tool;
     (void)args;
-    if (!ctx || !ctx->pool || ctx->user_id <= 0) {
+    if (!ctx || ctx->user_id <= 0) {
+        return strdup("{\"error\":\"invalid context\"}");
+    }
+    if (!ctx->pool && ctx->workspace_root[0]) {
+        coding_skill_meta_t items[64];
+        size_t              cnt = coding_skills_discover(ctx->workspace_root, items, 64);
+        csilk_json_t*       arr = csilk_json_array();
+        for (size_t i = 0; i < cnt; i++) {
+            csilk_json_t* o = csilk_json_object();
+            csilk_json_add_string(o, "name", items[i].name);
+            csilk_json_add_string(o, "description", items[i].description);
+            csilk_json_add_string(o, "source", items[i].source);
+            csilk_json_add_string(o, "path", items[i].path);
+            csilk_json_array_append(arr, o);
+        }
+        csilk_json_t* res = csilk_json_object();
+        csilk_json_add_array(res, "skills", arr);
+        return ai_tool_json_serialize_free(res);
+    }
+    if (!ctx->pool) {
         return strdup("{\"error\":\"invalid context\"}");
     }
 

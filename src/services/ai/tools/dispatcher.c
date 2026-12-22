@@ -3,6 +3,7 @@
 #include "services/ai/tools/mask.h"
 #include "services/ai/tools/tool_helpers.h"
 #include "services/ai/tools/validation.h"
+#include "services/ai/coding/coding_local_mcp.h"
 #include "services/ai/tools/mcp/mcp_bridge.h"
 #include "services/ai/runner/runner_broker.h"
 #include "services/ai/policy/policy.h"
@@ -164,6 +165,14 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
         char* masked = ai_mask_tool_result_ex(tool_name, mcp_result, privacy_mode);
         free(mcp_result);
         return masked ? masked : strdup("{\"error\":\"empty tool execution result\"}");
+    }
+
+    if (strncmp(tool_name, "mcp_local:", 10) == 0) {
+        if (!ctx->workspace_root[0]) {
+            return strdup("{\"error\":\"local_mcp_disabled: no workspace configured\"}");
+        }
+        char* mcp_res = coding_local_mcp_dispatch(ctx->workspace_root, tool_name, args);
+        return mcp_res ? mcp_res : strdup("{\"error\":\"empty local MCP tool result\"}");
     }
 
     /* 2. 工具寻址 (Tool Resolver) */

@@ -1,10 +1,20 @@
 #pragma once
 
 #include "services/ai/coding/coding_types.h"
+#include <limits.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/**
+ * @brief Discover hierarchical instruction files (global PICO_AGENT_HOME, then
+ *        git root down to workspace_root, preferring AGENTS.override.md > AGENTS.md > CLAUDE.md).
+ */
+size_t coding_discover_instruction_files(const char* workspace_root,
+                                         char        out_paths[][PATH_MAX],
+                                         size_t      max_paths);
 
 /**
  * @brief Build Codex-style workspace system prompt block (OS, git branch/status,

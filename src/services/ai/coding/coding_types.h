@@ -45,6 +45,20 @@ typedef void (*ai_coding_plan_cb)(const char* call_id, const char* plan_json, vo
 #define AI_APPROVAL_CACHE_MAX 64
 #define AI_APPROVAL_KEY_LEN 128
 
+typedef enum {
+    AI_EXEC_RULE_NONE = 0,
+    AI_EXEC_RULE_ALLOW = 1,
+    AI_EXEC_RULE_PROMPT = 2,
+    AI_EXEC_RULE_FORBID = 3
+} ai_exec_rule_action_t;
+
+#define AI_MAX_EXEC_POLICY_RULES 64
+
+typedef struct {
+    char                  prefix[128];
+    ai_exec_rule_action_t action;
+} ai_exec_policy_rule_t;
+
 typedef struct {
     pthread_mutex_t lock;
     bool            initialized;

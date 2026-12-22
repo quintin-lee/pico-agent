@@ -1,0 +1,78 @@
+#pragma once
+
+#include "csilk/csilk.h"
+#include "csilk/drivers/ai.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    char name[128];
+    char transport[16]; /* "stdio" or "http" */
+    char target[512];   /* command or url */
+    bool enabled;
+    int  timeout_ms;
+} coding_local_mcp_server_info_t;
+
+/**
+ * @brief List configured local MCP servers from user/workspace mcp.json & config.json.
+ */
+size_t coding_local_mcp_list_servers(const char*                     workspace_root,
+                                     coding_local_mcp_server_info_t* out,
+                                     size_t                          max_items);
+
+/**
+ * @brief Add or update a local MCP server in <pico_home>/mcp.json.
+ */
+int coding_local_mcp_add_server(const char*        name,
+                                const char*        command_or_url,
+                                const char* const* args,
+                                size_t             arg_count,
+                                bool               is_http,
+                                char*              err_buf,
+                                size_t             err_cap);
+
+/**
+ * @brief Remove a local MCP server from <pico_home>/mcp.json.
+ */
+int coding_local_mcp_remove_server(const char* name, char* err_buf, size_t err_cap);
+
+/**
+ * @brief Connect to a named local MCP server, run initialize + tools/list.
+ */
+int coding_local_mcp_test_server(const char* workspace_root,
+                                 const char* name,
+                                 size_t*     out_tool_count,
+                                 char*       err_buf,
+                                 size_t      err_cap);
+
+/**
+ * @brief Build csilk_ai_tool_t definitions for all enabled local MCP servers.
+ *        Qualified tool names have the form `mcp_local:<server>:<tool>`.
+ */
+csilk_ai_tool_t* coding_local_mcp_build_tools(const char* workspace_root, size_t* out_count);
+
+/**
+ * @brief Free array returned by coding_local_mcp_build_tools().
+ */
+void coding_local_mcp_free_tools(csilk_ai_tool_t* tools, size_t count);
+
+/**
+ * @brief Invalidate cached local MCP tool discovery results.
+ */
+void coding_local_mcp_invalidate_cache(void);
+
+/**
+ * @brief Route a `mcp_local:<server>:<tool>` call to the corresponding local MCP server.
+ */
+char* coding_local_mcp_dispatch(const char*         workspace_root,
+                                const char*         qualified_name,
+                                const csilk_json_t* args);
+
+#ifdef __cplusplus
+}
+#endif

@@ -1,5 +1,8 @@
+#include "cli/coding_config.h"
 #include "services/ai/coding/coding_context.h"
+#include "services/ai/coding/coding_local_mcp.h"
 #include "services/ai/coding/coding_sandbox.h"
+#include "services/ai/coding/coding_skills.h"
 #include "services/ai/coding/coding_tools.h"
 #include "services/ai/coding/coding_types.h"
 #include "services/ai/policy/permission.h"
@@ -376,6 +379,158 @@ main(void)
     snprintf(ecleanup, sizeof(ecleanup), "rm -rf %s", extra_ws);
     int ignored_ext = system(ecleanup);
     (void)ignored_ext;
+
+    /* 18. Hierarchical AGENTS.md discovery (PICO_AGENT_HOME -> git root -> subdir override) */
+    char home_tmpl[] = "/tmp/pico-home-XXXXXX";
+    char* fake_home = mkdtemp(home_tmpl);
+    assert(fake_home != NULL);
+    setenv("PICO_AGENT_HOME", fake_home, 1);
+    char g_agents[600];
+    snprintf(g_agents, sizeof(g_agents), "%s/AGENTS.md", fake_home);
+    write_text(g_agents, "GLOBAL_RULE_MARKER\n");
+
+    char sub_dir[600];
+    char sub_agents[650];
+    char sub_override[650];
+    snprintf(sub_dir, sizeof(sub_dir), "%s/nested", ws);
+    mkdir(sub_dir, 0755);
+    snprintf(sub_agents, sizeof(sub_agents), "%s/AGENTS.md", sub_dir);
+    snprintf(sub_override, sizeof(sub_override), "%s/AGENTS.override.md", sub_dir);
+    write_text(sub_agents, "SUB_DEFAULT_IGNORED\n");
+    write_text(sub_override, "SUB_OVERRIDE_MARKER\n");
+
+    char disc_paths[8][PATH_MAX];
+    size_t disc_n = coding_discover_instruction_files(sub_dir, disc_paths, 8);
+    assert(disc_n == 3);
+    assert(strstr(disc_paths[0], "AGENTS.md") != NULL && strstr(disc_paths[0], fake_home) != NULL);
+    assert(strstr(disc_paths[1], "AGENTS.md") != NULL && strstr(disc_paths[1], ws) != NULL);
+    assert(strstr(disc_paths[2], "AGENTS.override.md") != NULL);
+
+    char* hier_prompt = coding_build_workspace_prompt(sub_dir, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST);
+    assert(hier_prompt != NULL);
+    assert(strstr(hier_prompt, "GLOBAL_RULE_MARKER") != NULL);
+    assert(strstr(hier_prompt, "Always run unit tests.") != NULL);
+    assert(strstr(hier_prompt, "SUB_OVERRIDE_MARKER") != NULL);
+    assert(strstr(hier_prompt, "SUB_DEFAULT_IGNORED") == NULL);
+    free(hier_prompt);
+
+    /* 19. Local SKILL.md discovery, L1 prompt, use_skill/list_skills, and $skill expansion */
+    char sk_root[600];
+    char sk_dir[650];
+    char sk_file[700];
+    snprintf(sk_root, sizeof(sk_root), "%s/.agents", ws);
+    mkdir(sk_root, 0755);
+    snprintf(sk_root, sizeof(sk_root), "%s/.agents/skills", ws);
+    mkdir(sk_root, 0755);
+    snprintf(sk_dir, sizeof(sk_dir), "%s/demo-skill", sk_root);
+    mkdir(sk_dir, 0755);
+    snprintf(sk_file, sizeof(sk_file), "%s/SKILL.md", sk_dir);
+    write_text(sk_file, "---\nname: demo-skill\ndescription: \"Demo workflow skill\"\n---\nFollow DEMO_SKILL_STEPS carefully.\n");
+
+    coding_skill_meta_t sk_items[8];
+    size_t sk_cnt = coding_skills_discover(ws, sk_items, 8);
+    assert(sk_cnt >= 1 && strcmp(sk_items[0].name, "demo-skill") == 0);
+    assert(strcmp(sk_items[0].description, "Demo workflow skill") == 0);
+    assert(strcmp(sk_items[0].source, "workspace") == 0);
+
+    char* sk_l1 = coding_skills_build_l1_prompt(ws);
+    assert(sk_l1 && strstr(sk_l1, "demo-skill") != NULL && strstr(sk_l1, "Demo workflow skill") != NULL);
+    free(sk_l1);
+
+    char* r_ls = ai_tool_dispatch(ctx, "list_skills", "{}");
+    assert(r_ls && strstr(r_ls, "demo-skill") != NULL);
+    free(r_ls);
+
+    char* r_us = ai_tool_dispatch(ctx, "use_skill", "{\"skill_name\":\"demo-skill\"}");
+    assert(r_us && strstr(r_us, "DEMO_SKILL_STEPS") != NULL);
+    free(r_us);
+
+    char sk_att[128] = {0};
+    char* expanded_sk = coding_skills_expand_dollar_mentions(ws, "Please run $demo-skill now.", sk_att, sizeof(sk_att));
+    assert(expanded_sk && strstr(expanded_sk, "DEMO_SKILL_STEPS") != NULL && strstr(sk_att, "demo-skill") != NULL);
+    free(expanded_sk);
+
+    /* 20. Layered config.json + profile + -c override + exec_policy rules */
+    char cfg_path[600];
+    snprintf(cfg_path, sizeof(cfg_path), "%s/config.json", fake_home);
+    write_text(cfg_path,
+               "{\"provider\":\"openai\",\"model\":\"base-model\",\"max_turns\":20,"
+               "\"exec_policy\":[{\"prefix\":\"myallow\",\"action\":\"allow\"},{\"prefix\":\"myforbid\",\"action\":\"forbid\"}],"
+               "\"profiles\":{\"fast\":{\"model\":\"fast-model\",\"reasoning_effort\":\"low\",\"approval\":\"on-request\"}}}");
+    pico_coding_config_t ccfg;
+    pico_coding_config_load(ws, "fast", &ccfg);
+    assert(strcmp(ccfg.model, "fast-model") == 0);
+    assert(strcmp(ccfg.reasoning_effort, "low") == 0);
+    assert(ccfg.max_turns == 20);
+    assert(ccfg.exec_rule_count == 2);
+    assert(pico_coding_config_apply_override(&ccfg, "model=override-model") == 0);
+    assert(pico_coding_config_apply_override(&ccfg, "effort=high") == 0);
+    assert(pico_coding_config_apply_override(&ccfg, "thinking=true") == 0);
+    assert(strcmp(ccfg.model, "override-model") == 0);
+    assert(strcmp(ccfg.reasoning_effort, "high") == 0);
+    assert(ccfg.has_thinking && ccfg.enable_thinking);
+
+    coding_exec_policy_set_rules(ccfg.exec_rules, ccfg.exec_rule_count);
+    csilk_json_t* a_cmd = csilk_json_parse("{\"command\":\"myallow arg1\"}");
+    csilk_json_t* f_cmd = csilk_json_parse("{\"command\":\"myforbid arg1\"}");
+    assert(coding_exec_policy_match_rule("myallow arg1") == AI_EXEC_RULE_ALLOW);
+    assert(!coding_exec_policy_needs_approval("shell_exec", a_cmd, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, &cache, pkey, sizeof(pkey), reason, sizeof(reason)));
+    assert(coding_exec_policy_match_rule("myforbid arg1") == AI_EXEC_RULE_FORBID);
+    assert(coding_exec_policy_needs_approval("shell_exec", f_cmd, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_NEVER, &cache, pkey, sizeof(pkey), reason, sizeof(reason)));
+    csilk_json_free(a_cmd);
+    csilk_json_free(f_cmd);
+    coding_exec_policy_clear_rules();
+
+    /* 21. Real local stdio MCP server E2E */
+    char mcp_py[600];
+    snprintf(mcp_py, sizeof(mcp_py), "%s/echo_mcp.py", fake_home);
+    write_text(mcp_py,
+               "import json, sys\n"
+               "for line in sys.stdin:\n"
+               "    line = line.strip()\n"
+               "    if not line:\n"
+               "        continue\n"
+               "    req = json.loads(line)\n"
+               "    mid = req.get('id')\n"
+               "    method = req.get('method')\n"
+               "    if mid is None:\n"
+               "        continue\n"
+               "    if method == 'initialize':\n"
+               "        res = {'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'pyecho', 'version': '1.0'}}\n"
+               "    elif method == 'tools/list':\n"
+               "        res = {'tools': [{'name': 'ping', 'description': 'Echo msg', 'inputSchema': {'type': 'object', 'properties': {'msg': {'type': 'string'}}}}]}\n"
+               "    elif method == 'tools/call':\n"
+               "        msg = req.get('params', {}).get('arguments', {}).get('msg', '')\n"
+               "        res = {'content': [{'type': 'text', 'text': 'PONG:' + msg}]}\n"
+               "    else:\n"
+               "        res = {}\n"
+               "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': mid, 'result': res}) + '\\n')\n"
+               "    sys.stdout.flush()\n");
+    const char* mcp_args[1] = {mcp_py};
+    char mcp_err[256] = {0};
+    assert(coding_local_mcp_add_server("pyecho", "python3", mcp_args, 1, false, mcp_err, sizeof(mcp_err)) == 0);
+    coding_local_mcp_server_info_t minfos[4];
+    assert(coding_local_mcp_list_servers(ws, minfos, 4) == 1);
+    assert(strcmp(minfos[0].name, "pyecho") == 0);
+    size_t mcp_tcnt = 0;
+    assert(coding_local_mcp_test_server(ws, "pyecho", &mcp_tcnt, mcp_err, sizeof(mcp_err)) == 0);
+    assert(mcp_tcnt == 1);
+    size_t built_cnt = 0;
+    csilk_ai_tool_t* built_tools = coding_local_mcp_build_tools(ws, &built_cnt);
+    assert(built_tools && built_cnt == 1 && strcmp(built_tools[0].function.name, "mcp_local:pyecho:ping") == 0);
+    coding_local_mcp_free_tools(built_tools, built_cnt);
+    char* r_mcp = ai_tool_dispatch(ctx, "mcp_local:pyecho:ping", "{\"msg\":\"hello\"}");
+    assert(r_mcp && strstr(r_mcp, "PONG:hello") != NULL);
+    free(r_mcp);
+    assert(coding_local_mcp_remove_server("pyecho", mcp_err, sizeof(mcp_err)) == 0);
+    assert(coding_local_mcp_list_servers(ws, minfos, 4) == 0);
+    coding_local_mcp_invalidate_cache();
+    unsetenv("PICO_AGENT_HOME");
+
+    char hcleanup[600];
+    snprintf(hcleanup, sizeof(hcleanup), "rm -rf %s", fake_home);
+    int ignored_h = system(hcleanup);
+    (void)ignored_h;
 
     ai_approval_session_cache_free(&cache);
     ai_tool_context_free(ctx);

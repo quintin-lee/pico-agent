@@ -587,6 +587,13 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                                         "result or answer directly\"}");
                     executed = 0;
                 } else {
+                    const char* sh_cmd = (strcmp(tc->name, "shell_exec") == 0 && args)
+                                             ? csilk_json_get_string(args, "command")
+                                             : NULL;
+                    if (sh_cmd && coding_exec_policy_match_rule(sh_cmd) == AI_EXEC_RULE_FORBID) {
+                        result_str = strdup("{\"error\":\"exec_policy_forbidden\",\"reason\":\"Command blocked by configured exec_policy rule\"}");
+                        executed = 0;
+                    } else {
                     char prefix_key[AI_APPROVAL_KEY_LEN] = {0};
                     char reason[256] = {0};
                     bool need_approval = coding_exec_policy_needs_approval(tc->name,
@@ -829,6 +836,7 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                         } else if (*seen_count < LOOP_DUP_CALL_SLOTS) {
                             seen_hashes[(*seen_count)++] = call_hash;
                         }
+                    }
                     }
                 }
             } else if (loop_call_seen(seen_hashes, *seen_count, call_hash)) {

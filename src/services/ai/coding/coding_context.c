@@ -8,7 +8,134 @@
 #include <sys/stat.h>
 #include <sys/utsname.h>
 
-#define CODING_AGENTS_MD_MAX_BYTES 12288
+#define CODING_AGENTS_MD_DEFAULT_MAX_BYTES 32768
+#define CODING_AGENTS_MD_MIN_BYTES         4096
+#define CODING_AGENTS_MD_MAX_BYTES         131072
+#define CODING_MAX_INSTRUCTION_FILES       34
+
+static bool
+get_pico_home_ctx(char* out, size_t cap)
+{
+    const char* env_home = getenv("PICO_AGENT_HOME");
+    if (env_home && env_home[0]) {
+        return snprintf(out, cap, "%s", env_home) < (int)cap;
+    }
+    const char* home = getenv("HOME");
+    if (home && home[0]) {
+        return snprintf(out, cap, "%s/.pico-agent", home) < (int)cap;
+    }
+    return false;
+}
+
+static size_t
+effective_doc_budget(void)
+{
+    const char* env = getenv("PICO_AGENT_DOC_MAX_BYTES");
+    if (env && env[0]) {
+        long v = atol(env);
+        if (v >= CODING_AGENTS_MD_MIN_BYTES && v <= CODING_AGENTS_MD_MAX_BYTES) {
+            return (size_t)v;
+        }
+    }
+    return CODING_AGENTS_MD_DEFAULT_MAX_BYTES;
+}
+
+static bool
+push_unique_regular_file(const char* path, char out_paths[][PATH_MAX], size_t* count, size_t max_paths)
+{
+    if (!path || !path[0] || *count >= max_paths) {
+        return false;
+    }
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+        return false;
+    }
+    char real_p[PATH_MAX];
+    const char* canon = realpath(path, real_p) ? real_p : path;
+    for (size_t i = 0; i < *count; i++) {
+        if (strcmp(out_paths[i], canon) == 0) {
+            return false;
+        }
+    }
+    snprintf(out_paths[(*count)++], PATH_MAX, "%s", canon);
+    return true;
+}
+
+size_t
+coding_discover_instruction_files(const char* workspace_root,
+                                  char        out_paths[][PATH_MAX],
+                                  size_t      max_paths)
+{
+    if (!out_paths || max_paths == 0) {
+        return 0;
+    }
+    size_t count = 0;
+
+    /* 1. Global user instruction file */
+    char pico_home[PATH_MAX];
+    if (get_pico_home_ctx(pico_home, sizeof(pico_home))) {
+        char cand[PATH_MAX];
+        if (snprintf(cand, sizeof(cand), "%s/AGENTS.override.md", pico_home) < (int)sizeof(cand) &&
+            push_unique_regular_file(cand, out_paths, &count, max_paths)) {
+            /* override picked */
+        } else if (snprintf(cand, sizeof(cand), "%s/AGENTS.md", pico_home) < (int)sizeof(cand)) {
+            push_unique_regular_file(cand, out_paths, &count, max_paths);
+        }
+    }
+
+    if (!workspace_root || !workspace_root[0]) {
+        return count;
+    }
+
+    char ws_real[PATH_MAX];
+    if (!realpath(workspace_root, ws_real)) {
+        return count;
+    }
+
+    /* 2. Walk upward from ws_real to find git root (max 32 levels) */
+    char   chain[32][PATH_MAX];
+    size_t chain_len = 0;
+    char   cur[PATH_MAX];
+    snprintf(cur, sizeof(cur), "%s", ws_real);
+    bool   found_git = false;
+
+    while (chain_len < 32) {
+        snprintf(chain[chain_len++], PATH_MAX, "%s", cur);
+        char git_marker[PATH_MAX + 8];
+        struct stat st;
+        if (snprintf(git_marker, sizeof(git_marker), "%s/.git", cur) < (int)sizeof(git_marker) &&
+            stat(git_marker, &st) == 0) {
+            found_git = true;
+            break;
+        }
+        char* slash = strrchr(cur, '/');
+        if (!slash) {
+            break;
+        }
+        if (slash == cur) {
+            if (strcmp(cur, "/") == 0) {
+                break;
+            }
+            cur[1] = '\0';
+        } else {
+            *slash = '\0';
+        }
+    }
+
+    size_t start_idx = found_git ? chain_len : 1;
+    static const char* const k_names[] = {"AGENTS.override.md", "AGENTS.md", "CLAUDE.md"};
+    for (size_t rev = start_idx; rev > 0 && count < max_paths; rev--) {
+        const char* dir = chain[rev - 1];
+        for (size_t k = 0; k < sizeof(k_names) / sizeof(k_names[0]); k++) {
+            char cand[PATH_MAX];
+            if (snprintf(cand, sizeof(cand), "%s/%s", dir, k_names[k]) < (int)sizeof(cand) &&
+                push_unique_regular_file(cand, out_paths, &count, max_paths)) {
+                break;
+            }
+        }
+    }
+    return count;
+}
 
 typedef struct {
     char*  data;
@@ -259,25 +386,30 @@ coding_build_workspace_prompt(const char*          workspace_root,
         sb_append(&sb, "\n");
     }
 
-    static const char* const k_instruction_files[] = {"AGENTS.md", "CLAUDE.md"};
-    for (size_t i = 0; i < sizeof(k_instruction_files) / sizeof(k_instruction_files[0]); i++) {
-        char path[4352];
-        snprintf(path, sizeof(path), "%s/%s", workspace_root, k_instruction_files[i]);
+    char   inst_paths[CODING_MAX_INSTRUCTION_FILES][PATH_MAX];
+    size_t inst_count =
+        coding_discover_instruction_files(workspace_root, inst_paths, CODING_MAX_INSTRUCTION_FILES);
+    size_t budget = effective_doc_budget();
+    size_t used = 0;
+    for (size_t i = 0; i < inst_count && used < budget; i++) {
         struct stat st;
-        if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) {
-            char* content = read_file_capped(path, CODING_AGENTS_MD_MAX_BYTES);
-            if (content && content[0]) {
-                snprintf(line, sizeof(line), "\n[PROJECT %s]\n", k_instruction_files[i]);
-                sb_append(&sb, line);
-                sb_append(&sb, content);
-                if (st.st_size > (off_t)CODING_AGENTS_MD_MAX_BYTES) {
-                    sb_append(&sb, "\n... (truncated)\n");
-                }
-                free(content);
-                break;
-            }
-            free(content);
+        if (stat(inst_paths[i], &st) != 0 || !S_ISREG(st.st_mode)) {
+            continue;
         }
+        size_t rem = budget - used;
+        char*  content = read_file_capped(inst_paths[i], rem);
+        if (content && content[0]) {
+            char hdr[PATH_MAX + 32];
+            snprintf(hdr, sizeof(hdr), "\n[INSTRUCTIONS: %s]\n", inst_paths[i]);
+            sb_append(&sb, hdr);
+            sb_append(&sb, content);
+            used += strlen(content);
+            if ((size_t)st.st_size > rem) {
+                sb_append(&sb, "\n... (truncated)\n");
+            }
+            sb_append(&sb, "\n");
+        }
+        free(content);
     }
 
     sb_append(&sb, k_coding_instructions);

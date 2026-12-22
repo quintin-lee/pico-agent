@@ -1005,6 +1005,80 @@ is_safe_readonly_command(const char* command)
     return false;
 }
 
+static pthread_mutex_t       s_exec_rules_lock = PTHREAD_MUTEX_INITIALIZER;
+static ai_exec_policy_rule_t s_exec_rules[AI_MAX_EXEC_POLICY_RULES];
+static size_t                s_exec_rules_count = 0;
+
+void
+coding_exec_policy_set_rules(const ai_exec_policy_rule_t* rules, size_t count)
+{
+    pthread_mutex_lock(&s_exec_rules_lock);
+    s_exec_rules_count = 0;
+    if (rules && count > 0) {
+        size_t n = count < AI_MAX_EXEC_POLICY_RULES ? count : AI_MAX_EXEC_POLICY_RULES;
+        for (size_t i = 0; i < n; i++) {
+            if (rules[i].prefix[0] && rules[i].action != AI_EXEC_RULE_NONE) {
+                s_exec_rules[s_exec_rules_count++] = rules[i];
+            }
+        }
+    }
+    pthread_mutex_unlock(&s_exec_rules_lock);
+}
+
+void
+coding_exec_policy_clear_rules(void)
+{
+    pthread_mutex_lock(&s_exec_rules_lock);
+    s_exec_rules_count = 0;
+    pthread_mutex_unlock(&s_exec_rules_lock);
+}
+
+size_t
+coding_exec_policy_get_rules(ai_exec_policy_rule_t* out, size_t max_rules)
+{
+    if (!out || max_rules == 0) {
+        return 0;
+    }
+    pthread_mutex_lock(&s_exec_rules_lock);
+    size_t n = s_exec_rules_count < max_rules ? s_exec_rules_count : max_rules;
+    if (n > 0) {
+        memcpy(out, s_exec_rules, n * sizeof(ai_exec_policy_rule_t));
+    }
+    pthread_mutex_unlock(&s_exec_rules_lock);
+    return n;
+}
+
+ai_exec_rule_action_t
+coding_exec_policy_match_rule(const char* command)
+{
+    if (!command || !command[0]) {
+        return AI_EXEC_RULE_NONE;
+    }
+    while (*command && isspace((unsigned char)*command)) {
+        command++;
+    }
+    ai_exec_rule_action_t best_action = AI_EXEC_RULE_NONE;
+    size_t                best_len = 0;
+    pthread_mutex_lock(&s_exec_rules_lock);
+    for (size_t i = 0; i < s_exec_rules_count; i++) {
+        const char* pfx = s_exec_rules[i].prefix;
+        size_t      plen = strlen(pfx);
+        if (plen == 0) {
+            continue;
+        }
+        if (strncmp(command, pfx, plen) == 0 &&
+            (command[plen] == '\0' || isspace((unsigned char)command[plen]))) {
+            ai_exec_rule_action_t act = s_exec_rules[i].action;
+            if (act > best_action || (act == best_action && plen > best_len)) {
+                best_action = act;
+                best_len = plen;
+            }
+        }
+    }
+    pthread_mutex_unlock(&s_exec_rules_lock);
+    return best_action;
+}
+
 bool
 coding_exec_policy_needs_approval(const char*                  tool_name,
                                   const csilk_json_t*          args,
@@ -1066,8 +1140,23 @@ coding_exec_policy_needs_approval(const char*                  tool_name,
             out_prefix_key[0] = '\0';
         }
 
+        ai_exec_rule_action_t ract = coding_exec_policy_match_rule(cmd);
+        if (ract == AI_EXEC_RULE_FORBID) {
+            if (out_reason && reason_cap > 0) {
+                snprintf(out_reason, reason_cap, "Command forbidden by exec_policy rule");
+            }
+            return true;
+        }
+
         if (policy == AI_APPROVAL_NEVER) {
             return false;
+        }
+
+        if (ract == AI_EXEC_RULE_PROMPT) {
+            if (out_reason && reason_cap > 0) {
+                snprintf(out_reason, reason_cap, "Approval required by exec_policy rule");
+            }
+            return true;
         }
 
         bool dangerous = allow_net || is_dangerous_command(cmd);
@@ -1079,6 +1168,10 @@ coding_exec_policy_needs_approval(const char*                  tool_name,
                                    : "Potentially destructive or networked shell command");
             }
             return true;
+        }
+
+        if (ract == AI_EXEC_RULE_ALLOW && !chained) {
+            return false;
         }
 
         bool safe_ro = is_safe_readonly_command(cmd);
