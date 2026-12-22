@@ -77,6 +77,37 @@ is_protected_git_path(const char* canonical_root, const char* resolved)
     return false;
 }
 
+static size_t
+canonicalize_extra_dirs(const char* const* extra_dirs,
+                        size_t             extra_count,
+                        char               out_real[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX])
+{
+    if (!extra_dirs || extra_count == 0) {
+        return 0;
+    }
+    size_t n = 0;
+    for (size_t i = 0; i < extra_count && n < AI_MAX_EXTRA_WRITABLE_DIRS; i++) {
+        if (!extra_dirs[i] || !extra_dirs[i][0]) {
+            continue;
+        }
+        char resolved[PATH_MAX];
+        if (realpath(extra_dirs[i], resolved) != NULL) {
+            bool dup = false;
+            for (size_t j = 0; j < n; j++) {
+                if (strcmp(out_real[j], resolved) == 0) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                snprintf(out_real[n], PATH_MAX, "%s", resolved);
+                n++;
+            }
+        }
+    }
+    return n;
+}
+
 static bool
 has_dotdot_segment(const char* rel)
 {
@@ -109,15 +140,17 @@ set_err(char* buf, size_t cap, const char* msg)
 }
 
 int
-coding_resolve_path(const char* workspace_root,
-                    const char* input_path,
-                    bool        for_write,
-                    bool        allow_outside_read,
-                    bool        allow_protected_git_write,
-                    char*       out_path,
-                    size_t      out_cap,
-                    char*       err_buf,
-                    size_t      err_cap)
+coding_resolve_path_ex(const char*        workspace_root,
+                       const char* const* extra_writable_dirs,
+                       size_t             extra_writable_dir_count,
+                       const char*        input_path,
+                       bool               for_write,
+                       bool               allow_outside_read,
+                       bool               allow_protected_git_write,
+                       char*              out_path,
+                       size_t             out_cap,
+                       char*              err_buf,
+                       size_t             err_cap)
 {
     if (!workspace_root || !workspace_root[0] || !out_path || out_cap < 2) {
         set_err(err_buf, err_cap, "workspace_root is not configured");
@@ -218,16 +251,39 @@ coding_resolve_path(const char* workspace_root,
         }
     }
 
+    char   extra_real[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX];
+    size_t extra_n = canonicalize_extra_dirs(extra_writable_dirs, extra_writable_dir_count, extra_real);
+
+    bool in_workspace = coding_path_is_within(root_real, resolved);
+    bool in_extra = false;
+    for (size_t i = 0; i < extra_n; i++) {
+        if (coding_path_is_within(extra_real[i], resolved)) {
+            in_extra = true;
+            break;
+        }
+    }
+
     if (for_write) {
-        if (!coding_path_is_within(root_real, resolved)) {
+        if (!in_workspace && !in_extra) {
             set_err(err_buf, err_cap, "write path escapes workspace_root");
             return -1;
         }
-        if (!allow_protected_git_write && is_protected_git_path(root_real, resolved)) {
-            set_err(err_buf, err_cap, "write to protected .git metadata is blocked");
-            return -1;
+        if (!allow_protected_git_write) {
+            bool protected_git = is_protected_git_path(root_real, resolved);
+            if (!protected_git) {
+                for (size_t i = 0; i < extra_n; i++) {
+                    if (is_protected_git_path(extra_real[i], resolved)) {
+                        protected_git = true;
+                        break;
+                    }
+                }
+            }
+            if (protected_git) {
+                set_err(err_buf, err_cap, "write to protected .git metadata is blocked");
+                return -1;
+            }
         }
-    } else if (!allow_outside_read && !coding_path_is_within(root_real, resolved)) {
+    } else if (!allow_outside_read && !in_workspace && !in_extra) {
         set_err(err_buf, err_cap, "read path escapes workspace_root");
         return -1;
     }
@@ -238,6 +294,30 @@ coding_resolve_path(const char* workspace_root,
     }
     snprintf(out_path, out_cap, "%s", resolved);
     return 0;
+}
+
+int
+coding_resolve_path(const char* workspace_root,
+                    const char* input_path,
+                    bool        for_write,
+                    bool        allow_outside_read,
+                    bool        allow_protected_git_write,
+                    char*       out_path,
+                    size_t      out_cap,
+                    char*       err_buf,
+                    size_t      err_cap)
+{
+    return coding_resolve_path_ex(workspace_root,
+                                  NULL,
+                                  0,
+                                  input_path,
+                                  for_write,
+                                  allow_outside_read,
+                                  allow_protected_git_write,
+                                  out_path,
+                                  out_cap,
+                                  err_buf,
+                                  err_cap);
 }
 
 static pthread_once_t s_bwrap_once = PTHREAD_ONCE_INIT;
@@ -437,16 +517,18 @@ monotonic_ms(void)
 }
 
 int
-coding_shell_run(const char*            workspace_root,
-                 const char*            cwd,
-                 const char*            command,
-                 ai_sandbox_mode_t      sandbox_mode,
-                 bool                   allow_network,
-                 int                    timeout_ms,
-                 const volatile bool*   cancel_token,
-                 ai_coding_output_cb    on_output_chunk,
-                 void*                  chunk_udata,
-                 coding_shell_result_t* out_res)
+coding_shell_run_ex(const char*            workspace_root,
+                    const char* const*     extra_writable_dirs,
+                    size_t                 extra_writable_dir_count,
+                    const char*            cwd,
+                    const char*            command,
+                    ai_sandbox_mode_t      sandbox_mode,
+                    bool                   allow_network,
+                    int                    timeout_ms,
+                    const volatile bool*   cancel_token,
+                    ai_coding_output_cb    on_output_chunk,
+                    void*                  chunk_udata,
+                    coding_shell_result_t* out_res)
 {
     if (!out_res) {
         return -1;
@@ -468,25 +550,46 @@ coding_shell_run(const char*            workspace_root,
         return -1;
     }
 
+    char   extra_real[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX];
+    size_t extra_n = canonicalize_extra_dirs(extra_writable_dirs, extra_writable_dir_count, extra_real);
+
     char eff_cwd[PATH_MAX];
     char err_buf[256] = {0};
     if (cwd && cwd[0]) {
         bool allow_outside = (sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS);
-        if (coding_resolve_path(root_real,
-                                cwd,
-                                false,
-                                allow_outside,
-                                false,
-                                eff_cwd,
-                                sizeof(eff_cwd),
-                                err_buf,
-                                sizeof(err_buf)) != 0) {
+        if (coding_resolve_path_ex(root_real,
+                                   extra_writable_dirs,
+                                   extra_writable_dir_count,
+                                   cwd,
+                                   false,
+                                   allow_outside,
+                                   false,
+                                   eff_cwd,
+                                   sizeof(eff_cwd),
+                                   err_buf,
+                                   sizeof(err_buf)) != 0) {
             out_res->stderr_buf = strdup(err_buf[0] ? err_buf : "invalid cwd");
             out_res->stdout_buf = strdup("");
             return -1;
         }
     } else {
         snprintf(eff_cwd, sizeof(eff_cwd), "%s", root_real);
+    }
+
+    char git_hooks_path[PATH_MAX + 32];
+    char git_config_path[PATH_MAX + 32];
+    bool has_git_hooks = false;
+    bool has_git_config = false;
+    struct stat gst;
+    if (snprintf(git_hooks_path, sizeof(git_hooks_path), "%s/.git/hooks", root_real) <
+            (int)sizeof(git_hooks_path) &&
+        stat(git_hooks_path, &gst) == 0 && S_ISDIR(gst.st_mode)) {
+        has_git_hooks = true;
+    }
+    if (snprintf(git_config_path, sizeof(git_config_path), "%s/.git/config", root_real) <
+            (int)sizeof(git_config_path) &&
+        stat(git_config_path, &gst) == 0 && S_ISREG(gst.st_mode)) {
+        has_git_config = true;
     }
 
     if (timeout_ms <= 0) {
@@ -549,7 +652,7 @@ coding_shell_run(const char*            workspace_root,
         close(err_pipe[1]);
 
         if (use_bwrap) {
-            const char* argv[24];
+            const char* argv[64];
             int         idx = 0;
             argv[idx++] = "bwrap";
             argv[idx++] = "--die-with-parent";
@@ -570,11 +673,36 @@ coding_shell_run(const char*            workspace_root,
                 argv[idx++] = "--bind";
                 argv[idx++] = root_real;
                 argv[idx++] = root_real;
-            } else if (strncmp(root_real, "/tmp/", 5) == 0 || strcmp(root_real, "/tmp") == 0) {
-                /* Preserve read-only access to workspaces under /tmp after --tmpfs /tmp */
-                argv[idx++] = "--ro-bind";
-                argv[idx++] = root_real;
-                argv[idx++] = root_real;
+                for (size_t i = 0; i < extra_n && idx + 3 < 56; i++) {
+                    argv[idx++] = "--bind";
+                    argv[idx++] = extra_real[i];
+                    argv[idx++] = extra_real[i];
+                }
+                if (has_git_hooks && idx + 3 < 59) {
+                    argv[idx++] = "--ro-bind";
+                    argv[idx++] = git_hooks_path;
+                    argv[idx++] = git_hooks_path;
+                }
+                if (has_git_config && idx + 3 < 59) {
+                    argv[idx++] = "--ro-bind";
+                    argv[idx++] = git_config_path;
+                    argv[idx++] = git_config_path;
+                }
+            } else {
+                if (strncmp(root_real, "/tmp/", 5) == 0 || strcmp(root_real, "/tmp") == 0) {
+                    /* Preserve read-only access to workspaces under /tmp after --tmpfs /tmp */
+                    argv[idx++] = "--ro-bind";
+                    argv[idx++] = root_real;
+                    argv[idx++] = root_real;
+                }
+                for (size_t i = 0; i < extra_n && idx + 3 < 59; i++) {
+                    if (strncmp(extra_real[i], "/tmp/", 5) == 0 ||
+                        strcmp(extra_real[i], "/tmp") == 0) {
+                        argv[idx++] = "--ro-bind";
+                        argv[idx++] = extra_real[i];
+                        argv[idx++] = extra_real[i];
+                    }
+                }
             }
             argv[idx++] = "--chdir";
             argv[idx++] = eff_cwd;
@@ -737,6 +865,42 @@ coding_shell_run(const char*            workspace_root,
     return 0;
 }
 
+int
+coding_shell_run(const char*            workspace_root,
+                 const char*            cwd,
+                 const char*            command,
+                 ai_sandbox_mode_t      sandbox_mode,
+                 bool                   allow_network,
+                 int                    timeout_ms,
+                 const volatile bool*   cancel_token,
+                 ai_coding_output_cb    on_output_chunk,
+                 void*                  chunk_udata,
+                 coding_shell_result_t* out_res)
+{
+    return coding_shell_run_ex(workspace_root,
+                               NULL,
+                               0,
+                               cwd,
+                               command,
+                               sandbox_mode,
+                               allow_network,
+                               timeout_ms,
+                               cancel_token,
+                               on_output_chunk,
+                               chunk_udata,
+                               out_res);
+}
+
+static bool
+command_has_shell_chaining(const char* command)
+{
+    if (!command || !command[0]) {
+        return false;
+    }
+    return strpbrk(command, ";|`\n><") != NULL || strstr(command, "&&") != NULL ||
+           strstr(command, "||") != NULL || strstr(command, "$(") != NULL;
+}
+
 static void
 extract_command_prefix(const char* command, char* out, size_t cap)
 {
@@ -863,7 +1027,8 @@ coding_exec_policy_needs_approval(const char*                  tool_name,
     }
 
     if (strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "list_dir") == 0 ||
-        strcmp(tool_name, "search_files") == 0) {
+        strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "find_files") == 0 ||
+        strcmp(tool_name, "update_plan") == 0) {
         return false;
     }
 
@@ -889,10 +1054,16 @@ coding_exec_policy_needs_approval(const char*                  tool_name,
     if (strcmp(tool_name, "shell_exec") == 0) {
         const char* cmd = args ? csilk_json_get_string(args, "command") : NULL;
         bool        allow_net = args ? (csilk_json_get_bool(args, "allow_network") != 0) : false;
+        bool        chained = command_has_shell_chaining(cmd);
         char        prefix[96] = {0};
-        extract_command_prefix(cmd, prefix, sizeof(prefix));
-        if (out_prefix_key && key_cap > 0) {
-            snprintf(out_prefix_key, key_cap, "shell:%s", prefix[0] ? prefix : "cmd");
+        if (!chained) {
+            extract_command_prefix(cmd, prefix, sizeof(prefix));
+            if (out_prefix_key && key_cap > 0) {
+                snprintf(out_prefix_key, key_cap, "shell:%s", prefix[0] ? prefix : "cmd");
+            }
+        } else if (out_prefix_key && key_cap > 0) {
+            /* Never cache or match a 2-token session prefix for chained/redirected commands */
+            out_prefix_key[0] = '\0';
         }
 
         if (policy == AI_APPROVAL_NEVER) {
@@ -919,7 +1090,7 @@ coding_exec_policy_needs_approval(const char*                  tool_name,
             return false;
         }
 
-        if (cache && out_prefix_key && out_prefix_key[0] &&
+        if (!chained && cache && out_prefix_key && out_prefix_key[0] &&
             ai_approval_session_cache_contains(cache, out_prefix_key)) {
             return false;
         }

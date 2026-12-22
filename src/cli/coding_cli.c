@@ -415,6 +415,49 @@ cli_on_file_diff(const char* call_id, const char* path, const char* diff_text, v
 }
 
 static void
+cli_on_plan_update(const char* call_id, const char* plan_json, void* udata)
+{
+    cli_stream_state_t* st = (cli_stream_state_t*)udata;
+    if (!plan_json || !plan_json[0]) {
+        return;
+    }
+    if (st->json_output) {
+        csilk_json_t* o = csilk_json_object();
+        csilk_json_add_string(o, "call_id", call_id ? call_id : "");
+        csilk_json_t* parsed = csilk_json_parse(plan_json);
+        if (parsed) {
+            csilk_json_add_object(o, "plan", parsed);
+        } else {
+            csilk_json_add_string(o, "plan", plan_json);
+        }
+        emit_ndjson_event("plan_update", o);
+    } else {
+        csilk_json_t* parsed = csilk_json_parse(plan_json);
+        if (parsed && csilk_json_is_object(parsed)) {
+            const char*         expl = csilk_json_get_string(parsed, "explanation");
+            const csilk_json_t* arr = csilk_json_get_array(parsed, "plan");
+            fprintf(stderr, "\n[plan]%s%s\n", (expl && expl[0]) ? " " : "", expl ? expl : "");
+            if (arr) {
+                size_t n = csilk_json_array_size(arr);
+                for (size_t i = 0; i < n; i++) {
+                    const csilk_json_t* it = csilk_json_array_get(arr, i);
+                    const char*         step = it ? csilk_json_get_string(it, "step") : "";
+                    const char*         status = it ? csilk_json_get_string(it, "status") : "";
+                    const char*         mark = (status && strcmp(status, "completed") == 0)
+                                                   ? "[x]"
+                                                   : ((status && strcmp(status, "in_progress") == 0)
+                                                          ? "[~]"
+                                                          : "[ ]");
+                    fprintf(stderr, "  %s %s\n", mark, step ? step : "");
+                }
+            }
+            fflush(stderr);
+        }
+        csilk_json_free(parsed);
+    }
+}
+
+static void
 cli_on_tool_result(const char* id, const char* name, const char* result_json, void* udata)
 {
     cli_stream_state_t* st = (cli_stream_state_t*)udata;
@@ -772,6 +815,7 @@ run_single_turn(const char*                  workspace_root,
         .on_tool_output_chunk = cli_on_tool_output_chunk,
         .on_approval_request = cli_on_approval_request,
         .on_file_diff = cli_on_file_diff,
+        .on_plan_update = cli_on_plan_update,
     };
 
     g_cli_cancel = false;

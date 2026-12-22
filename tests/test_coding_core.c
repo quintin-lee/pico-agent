@@ -63,6 +63,16 @@ assert_in_coding_tools(const char* name)
     abort();
 }
 
+static char g_last_plan[1024];
+
+static void
+test_on_plan_update(const char* cid, const char* pjson, void* udata)
+{
+    (void)cid;
+    (void)udata;
+    snprintf(g_last_plan, sizeof(g_last_plan), "%s", pjson ? pjson : "");
+}
+
 int
 main(void)
 {
@@ -73,14 +83,18 @@ main(void)
     assert_not_in_default_tools("read_file");
     assert_not_in_default_tools("list_dir");
     assert_not_in_default_tools("search_files");
+    assert_not_in_default_tools("find_files");
     assert_not_in_default_tools("apply_patch");
     assert_not_in_default_tools("shell_exec");
+    assert_not_in_default_tools("update_plan");
 
     assert_in_coding_tools("read_file");
     assert_in_coding_tools("list_dir");
     assert_in_coding_tools("search_files");
+    assert_in_coding_tools("find_files");
     assert_in_coding_tools("apply_patch");
     assert_in_coding_tools("shell_exec");
+    assert_in_coding_tools("update_plan");
 
     /* 2. Temp workspace setup */
     char tmpl[] = "/tmp/pico-coding-test-XXXXXX";
@@ -221,6 +235,147 @@ main(void)
     char* wsp = coding_build_workspace_prompt(ws, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST);
     assert(wsp && strstr(wsp, "Always run unit tests.") != NULL);
     free(wsp);
+
+    /* 8. find_files glob & substring matching */
+    char* r_ff1 = ai_tool_dispatch(ctx, "find_files", "{\"pattern\":\"*.txt\"}");
+    assert(r_ff1 && strstr(r_ff1, "hello.txt") != NULL && strstr(r_ff1, "sub/new.txt") != NULL);
+    assert(strstr(r_ff1, "AGENTS.md") == NULL);
+    free(r_ff1);
+
+    char* r_ff2 = ai_tool_dispatch(ctx, "find_files", "{\"pattern\":\"agents\"}");
+    assert(r_ff2 && strstr(r_ff2, "AGENTS.md") != NULL && strstr(r_ff2, "hello.txt") == NULL);
+    free(r_ff2);
+
+    /* 9. search_files case_insensitive, literal, and files_only */
+    char f_sym[512];
+    snprintf(f_sym, sizeof(f_sym), "%s/sym.txt", ws);
+    write_text(f_sym, "AlphaBeta\nprice=(a+b)\n");
+    char* r_si = ai_tool_dispatch(ctx, "search_files", "{\"pattern\":\"alphabeta\",\"case_insensitive\":true}");
+    assert(r_si && strstr(r_si, "sym.txt") != NULL && strstr(r_si, "AlphaBeta") != NULL);
+    free(r_si);
+
+    char* r_lit = ai_tool_dispatch(ctx, "search_files", "{\"pattern\":\"(a+b)\",\"literal\":true}");
+    assert(r_lit && strstr(r_lit, "sym.txt") != NULL);
+    free(r_lit);
+
+    char* r_fo = ai_tool_dispatch(ctx, "search_files", "{\"pattern\":\"LINE_\",\"files_only\":true}");
+    assert(r_fo && strstr(r_fo, "hello.txt") != NULL && strstr(r_fo, "\"line\":0") != NULL);
+    free(r_fo);
+
+    /* 10. update_plan validation & callback */
+    g_last_plan[0] = '\0';
+    ctx->on_plan_update = test_on_plan_update;
+    char* r_pl = ai_tool_dispatch(
+        ctx,
+        "update_plan",
+        "{\"explanation\":\"step 1\",\"plan\":[{\"step\":\"Read\",\"status\":\"completed\"},{\"step\":\"Edit\",\"status\":\"in_progress\"},{\"step\":\"Test\",\"status\":\"pending\"}]}");
+    assert(r_pl && strstr(r_pl, "\"ok\":true") != NULL && strstr(r_pl, "\"completed\":1") != NULL &&
+           strstr(r_pl, "\"in_progress\":1") != NULL && strstr(r_pl, "\"pending\":1") != NULL);
+    assert(strstr(g_last_plan, "\"Read\"") != NULL && strstr(g_last_plan, "step 1") != NULL);
+    free(r_pl);
+    char* r_pl_bad = ai_tool_dispatch(
+        ctx, "update_plan", "{\"plan\":[{\"step\":\"X\",\"status\":\"bogus\"}]}");
+    assert(r_pl_bad && strstr(r_pl_bad, "error") != NULL);
+    free(r_pl_bad);
+    ctx->on_plan_update = NULL;
+
+    /* 11. Unified diff fuzzy offset match (drifted line numbers) */
+    char* r_fuzzy = ai_tool_dispatch(
+        ctx,
+        "apply_patch",
+        "{\"path\":\"hello.txt\",\"patch\":\"@@ -20,2 +20,2 @@\\n LINE_TWO\\n-LINE_THREE\\n+LINE_3\\n line4\\n\"}");
+    assert(r_fuzzy && strstr(r_fuzzy, "\"ok\":true") != NULL);
+    free(r_fuzzy);
+    after = read_text(f_hello);
+    assert(strcmp(after, "line1\nLINE_TWO\nLINE_3\nline4\n") == 0);
+    free(after);
+
+    /* 12. Codex multi-file patch (Add, Update+Move, Delete) */
+    char* r_codex = ai_tool_dispatch(
+        ctx,
+        "apply_patch",
+        "{\"patch\":\"*** Begin Patch\\n"
+        "*** Add File: codex_added.txt\\n+alpha\\n+beta\\n"
+        "*** Update File: hello.txt\\n*** Move to: hello_moved.txt\\n@@\\n-LINE_3\\n+CODEX_THREE\\n line4\\n"
+        "*** Delete File: sym.txt\\n"
+        "*** End Patch\\n\"}");
+    assert(r_codex && strstr(r_codex, "\"ok\":true") != NULL &&
+           strstr(r_codex, "codex_added.txt") != NULL &&
+           strstr(r_codex, "hello_moved.txt") != NULL);
+    free(r_codex);
+    char f_moved[512];
+    char f_added[512];
+    snprintf(f_moved, sizeof(f_moved), "%s/hello_moved.txt", ws);
+    snprintf(f_added, sizeof(f_added), "%s/codex_added.txt", ws);
+    assert(access(f_hello, F_OK) != 0);
+    assert(access(f_sym, F_OK) != 0);
+    assert(access(f_added, F_OK) == 0);
+    after = read_text(f_moved);
+    assert(strcmp(after, "line1\nLINE_TWO\nCODEX_THREE\nline4\n") == 0);
+    free(after);
+
+    /* 13. Codex multi-file patch atomic rollback when one file fails */
+    char* r_codex_fail = ai_tool_dispatch(
+        ctx,
+        "apply_patch",
+        "{\"patch\":\"*** Begin Patch\\n"
+        "*** Add File: should_not_exist.txt\\n+nope\\n"
+        "*** Update File: hello_moved.txt\\n@@\\n-DOES_NOT_EXIST\\n+BOOM\\n"
+        "*** End Patch\\n\"}");
+    assert(r_codex_fail && strstr(r_codex_fail, "error") != NULL);
+    free(r_codex_fail);
+    char f_nope[512];
+    snprintf(f_nope, sizeof(f_nope), "%s/should_not_exist.txt", ws);
+    assert(access(f_nope, F_OK) != 0);
+
+    /* 14. Single-file delete:true */
+    char* r_del = ai_tool_dispatch(ctx, "apply_patch", "{\"path\":\"codex_added.txt\",\"delete\":true}");
+    assert(r_del && strstr(r_del, "\"ok\":true") != NULL && strstr(r_del, "\"deleted\":true") != NULL);
+    assert(access(f_added, F_OK) != 0);
+    free(r_del);
+
+    /* 15. extra_writable_dirs (--add-dir) */
+    char extra_tmpl[] = "/tmp/pico-extra-XXXXXX";
+    char* extra_ws = mkdtemp(extra_tmpl);
+    assert(extra_ws != NULL);
+    const char* extra_arr[1] = {extra_ws};
+    char extra_file[600];
+    snprintf(extra_file, sizeof(extra_file), "%s/ext.txt", extra_ws);
+    assert(coding_resolve_path_ex(ws, extra_arr, 1, extra_file, true, false, false, resolved, sizeof(resolved), err, sizeof(err)) == 0);
+    assert(coding_resolve_path_ex(ws, extra_arr, 1, "/etc/passwd", true, false, false, resolved, sizeof(resolved), err, sizeof(err)) != 0);
+    coding_shell_result_t eres;
+    char ecmd[700];
+    snprintf(ecmd, sizeof(ecmd), "echo ok > %s/ext.txt", extra_ws);
+    coding_shell_run_ex(ws, extra_arr, 1, NULL, ecmd, AI_SANDBOX_WORKSPACE_WRITE, false, 3000, NULL, NULL, NULL, &eres);
+    assert(eres.exit_code == 0);
+    coding_shell_result_free(&eres);
+    assert(access(extra_file, F_OK) == 0);
+
+    /* 16. Shell chaining never uses or stores 2-token prefix cache */
+    ai_approval_session_cache_clear(&cache);
+    csilk_json_t* simple_cmd = csilk_json_parse("{\"command\":\"printf ok\"}");
+    assert(coding_exec_policy_needs_approval("shell_exec", simple_cmd, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, &cache, pkey, sizeof(pkey), reason, sizeof(reason)));
+    assert(pkey[0] != '\0');
+    ai_approval_session_cache_add(&cache, pkey);
+    csilk_json_free(simple_cmd);
+
+    csilk_json_t* chained_cmd = csilk_json_parse("{\"command\":\"printf ok && rm foo\"}");
+    assert(coding_exec_policy_needs_approval("shell_exec", chained_cmd, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, &cache, pkey, sizeof(pkey), reason, sizeof(reason)));
+    assert(pkey[0] == '\0');
+    csilk_json_free(chained_cmd);
+
+    /* 17. bwrap .git/hooks read-only protection inside workspace-write */
+    if (coding_bwrap_available()) {
+        coding_shell_result_t hres;
+        coding_shell_run(ws, NULL, "touch .git/hooks/evil", AI_SANDBOX_WORKSPACE_WRITE, false, 3000, NULL, NULL, NULL, &hres);
+        assert(hres.exit_code != 0);
+        coding_shell_result_free(&hres);
+    }
+
+    char ecleanup[600];
+    snprintf(ecleanup, sizeof(ecleanup), "rm -rf %s", extra_ws);
+    int ignored_ext = system(ecleanup);
+    (void)ignored_ext;
 
     ai_approval_session_cache_free(&cache);
     ai_tool_context_free(ctx);

@@ -56,5 +56,9 @@ ai_tool_context_free(ai_tool_context_t* ctx)
     if (ctx->metadata) {
         csilk_json_free(ctx->metadata);
     }
+    for (size_t i = 0; i < AI_MAX_EXTRA_WRITABLE_DIRS; i++) {
+        free(ctx->extra_writable_dirs[i]);
+        ctx->extra_writable_dirs[i] = NULL;
+    }
     free(ctx);
 }

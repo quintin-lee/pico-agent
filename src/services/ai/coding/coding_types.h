@@ -39,7 +39,9 @@ typedef struct {
 } ai_approval_request_t;
 
 typedef void (*ai_coding_output_cb)(const char* stream, const char* chunk, void* udata);
+typedef void (*ai_coding_plan_cb)(const char* call_id, const char* plan_json, void* udata);
 
+#define AI_MAX_EXTRA_WRITABLE_DIRS 8
 #define AI_APPROVAL_CACHE_MAX 64
 #define AI_APPROVAL_KEY_LEN 128
 

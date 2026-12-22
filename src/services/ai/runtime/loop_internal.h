@@ -91,6 +91,8 @@ typedef struct {
     const volatile bool* cancel_token;
     const csilk_json_t*  metadata;
     char                 workspace_root[4096];
+    const char*          extra_writable_dirs[AI_MAX_EXTRA_WRITABLE_DIRS];
+    size_t               extra_writable_dir_count;
     ai_sandbox_mode_t    sandbox_mode;
     ai_approval_policy_t approval_policy;
     char                 runner_id[64];

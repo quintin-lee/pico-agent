@@ -27,12 +27,15 @@ typedef struct {
     bool                 forbid_internal; /**< 禁止从模型/外部运行时调用 internal_only 工具 */
     /* Coding workspace & sandbox context */
     char                 workspace_root[4096];
+    char*                extra_writable_dirs[AI_MAX_EXTRA_WRITABLE_DIRS];
+    size_t               extra_writable_dir_count;
     ai_sandbox_mode_t    sandbox_mode;
     ai_approval_policy_t approval_policy;
     char                 tool_call_id[128];
     char                 runner_id[64];
     void (*on_output_chunk)(const char* call_id, const char* stream, const char* chunk, void* udata);
     void (*on_file_diff)(const char* call_id, const char* path, const char* diff_text, void* udata);
+    void (*on_plan_update)(const char* call_id, const char* plan_json, void* udata);
     void*                callback_udata;
 } ai_tool_context_t;
 

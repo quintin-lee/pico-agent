@@ -58,12 +58,15 @@ char* ai_tools_execute_parsed_cancel(csilk_db_pool_t*     pool,
 
 typedef struct {
     const char* workspace_root;
+    const char* const* extra_writable_dirs;
+    size_t extra_writable_dir_count;
     ai_sandbox_mode_t sandbox_mode;
     ai_approval_policy_t approval_policy;
     const char* tool_call_id;
     const char* runner_id;
     void (*on_output_chunk)(const char* call_id, const char* stream, const char* chunk, void* udata);
     void (*on_file_diff)(const char* call_id, const char* path, const char* diff_text, void* udata);
+    void (*on_plan_update)(const char* call_id, const char* plan_json, void* udata);
     void* callback_udata;
 } ai_tool_coding_exec_opts_t;
 

@@ -30,6 +30,8 @@ typedef struct {
                                void*                        udata);
     /** Coding 文件补丁 diff 回调（可为 NULL） */
     void (*on_file_diff)(const char* call_id, const char* path, const char* diff_text, void* udata);
+    /** Coding 任务计划更新回调（可为 NULL） */
+    void (*on_plan_update)(const char* call_id, const char* plan_json, void* udata);
 } ai_runtime_callbacks_t;
 
 typedef struct {

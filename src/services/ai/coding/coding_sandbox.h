@@ -28,6 +28,18 @@ void coding_shell_result_free(coding_shell_result_t* res);
  *        Prevents path traversal outside workspace and blocks writes to protected .git metadata
  *        unless allow_outside_read/danger mode is explicitly permitted by caller.
  */
+int coding_resolve_path_ex(const char*        workspace_root,
+                           const char* const* extra_writable_dirs,
+                           size_t             extra_writable_dir_count,
+                           const char*        input_path,
+                           bool               for_write,
+                           bool               allow_outside_read,
+                           bool               allow_protected_git_write,
+                           char*              out_path,
+                           size_t             out_cap,
+                           char*              err_buf,
+                           size_t             err_cap);
+
 int coding_resolve_path(const char* workspace_root,
                         const char* input_path,
                         bool        for_write,
@@ -47,6 +59,19 @@ bool coding_bwrap_available(void);
  * @brief Run a shell command with process-group isolation, timeout, cancel token,
  *        optional bubblewrap sandboxing, streaming output callbacks, and head/tail truncation.
  */
+int coding_shell_run_ex(const char*            workspace_root,
+                        const char* const*     extra_writable_dirs,
+                        size_t                 extra_writable_dir_count,
+                        const char*            cwd,
+                        const char*            command,
+                        ai_sandbox_mode_t      sandbox_mode,
+                        bool                   allow_network,
+                        int                    timeout_ms,
+                        const volatile bool*   cancel_token,
+                        ai_coding_output_cb    on_output_chunk,
+                        void*                  chunk_udata,
+                        coding_shell_result_t* out_res);
+
 int coding_shell_run(const char*          workspace_root,
                      const char*          cwd,
                      const char*          command,

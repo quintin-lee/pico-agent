@@ -95,12 +95,15 @@ ai_parallel_tool_worker(void* arg)
 
     ai_tool_coding_exec_opts_t coding_opts = {
         .workspace_root = task->workspace_root,
+        .extra_writable_dirs = task->extra_writable_dir_count > 0 ? task->extra_writable_dirs : NULL,
+        .extra_writable_dir_count = task->extra_writable_dir_count,
         .sandbox_mode = task->sandbox_mode,
         .approval_policy = task->approval_policy,
         .tool_call_id = task->tool_call_id,
         .runner_id = task->runner_id,
         .on_output_chunk = task->cbs ? task->cbs->on_tool_output_chunk : NULL,
         .on_file_diff = task->cbs ? task->cbs->on_file_diff : NULL,
+        .on_plan_update = task->cbs ? task->cbs->on_plan_update : NULL,
         .callback_udata = task->cb_udata,
     };
     const bool has_coding = (task->workspace_root[0] != '\0' || task->runner_id[0] != '\0');
@@ -300,6 +303,12 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
                      sizeof(tasks[t].workspace_root),
                      "%s",
                      ctx->workspace_root);
+            for (size_t ei = 0;
+                 ei < ctx->extra_writable_dir_count && ei < AI_MAX_EXTRA_WRITABLE_DIRS;
+                 ei++) {
+                tasks[t].extra_writable_dirs[ei] = ctx->extra_writable_dirs[ei];
+            }
+            tasks[t].extra_writable_dir_count = ctx->extra_writable_dir_count;
             tasks[t].sandbox_mode = ctx->sandbox_mode;
             tasks[t].approval_policy = ctx->approval_policy;
             snprintf(tasks[t].runner_id, sizeof(tasks[t].runner_id), "%s", ctx->runner_id);
@@ -571,7 +580,8 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                     executed = 0;
                 } else if (loop_call_seen(seen_hashes, *seen_count, call_hash) &&
                            strcmp(tc->name, "shell_exec") != 0 &&
-                           strcmp(tc->name, "apply_patch") != 0) {
+                           strcmp(tc->name, "apply_patch") != 0 &&
+                           strcmp(tc->name, "update_plan") != 0) {
                     result_str = strdup("{\"error\":\"duplicate_call\",\"note\":\"identical tool "
                                         "call already executed in this run; reuse the previous "
                                         "result or answer directly\"}");
@@ -697,14 +707,27 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                         csilk_json_free(err_obj);
                         executed = 0;
                     } else {
+                        const char* extra_ptrs[AI_MAX_EXTRA_WRITABLE_DIRS];
+                        size_t      extra_cnt = 0;
+                        for (size_t ei = 0;
+                             ei < ctx->extra_writable_dir_count &&
+                             ei < AI_MAX_EXTRA_WRITABLE_DIRS;
+                             ei++) {
+                            if (ctx->extra_writable_dirs[ei][0]) {
+                                extra_ptrs[extra_cnt++] = ctx->extra_writable_dirs[ei];
+                            }
+                        }
                         ai_tool_coding_exec_opts_t coding_opts = {
                             .workspace_root = ctx->workspace_root,
+                            .extra_writable_dirs = extra_cnt > 0 ? extra_ptrs : NULL,
+                            .extra_writable_dir_count = extra_cnt,
                             .sandbox_mode = ctx->sandbox_mode,
                             .approval_policy = ctx->approval_policy,
                             .tool_call_id = tc_id_copy ? tc_id_copy : "",
                             .runner_id = ctx->runner_id,
                             .on_output_chunk = cbs ? cbs->on_tool_output_chunk : NULL,
                             .on_file_diff = cbs ? cbs->on_file_diff : NULL,
+                            .on_plan_update = cbs ? cbs->on_plan_update : NULL,
                             .callback_udata = user_data,
                         };
                         result_str = ai_tools_execute_with_coding(pool,
@@ -715,6 +738,85 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                                                                   ctx->cancel_token,
                                                                   ctx->metadata,
                                                                   &coding_opts);
+                        if (strcmp(tc->name, "shell_exec") == 0 &&
+                            ctx->approval_policy == AI_APPROVAL_ON_FAILURE &&
+                            ctx->sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS &&
+                            cbs && cbs->on_approval_request && result_str) {
+                            csilk_json_t* sres = csilk_json_parse(result_str);
+                            if (sres && csilk_json_is_object(sres)) {
+                                int64_t exit_code = csilk_json_as_int64(
+                                    csilk_json_get(sres, "exit_code"), 0);
+                                bool    timed_out = csilk_json_as_bool(
+                                    csilk_json_get(sres, "timed_out"), false);
+                                bool    cancelled = csilk_json_as_bool(
+                                    csilk_json_get(sres, "cancelled"), false);
+                                if (exit_code != 0 && !timed_out && !cancelled) {
+                                    ai_approval_request_t esc_req;
+                                    memset(&esc_req, 0, sizeof(esc_req));
+                                    snprintf(esc_req.request_id,
+                                             sizeof(esc_req.request_id),
+                                             "esc_%lld_%zu",
+                                             (long long)time(NULL),
+                                             t);
+                                    snprintf(esc_req.tool_name, sizeof(esc_req.tool_name), "shell_exec");
+                                    snprintf(esc_req.summary,
+                                             sizeof(esc_req.summary),
+                                             "shell_exec: Sandboxed command failed; retry unsandboxed?");
+                                    snprintf(esc_req.reason,
+                                             sizeof(esc_req.reason),
+                                             "Command failed inside sandbox under on-failure policy (exit %lld)",
+                                             (long long)exit_code);
+                                    const char* cmd_s = csilk_json_get_string(args, "command");
+                                    if (cmd_s) {
+                                        snprintf(esc_req.command, sizeof(esc_req.command), "%s", cmd_s);
+                                    }
+                                    const char* stderr_s = csilk_json_get_string(sres, "stderr");
+                                    if (stderr_s && stderr_s[0]) {
+                                        snprintf(esc_req.diff_preview,
+                                                 sizeof(esc_req.diff_preview),
+                                                 "%s",
+                                                 stderr_s);
+                                    }
+                                    ai_approval_decision_t esc_dec = AI_APPROVAL_DENY;
+                                    char                   esc_fb[512] = {0};
+                                    int                    earc = cbs->on_approval_request(
+                                        &esc_req, &esc_dec, esc_fb, sizeof(esc_fb), user_data);
+                                    if (earc == 0 && (esc_dec == AI_APPROVAL_ALLOW_ONCE ||
+                                                      esc_dec == AI_APPROVAL_ALLOW_SESSION)) {
+                                        csilk_json_t* esc_args = csilk_json_copy(args);
+                                        if (!esc_args) {
+                                            size_t alen = 0;
+                                            char*  as = csilk_json_serialize(args, &alen);
+                                            if (as) {
+                                                esc_args = csilk_json_parse(as);
+                                                free(as);
+                                            }
+                                        }
+                                        if (esc_args) {
+                                            csilk_json_replace_object(
+                                                esc_args, "allow_network", csilk_json_bool(true));
+                                            ai_tool_coding_exec_opts_t esc_opts = coding_opts;
+                                            esc_opts.sandbox_mode = AI_SANDBOX_DANGER_FULL_ACCESS;
+                                            char* esc_res = ai_tools_execute_with_coding(
+                                                pool,
+                                                ctx->user_id,
+                                                ctx->session_id,
+                                                esc_args,
+                                                tc->name,
+                                                ctx->cancel_token,
+                                                ctx->metadata,
+                                                &esc_opts);
+                                            csilk_json_free(esc_args);
+                                            if (esc_res) {
+                                                free(result_str);
+                                                result_str = esc_res;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            csilk_json_free(sres);
+                        }
                         executed = 1;
                         tool_success = (result_str != NULL);
                         if (!result_str) {

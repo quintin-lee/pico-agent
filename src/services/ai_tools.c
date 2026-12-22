@@ -71,6 +71,22 @@ ai_tools_execute_with_coding(csilk_db_pool_t*                  pool,
                          "%s",
                          coding_opts->workspace_root);
             }
+            if (coding_opts->extra_writable_dirs && coding_opts->extra_writable_dir_count > 0) {
+                size_t copied = 0;
+                for (size_t i = 0;
+                     i < coding_opts->extra_writable_dir_count &&
+                     copied < AI_MAX_EXTRA_WRITABLE_DIRS;
+                     i++) {
+                    if (coding_opts->extra_writable_dirs[i] &&
+                        coding_opts->extra_writable_dirs[i][0]) {
+                        char* dup = strdup(coding_opts->extra_writable_dirs[i]);
+                        if (dup) {
+                            ctx->extra_writable_dirs[copied++] = dup;
+                        }
+                    }
+                }
+                ctx->extra_writable_dir_count = copied;
+            }
             ctx->sandbox_mode = coding_opts->sandbox_mode;
             ctx->approval_policy = coding_opts->approval_policy;
             if (coding_opts->tool_call_id && coding_opts->tool_call_id[0]) {
@@ -82,6 +98,7 @@ ai_tools_execute_with_coding(csilk_db_pool_t*                  pool,
             }
             ctx->on_output_chunk = coding_opts->on_output_chunk;
             ctx->on_file_diff = coding_opts->on_file_diff;
+            ctx->on_plan_update = coding_opts->on_plan_update;
             ctx->callback_udata = coding_opts->callback_udata;
         }
     }

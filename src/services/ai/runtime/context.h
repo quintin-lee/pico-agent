@@ -59,6 +59,8 @@ typedef struct {
     ai_approval_session_cache_t* approval_cache; /**< 可选，调用方持有的会话审批白名单 */
     char                         runner_id[64];  /**< 非空表示通过远程 Runner 执行 Coding 工具 */
     char                         runner_context[16384]; /**< 远程 Runner 上报的 workspace 上下文摘要 */
+    char                         extra_writable_dirs[AI_MAX_EXTRA_WRITABLE_DIRS][4096];
+    size_t                       extra_writable_dir_count;
 } ai_runtime_context_t;
 
 void ai_runtime_context_init(ai_runtime_context_t* ctx);
