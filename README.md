@@ -94,6 +94,29 @@ cd web && npm run build
 cd desktop/src-tauri && cargo tauri dev
 ```
 
+### 桌面端独立打包
+
+已开启 Tauri `bundle` 配置并内置全平台图标（PNG / `.ico` / `.icns`）与跨平台系统钥匙串条件编译（`linux-native` / `apple-native` / `windows-native`）。
+
+```bash
+# 打包当前平台安装包（输出到 desktop/src-tauri/target/release/bundle/）
+./scripts/build-desktop.sh
+
+# 指定打包格式或编译期默认后端地址
+./scripts/build-desktop.sh --bundles deb,appimage --api-base https://your-server.example.com
+
+# 若暂不安装 Tauri CLI，也可仅编译内嵌前端的单文件 Release 二进制
+./scripts/build-desktop.sh --binary-only
+```
+
+前置依赖：
+
+- 安装 Tauri v2 CLI（任选其一）：`cargo install tauri-cli --version "^2"` 或 `npm --prefix web install -D @tauri-apps/cli`。
+- Linux 系统库：
+  - Ubuntu / Debian：`sudo apt install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf`
+  - Arch / Manjaro：`sudo pacman -S --needed webkit2gtk-4.1 base-devel curl wget file openssl appmenu-gtk-module libappindicator-gtk3 librsvg patchelf`
+- 跨平台构建：Tauri 不支持从 Linux 直接交叉编译 macOS `.dmg`，推送 `v*` 标签或手动触发 [.github/workflows/desktop-release.yml](.github/workflows/desktop-release.yml) 即可在 Linux / macOS / Windows 上自动产出全部安装包。
+
 主要特性：
 
 - **登录与跨端鉴权**：支持登录、注册、2FA 验证、可配置服务器地址与连通性检测；Web 端可生成 60s 单次票据并通过 `pico-agent://auth?ticket=...` 深链免密登录桌面端，桌面端也支持手动粘贴票据兑换。
