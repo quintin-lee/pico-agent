@@ -91,6 +91,7 @@ typedef struct {
     bool                  is_chained;
     char                  prefix_key[128];
     char                  reason[256];
+    char                  justification[160];
 } coding_exec_policy_eval_t;
 
 /**
@@ -122,6 +123,20 @@ void                  coding_exec_policy_set_rules(const ai_exec_policy_rule_t* 
 void                  coding_exec_policy_clear_rules(void);
 size_t                coding_exec_policy_get_rules(ai_exec_policy_rule_t* out, size_t max_rules);
 ai_exec_rule_action_t coding_exec_policy_match_rule(const char* command);
+ai_exec_rule_action_t coding_exec_policy_match_rule_ex(const char* command,
+                                                       char*       out_justification,
+                                                       size_t      just_cap);
+size_t                coding_exec_policy_parse_rules_file(const char*            path,
+                                                          ai_exec_policy_rule_t* out_rules,
+                                                          size_t                 max_rules);
+size_t                coding_exec_policy_load_rules_dir(const char*            dir_path,
+                                                        ai_exec_policy_rule_t* out_rules,
+                                                        size_t                 max_rules);
+bool                  coding_resolve_git_dirs(const char* workspace_root,
+                                              char*       out_git_dir,
+                                              size_t      dir_cap,
+                                              char*       out_common_dir,
+                                              size_t      common_cap);
 
 void   coding_shell_env_policy_set(const ai_shell_env_policy_t* policy);
 void   coding_shell_env_policy_get(ai_shell_env_policy_t* out);

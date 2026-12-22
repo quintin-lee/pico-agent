@@ -1,6 +1,7 @@
 #include "services/ai/coding/coding_sandbox.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <fnmatch.h>
@@ -1029,6 +1030,18 @@ coding_shell_run_ex(const char*            workspace_root,
     char extra_git_config[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
     bool extra_has_hooks[AI_MAX_EXTRA_WRITABLE_DIRS] = {false};
     bool extra_has_config[AI_MAX_EXTRA_WRITABLE_DIRS] = {false};
+    char root_pico_dir[PATH_MAX + 32];
+    char root_codex_dir[PATH_MAX + 32];
+    bool has_root_pico = (snprintf(root_pico_dir, sizeof(root_pico_dir), "%s/.pico-agent", root_real) <
+                              (int)sizeof(root_pico_dir) &&
+                          stat(root_pico_dir, &gst) == 0 && S_ISDIR(gst.st_mode));
+    bool has_root_codex = (snprintf(root_codex_dir, sizeof(root_codex_dir), "%s/.codex", root_real) <
+                               (int)sizeof(root_codex_dir) &&
+                           stat(root_codex_dir, &gst) == 0 && S_ISDIR(gst.st_mode));
+    char extra_pico_dir[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
+    char extra_codex_dir[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
+    bool extra_has_pico[AI_MAX_EXTRA_WRITABLE_DIRS] = {false};
+    bool extra_has_codex[AI_MAX_EXTRA_WRITABLE_DIRS] = {false};
     for (size_t i = 0; i < extra_n; i++) {
         struct stat egst;
         if (snprintf(extra_git_hooks[i], sizeof(extra_git_hooks[i]), "%s/.git/hooks", extra_real[i]) <
@@ -1040,6 +1053,16 @@ coding_shell_run_ex(const char*            workspace_root,
                 (int)sizeof(extra_git_config[i]) &&
             stat(extra_git_config[i], &egst) == 0 && S_ISREG(egst.st_mode)) {
             extra_has_config[i] = true;
+        }
+        if (snprintf(extra_pico_dir[i], sizeof(extra_pico_dir[i]), "%s/.pico-agent", extra_real[i]) <
+                (int)sizeof(extra_pico_dir[i]) &&
+            stat(extra_pico_dir[i], &egst) == 0 && S_ISDIR(egst.st_mode)) {
+            extra_has_pico[i] = true;
+        }
+        if (snprintf(extra_codex_dir[i], sizeof(extra_codex_dir[i]), "%s/.codex", extra_real[i]) <
+                (int)sizeof(extra_codex_dir[i]) &&
+            stat(extra_codex_dir[i], &egst) == 0 && S_ISDIR(egst.st_mode)) {
+            extra_has_codex[i] = true;
         }
     }
 
@@ -1089,7 +1112,7 @@ coding_shell_run_ex(const char*            workspace_root,
         close(err_pipe[1]);
 
         if (use_bwrap) {
-            const char* argv[128];
+            const char* argv[192];
             int         idx = 0;
             argv[idx++] = "bwrap";
             argv[idx++] = "--die-with-parent";
@@ -1113,32 +1136,42 @@ coding_shell_run_ex(const char*            workspace_root,
                 argv[idx++] = "--bind";
                 argv[idx++] = root_real;
                 argv[idx++] = root_real;
-                for (size_t i = 0; i < extra_n && idx + 3 < 110; i++) {
+                for (size_t i = 0; i < extra_n && idx + 3 < 160; i++) {
                     argv[idx++] = "--bind";
                     argv[idx++] = extra_real[i];
                     argv[idx++] = extra_real[i];
                 }
-                if (has_git_hooks && idx + 3 < 120) {
+                if (has_git_hooks && idx + 3 < 180) {
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = git_hooks_path;
                     argv[idx++] = git_hooks_path;
                 }
-                if (has_git_config && idx + 3 < 120) {
+                if (has_git_config && idx + 3 < 180) {
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = git_config_path;
                     argv[idx++] = git_config_path;
                 }
-                if (has_common_hooks && idx + 3 < 120) {
+                if (has_common_hooks && idx + 3 < 180) {
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = git_common_hooks;
                     argv[idx++] = git_common_hooks;
                 }
-                if (has_common_config && idx + 3 < 120) {
+                if (has_common_config && idx + 3 < 180) {
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = git_common_config;
                     argv[idx++] = git_common_config;
                 }
-                for (size_t i = 0; i < extra_n && idx + 6 < 120; i++) {
+                if (has_root_pico && idx + 3 < 180) {
+                    argv[idx++] = "--ro-bind";
+                    argv[idx++] = root_pico_dir;
+                    argv[idx++] = root_pico_dir;
+                }
+                if (has_root_codex && idx + 3 < 180) {
+                    argv[idx++] = "--ro-bind";
+                    argv[idx++] = root_codex_dir;
+                    argv[idx++] = root_codex_dir;
+                }
+                for (size_t i = 0; i < extra_n && idx + 12 < 180; i++) {
                     if (extra_has_hooks[i]) {
                         argv[idx++] = "--ro-bind";
                         argv[idx++] = extra_git_hooks[i];
@@ -1149,6 +1182,16 @@ coding_shell_run_ex(const char*            workspace_root,
                         argv[idx++] = extra_git_config[i];
                         argv[idx++] = extra_git_config[i];
                     }
+                    if (extra_has_pico[i]) {
+                        argv[idx++] = "--ro-bind";
+                        argv[idx++] = extra_pico_dir[i];
+                        argv[idx++] = extra_pico_dir[i];
+                    }
+                    if (extra_has_codex[i]) {
+                        argv[idx++] = "--ro-bind";
+                        argv[idx++] = extra_codex_dir[i];
+                        argv[idx++] = extra_codex_dir[i];
+                    }
                 }
             } else {
                 if (strncmp(root_real, "/tmp/", 5) == 0 || strcmp(root_real, "/tmp") == 0) {
@@ -1157,7 +1200,7 @@ coding_shell_run_ex(const char*            workspace_root,
                     argv[idx++] = root_real;
                     argv[idx++] = root_real;
                 }
-                for (size_t i = 0; i < extra_n && idx + 3 < 120; i++) {
+                for (size_t i = 0; i < extra_n && idx + 3 < 180; i++) {
                     if (strncmp(extra_real[i], "/tmp/", 5) == 0 ||
                         strcmp(extra_real[i], "/tmp") == 0) {
                         argv[idx++] = "--ro-bind";
@@ -1409,30 +1452,375 @@ extract_command_prefix(const char* command, char* out, size_t cap)
     out[pos] = '\0';
 }
 
-static bool
-is_dangerous_command(const char* command)
+bool
+coding_resolve_git_dirs(const char* workspace_root,
+                        char*       out_git_dir,
+                        size_t      dir_cap,
+                        char*       out_common_dir,
+                        size_t      common_cap)
 {
-    if (!command) {
+    if (!workspace_root || !workspace_root[0]) {
+        if (out_git_dir && dir_cap > 0) {
+            out_git_dir[0] = '\0';
+        }
+        if (out_common_dir && common_cap > 0) {
+            out_common_dir[0] = '\0';
+        }
+        return false;
+    }
+    char root_real[PATH_MAX];
+    const char* canon = realpath(workspace_root, root_real) ? root_real : workspace_root;
+    return resolve_git_dir_for_root(canon, out_git_dir, dir_cap, out_common_dir, common_cap);
+}
+
+static const char*
+skip_leading_env_assignments(const char* seg);
+
+static void
+normalize_leading_binary(const char* seg, char* out, size_t cap)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (!seg || !seg[0]) {
+        return;
+    }
+    const char* p = skip_leading_env_assignments(seg);
+    if (!p || !p[0]) {
+        return;
+    }
+    /* Find end of first token */
+    const char* tok_end = p;
+    while (*tok_end && !isspace((unsigned char)*tok_end)) {
+        tok_end++;
+    }
+    const char* slash = NULL;
+    for (const char* q = p; q < tok_end; q++) {
+        if (*q == '/') {
+            slash = q;
+        }
+    }
+    if (slash && slash + 1 < tok_end) {
+        size_t base_len = (size_t)(tok_end - (slash + 1));
+        size_t rest_len = strlen(tok_end);
+        if (base_len + rest_len + 1 < cap) {
+            memcpy(out, slash + 1, base_len);
+            memcpy(out + base_len, tok_end, rest_len + 1);
+            return;
+        }
+    }
+    snprintf(out, cap, "%s", p);
+}
+
+static bool
+extract_next_shell_token(const char** pp, char* out, size_t cap)
+{
+    if (!pp || !*pp || !out || cap == 0) {
+        return false;
+    }
+    const char* p = *pp;
+    while (*p && isspace((unsigned char)*p)) {
+        p++;
+    }
+    if (!*p) {
+        *pp = p;
+        return false;
+    }
+    size_t pos = 0;
+    char   quote = 0;
+    while (*p) {
+        if (quote) {
+            if (*p == '\\' && quote == '"' && p[1]) {
+                if (pos + 1 < cap) {
+                    out[pos++] = p[1];
+                }
+                p += 2;
+                continue;
+            }
+            if (*p == quote) {
+                quote = 0;
+                p++;
+                continue;
+            }
+            if (pos + 1 < cap) {
+                out[pos++] = *p;
+            }
+            p++;
+            continue;
+        }
+        if (*p == '\\' && p[1]) {
+            if (pos + 1 < cap) {
+                out[pos++] = p[1];
+            }
+            p += 2;
+            continue;
+        }
+        if (*p == '\'' || *p == '"') {
+            quote = *p++;
+            continue;
+        }
+        if (isspace((unsigned char)*p)) {
+            break;
+        }
+        if (pos + 1 < cap) {
+            out[pos++] = *p;
+        }
+        p++;
+    }
+    out[pos] = '\0';
+    *pp = p;
+    return true;
+}
+
+static bool
+unwrap_shell_wrapper(const char* seg, char* out, size_t cap, bool* out_was_shell_c)
+{
+    if (out_was_shell_c) {
+        *out_was_shell_c = false;
+    }
+    if (!seg || !seg[0] || !out || cap == 0) {
+        return false;
+    }
+    char cur[2048];
+    snprintf(cur, sizeof(cur), "%s", seg);
+    bool unwrapped_any = false;
+
+    for (int depth = 0; depth < 3; depth++) {
+        char norm[2048];
+        normalize_leading_binary(cur, norm, sizeof(norm));
+        if (!norm[0]) {
+            break;
+        }
+        const char* p = norm;
+        char        tok[256];
+        if (!extract_next_shell_token(&p, tok, sizeof(tok))) {
+            break;
+        }
+        if (strcmp(tok, "env") == 0) {
+            char opt[256];
+            const char* save = p;
+            while (extract_next_shell_token(&p, opt, sizeof(opt))) {
+                if (strcmp(opt, "--") == 0) {
+                    save = p;
+                    break;
+                }
+                if (strcmp(opt, "-u") == 0 || strcmp(opt, "-C") == 0 || strcmp(opt, "-S") == 0) {
+                    char skip_arg[256];
+                    (void)extract_next_shell_token(&p, skip_arg, sizeof(skip_arg));
+                    save = p;
+                    continue;
+                }
+                if (opt[0] == '-' || strchr(opt, '=') != NULL) {
+                    save = p;
+                    continue;
+                }
+                /* Non-flag, non-assignment token is the command start */
+                p = save;
+                break;
+            }
+            while (*p && isspace((unsigned char)*p)) {
+                p++;
+            }
+            if (*p) {
+                snprintf(cur, sizeof(cur), "%s", p);
+                unwrapped_any = true;
+                continue;
+            }
+            break;
+        }
+        if (strcmp(tok, "nohup") == 0 || strcmp(tok, "command") == 0) {
+            while (*p && isspace((unsigned char)*p)) {
+                p++;
+            }
+            if (*p && *p != '-') {
+                snprintf(cur, sizeof(cur), "%s", p);
+                unwrapped_any = true;
+                continue;
+            }
+            if (strcmp(tok, "command") == 0 && p[0] == '-' && (p[1] == 'v' || p[1] == 'V')) {
+                break;
+            }
+            break;
+        }
+        if (strcmp(tok, "nice") == 0) {
+            char opt[128];
+            const char* save = p;
+            while (extract_next_shell_token(&p, opt, sizeof(opt))) {
+                if (strcmp(opt, "-n") == 0 || strcmp(opt, "--adjustment") == 0) {
+                    char skip_arg[128];
+                    (void)extract_next_shell_token(&p, skip_arg, sizeof(skip_arg));
+                    save = p;
+                    continue;
+                }
+                if (opt[0] == '-') {
+                    save = p;
+                    continue;
+                }
+                p = save;
+                break;
+            }
+            while (*p && isspace((unsigned char)*p)) {
+                p++;
+            }
+            if (*p) {
+                snprintf(cur, sizeof(cur), "%s", p);
+                unwrapped_any = true;
+                continue;
+            }
+            break;
+        }
+        if (strcmp(tok, "timeout") == 0) {
+            char opt[128];
+            bool skipped_duration = false;
+            const char* save = p;
+            while (extract_next_shell_token(&p, opt, sizeof(opt))) {
+                if (strcmp(opt, "--") == 0) {
+                    save = p;
+                    continue;
+                }
+                if (strcmp(opt, "-s") == 0 || strcmp(opt, "-k") == 0 ||
+                    strcmp(opt, "--signal") == 0 || strcmp(opt, "--kill-after") == 0) {
+                    char skip_arg[128];
+                    (void)extract_next_shell_token(&p, skip_arg, sizeof(skip_arg));
+                    save = p;
+                    continue;
+                }
+                if (!skipped_duration && opt[0] == '-') {
+                    save = p;
+                    continue;
+                }
+                if (!skipped_duration) {
+                    skipped_duration = true;
+                    save = p;
+                    continue;
+                }
+                p = save;
+                break;
+            }
+            while (*p && isspace((unsigned char)*p)) {
+                p++;
+            }
+            if (skipped_duration && *p) {
+                snprintf(cur, sizeof(cur), "%s", p);
+                unwrapped_any = true;
+                continue;
+            }
+            break;
+        }
+        if (strcmp(tok, "sh") == 0 || strcmp(tok, "bash") == 0 || strcmp(tok, "zsh") == 0 ||
+            strcmp(tok, "dash") == 0 || strcmp(tok, "ash") == 0) {
+            char opt[128];
+            bool saw_c = false;
+            while (extract_next_shell_token(&p, opt, sizeof(opt))) {
+                if (strcmp(opt, "--") == 0) {
+                    break;
+                }
+                if (opt[0] != '-') {
+                    break;
+                }
+                if (opt[1] == '-') {
+                    if (strcmp(opt, "--login") == 0 || strcmp(opt, "--noprofile") == 0 ||
+                        strcmp(opt, "--norc") == 0) {
+                        continue;
+                    }
+                    break;
+                }
+                if (strchr(opt + 1, 'c') != NULL) {
+                    saw_c = true;
+                    break;
+                }
+            }
+            if (saw_c) {
+                char inner[2048];
+                if (extract_next_shell_token(&p, inner, sizeof(inner)) && inner[0]) {
+                    snprintf(cur, sizeof(cur), "%s", inner);
+                    unwrapped_any = true;
+                    if (out_was_shell_c) {
+                        *out_was_shell_c = true;
+                    }
+                    continue;
+                }
+            }
+            break;
+        }
+        break;
+    }
+
+    if (unwrapped_any) {
+        snprintf(out, cap, "%s", cur);
+    } else {
+        out[0] = '\0';
+    }
+    return unwrapped_any;
+}
+
+static bool
+cmd_contains_flag_token(const char* cmd, const char* flag)
+{
+    if (!cmd || !flag || !flag[0]) {
+        return false;
+    }
+    size_t flen = strlen(flag);
+    const char* p = cmd;
+    while ((p = strstr(p, flag)) != NULL) {
+        bool left_ok = (p == cmd || isspace((unsigned char)p[-1]));
+        bool right_ok = (p[flen] == '\0' || isspace((unsigned char)p[flen]) || p[flen] == '=');
+        if (left_ok && right_ok) {
+            return true;
+        }
+        p += flen;
+    }
+    return false;
+}
+
+static bool
+is_dangerous_command_text(const char* command)
+{
+    if (!command || !command[0]) {
         return false;
     }
     static const char* const k_danger[] = {
-        "rm -rf",
-        "rm -fr",
-        "sudo ",
-        "chmod 777",
-        "git push",
-        "git reset --hard",
-        "git clean -fd",
-        "curl ",
-        "wget ",
-        "ssh ",
-        "scp ",
-        "dd ",
-        "mkfs",
-        ":(){",
+        "rm -rf",       "rm -fr",      "rm -r ",     "rm --recursive",
+        "sudo ",        "su ",         "doas ",      "chmod 777",
+        "chmod -R",     "chown ",      "git push",   "git reset --hard",
+        "git clean -f", "git clean -d","curl ",      "wget ",
+        "nc ",          "ncat ",       "ssh ",       "scp ",
+        "rsync ",       "dd ",         "mkfs",       "fdisk",
+        "parted",       "kill -9",     "pkill ",     "killall ",
+        "npm publish",  "cargo publish","twine upload","eval ",
+        ":(){",         "python -c",   "python3 -c", "perl -e",
+        "node -e",      "ruby -e",
     };
     for (size_t i = 0; i < sizeof(k_danger) / sizeof(k_danger[0]); i++) {
         if (strcasestr(command, k_danger[i]) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool
+is_dangerous_command(const char* command)
+{
+    if (!command || !command[0]) {
+        return false;
+    }
+    if (is_dangerous_command_text(command)) {
+        return true;
+    }
+    char norm[2048];
+    normalize_leading_binary(command, norm, sizeof(norm));
+    if (norm[0] && is_dangerous_command_text(norm)) {
+        return true;
+    }
+    char unwrapped[2048];
+    if (unwrap_shell_wrapper(command, unwrapped, sizeof(unwrapped), NULL) && unwrapped[0]) {
+        if (is_dangerous_command_text(unwrapped)) {
+            return true;
+        }
+        normalize_leading_binary(unwrapped, norm, sizeof(norm));
+        if (norm[0] && is_dangerous_command_text(norm)) {
             return true;
         }
     }
@@ -1445,26 +1833,72 @@ is_safe_readonly_command(const char* command)
     if (!command || !command[0]) {
         return false;
     }
-    /* Reject shell chaining / redirections as safe read-only. */
-    if (strpbrk(command, ";|><`$") != NULL || strstr(command, "&&") != NULL ||
+    /* Reject shell chaining / redirections / newlines as safe read-only. */
+    if (strpbrk(command, ";|><`$\n") != NULL || strstr(command, "&&") != NULL ||
         strstr(command, "||") != NULL) {
         return false;
     }
-    while (*command && isspace((unsigned char)*command)) {
-        command++;
+    char norm[2048];
+    normalize_leading_binary(command, norm, sizeof(norm));
+    const char* cmd = norm[0] ? norm : command;
+    while (*cmd && isspace((unsigned char)*cmd)) {
+        cmd++;
     }
+    if (!cmd[0]) {
+        return false;
+    }
+
+    if (strncmp(cmd, "find", 4) == 0 && (cmd[4] == '\0' || isspace((unsigned char)cmd[4]))) {
+        static const char* const k_find_unsafe[] = {
+            "-exec", "-execdir", "-ok", "-okdir", "-delete",
+            "-fls", "-fprint", "-fprintf", "-fprint0",
+        };
+        for (size_t i = 0; i < sizeof(k_find_unsafe) / sizeof(k_find_unsafe[0]); i++) {
+            if (cmd_contains_flag_token(cmd, k_find_unsafe[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    if ((strncmp(cmd, "rg ", 3) == 0 || strncmp(cmd, "grep ", 5) == 0)) {
+        if (cmd_contains_flag_token(cmd, "--pre") || cmd_contains_flag_token(cmd, "--pre-glob")) {
+            return false;
+        }
+        return true;
+    }
+
+    if (strncmp(cmd, "git ", 4) == 0) {
+        if (cmd_contains_flag_token(cmd, "--output") || cmd_contains_flag_token(cmd, "-c")) {
+            return false;
+        }
+        if (strncmp(cmd, "git branch", 10) == 0 &&
+            (cmd[10] == '\0' || isspace((unsigned char)cmd[10]))) {
+            static const char* const k_branch_mut[] = {
+                "-d", "-D", "-m", "-M", "-c", "-C", "-f",
+                "--delete", "--move", "--copy", "--force",
+                "--set-upstream-to", "--unset-upstream",
+            };
+            for (size_t i = 0; i < sizeof(k_branch_mut) / sizeof(k_branch_mut[0]); i++) {
+                if (cmd_contains_flag_token(cmd, k_branch_mut[i])) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
     static const char* const k_safe_prefixes[] = {
         "ls",         "pwd",       "cat ",      "head ",      "tail ",
-        "wc ",        "rg ",       "grep ",     "find ",      "echo ",
-        "uname",      "which ",    "git status", "git diff",  "git log",
-        "git branch", "git show",  "git rev-parse", "tree",   "stat ",
-        "file ",
+        "wc ",        "echo ",     "uname",     "which ",     "git status",
+        "git diff",   "git log",   "git show",  "git rev-parse", "tree",
+        "stat ",      "file ",
     };
     for (size_t i = 0; i < sizeof(k_safe_prefixes) / sizeof(k_safe_prefixes[0]); i++) {
         size_t len = strlen(k_safe_prefixes[i]);
-        if (strncmp(command, k_safe_prefixes[i], len) == 0) {
-            if (k_safe_prefixes[i][len - 1] == ' ' || command[len] == '\0' ||
-                isspace((unsigned char)command[len])) {
+        if (strncmp(cmd, k_safe_prefixes[i], len) == 0) {
+            if (k_safe_prefixes[i][len - 1] == ' ' || cmd[len] == '\0' ||
+                isspace((unsigned char)cmd[len])) {
                 return true;
             }
         }
@@ -1567,14 +2001,17 @@ skip_leading_env_assignments(const char* seg)
 }
 
 static ai_exec_rule_action_t
-match_single_segment_locked(const char* seg)
+match_raw_segment_locked(const char* seg, char* out_just, size_t just_cap)
 {
-    const char* p = skip_leading_env_assignments(seg);
+    char norm[2048];
+    normalize_leading_binary(seg, norm, sizeof(norm));
+    const char* p = norm[0] ? norm : skip_leading_env_assignments(seg);
     if (!p || !p[0]) {
         return AI_EXEC_RULE_NONE;
     }
     ai_exec_rule_action_t best_action = AI_EXEC_RULE_NONE;
     size_t                best_len = 0;
+    const char*           best_just = NULL;
     for (size_t i = 0; i < s_exec_rules_count; i++) {
         const char* pfx = s_exec_rules[i].prefix;
         size_t      plen = strlen(pfx);
@@ -1587,30 +2024,158 @@ match_single_segment_locked(const char* seg)
             if (act > best_action || (act == best_action && plen > best_len)) {
                 best_action = act;
                 best_len = plen;
+                best_just = s_exec_rules[i].justification;
             }
+        }
+    }
+    if (out_just && just_cap > 0) {
+        if (best_action != AI_EXEC_RULE_NONE && best_just && best_just[0]) {
+            snprintf(out_just, just_cap, "%s", best_just);
+        } else {
+            out_just[0] = '\0';
         }
     }
     return best_action;
 }
 
-ai_exec_rule_action_t
-coding_exec_policy_match_rule(const char* command)
+static ai_exec_rule_action_t
+match_single_segment_locked(const char* seg, char* out_just, size_t just_cap)
 {
+    char outer_just[160] = {0};
+    ai_exec_rule_action_t act = match_raw_segment_locked(seg, outer_just, sizeof(outer_just));
+    char inner[2048];
+    bool was_shell_c = false;
+    if (unwrap_shell_wrapper(seg, inner, sizeof(inner), &was_shell_c) && inner[0]) {
+        /* Scan inner command segments so `bash -c "npm publish"` still hits forbid/prompt */
+        char        inner_best_just[160] = {0};
+        ai_exec_rule_action_t inner_act = AI_EXEC_RULE_NONE;
+        bool        saw = false;
+        bool        all_allow = true;
+        char        quote = 0;
+        const char* q = inner;
+        const char* start = inner;
+        for (;;) {
+            bool   at_end = (*q == '\0');
+            bool   is_sep = false;
+            size_t sep_len = 0;
+            if (!at_end) {
+                if (quote) {
+                    if (*q == '\\' && quote == '"' && q[1]) {
+                        q += 2;
+                        continue;
+                    }
+                    if (*q == quote) {
+                        quote = 0;
+                    }
+                    q++;
+                    continue;
+                }
+                if (*q == '\\' && q[1]) {
+                    q += 2;
+                    continue;
+                }
+                if (*q == '\'' || *q == '"') {
+                    quote = *q++;
+                    continue;
+                }
+                if (q[0] == '&' && q[1] == '&') {
+                    is_sep = true;
+                    sep_len = 2;
+                } else if (q[0] == '|' && q[1] == '|') {
+                    is_sep = true;
+                    sep_len = 2;
+                } else if (*q == ';' || *q == '|' || *q == '\n') {
+                    is_sep = true;
+                    sep_len = 1;
+                }
+            }
+            if (at_end || is_sep) {
+                size_t slen = (size_t)(q - start);
+                const char* ts = start;
+                while (slen > 0 && isspace((unsigned char)*ts)) {
+                    ts++;
+                    slen--;
+                }
+                while (slen > 0 && isspace((unsigned char)ts[slen - 1])) {
+                    slen--;
+                }
+                if (slen > 0) {
+                    char* sbuf = (char*)malloc(slen + 1);
+                    if (sbuf) {
+                        memcpy(sbuf, ts, slen);
+                        sbuf[slen] = '\0';
+                        char sj[160] = {0};
+                        ai_exec_rule_action_t sa = match_raw_segment_locked(sbuf, sj, sizeof(sj));
+                        free(sbuf);
+                        saw = true;
+                        if (sa == AI_EXEC_RULE_FORBID) {
+                            inner_act = AI_EXEC_RULE_FORBID;
+                            snprintf(inner_best_just, sizeof(inner_best_just), "%s", sj);
+                            break;
+                        }
+                        if (sa == AI_EXEC_RULE_PROMPT && inner_act < AI_EXEC_RULE_PROMPT) {
+                            inner_act = AI_EXEC_RULE_PROMPT;
+                            snprintf(inner_best_just, sizeof(inner_best_just), "%s", sj);
+                        }
+                        if (sa != AI_EXEC_RULE_ALLOW) {
+                            all_allow = false;
+                        }
+                    }
+                }
+                if (at_end) {
+                    break;
+                }
+                q += sep_len;
+                start = q;
+                continue;
+            }
+            q++;
+        }
+        if (inner_act == AI_EXEC_RULE_NONE && saw && all_allow && !was_shell_c) {
+            inner_act = AI_EXEC_RULE_ALLOW;
+        }
+        /* Never downgrade FORBID/PROMPT; never auto-allow shell -c from inner alone */
+        if (inner_act == AI_EXEC_RULE_FORBID ||
+            (inner_act == AI_EXEC_RULE_PROMPT && act < AI_EXEC_RULE_PROMPT) ||
+            (inner_act == AI_EXEC_RULE_ALLOW && act == AI_EXEC_RULE_NONE && !was_shell_c)) {
+            act = inner_act;
+            if (inner_best_just[0]) {
+                snprintf(outer_just, sizeof(outer_just), "%s", inner_best_just);
+            }
+        }
+    }
+    if (out_just && just_cap > 0) {
+        snprintf(out_just, just_cap, "%s", outer_just);
+    }
+    return act;
+}
+
+ai_exec_rule_action_t
+coding_exec_policy_match_rule_ex(const char* command,
+                                 char*       out_justification,
+                                 size_t      just_cap)
+{
+    if (out_justification && just_cap > 0) {
+        out_justification[0] = '\0';
+    }
     if (!command || !command[0]) {
         return AI_EXEC_RULE_NONE;
     }
-    bool   saw_segment = false;
-    bool   all_allow = true;
-    bool   any_prompt = false;
-    bool   any_forbid = false;
-    char   quote = 0;
+    bool        saw_segment = false;
+    bool        all_allow = true;
+    bool        any_prompt = false;
+    bool        any_forbid = false;
+    char        forbid_just[160] = {0};
+    char        prompt_just[160] = {0};
+    char        allow_just[160] = {0};
+    char        quote = 0;
     const char* p = command;
     const char* seg_start = command;
 
     pthread_mutex_lock(&s_exec_rules_lock);
     for (;;) {
-        bool at_end = (*p == '\0');
-        bool is_sep = false;
+        bool   at_end = (*p == '\0');
+        bool   is_sep = false;
         size_t sep_len = 0;
 
         if (!at_end) {
@@ -1660,15 +2225,24 @@ coding_exec_policy_match_rule(const char* command)
                 if (seg) {
                     memcpy(seg, ts, slen);
                     seg[slen] = '\0';
-                    ai_exec_rule_action_t act = match_single_segment_locked(seg);
+                    char                  seg_just[160] = {0};
+                    ai_exec_rule_action_t act =
+                        match_single_segment_locked(seg, seg_just, sizeof(seg_just));
                     free(seg);
                     saw_segment = true;
                     if (act == AI_EXEC_RULE_FORBID) {
                         any_forbid = true;
+                        snprintf(forbid_just, sizeof(forbid_just), "%s", seg_just);
                         break;
                     }
                     if (act == AI_EXEC_RULE_PROMPT) {
                         any_prompt = true;
+                        if (!prompt_just[0] && seg_just[0]) {
+                            snprintf(prompt_just, sizeof(prompt_just), "%s", seg_just);
+                        }
+                    }
+                    if (act == AI_EXEC_RULE_ALLOW && !allow_just[0] && seg_just[0]) {
+                        snprintf(allow_just, sizeof(allow_just), "%s", seg_just);
                     }
                     if (act != AI_EXEC_RULE_ALLOW) {
                         all_allow = false;
@@ -1687,15 +2261,396 @@ coding_exec_policy_match_rule(const char* command)
     pthread_mutex_unlock(&s_exec_rules_lock);
 
     if (any_forbid) {
+        if (out_justification && just_cap > 0) {
+            snprintf(out_justification, just_cap, "%s", forbid_just);
+        }
         return AI_EXEC_RULE_FORBID;
     }
     if (any_prompt) {
+        if (out_justification && just_cap > 0) {
+            snprintf(out_justification, just_cap, "%s", prompt_just);
+        }
         return AI_EXEC_RULE_PROMPT;
     }
     if (saw_segment && all_allow) {
+        if (out_justification && just_cap > 0) {
+            snprintf(out_justification, just_cap, "%s", allow_just);
+        }
         return AI_EXEC_RULE_ALLOW;
     }
     return AI_EXEC_RULE_NONE;
+}
+
+ai_exec_rule_action_t
+coding_exec_policy_match_rule(const char* command)
+{
+    return coding_exec_policy_match_rule_ex(command, NULL, 0);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Codex Starlark-subset .rules parser (prefix_rule)                          */
+/* -------------------------------------------------------------------------- */
+
+static void
+rules_skip_ws_and_comments(const char** pp)
+{
+    const char* p = *pp;
+    while (*p) {
+        if (isspace((unsigned char)*p)) {
+            p++;
+            continue;
+        }
+        if (*p == '#') {
+            while (*p && *p != '\n') {
+                p++;
+            }
+            continue;
+        }
+        break;
+    }
+    *pp = p;
+}
+
+static bool
+rules_parse_quoted_string(const char** pp, char* out, size_t cap)
+{
+    rules_skip_ws_and_comments(pp);
+    const char* p = *pp;
+    if (*p != '"' && *p != '\'') {
+        return false;
+    }
+    char   q = *p++;
+    size_t pos = 0;
+    while (*p && *p != q) {
+        char ch = *p++;
+        if (ch == '\\' && *p) {
+            char esc = *p++;
+            if (esc == 'n') {
+                ch = '\n';
+            } else if (esc == 't') {
+                ch = '\t';
+            } else {
+                ch = esc;
+            }
+        }
+        if (out && pos + 1 < cap) {
+            out[pos++] = ch;
+        }
+    }
+    if (*p != q) {
+        return false;
+    }
+    p++;
+    if (out && cap > 0) {
+        out[pos] = '\0';
+    }
+    *pp = p;
+    return true;
+}
+
+static void
+rules_skip_balanced_brackets(const char** pp)
+{
+    const char* p = *pp;
+    if (*p != '[') {
+        return;
+    }
+    int  depth = 0;
+    char quote = 0;
+    while (*p) {
+        if (quote) {
+            if (*p == '\\' && p[1]) {
+                p += 2;
+                continue;
+            }
+            if (*p == quote) {
+                quote = 0;
+            }
+            p++;
+            continue;
+        }
+        if (*p == '#') {
+            while (*p && *p != '\n') {
+                p++;
+            }
+            continue;
+        }
+        if (*p == '"' || *p == '\'') {
+            quote = *p++;
+            continue;
+        }
+        if (*p == '[') {
+            depth++;
+        } else if (*p == ']') {
+            depth--;
+            if (depth == 0) {
+                p++;
+                break;
+            }
+        }
+        p++;
+    }
+    *pp = p;
+}
+
+static int
+rules_filename_cmp(const void* a, const void* b)
+{
+    const char* const* sa = (const char* const*)a;
+    const char* const* sb = (const char* const*)b;
+    return strcmp(*sa, *sb);
+}
+
+size_t
+coding_exec_policy_parse_rules_file(const char*            path,
+                                    ai_exec_policy_rule_t* out_rules,
+                                    size_t                 max_rules)
+{
+    if (!path || !path[0] || !out_rules || max_rules == 0) {
+        return 0;
+    }
+    FILE* fp = fopen(path, "rb");
+    if (!fp) {
+        return 0;
+    }
+    struct stat st;
+    if (fstat(fileno(fp), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+        st.st_size > 512 * 1024) {
+        fclose(fp);
+        return 0;
+    }
+    char* buf = (char*)malloc((size_t)st.st_size + 1);
+    if (!buf) {
+        fclose(fp);
+        return 0;
+    }
+    size_t nread = fread(buf, 1, (size_t)st.st_size, fp);
+    fclose(fp);
+    buf[nread] = '\0';
+
+    size_t      added = 0;
+    const char* p = buf;
+    while (*p && added < max_rules) {
+        rules_skip_ws_and_comments(&p);
+        if (!*p) {
+            break;
+        }
+        if (strncmp(p, "prefix_rule", 11) == 0 &&
+            !(isalnum((unsigned char)p[11]) || p[11] == '_')) {
+            p += 11;
+            rules_skip_ws_and_comments(&p);
+            if (*p != '(') {
+                continue;
+            }
+            p++;
+
+            char                  combos[32][128];
+            size_t                combo_count = 0;
+            ai_exec_rule_action_t action = AI_EXEC_RULE_NONE;
+            char                  justification[160] = {0};
+
+            while (*p) {
+                rules_skip_ws_and_comments(&p);
+                if (*p == ')') {
+                    p++;
+                    break;
+                }
+                if (*p == ',') {
+                    p++;
+                    continue;
+                }
+                /* Parse keyword identifier */
+                const char* kstart = p;
+                while (*p && (isalnum((unsigned char)*p) || *p == '_')) {
+                    p++;
+                }
+                size_t klen = (size_t)(p - kstart);
+                if (klen == 0) {
+                    p++;
+                    continue;
+                }
+                char key[64] = {0};
+                if (klen < sizeof(key)) {
+                    memcpy(key, kstart, klen);
+                }
+                rules_skip_ws_and_comments(&p);
+                if (*p != '=') {
+                    continue;
+                }
+                p++;
+                rules_skip_ws_and_comments(&p);
+
+                if (strcmp(key, "pattern") == 0 && *p == '[') {
+                    p++;
+                    combo_count = 1;
+                    combos[0][0] = '\0';
+                    while (*p) {
+                        rules_skip_ws_and_comments(&p);
+                        if (*p == ']') {
+                            p++;
+                            break;
+                        }
+                        if (*p == ',') {
+                            p++;
+                            continue;
+                        }
+                        char   alts[16][64];
+                        size_t alt_cnt = 0;
+                        if (*p == '[') {
+                            p++;
+                            while (*p) {
+                                rules_skip_ws_and_comments(&p);
+                                if (*p == ']') {
+                                    p++;
+                                    break;
+                                }
+                                if (*p == ',') {
+                                    p++;
+                                    continue;
+                                }
+                                char s[64] = {0};
+                                if (!rules_parse_quoted_string(&p, s, sizeof(s))) {
+                                    break;
+                                }
+                                if (s[0] && alt_cnt < 16) {
+                                    snprintf(alts[alt_cnt++], sizeof(alts[0]), "%s", s);
+                                }
+                            }
+                        } else if (*p == '"' || *p == '\'') {
+                            char s[64] = {0};
+                            if (rules_parse_quoted_string(&p, s, sizeof(s)) && s[0]) {
+                                snprintf(alts[alt_cnt++], sizeof(alts[0]), "%s", s);
+                            }
+                        } else {
+                            break;
+                        }
+                        if (alt_cnt == 0) {
+                            continue;
+                        }
+                        char   next_combos[32][128];
+                        size_t next_cnt = 0;
+                        for (size_t ci = 0; ci < combo_count && next_cnt < 32; ci++) {
+                            size_t clen = strnlen(combos[ci], sizeof(combos[0]) - 1);
+                            for (size_t ai = 0; ai < alt_cnt && next_cnt < 32; ai++) {
+                                size_t alen = strnlen(alts[ai], sizeof(alts[0]) - 1);
+                                char*  dst = next_combos[next_cnt++];
+                                size_t dpos = 0;
+                                if (clen > 0) {
+                                    size_t copy_c = clen < sizeof(next_combos[0]) - 1 ? clen : sizeof(next_combos[0]) - 1;
+                                    memcpy(dst, combos[ci], copy_c);
+                                    dpos = copy_c;
+                                    if (dpos + 1 < sizeof(next_combos[0])) {
+                                        dst[dpos++] = ' ';
+                                    }
+                                }
+                                size_t rem = (dpos + 1 < sizeof(next_combos[0])) ? (sizeof(next_combos[0]) - 1 - dpos) : 0;
+                                size_t copy_a = alen < rem ? alen : rem;
+                                if (copy_a > 0) {
+                                    memcpy(dst + dpos, alts[ai], copy_a);
+                                    dpos += copy_a;
+                                }
+                                dst[dpos] = '\0';
+                            }
+                        }
+                        combo_count = next_cnt;
+                        for (size_t ci = 0; ci < combo_count; ci++) {
+                            memcpy(combos[ci], next_combos[ci], sizeof(combos[0]));
+                            combos[ci][sizeof(combos[0]) - 1] = '\0';
+                        }
+                    }
+                } else if (strcmp(key, "decision") == 0) {
+                    char dec[32] = {0};
+                    if (rules_parse_quoted_string(&p, dec, sizeof(dec))) {
+                        if (strcasecmp(dec, "allow") == 0) {
+                            action = AI_EXEC_RULE_ALLOW;
+                        } else if (strcasecmp(dec, "prompt") == 0) {
+                            action = AI_EXEC_RULE_PROMPT;
+                        } else if (strcasecmp(dec, "forbidden") == 0 ||
+                                   strcasecmp(dec, "forbid") == 0) {
+                            action = AI_EXEC_RULE_FORBID;
+                        }
+                    }
+                } else if (strcmp(key, "justification") == 0) {
+                    (void)rules_parse_quoted_string(&p, justification, sizeof(justification));
+                } else if (*p == '[') {
+                    rules_skip_balanced_brackets(&p);
+                } else if (*p == '"' || *p == '\'') {
+                    char dummy[8];
+                    (void)rules_parse_quoted_string(&p, dummy, sizeof(dummy));
+                }
+            }
+
+            if (action != AI_EXEC_RULE_NONE && combo_count > 0) {
+                for (size_t ci = 0; ci < combo_count && added < max_rules; ci++) {
+                    if (!combos[ci][0]) {
+                        continue;
+                    }
+                    memcpy(out_rules[added].prefix,
+                           combos[ci],
+                           sizeof(out_rules[added].prefix) - 1);
+                    out_rules[added].prefix[sizeof(out_rules[added].prefix) - 1] = '\0';
+                    out_rules[added].action = action;
+                    snprintf(out_rules[added].justification,
+                             sizeof(out_rules[added].justification),
+                             "%s",
+                             justification);
+                    added++;
+                }
+            }
+            continue;
+        }
+        /* Advance to next line if unrecognized token */
+        while (*p && *p != '\n') {
+            p++;
+        }
+    }
+
+    free(buf);
+    return added;
+}
+
+size_t
+coding_exec_policy_load_rules_dir(const char*            dir_path,
+                                  ai_exec_policy_rule_t* out_rules,
+                                  size_t                 max_rules)
+{
+    if (!dir_path || !dir_path[0] || !out_rules || max_rules == 0) {
+        return 0;
+    }
+    DIR* d = opendir(dir_path);
+    if (!d) {
+        return 0;
+    }
+    char*  names[64];
+    size_t nfiles = 0;
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL && nfiles < 64) {
+        size_t len = strlen(ent->d_name);
+        if (len > 6 && strcmp(ent->d_name + len - 6, ".rules") == 0) {
+            names[nfiles] = strdup(ent->d_name);
+            if (names[nfiles]) {
+                nfiles++;
+            }
+        }
+    }
+    closedir(d);
+
+    if (nfiles > 1) {
+        qsort(names, nfiles, sizeof(char*), rules_filename_cmp);
+    }
+
+    size_t total = 0;
+    for (size_t i = 0; i < nfiles && total < max_rules; i++) {
+        char full[PATH_MAX];
+        if (snprintf(full, sizeof(full), "%s/%s", dir_path, names[i]) < (int)sizeof(full)) {
+            total += coding_exec_policy_parse_rules_file(
+                full, out_rules + total, max_rules - total);
+        }
+    }
+    for (size_t i = 0; i < nfiles; i++) {
+        free(names[i]);
+    }
+    return total;
 }
 
 static bool
@@ -1760,14 +2715,19 @@ coding_exec_policy_evaluate(const char*                  tool_name,
             snprintf(out->prefix_key, sizeof(out->prefix_key), "shell:%s", prefix[0] ? prefix : "cmd");
         }
 
-        ai_exec_rule_action_t ract = coding_exec_policy_match_rule(cmd);
+        ai_exec_rule_action_t ract =
+            coding_exec_policy_match_rule_ex(cmd, out->justification, sizeof(out->justification));
         out->matched_rule = ract;
         out->is_dangerous = allow_net || is_dangerous_command(cmd);
         out->is_safe_readonly = is_safe_readonly_command(cmd);
 
         if (ract == AI_EXEC_RULE_FORBID) {
             out->needs_approval = true;
-            snprintf(out->reason, sizeof(out->reason), "Command forbidden by exec_policy rule");
+            snprintf(out->reason,
+                     sizeof(out->reason),
+                     "%s",
+                     out->justification[0] ? out->justification
+                                           : "Command forbidden by exec_policy rule");
             return;
         }
 
@@ -1777,7 +2737,11 @@ coding_exec_policy_evaluate(const char*                  tool_name,
 
         if (ract == AI_EXEC_RULE_PROMPT) {
             out->needs_approval = true;
-            snprintf(out->reason, sizeof(out->reason), "Approval required by exec_policy rule");
+            snprintf(out->reason,
+                     sizeof(out->reason),
+                     "%s",
+                     out->justification[0] ? out->justification
+                                           : "Approval required by exec_policy rule");
             return;
         }
 

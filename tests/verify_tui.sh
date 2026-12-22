@@ -282,34 +282,42 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     print("PTY exec non-TUI regression test PASSED.")
 PY
 
+assert_cmd_contains() {
+  local pat="$1"
+  shift
+  local out
+  out="$("$@")"
+  grep -q -- "$pat" <<<"$out"
+}
+
 echo "[3/6] Testing non-TTY plain REPL fallback & vibe commands..."
 OUT_PLAIN="$(printf '/help\n/mode auto\n/status\n!echo plain_vibe_ok\n/sessions\n/exit\n' | ./build/pico-agent cli --cwd "$ROOT")"
-echo "$OUT_PLAIN" | grep -q "pico-agent cli"
-echo "$OUT_PLAIN" | grep -q -- "--plain"
-echo "$OUT_PLAIN" | grep -q "Mode: auto"
-echo "$OUT_PLAIN" | grep -q "Session:"
-echo "$OUT_PLAIN" | grep -q "plain_vibe_ok"
+grep -q "pico-agent cli" <<<"$OUT_PLAIN"
+grep -q -- "--plain" <<<"$OUT_PLAIN"
+grep -q "Mode: auto" <<<"$OUT_PLAIN"
+grep -q "Session:" <<<"$OUT_PLAIN"
+grep -q "plain_vibe_ok" <<<"$OUT_PLAIN"
 
 echo "[4/6] Testing explicit --plain flag..."
 OUT_FLAG="$(printf '/help\n/exit\n' | ./build/pico-agent cli --cwd "$ROOT" --plain)"
-echo "$OUT_FLAG" | grep -q "pico-agent cli"
+grep -q "pico-agent cli" <<<"$OUT_FLAG"
 
 echo "[5/6] Testing exec/cli/resume/fork/review/mcp --help, mcp CRUD, and exec automation..."
-./build/pico-agent cli --help | grep -q -- "--continue"
-./build/pico-agent exec --help | grep -q -- "--output-schema"
-./build/pico-agent resume --help | grep -q -- "--last"
-./build/pico-agent fork --help | grep -q -- "--last"
-./build/pico-agent review --help | grep -q -- "--uncommitted"
-./build/pico-agent mcp --help | grep -q -- "add"
-./build/pico-agent sandbox --help | grep -q -- "--env-policy"
-./build/pico-agent config --help | grep -q -- "profiles"
-./build/pico-agent completion bash | grep -q "sessions"
-./build/pico-agent completion zsh | grep -q "config"
-./build/pico-agent completion fish | grep -q "apply"
-./build/pico-agent apply --help | grep -q -- "--check"
-./build/pico-agent sessions --help | grep -q -- "rename"
-./build/pico-agent mcp --help | grep -q -- "--bearer-env"
-./build/pico-agent config --help | grep -q -- "trust"
+assert_cmd_contains "--continue" ./build/pico-agent cli --help
+assert_cmd_contains "--output-schema" ./build/pico-agent exec --help
+assert_cmd_contains "--last" ./build/pico-agent resume --help
+assert_cmd_contains "--last" ./build/pico-agent fork --help
+assert_cmd_contains "--uncommitted" ./build/pico-agent review --help
+assert_cmd_contains "add" ./build/pico-agent mcp --help
+assert_cmd_contains "--env-policy" ./build/pico-agent sandbox --help
+assert_cmd_contains "profiles" ./build/pico-agent config --help
+assert_cmd_contains "sessions" ./build/pico-agent completion bash
+assert_cmd_contains "config" ./build/pico-agent completion zsh
+assert_cmd_contains "apply" ./build/pico-agent completion fish
+assert_cmd_contains "--check" ./build/pico-agent apply --help
+assert_cmd_contains "rename" ./build/pico-agent sessions --help
+assert_cmd_contains "--bearer-env" ./build/pico-agent mcp --help
+assert_cmd_contains "trust" ./build/pico-agent config --help
 
 python3 - "$ROOT" <<'PY'
 import json
@@ -582,6 +590,18 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
         assert r.returncode == 0 and json.loads(r.stdout)["decision"] == "prompt", r.stdout + r.stderr
         r = subprocess.run([bin_path, "execpolicy", "check", "-C", ws, "--rule", "forbid:npm publish", "--json", "--", "npm", "publish"], env=env, capture_output=True, text=True)
         assert r.returncode == 0 and json.loads(r.stdout)["decision"] == "forbid", r.stdout + r.stderr
+
+        # execpolicy check --rules <file> (Codex prefix_rule + justification)
+        rfile = os.path.join(td, "custom.rules")
+        with open(rfile, "w") as f:
+            f.write('prefix_rule(pattern=["cargo", ["check", "test"]], decision="allow", justification="Safe cargo")\n'
+                    'prefix_rule(pattern=["npm", "publish"], decision="forbidden", justification="Blocked release")\n')
+        r = subprocess.run([bin_path, "execpolicy", "check", "-C", ws, "--rules", rfile, "--json", "--", "cargo", "test"], env=env, capture_output=True, text=True)
+        j = json.loads(r.stdout)
+        assert r.returncode == 0 and j["decision"] == "allow" and j["justification"] == "Safe cargo", r.stdout + r.stderr
+        r = subprocess.run([bin_path, "execpolicy", "check", "-C", ws, "--rules", rfile, "--json", "--", "bash", "-c", "npm publish"], env=env, capture_output=True, text=True)
+        j = json.loads(r.stdout)
+        assert r.returncode == 0 and j["decision"] == "forbid" and j["justification"] == "Blocked release", r.stdout + r.stderr
 
         # login --with-api-key, auth status --json (masked), logout
         r = subprocess.run([bin_path, "login", "--with-api-key", "--provider", "openai", "--model", "gpt-5-codex"], input="sk-test-secret-9876\n", env=env, capture_output=True, text=True)

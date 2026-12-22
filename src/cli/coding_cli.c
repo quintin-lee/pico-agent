@@ -3743,7 +3743,7 @@ pico_cli_run_completion(int argc, char** argv)
                "  if [[ ${COMP_CWORD} -eq 1 ]]; then\n"
                "    COMPREPLY=( $(compgen -W \"serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features app-server runner\" -- \"${cur}\") )\n"
                "  else\n"
-               "    COMPREPLY=( $(compgen -W \"-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --env --header --bearer-env --with-api-key --base-url --rule --allow-network --ephemeral --json --thinking --plain --version --help\" -- \"${cur}\") )\n"
+               "    COMPREPLY=( $(compgen -W \"-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --env --header --bearer-env --with-api-key --base-url --rule --rules --rules-file --allow-network --ephemeral --json --thinking --plain --version --help\" -- \"${cur}\") )\n"
                "  fi\n"
                "}\n"
                "complete -F _pico_agent_completions pico-agent\n");
@@ -3753,7 +3753,7 @@ pico_cli_run_completion(int argc, char** argv)
         printf("#compdef pico-agent\n"
                "_pico_agent() {\n"
                "  local -a cmds=(serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features app-server runner)\n"
-               "  local -a flags=(-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --env --header --bearer-env --with-api-key --base-url --rule --allow-network --ephemeral --json --thinking --plain --version --help)\n"
+               "  local -a flags=(-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --env --header --bearer-env --with-api-key --base-url --rule --rules --rules-file --allow-network --ephemeral --json --thinking --plain --version --help)\n"
                "  if (( CURRENT == 2 )); then\n"
                "    _describe 'command' cmds\n"
                "  else\n"
@@ -3913,7 +3913,7 @@ pico_cli_run_execpolicy(int argc, char** argv)
 {
     if (argc < 1 || strcmp(argv[0], "--help") == 0 || strcmp(argv[0], "-h") == 0) {
         printf("Usage: pico-agent execpolicy check [-C <dir>] [-s <sandbox>] [-a <approval>] "
-               "[--allow-network] [--rule <allow|prompt|forbid>:<prefix>]... [--json] -- <command...>\n");
+               "[--allow-network] [--rules <file>]... [--rule <allow|prompt|forbid>:<prefix>]... [--json] -- <command...>\n");
         return argc < 1 ? 1 : 0;
     }
     if (strcmp(argv[0], "check") != 0) {
@@ -3928,7 +3928,7 @@ pico_cli_run_execpolicy(int argc, char** argv)
     bool                  has_approval = false;
     bool                  allow_network = false;
     bool                  json_out = false;
-    ai_exec_policy_rule_t inline_rules[16];
+    ai_exec_policy_rule_t inline_rules[AI_MAX_EXEC_POLICY_RULES];
     size_t                inline_cnt = 0;
     int                   cmd_idx = -1;
 
@@ -3939,7 +3939,7 @@ pico_cli_run_execpolicy(int argc, char** argv)
             break;
         } else if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
             printf("Usage: pico-agent execpolicy check [-C <dir>] [-s <sandbox>] [-a <approval>] "
-                   "[--allow-network] [--rule <allow|prompt|forbid>:<prefix>]... [--json] -- <command...>\n");
+                   "[--allow-network] [--rules <file>]... [--rule <allow|prompt|forbid>:<prefix>]... [--json] -- <command...>\n");
             return 0;
         } else if ((strcmp(a, "-C") == 0 || strcmp(a, "--cwd") == 0) && i + 1 < argc) {
             cwd = argv[++i];
@@ -3953,10 +3953,16 @@ pico_cli_run_execpolicy(int argc, char** argv)
             allow_network = true;
         } else if (strcmp(a, "--json") == 0) {
             json_out = true;
+        } else if ((strcmp(a, "--rules") == 0 || strcmp(a, "--rules-file") == 0) && i + 1 < argc) {
+            const char* rpath = argv[++i];
+            if (inline_cnt < AI_MAX_EXEC_POLICY_RULES) {
+                inline_cnt += coding_exec_policy_parse_rules_file(
+                    rpath, inline_rules + inline_cnt, AI_MAX_EXEC_POLICY_RULES - inline_cnt);
+            }
         } else if (strcmp(a, "--rule") == 0 && i + 1 < argc) {
             const char* spec = argv[++i];
             const char* colon = strchr(spec, ':');
-            if (!colon || colon == spec || !colon[1] || inline_cnt >= 16) {
+            if (!colon || colon == spec || !colon[1] || inline_cnt >= AI_MAX_EXEC_POLICY_RULES) {
                 fprintf(stderr, "Error: invalid --rule '%s' (expected allow|prompt|forbid:<prefix>)\n", spec);
                 return 1;
             }
@@ -3973,6 +3979,7 @@ pico_cli_run_execpolicy(int argc, char** argv)
                 return 1;
             }
             inline_rules[inline_cnt].action = act;
+            inline_rules[inline_cnt].justification[0] = '\0';
             snprintf(inline_rules[inline_cnt].prefix, sizeof(inline_rules[0].prefix), "%s", colon + 1);
             inline_cnt++;
         } else {
@@ -3993,11 +4000,35 @@ pico_cli_run_execpolicy(int argc, char** argv)
         if (i > cmd_idx) {
             cmd_buf[pos++] = ' ';
         }
-        size_t alen = strlen(argv[i]);
-        size_t take = alen < sizeof(cmd_buf) - pos - 1 ? alen : sizeof(cmd_buf) - pos - 1;
-        memcpy(cmd_buf + pos, argv[i], take);
-        pos += take;
-        cmd_buf[pos] = '\0';
+        const char* tok = argv[i];
+        bool needs_quote = (argc - cmd_idx > 1) && (tok[0] == '\0' || strpbrk(tok, " \t\n'\"") != NULL);
+        if (needs_quote) {
+            if (pos + 2 < sizeof(cmd_buf)) {
+                cmd_buf[pos++] = '\'';
+            }
+            for (const char* q = tok; *q && pos + 2 < sizeof(cmd_buf); q++) {
+                if (*q == '\'') {
+                    if (pos + 5 < sizeof(cmd_buf)) {
+                        memcpy(cmd_buf + pos, "'\\''", 4);
+                        pos += 4;
+                    } else {
+                        break;
+                    }
+                } else {
+                    cmd_buf[pos++] = *q;
+                }
+            }
+            if (pos + 1 < sizeof(cmd_buf)) {
+                cmd_buf[pos++] = '\'';
+            }
+            cmd_buf[pos] = '\0';
+        } else {
+            size_t alen = strlen(tok);
+            size_t take = alen < sizeof(cmd_buf) - pos - 1 ? alen : sizeof(cmd_buf) - pos - 1;
+            memcpy(cmd_buf + pos, tok, take);
+            pos += take;
+            cmd_buf[pos] = '\0';
+        }
     }
 
     pico_coding_config_t cfg;
@@ -4040,6 +4071,7 @@ pico_cli_run_execpolicy(int argc, char** argv)
         csilk_json_add_bool(out, "chained", ev.is_chained);
         csilk_json_add_string(out, "prefix_key", ev.prefix_key);
         csilk_json_add_string(out, "reason", ev.reason);
+        csilk_json_add_string(out, "justification", ev.justification);
         char* s = csilk_json_serialize(out, NULL);
         csilk_json_free(out);
         if (s) {
@@ -4058,6 +4090,9 @@ pico_cli_run_execpolicy(int argc, char** argv)
         }
         if (ev.reason[0]) {
             printf("reason:         %s\n", ev.reason);
+        }
+        if (ev.justification[0]) {
+            printf("justification:  %s\n", ev.justification);
         }
     }
     return 0;

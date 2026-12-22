@@ -57,6 +57,7 @@ typedef enum {
 typedef struct {
     char                  prefix[128];
     ai_exec_rule_action_t action;
+    char                  justification[160];
 } ai_exec_policy_rule_t;
 
 typedef enum {

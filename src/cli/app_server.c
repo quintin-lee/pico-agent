@@ -1161,6 +1161,7 @@ handle_exec_policy_check(app_server_t* srv, const csilk_json_t* id_node, const c
     csilk_json_add_bool(res, "chained", ev.is_chained);
     csilk_json_add_string(res, "prefix_key", ev.prefix_key);
     csilk_json_add_string(res, "reason", ev.reason);
+    csilk_json_add_string(res, "justification", ev.justification);
     send_result_with_id(srv, id_node, res);
 }
 
@@ -1516,6 +1517,9 @@ handle_exec_policy_list(app_server_t* srv, const csilk_json_t* id_node)
         const char* act = rules[i].action == AI_EXEC_RULE_ALLOW ? "allow" :
                           (rules[i].action == AI_EXEC_RULE_FORBID ? "forbid" : "prompt");
         csilk_json_add_string(o, "action", act);
+        if (rules[i].justification[0]) {
+            csilk_json_add_string(o, "justification", rules[i].justification);
+        }
         csilk_json_array_append(arr, o);
     }
     csilk_json_t* res = csilk_json_object();

@@ -269,17 +269,46 @@ coding_bg_proc_start(const char*        workspace_root,
         snprintf(eff_cwd, sizeof(eff_cwd), "%s", root_real);
     }
 
+    char        git_dir_root[PATH_MAX];
+    char        git_common_root[PATH_MAX];
     char        git_hooks_path[PATH_MAX + 32];
     char        git_config_path[PATH_MAX + 32];
+    char        git_common_hooks[PATH_MAX + 32];
+    char        git_common_config[PATH_MAX + 32];
+    char        root_pico_dir[PATH_MAX + 32];
+    char        root_codex_dir[PATH_MAX + 32];
     struct stat gst;
-    bool        has_git_hooks =
-        snprintf(git_hooks_path, sizeof(git_hooks_path), "%s/.git/hooks", root_real) <
-            (int)sizeof(git_hooks_path) &&
-        stat(git_hooks_path, &gst) == 0 && S_ISDIR(gst.st_mode);
-    bool has_git_config =
-        snprintf(git_config_path, sizeof(git_config_path), "%s/.git/config", root_real) <
-            (int)sizeof(git_config_path) &&
-        stat(git_config_path, &gst) == 0 && S_ISREG(gst.st_mode);
+    bool        has_git_hooks = false;
+    bool        has_git_config = false;
+    bool        has_common_hooks = false;
+    bool        has_common_config = false;
+    if (coding_resolve_git_dirs(
+            root_real, git_dir_root, sizeof(git_dir_root), git_common_root, sizeof(git_common_root))) {
+        has_git_hooks = snprintf(git_hooks_path, sizeof(git_hooks_path), "%s/hooks", git_dir_root) <
+                            (int)sizeof(git_hooks_path) &&
+                        stat(git_hooks_path, &gst) == 0 && S_ISDIR(gst.st_mode);
+        has_git_config = snprintf(git_config_path, sizeof(git_config_path), "%s/config", git_dir_root) <
+                             (int)sizeof(git_config_path) &&
+                         stat(git_config_path, &gst) == 0 && S_ISREG(gst.st_mode);
+        if (git_common_root[0]) {
+            has_common_hooks =
+                snprintf(git_common_hooks, sizeof(git_common_hooks), "%s/hooks", git_common_root) <
+                    (int)sizeof(git_common_hooks) &&
+                stat(git_common_hooks, &gst) == 0 && S_ISDIR(gst.st_mode);
+            has_common_config =
+                snprintf(git_common_config, sizeof(git_common_config), "%s/config", git_common_root) <
+                    (int)sizeof(git_common_config) &&
+                stat(git_common_config, &gst) == 0 && S_ISREG(gst.st_mode);
+        }
+    }
+    bool has_root_pico =
+        snprintf(root_pico_dir, sizeof(root_pico_dir), "%s/.pico-agent", root_real) <
+            (int)sizeof(root_pico_dir) &&
+        stat(root_pico_dir, &gst) == 0 && S_ISDIR(gst.st_mode);
+    bool has_root_codex =
+        snprintf(root_codex_dir, sizeof(root_codex_dir), "%s/.codex", root_real) <
+            (int)sizeof(root_codex_dir) &&
+        stat(root_codex_dir, &gst) == 0 && S_ISDIR(gst.st_mode);
 
     bool use_bwrap = (sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS) && coding_bwrap_available();
     bool use_unshare_pid = use_bwrap && coding_bwrap_unshare_pid_available();
@@ -401,6 +430,26 @@ coding_bg_proc_start(const char*        workspace_root,
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = git_config_path;
                     argv[idx++] = git_config_path;
+                }
+                if (has_common_hooks && idx + 3 < 120) {
+                    argv[idx++] = "--ro-bind";
+                    argv[idx++] = git_common_hooks;
+                    argv[idx++] = git_common_hooks;
+                }
+                if (has_common_config && idx + 3 < 120) {
+                    argv[idx++] = "--ro-bind";
+                    argv[idx++] = git_common_config;
+                    argv[idx++] = git_common_config;
+                }
+                if (has_root_pico && idx + 3 < 120) {
+                    argv[idx++] = "--ro-bind";
+                    argv[idx++] = root_pico_dir;
+                    argv[idx++] = root_pico_dir;
+                }
+                if (has_root_codex && idx + 3 < 120) {
+                    argv[idx++] = "--ro-bind";
+                    argv[idx++] = root_codex_dir;
+                    argv[idx++] = root_codex_dir;
                 }
             } else {
                 if (strncmp(root_real, "/tmp/", 5) == 0 || strcmp(root_real, "/tmp") == 0) {

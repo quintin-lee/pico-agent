@@ -3624,7 +3624,11 @@ tui_handle_slash(tui_app_t* app, const char* line)
                 for (size_t i = 0; i < rcnt; i++) {
                     const char* a = rules[i].action == AI_EXEC_RULE_ALLOW ? "allow" :
                                     (rules[i].action == AI_EXEC_RULE_FORBID ? "forbid" : "prompt");
-                    sb_printf(&b, "  %-8s %s\n", a, rules[i].prefix);
+                    if (rules[i].justification[0]) {
+                        sb_printf(&b, "  %-8s %s (%s)\n", a, rules[i].prefix, rules[i].justification);
+                    } else {
+                        sb_printf(&b, "  %-8s %s\n", a, rules[i].prefix);
+                    }
                 }
                 tui_add_system_msg(app, b.data ? b.data : "");
                 sb_free(&b);
@@ -5164,9 +5168,20 @@ tui_render_frame(tui_app_t* app)
     }
 
     /* Composer lines calculation */
-    char prompt_pfx[32];
-    if (ap_pending) {
+    char        prompt_pfx[32];
+    const char* comp_text = app->input.data ? app->input.data : "";
+    size_t      comp_len = app->input.len;
+    size_t      comp_cur = app->cursor <= app->input.len ? app->cursor : app->input.len;
+    if (ap_pending && ap_fb_mode) {
+        snprintf(prompt_pfx, sizeof(prompt_pfx), "feedback> ");
+        comp_text = app->feedback_input.data ? app->feedback_input.data : "";
+        comp_len = app->feedback_input.len;
+        comp_cur = app->feedback_input.len;
+    } else if (ap_pending) {
         snprintf(prompt_pfx, sizeof(prompt_pfx), "approval> ");
+        comp_text = "";
+        comp_len = 0;
+        comp_cur = 0;
     } else {
         snprintf(prompt_pfx, sizeof(prompt_pfx), "[%s] pico> ", mode_name);
     }
@@ -5182,9 +5197,9 @@ tui_render_frame(tui_app_t* app)
     int         cur_cline = 0;
     int         cur_ccol = 0;
     int         total_clines = build_composer_lines(
-        app->input.data ? app->input.data : "",
-        app->input.len,
-        app->cursor <= app->input.len ? app->cursor : app->input.len,
+        comp_text,
+        comp_len,
+        comp_cur,
         comp_avail,
         clines,
         128,

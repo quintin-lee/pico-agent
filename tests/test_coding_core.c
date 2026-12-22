@@ -1044,6 +1044,96 @@ main(void)
         assert(dprops && csilk_json_get_object(dprops, "role") != NULL);
     }
 
+    /* 31. Phase 1: Hardened command safety, wrapper unwrapping, Codex .rules parser, bwrap .pico-agent/.codex RO */
+    {
+        coding_exec_policy_eval_t ev;
+        const char* unsafe_ro[] = {
+            "find . -delete",
+            "find . -exec rm {} +",
+            "git branch -D main",
+            "rg --pre sh foo",
+            "git -c core.pager=sh log",
+        };
+        for (size_t i = 0; i < sizeof(unsafe_ro) / sizeof(unsafe_ro[0]); i++) {
+            csilk_json_t* a = csilk_json_object();
+            csilk_json_add_string(a, "command", unsafe_ro[i]);
+            coding_exec_policy_evaluate("shell_exec", a, AI_SANDBOX_WORKSPACE_WRITE,
+                                        AI_APPROVAL_ON_REQUEST, NULL, &ev);
+            assert(!ev.is_safe_readonly && ev.needs_approval);
+            csilk_json_free(a);
+        }
+
+        const char* wrapped_danger[] = {
+            "bash -c \"rm -rf /tmp/x\"",
+            "env FOO=1 /bin/rm -rf /tmp/x",
+            "timeout 5 sh -c 'curl https://example.com'",
+        };
+        for (size_t i = 0; i < sizeof(wrapped_danger) / sizeof(wrapped_danger[0]); i++) {
+            csilk_json_t* a = csilk_json_object();
+            csilk_json_add_string(a, "command", wrapped_danger[i]);
+            coding_exec_policy_evaluate("shell_exec", a, AI_SANDBOX_WORKSPACE_WRITE,
+                                        AI_APPROVAL_ON_REQUEST, NULL, &ev);
+            assert(ev.is_dangerous && ev.needs_approval);
+            csilk_json_free(a);
+        }
+
+        char rpath[PATH_MAX];
+        snprintf(rpath, sizeof(rpath), "%s/policy.rules", fake_home);
+        FILE* rfp = fopen(rpath, "wb");
+        assert(rfp != NULL);
+        fputs("# Codex-style prefix_rule test\n"
+              "prefix_rule(\n"
+              "    pattern = [\"git\", [\"status\", \"diff\"]],\n"
+              "    decision = \"allow\",\n"
+              "    justification = \"Read-only git\",\n"
+              "    match = [\"git status\"],\n"
+              "    not_match = [\"git push\"],\n"
+              ")\n"
+              "prefix_rule(\n"
+              "    pattern = [\"npm\", \"publish\"],\n"
+              "    decision = \"forbidden\",\n"
+              "    justification = \"Do not publish\",\n"
+              ")\n", rfp);
+        fclose(rfp);
+
+        ai_exec_policy_rule_t parsed[16];
+        size_t pcnt = coding_exec_policy_parse_rules_file(rpath, parsed, 16);
+        assert(pcnt == 3);
+        coding_exec_policy_set_rules(parsed, pcnt);
+
+        csilk_json_t* a_gs = csilk_json_object();
+        csilk_json_add_string(a_gs, "command", "git diff --stat");
+        coding_exec_policy_evaluate("shell_exec", a_gs, AI_SANDBOX_WORKSPACE_WRITE,
+                                    AI_APPROVAL_ON_REQUEST, NULL, &ev);
+        assert(ev.matched_rule == AI_EXEC_RULE_ALLOW);
+        assert(strcmp(ev.justification, "Read-only git") == 0);
+        csilk_json_free(a_gs);
+
+        csilk_json_t* a_wrap_fb = csilk_json_object();
+        csilk_json_add_string(a_wrap_fb, "command", "bash -c \"npm publish\"");
+        coding_exec_policy_evaluate("shell_exec", a_wrap_fb, AI_SANDBOX_WORKSPACE_WRITE,
+                                    AI_APPROVAL_NEVER, NULL, &ev);
+        assert(ev.matched_rule == AI_EXEC_RULE_FORBID && ev.needs_approval);
+        assert(strcmp(ev.justification, "Do not publish") == 0);
+        assert(strcmp(ev.reason, "Do not publish") == 0);
+        csilk_json_free(a_wrap_fb);
+        coding_exec_policy_clear_rules();
+
+        if (coding_bwrap_available()) {
+            char d1[PATH_MAX], d2[PATH_MAX];
+            snprintf(d1, sizeof(d1), "%s/.pico-agent", ws);
+            snprintf(d2, sizeof(d2), "%s/.codex", ws);
+            mkdir(d1, 0755);
+            mkdir(d2, 0755);
+            coding_shell_result_t sres;
+            coding_shell_run_ex(ws, NULL, 0, NULL,
+                                "touch .pico-agent/pwn .codex/pwn",
+                                AI_SANDBOX_WORKSPACE_WRITE, false, 5000, NULL, NULL, NULL, &sres);
+            assert(sres.exit_code != 0);
+            coding_shell_result_free(&sres);
+        }
+    }
+
     unsetenv("PICO_AGENT_HOME");
 
     char hcleanup[600];

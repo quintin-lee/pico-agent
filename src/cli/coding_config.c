@@ -1,4 +1,5 @@
 #include "cli/coding_config.h"
+#include "services/ai/coding/coding_sandbox.h"
 
 #include "csilk/csilk.h"
 
@@ -90,7 +91,10 @@ add_extra_dir_unique(pico_coding_config_t* cfg, const char* dir)
 }
 
 static void
-add_or_replace_rule(pico_coding_config_t* cfg, const char* prefix, ai_exec_rule_action_t action)
+add_or_replace_rule(pico_coding_config_t* cfg,
+                    const char*           prefix,
+                    ai_exec_rule_action_t action,
+                    const char*           justification)
 {
     if (!cfg || !prefix || !prefix[0] || action == AI_EXEC_RULE_NONE) {
         return;
@@ -98,6 +102,12 @@ add_or_replace_rule(pico_coding_config_t* cfg, const char* prefix, ai_exec_rule_
     for (size_t i = 0; i < cfg->exec_rule_count; i++) {
         if (strcmp(cfg->exec_rules[i].prefix, prefix) == 0) {
             cfg->exec_rules[i].action = action;
+            if (justification && justification[0]) {
+                snprintf(cfg->exec_rules[i].justification,
+                         sizeof(cfg->exec_rules[i].justification),
+                         "%s",
+                         justification);
+            }
             return;
         }
     }
@@ -107,7 +117,34 @@ add_or_replace_rule(pico_coding_config_t* cfg, const char* prefix, ai_exec_rule_
                  "%s",
                  prefix);
         cfg->exec_rules[cfg->exec_rule_count].action = action;
+        if (justification && justification[0]) {
+            snprintf(cfg->exec_rules[cfg->exec_rule_count].justification,
+                     sizeof(cfg->exec_rules[0].justification),
+                     "%s",
+                     justification);
+        } else {
+            cfg->exec_rules[cfg->exec_rule_count].justification[0] = '\0';
+        }
         cfg->exec_rule_count++;
+    }
+}
+
+static void
+load_rules_dir_into_cfg(pico_coding_config_t* cfg,
+                        const char*           dir_path,
+                        bool                  restricted)
+{
+    if (!cfg || !dir_path || !dir_path[0]) {
+        return;
+    }
+    ai_exec_policy_rule_t loaded[AI_MAX_EXEC_POLICY_RULES];
+    size_t                n = coding_exec_policy_load_rules_dir(dir_path, loaded, AI_MAX_EXEC_POLICY_RULES);
+    for (size_t i = 0; i < n; i++) {
+        if (restricted && loaded[i].action == AI_EXEC_RULE_ALLOW) {
+            cfg->workspace_trust_restricted = true;
+            continue;
+        }
+        add_or_replace_rule(cfg, loaded[i].prefix, loaded[i].action, loaded[i].justification);
     }
 }
 
@@ -497,12 +534,13 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
             }
             const char* pfx = csilk_json_get_string(it, "prefix");
             const char* act = csilk_json_get_string(it, "action");
+            const char* just = csilk_json_get_string(it, "justification");
             ai_exec_rule_action_t parsed_act = parse_rule_action(act);
             if (restricted && parsed_act == AI_EXEC_RULE_ALLOW) {
                 cfg->workspace_trust_restricted = true;
                 continue;
             }
-            add_or_replace_rule(cfg, pfx, parsed_act);
+            add_or_replace_rule(cfg, pfx, parsed_act, just);
         }
     }
 }
@@ -892,6 +930,37 @@ pico_coding_config_load(const char*           workspace_root,
             if (prof) {
                 apply_json_layer(prof, out, ws_restricted);
             }
+        }
+    }
+
+    /* Load Codex-style Starlark-subset .rules files */
+    if (!getenv("PICO_AGENT_HOME")) {
+        const char* home = getenv("HOME");
+        if (home && home[0]) {
+            char codex_rules[PATH_MAX];
+            if (snprintf(codex_rules, sizeof(codex_rules), "%s/.codex/rules", home) <
+                (int)sizeof(codex_rules)) {
+                load_rules_dir_into_cfg(out, codex_rules, false);
+            }
+        }
+    }
+    if (pico_home[0]) {
+        char home_rules[PATH_MAX];
+        if (snprintf(home_rules, sizeof(home_rules), "%s/rules", pico_home) <
+            (int)sizeof(home_rules)) {
+            load_rules_dir_into_cfg(out, home_rules, false);
+        }
+    }
+    if (workspace_root && workspace_root[0]) {
+        char ws_codex_rules[PATH_MAX];
+        char ws_pico_rules[PATH_MAX];
+        if (snprintf(ws_codex_rules, sizeof(ws_codex_rules), "%s/.codex/rules", workspace_root) <
+            (int)sizeof(ws_codex_rules)) {
+            load_rules_dir_into_cfg(out, ws_codex_rules, ws_restricted);
+        }
+        if (snprintf(ws_pico_rules, sizeof(ws_pico_rules), "%s/.pico-agent/rules", workspace_root) <
+            (int)sizeof(ws_pico_rules)) {
+            load_rules_dir_into_cfg(out, ws_pico_rules, ws_restricted);
         }
     }
 

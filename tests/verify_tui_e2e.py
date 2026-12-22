@@ -797,8 +797,9 @@ def main() -> int:
             s.write(b"a")
             s.wait_for("→ exit 0", timeout=8, start_pos=p2)
             # Second shell_exec triggers approval again; allow session with [s]
-            s.wait_for("AP_SESSION_OK", timeout=8, start_pos=p2)
-            s.wait_for("APPROVAL", timeout=8, start_pos=p2)
+            p2b = s.mark()
+            s.wait_for("AP_SESSION_OK", timeout=8, start_pos=p2b)
+            s.wait_for("[a] Allow once", timeout=8, start_pos=p2b)
             assert len(state.get_requests()) == 2, (
                 f"Expected 2 LLM requests awaiting Call 2 approval, got {len(state.get_requests())}"
             )
@@ -806,8 +807,9 @@ def main() -> int:
             s.write(b"s")
             s.wait_for("AP_CACHED_OK", timeout=8, start_pos=p3)
             # Fourth tool is apply_patch -> triggers approval; deny with feedback [f]
-            s.wait_for("SHOULD_NOT_APPLY", timeout=8, start_pos=p3)
-            s.wait_for("APPROVAL", timeout=8, start_pos=p3)
+            p3b = s.mark()
+            s.wait_for("SHOULD_NOT_APPLY", timeout=8, start_pos=p3b)
+            s.wait_for("[a] Allow once", timeout=8, start_pos=p3b)
             p4 = s.mark()
             s.write(b"f")
             s.wait_for("Feedback", timeout=5, start_pos=p4)
