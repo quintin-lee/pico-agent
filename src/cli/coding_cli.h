@@ -1,0 +1,33 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * @brief Initialize local AI runtime (curl, ai_config from disk, tool registry, admin role).
+ *        Does NOT require JWT_SECRET or SQLite.
+ */
+int pico_local_runtime_init(const char* explicit_config_path, char* err_buf, size_t err_cap);
+
+/**
+ * @brief Shutdown local AI runtime resources.
+ */
+void pico_local_runtime_shutdown(void);
+
+/**
+ * @brief Headless single-shot coding agent execution: `pico-agent exec [options] <prompt>`
+ */
+int pico_cli_run_exec(int argc, char** argv);
+
+/**
+ * @brief Interactive terminal coding REPL: `pico-agent cli [options]`
+ */
+int pico_cli_run_interactive(int argc, char** argv);
+
+#ifdef __cplusplus
+}
+#endif

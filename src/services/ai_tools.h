@@ -2,6 +2,7 @@
 #include "csilk/csilk.h"
 #include "csilk/drivers/ai.h"
 #include "common/db.h"
+#include "services/ai/coding/coding_types.h"
 
 /**
  * @brief Get the array of tool definitions for AI function calling.
@@ -54,6 +55,26 @@ char* ai_tools_execute_parsed_cancel(csilk_db_pool_t*     pool,
                                      const char*          name,
                                      const volatile bool* cancel_token,
                                      const csilk_json_t*  metadata);
+
+typedef struct {
+    const char* workspace_root;
+    ai_sandbox_mode_t sandbox_mode;
+    ai_approval_policy_t approval_policy;
+    const char* tool_call_id;
+    const char* runner_id;
+    void (*on_output_chunk)(const char* call_id, const char* stream, const char* chunk, void* udata);
+    void (*on_file_diff)(const char* call_id, const char* path, const char* diff_text, void* udata);
+    void* callback_udata;
+} ai_tool_coding_exec_opts_t;
+
+char* ai_tools_execute_with_coding(csilk_db_pool_t*                  pool,
+                                   int64_t                           user_id,
+                                   int64_t                           session_id,
+                                   csilk_json_t*                     args,
+                                   const char*                       name,
+                                   const volatile bool*              cancel_token,
+                                   const csilk_json_t*               metadata,
+                                   const ai_tool_coding_exec_opts_t* coding_opts);
 
 /**
  * @brief Parse an uploaded file and return extracted text content.

@@ -188,6 +188,10 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
         return strdup("{\"error\":\"unknown tool\"}");
     }
 
+    if (tool->is_coding_tool && !ctx->workspace_root[0] && !ctx->runner_id[0]) {
+        return strdup("{\"error\":\"coding_tools_disabled: no local workspace or paired runner configured\"}");
+    }
+
     if (tool->internal_only && ctx->forbid_internal) {
         ai_audit_record_t audit = {
             .stage = AI_AUDIT_STAGE_REJECTION,
@@ -358,7 +362,7 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
     bool pure_err = ai_tool_result_is_pure_error(result);
 
     /* 语义精简投影 (Semantic Projection for Compact Tool Results) */
-    if (result && !pure_err) {
+    if (result && !pure_err && !tool->is_coding_tool) {
         char* projected = ai_project_tool_result(tool_name, result);
         if (projected) {
             free(result);
@@ -366,9 +370,9 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
         }
     }
 
-    /* 数据脱敏层：仅纯错误元信息跳过脱敏；携带业务字段或非 JSON 载荷强制经脱敏层，
-       防止外部/工具返回伪造 `"error":` 字段绕过 PII/金额脱敏。 */
-    if (result && !pure_err) {
+    /* 数据脱敏层：仅纯错误元信息及 Coding 工具（保留源码/行号/diff 原貌）跳过脱敏；
+       其余业务字段或非 JSON 载荷强制经脱敏层，防止伪造 `"error":` 绕过 PII/金额脱敏。 */
+    if (result && !pure_err && !tool->is_coding_tool) {
         char* masked = ai_mask_tool_result_ex(tool_name, result, privacy_mode);
         if (masked) {
             free(result);

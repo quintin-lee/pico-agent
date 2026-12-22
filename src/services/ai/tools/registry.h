@@ -43,6 +43,8 @@ struct ai_tool_s {
     ai_permission_level_t permission;        /**< 权限要求等级 */
     ai_risk_level_t       risk;              /**< 风险等级 */
     bool                  is_mutation;       /**< 是否为金融写操作/动账 */
+    bool                  is_coding_tool;    /**< 是否为本地/Runner Coding 工具（默认不对远程 HTTP 对话暴露） */
+    bool                  parallel_safe;     /**< 是否允许在批次中并行执行 */
     bool
         ratio_only_allowed; /**< 是否允许在 ratio_only 隐私模式下执行（默认 false；仅无金额/持仓副作用工具显式放行） */
     bool requires_id; /**< 是否必须携带关联资源 ID（资产/分类/账户），防模型凭空捏造 */
@@ -105,6 +107,19 @@ const csilk_ai_tool_t* ai_tool_get_csilk_definitions(size_t* count);
  *        使 LLM 只能调用查询类工具 (持仓/汇率/交易历史等), 无法发起写操作。
  */
 const csilk_ai_tool_t* ai_tool_get_readonly_csilk_definitions(size_t* count);
+
+/**
+ * @brief 获取内置 Coding 工具的 csilk_ai_tool_t 数组定义。
+ *        仅在本地 CLI/exec/app-server 或绑定了在线 Runner 的云端对话中注入。
+ */
+const csilk_ai_tool_t* ai_tool_get_coding_csilk_definitions(size_t* count);
+
+/**
+ * @brief 将基础工具集与内置 Coding 工具集合并（返回堆分配数组，调用方 free）。
+ */
+csilk_ai_tool_t* ai_tool_merge_with_coding_definitions(const csilk_ai_tool_t* base,
+                                                       size_t                 base_count,
+                                                       size_t*                out_count);
 
 /**
  * @brief 按工具名取 csilk_ai_tool_t 定义子集（用于受控能力档白名单）。

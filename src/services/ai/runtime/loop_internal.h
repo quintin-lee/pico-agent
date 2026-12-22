@@ -32,7 +32,7 @@
 /** 单次运行内同参工具调用的去重槽位上限 */
 #define LOOP_DUP_CALL_SLOTS 64
 /** 进入模型上下文的单条工具结果字节上限（超出仅保留前缀预览） */
-#define LOOP_TOOL_RESULT_MAX_BYTES 8192
+#define LOOP_TOOL_RESULT_MAX_BYTES 24576
 /** 单次模型 HTTP 调用总超时（含流式接收全程，默认 5 分钟） */
 #define LOOP_AI_HTTP_TIMEOUT_MS 300000
 
@@ -65,6 +65,7 @@ typedef struct {
     const csilk_ai_tool_t* merged_tools;
     size_t                 merged_tool_count;
     csilk_ai_tool_t*       routed_tools;
+    csilk_ai_tool_t*       coding_merged_tools;
     int                    mcp_merged;
     csilk_ai_message_t*    msgs;
     size_t                 mc;
@@ -89,6 +90,12 @@ typedef struct {
     csilk_json_t*        args;
     const volatile bool* cancel_token;
     const csilk_json_t*  metadata;
+    char                 workspace_root[4096];
+    ai_sandbox_mode_t    sandbox_mode;
+    ai_approval_policy_t approval_policy;
+    char                 runner_id[64];
+    const ai_runtime_callbacks_t* cbs;
+    void*                cb_udata;
     char*                result_str;
     long                 span_ms;
     bool                 executed;

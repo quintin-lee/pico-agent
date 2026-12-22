@@ -1,0 +1,1230 @@
+#include "services/ai/coding/coding_tools.h"
+#include "services/ai/coding/coding_sandbox.h"
+#include "services/ai/tools/registry.h"
+#include "services/ai/tools/schema.h"
+#include "services/ai/tools/tool_helpers.h"
+#include "common/db.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define READ_FILE_DEFAULT_MAX_LINES 400
+#define READ_FILE_MAX_BYTES 32768
+#define LIST_DIR_DEFAULT_MAX_ENTRIES 150
+#define SEARCH_DEFAULT_MAX_RESULTS 50
+#define DIFF_PREVIEW_MAX_BYTES 12288
+
+typedef struct {
+    char*  data;
+    size_t len;
+    size_t cap;
+} tbuf_t;
+
+static void
+tb_append_n(tbuf_t* b, const char* s, size_t n)
+{
+    if (!b || !s || n == 0) {
+        return;
+    }
+    if (b->len + n + 1 > b->cap) {
+        size_t ncap = b->cap == 0 ? 1024 : b->cap * 2;
+        while (ncap < b->len + n + 1) {
+            ncap *= 2;
+        }
+        char* nb = (char*)realloc(b->data, ncap);
+        if (!nb) {
+            return;
+        }
+        b->data = nb;
+        b->cap = ncap;
+    }
+    memcpy(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = '\0';
+}
+
+static void
+tb_append(tbuf_t* b, const char* s)
+{
+    if (s) {
+        tb_append_n(b, s, strlen(s));
+    }
+}
+
+static bool
+should_skip_dir(const char* name)
+{
+    return strcmp(name, ".") == 0 || strcmp(name, "..") == 0 || strcmp(name, ".git") == 0 ||
+           strcmp(name, "node_modules") == 0 || strcmp(name, "build") == 0 ||
+           strcmp(name, "target") == 0;
+}
+
+static char*
+read_entire_file(const char* path, size_t max_bytes, size_t* out_len)
+{
+    FILE* fp = fopen(path, "rb");
+    if (!fp) {
+        return NULL;
+    }
+    struct stat st;
+    if (fstat(fileno(fp), &st) != 0) {
+        fclose(fp);
+        return NULL;
+    }
+    size_t sz = (size_t)st.st_size;
+    if (max_bytes > 0 && sz > max_bytes) {
+        fclose(fp);
+        return NULL;
+    }
+    char* buf = (char*)malloc(sz + 1);
+    if (!buf) {
+        fclose(fp);
+        return NULL;
+    }
+    size_t n = (sz > 0) ? fread(buf, 1, sz, fp) : 0;
+    fclose(fp);
+    buf[n] = '\0';
+    if (out_len) {
+        *out_len = n;
+    }
+    return buf;
+}
+
+static int
+ensure_parent_dirs(const char* file_path)
+{
+    char tmp[PATH_MAX];
+    if (snprintf(tmp, sizeof(tmp), "%s", file_path) >= (int)sizeof(tmp)) {
+        return -1;
+    }
+    char* last_slash = strrchr(tmp, '/');
+    if (!last_slash || last_slash == tmp) {
+        return 0;
+    }
+    *last_slash = '\0';
+    for (char* p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
+                return -1;
+            }
+            *p = '/';
+        }
+    }
+    if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
+        return -1;
+    }
+    return 0;
+}
+
+static int
+write_file_atomic(const char* path, const char* content, size_t len)
+{
+    char tmp_path[PATH_MAX];
+    if (snprintf(tmp_path, sizeof(tmp_path), "%s.pico-tmp-XXXXXX", path) >= (int)sizeof(tmp_path)) {
+        return -1;
+    }
+    int fd = mkstemp(tmp_path);
+    if (fd < 0) {
+        return -1;
+    }
+    size_t off = 0;
+    while (off < len) {
+        ssize_t w = write(fd, content + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            close(fd);
+            unlink(tmp_path);
+            return -1;
+        }
+        off += (size_t)w;
+    }
+    struct stat st;
+    if (stat(path, &st) == 0) {
+        (void)fchmod(fd, st.st_mode & 0777);
+    }
+    if (close(fd) != 0) {
+        unlink(tmp_path);
+        return -1;
+    }
+    if (rename(tmp_path, path) != 0) {
+        unlink(tmp_path);
+        return -1;
+    }
+    return 0;
+}
+
+typedef struct {
+    char** lines;
+    size_t count;
+} line_vec_t;
+
+static void
+lv_free(line_vec_t* lv)
+{
+    if (!lv) {
+        return;
+    }
+    for (size_t i = 0; i < lv->count; i++) {
+        free(lv->lines[i]);
+    }
+    free(lv->lines);
+    lv->lines = NULL;
+    lv->count = 0;
+}
+
+static bool
+lv_push(line_vec_t* lv, const char* s, size_t len)
+{
+    char** nl = (char**)realloc(lv->lines, sizeof(char*) * (lv->count + 1));
+    if (!nl) {
+        return false;
+    }
+    lv->lines = nl;
+    char* copy = (char*)malloc(len + 1);
+    if (!copy) {
+        return false;
+    }
+    if (len > 0) {
+        memcpy(copy, s, len);
+    }
+    copy[len] = '\0';
+    lv->lines[lv->count++] = copy;
+    return true;
+}
+
+static line_vec_t
+split_lines(const char* text, bool* had_trailing_nl)
+{
+    line_vec_t lv = {0};
+    if (had_trailing_nl) {
+        *had_trailing_nl = false;
+    }
+    if (!text || !text[0]) {
+        return lv;
+    }
+    size_t tlen = strlen(text);
+    if (had_trailing_nl && text[tlen - 1] == '\n') {
+        *had_trailing_nl = true;
+    }
+    const char* p = text;
+    while (*p) {
+        const char* nl = strchr(p, '\n');
+        if (nl) {
+            lv_push(&lv, p, (size_t)(nl - p));
+            p = nl + 1;
+        } else {
+            lv_push(&lv, p, strlen(p));
+            break;
+        }
+    }
+    return lv;
+}
+
+static char*
+join_lines(const line_vec_t* lv, bool trailing_nl, size_t* out_len)
+{
+    tbuf_t b = {0};
+    for (size_t i = 0; i < lv->count; i++) {
+        tb_append(&b, lv->lines[i]);
+        if (i + 1 < lv->count || trailing_nl) {
+            tb_append_n(&b, "\n", 1);
+        }
+    }
+    if (out_len) {
+        *out_len = b.len;
+    }
+    return b.data ? b.data : strdup("");
+}
+
+static char*
+generate_simple_diff(const char* path,
+                     const char* old_text,
+                     const char* new_text,
+                     int*        out_added,
+                     int*        out_removed)
+{
+    line_vec_t ol = split_lines(old_text, NULL);
+    line_vec_t nl = split_lines(new_text, NULL);
+    tbuf_t     diff = {0};
+    char       hdr[PATH_MAX * 2 + 64];
+    snprintf(hdr, sizeof(hdr), "--- a/%s\n+++ b/%s\n", path, path);
+    tb_append(&diff, hdr);
+
+    size_t prefix = 0;
+    while (prefix < ol.count && prefix < nl.count &&
+           strcmp(ol.lines[prefix], nl.lines[prefix]) == 0) {
+        prefix++;
+    }
+    size_t suffix = 0;
+    while (suffix < ol.count - prefix && suffix < nl.count - prefix &&
+           strcmp(ol.lines[ol.count - 1 - suffix], nl.lines[nl.count - 1 - suffix]) == 0) {
+        suffix++;
+    }
+
+    size_t old_end = ol.count - suffix;
+    size_t new_end = nl.count - suffix;
+    int    removed = (int)(old_end - prefix);
+    int    added = (int)(new_end - prefix);
+    if (out_added) {
+        *out_added = added;
+    }
+    if (out_removed) {
+        *out_removed = removed;
+    }
+
+    if (removed == 0 && added == 0) {
+        lv_free(&ol);
+        lv_free(&nl);
+        free(diff.data);
+        return strdup("");
+    }
+
+    size_t ctx_start = (prefix > 2) ? (prefix - 2) : 0;
+    size_t ctx_after = (suffix > 2) ? 2 : suffix;
+    char   hunk[128];
+    snprintf(hunk,
+             sizeof(hunk),
+             "@@ -%zu,%zu +%zu,%zu @@\n",
+             ctx_start + 1,
+             (old_end + ctx_after) - ctx_start,
+             ctx_start + 1,
+             (new_end + ctx_after) - ctx_start);
+    tb_append(&diff, hunk);
+
+    for (size_t i = ctx_start; i < prefix && diff.len < DIFF_PREVIEW_MAX_BYTES; i++) {
+        tb_append_n(&diff, " ", 1);
+        tb_append(&diff, ol.lines[i]);
+        tb_append_n(&diff, "\n", 1);
+    }
+    for (size_t i = prefix; i < old_end && diff.len < DIFF_PREVIEW_MAX_BYTES; i++) {
+        tb_append_n(&diff, "-", 1);
+        tb_append(&diff, ol.lines[i]);
+        tb_append_n(&diff, "\n", 1);
+    }
+    for (size_t i = prefix; i < new_end && diff.len < DIFF_PREVIEW_MAX_BYTES; i++) {
+        tb_append_n(&diff, "+", 1);
+        tb_append(&diff, nl.lines[i]);
+        tb_append_n(&diff, "\n", 1);
+    }
+    for (size_t i = 0; i < ctx_after && diff.len < DIFF_PREVIEW_MAX_BYTES; i++) {
+        tb_append_n(&diff, " ", 1);
+        tb_append(&diff, ol.lines[old_end + i]);
+        tb_append_n(&diff, "\n", 1);
+    }
+
+    lv_free(&ol);
+    lv_free(&nl);
+    return diff.data ? diff.data : strdup("");
+}
+
+static int
+apply_unified_diff_hunks(const char* old_text,
+                         const char* patch,
+                         char**      out_new_text,
+                         size_t*     out_new_len,
+                         char*       err_buf,
+                         size_t      err_cap)
+{
+    bool       trailing_nl = false;
+    line_vec_t orig = split_lines(old_text, &trailing_nl);
+    line_vec_t out = {0};
+    line_vec_t pl = split_lines(patch, NULL);
+
+    size_t orig_idx = 0;
+    size_t pi = 0;
+    int    hunk_count = 0;
+
+    while (pi < pl.count) {
+        const char* line = pl.lines[pi];
+        if (strncmp(line, "@@", 2) != 0) {
+            pi++;
+            continue;
+        }
+        int old_start = 0;
+        int old_count = 1;
+        int new_start = 0;
+        int new_count = 1;
+        if (sscanf(line, "@@ -%d,%d +%d,%d @@", &old_start, &old_count, &new_start, &new_count) < 1) {
+            if (sscanf(line, "@@ -%d +%d @@", &old_start, &new_start) < 1) {
+                snprintf(err_buf, err_cap, "invalid hunk header: %.100s", line);
+                lv_free(&orig);
+                lv_free(&out);
+                lv_free(&pl);
+                return -1;
+            }
+        }
+        hunk_count++;
+        size_t target_idx = (old_start > 0) ? (size_t)(old_start - 1) : 0;
+        if (target_idx < orig_idx || target_idx > orig.count) {
+            snprintf(err_buf, err_cap, "hunk line %d out of range", old_start);
+            lv_free(&orig);
+            lv_free(&out);
+            lv_free(&pl);
+            return -1;
+        }
+        while (orig_idx < target_idx) {
+            lv_push(&out, orig.lines[orig_idx], strlen(orig.lines[orig_idx]));
+            orig_idx++;
+        }
+        pi++;
+        while (pi < pl.count) {
+            const char* hl = pl.lines[pi];
+            if (strncmp(hl, "@@", 2) == 0 || strncmp(hl, "diff --git ", 11) == 0) {
+                break;
+            }
+            if (hl[0] == '\\') {
+                pi++;
+                continue;
+            }
+            if (hl[0] == ' ') {
+                if (orig_idx >= orig.count || strcmp(orig.lines[orig_idx], hl + 1) != 0) {
+                    snprintf(err_buf, err_cap, "patch context mismatch at line %zu", orig_idx + 1);
+                    lv_free(&orig);
+                    lv_free(&out);
+                    lv_free(&pl);
+                    return -1;
+                }
+                lv_push(&out, hl + 1, strlen(hl + 1));
+                orig_idx++;
+            } else if (hl[0] == '-') {
+                if (orig_idx >= orig.count || strcmp(orig.lines[orig_idx], hl + 1) != 0) {
+                    snprintf(err_buf, err_cap, "patch removal mismatch at line %zu", orig_idx + 1);
+                    lv_free(&orig);
+                    lv_free(&out);
+                    lv_free(&pl);
+                    return -1;
+                }
+                orig_idx++;
+            } else if (hl[0] == '+') {
+                lv_push(&out, hl + 1, strlen(hl + 1));
+            } else if (hl[0] == '\0' && pi + 1 == pl.count) {
+                break;
+            } else {
+                break;
+            }
+            pi++;
+        }
+    }
+
+    if (hunk_count == 0) {
+        snprintf(err_buf, err_cap, "patch contains no @@ unified diff hunks");
+        lv_free(&orig);
+        lv_free(&out);
+        lv_free(&pl);
+        return -1;
+    }
+
+    while (orig_idx < orig.count) {
+        lv_push(&out, orig.lines[orig_idx], strlen(orig.lines[orig_idx]));
+        orig_idx++;
+    }
+
+    bool keep_nl = trailing_nl || (out.count > 0 && strchr(patch, '\n') != NULL);
+    *out_new_text = join_lines(&out, keep_nl, out_new_len);
+    lv_free(&orig);
+    lv_free(&out);
+    lv_free(&pl);
+    return 0;
+}
+
+static char*
+replace_substring(const char* src,
+                  const char* old_text,
+                  const char* new_text,
+                  bool        replace_all,
+                  char*       err_buf,
+                  size_t      err_cap)
+{
+    size_t old_len = strlen(old_text);
+    size_t new_len = strlen(new_text);
+    if (old_len == 0) {
+        snprintf(err_buf, err_cap, "old_text must not be empty");
+        return NULL;
+    }
+    const char* first = strstr(src, old_text);
+    if (!first) {
+        snprintf(err_buf, err_cap, "old_text not found in file");
+        return NULL;
+    }
+    if (!replace_all && strstr(first + old_len, old_text) != NULL) {
+        snprintf(err_buf, err_cap, "old_text matches multiple locations; provide more context or set replace_all=true");
+        return NULL;
+    }
+    tbuf_t      out = {0};
+    const char* p = src;
+    while (p) {
+        const char* hit = strstr(p, old_text);
+        if (!hit) {
+            tb_append(&out, p);
+            break;
+        }
+        tb_append_n(&out, p, (size_t)(hit - p));
+        tb_append_n(&out, new_text, new_len);
+        p = hit + old_len;
+        if (!replace_all) {
+            tb_append(&out, p);
+            break;
+        }
+    }
+    return out.data ? out.data : strdup("");
+}
+
+static const char*
+make_relative_display(const char* workspace_root, const char* resolved)
+{
+    char root_real[PATH_MAX];
+    if (workspace_root && realpath(workspace_root, root_real)) {
+        size_t rlen = strlen(root_real);
+        if (strncmp(resolved, root_real, rlen) == 0) {
+            if (resolved[rlen] == '/') {
+                return resolved + rlen + 1;
+            }
+            if (resolved[rlen] == '\0') {
+                return ".";
+            }
+        }
+    }
+    return resolved;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Tool 1: read_file                                                          */
+/* -------------------------------------------------------------------------- */
+
+static char*
+exec_read_file(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+{
+    (void)tool;
+    const char* rel_path = csilk_json_get_string(args, "path");
+    if (!rel_path || !rel_path[0]) {
+        return ai_tool_json_error("path is required", 0);
+    }
+    int64_t start_line = db_get_int(args, "start_line");
+    int64_t end_line = db_get_int(args, "end_line");
+    if (start_line < 1) {
+        start_line = 1;
+    }
+
+    char resolved[PATH_MAX];
+    char err_buf[256] = {0};
+    bool allow_outside = (ctx->sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS);
+    if (coding_resolve_path(ctx->workspace_root,
+                            rel_path,
+                            false,
+                            allow_outside,
+                            false,
+                            resolved,
+                            sizeof(resolved),
+                            err_buf,
+                            sizeof(err_buf)) != 0) {
+        return ai_tool_json_error(err_buf[0] ? err_buf : "invalid path", 0);
+    }
+
+    struct stat st;
+    if (stat(resolved, &st) != 0 || !S_ISREG(st.st_mode)) {
+        return ai_tool_json_error("file does not exist or is not a regular file", 0);
+    }
+    if (st.st_size > 16 * 1024 * 1024) {
+        return ai_tool_json_error("file exceeds 16MB limit", 0);
+    }
+
+    FILE* fp = fopen(resolved, "rb");
+    if (!fp) {
+        return ai_tool_json_error("failed to open file", 0);
+    }
+
+    tbuf_t  out = {0};
+    char*   line = NULL;
+    size_t  cap = 0;
+    ssize_t len = 0;
+    int64_t line_no = 0;
+    int64_t first_out = 0;
+    int64_t last_out = 0;
+    bool    truncated = false;
+    int64_t max_lines = (end_line >= start_line) ? (end_line - start_line + 1) : READ_FILE_DEFAULT_MAX_LINES;
+    if (max_lines > 2000) {
+        max_lines = 2000;
+    }
+    int64_t eff_end = start_line + max_lines - 1;
+
+    while ((len = getline(&line, &cap, fp)) >= 0) {
+        line_no++;
+        if (line_no < start_line) {
+            continue;
+        }
+        if (line_no > eff_end) {
+            truncated = true;
+            continue;
+        }
+        if (out.len >= READ_FILE_MAX_BYTES) {
+            truncated = true;
+            continue;
+        }
+        char prefix[32];
+        snprintf(prefix, sizeof(prefix), "%lld: ", (long long)line_no);
+        tb_append(&out, prefix);
+        tb_append_n(&out, line, (size_t)len);
+        if (len == 0 || line[len - 1] != '\n') {
+            tb_append_n(&out, "\n", 1);
+        }
+        if (first_out == 0) {
+            first_out = line_no;
+        }
+        last_out = line_no;
+    }
+    free(line);
+    fclose(fp);
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_string(res, "path", make_relative_display(ctx->workspace_root, resolved));
+    csilk_json_add_number(res, "start_line", (double)(first_out > 0 ? first_out : start_line));
+    csilk_json_add_number(res, "end_line", (double)last_out);
+    csilk_json_add_number(res, "total_lines", (double)line_no);
+    csilk_json_add_bool(res, "truncated", truncated);
+    csilk_json_add_string(res, "content", out.data ? out.data : "");
+    free(out.data);
+    return ai_tool_json_serialize_free(res);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Tool 2: list_dir                                                           */
+/* -------------------------------------------------------------------------- */
+
+static void
+list_dir_walk(const char*   root_real,
+              const char*   dir_path,
+              int           depth,
+              int           max_depth,
+              int           max_entries,
+              int*          count,
+              bool*         truncated,
+              csilk_json_t* entries)
+{
+    if (depth > max_depth || *count >= max_entries) {
+        if (depth <= max_depth && *count >= max_entries) {
+            *truncated = true;
+        }
+        return;
+    }
+    DIR* d = opendir(dir_path);
+    if (!d) {
+        return;
+    }
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (should_skip_dir(ent->d_name)) {
+            continue;
+        }
+        if (*count >= max_entries) {
+            *truncated = true;
+            break;
+        }
+        char full[PATH_MAX];
+        if (snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name) >= (int)sizeof(full)) {
+            continue;
+        }
+        struct stat st;
+        if (lstat(full, &st) != 0) {
+            continue;
+        }
+        csilk_json_t* obj = csilk_json_object();
+        csilk_json_add_string(obj, "path", make_relative_display(root_real, full));
+        if (S_ISDIR(st.st_mode)) {
+            csilk_json_add_string(obj, "type", "dir");
+            csilk_json_add_number(obj, "size", 0);
+        } else {
+            csilk_json_add_string(obj, "type", S_ISLNK(st.st_mode) ? "symlink" : "file");
+            csilk_json_add_number(obj, "size", (double)st.st_size);
+        }
+        csilk_json_array_append(entries, obj);
+        (*count)++;
+        if (S_ISDIR(st.st_mode) && depth < max_depth) {
+            list_dir_walk(root_real, full, depth + 1, max_depth, max_entries, count, truncated, entries);
+        }
+    }
+    closedir(d);
+}
+
+static char*
+exec_list_dir(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+{
+    (void)tool;
+    const char* rel_path = csilk_json_get_string(args, "path");
+    int         max_depth = (int)db_get_int(args, "max_depth");
+    int         max_entries = (int)db_get_int(args, "max_entries");
+    if (max_depth <= 0) {
+        max_depth = 2;
+    }
+    if (max_depth > 4) {
+        max_depth = 4;
+    }
+    if (max_entries <= 0) {
+        max_entries = LIST_DIR_DEFAULT_MAX_ENTRIES;
+    }
+    if (max_entries > 400) {
+        max_entries = 400;
+    }
+
+    char resolved[PATH_MAX];
+    char err_buf[256] = {0};
+    bool allow_outside = (ctx->sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS);
+    if (coding_resolve_path(ctx->workspace_root,
+                            (rel_path && rel_path[0]) ? rel_path : ".",
+                            false,
+                            allow_outside,
+                            false,
+                            resolved,
+                            sizeof(resolved),
+                            err_buf,
+                            sizeof(err_buf)) != 0) {
+        return ai_tool_json_error(err_buf[0] ? err_buf : "invalid path", 0);
+    }
+
+    struct stat st;
+    if (stat(resolved, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        return ai_tool_json_error("path is not a directory", 0);
+    }
+
+    csilk_json_t* entries = csilk_json_array();
+    int           count = 0;
+    bool          truncated = false;
+    list_dir_walk(ctx->workspace_root, resolved, 1, max_depth, max_entries, &count, &truncated, entries);
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_string(res, "path", make_relative_display(ctx->workspace_root, resolved));
+    csilk_json_add_array(res, "entries", entries);
+    csilk_json_add_bool(res, "truncated", truncated);
+    return ai_tool_json_serialize_free(res);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Tool 3: search_files                                                       */
+/* -------------------------------------------------------------------------- */
+
+static void
+search_fallback_walk(const char*   root_real,
+                     const char*   dir_path,
+                     const char*   pattern,
+                     int           depth,
+                     int           max_results,
+                     int*          found,
+                     bool*         truncated,
+                     csilk_json_t* matches)
+{
+    if (depth > 8 || *found >= max_results) {
+        return;
+    }
+    DIR* d = opendir(dir_path);
+    if (!d) {
+        return;
+    }
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (should_skip_dir(ent->d_name)) {
+            continue;
+        }
+        if (*found >= max_results) {
+            *truncated = true;
+            break;
+        }
+        char full[PATH_MAX];
+        if (snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name) >= (int)sizeof(full)) {
+            continue;
+        }
+        struct stat st;
+        if (lstat(full, &st) != 0) {
+            continue;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            search_fallback_walk(
+                root_real, full, pattern, depth + 1, max_results, found, truncated, matches);
+            continue;
+        }
+        if (!S_ISREG(st.st_mode) || st.st_size > 2 * 1024 * 1024) {
+            continue;
+        }
+        FILE* fp = fopen(full, "rb");
+        if (!fp) {
+            continue;
+        }
+        char*   line = NULL;
+        size_t  cap = 0;
+        ssize_t len = 0;
+        int     line_no = 0;
+        while ((len = getline(&line, &cap, fp)) >= 0) {
+            line_no++;
+            if (memchr(line, '\0', (size_t)len) != NULL) {
+                break; /* skip binary */
+            }
+            if (strstr(line, pattern) != NULL) {
+                if (*found >= max_results) {
+                    *truncated = true;
+                    break;
+                }
+                if (len > 0 && line[len - 1] == '\n') {
+                    line[len - 1] = '\0';
+                }
+                if (strlen(line) > 300) {
+                    line[300] = '\0';
+                }
+                csilk_json_t* m = csilk_json_object();
+                csilk_json_add_string(m, "file", make_relative_display(root_real, full));
+                csilk_json_add_number(m, "line", (double)line_no);
+                csilk_json_add_string(m, "text", line);
+                csilk_json_array_append(matches, m);
+                (*found)++;
+            }
+        }
+        free(line);
+        fclose(fp);
+    }
+    closedir(d);
+}
+
+static char*
+exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+{
+    (void)tool;
+    const char* pattern = csilk_json_get_string(args, "pattern");
+    const char* rel_path = csilk_json_get_string(args, "path");
+    const char* glob = csilk_json_get_string(args, "glob");
+    int         max_results = (int)db_get_int(args, "max_results");
+    if (!pattern || !pattern[0]) {
+        return ai_tool_json_error("pattern is required", 0);
+    }
+    if (max_results <= 0) {
+        max_results = SEARCH_DEFAULT_MAX_RESULTS;
+    }
+    if (max_results > 200) {
+        max_results = 200;
+    }
+
+    char resolved[PATH_MAX];
+    char err_buf[256] = {0};
+    bool allow_outside = (ctx->sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS);
+    if (coding_resolve_path(ctx->workspace_root,
+                            (rel_path && rel_path[0]) ? rel_path : ".",
+                            false,
+                            allow_outside,
+                            false,
+                            resolved,
+                            sizeof(resolved),
+                            err_buf,
+                            sizeof(err_buf)) != 0) {
+        return ai_tool_json_error(err_buf[0] ? err_buf : "invalid path", 0);
+    }
+
+    csilk_json_t* matches = csilk_json_array();
+    bool          truncated = false;
+    bool          used_rg = false;
+
+    int out_pipe[2] = {-1, -1};
+    if (pipe(out_pipe) == 0) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            close(out_pipe[0]);
+            int devnull = open("/dev/null", O_WRONLY);
+            if (devnull >= 0) {
+                dup2(devnull, STDERR_FILENO);
+                if (devnull > STDERR_FILENO) {
+                    close(devnull);
+                }
+            }
+            dup2(out_pipe[1], STDOUT_FILENO);
+            close(out_pipe[1]);
+
+            char        max_cnt_arg[32];
+            snprintf(max_cnt_arg, sizeof(max_cnt_arg), "%d", max_results);
+            const char* argv[20];
+            int         idx = 0;
+            argv[idx++] = "rg";
+            argv[idx++] = "--no-heading";
+            argv[idx++] = "--with-filename";
+            argv[idx++] = "--line-number";
+            argv[idx++] = "--color";
+            argv[idx++] = "never";
+            argv[idx++] = "--max-count";
+            argv[idx++] = max_cnt_arg;
+            argv[idx++] = "--glob";
+            argv[idx++] = "!.git";
+            argv[idx++] = "--glob";
+            argv[idx++] = "!node_modules";
+            if (glob && glob[0]) {
+                argv[idx++] = "--glob";
+                argv[idx++] = glob;
+            }
+            argv[idx++] = "--";
+            argv[idx++] = pattern;
+            argv[idx++] = resolved;
+            argv[idx] = NULL;
+            execvp("rg", (char* const*)argv);
+            _exit(127);
+        }
+        close(out_pipe[1]);
+        if (pid > 0) {
+            FILE* fp = fdopen(out_pipe[0], "r");
+            if (fp) {
+                char*   line = NULL;
+                size_t  cap = 0;
+                ssize_t len = 0;
+                int     found = 0;
+                while ((len = getline(&line, &cap, fp)) >= 0) {
+                    if (len > 0 && line[len - 1] == '\n') {
+                        line[len - 1] = '\0';
+                    }
+                    char* c1 = strchr(line, ':');
+                    char* c2 = c1 ? strchr(c1 + 1, ':') : NULL;
+                    if (!c1 || !c2) {
+                        continue;
+                    }
+                    *c1 = '\0';
+                    *c2 = '\0';
+                    int ln = atoi(c1 + 1);
+                    if (ln <= 0) {
+                        continue;
+                    }
+                    if (found >= max_results) {
+                        truncated = true;
+                        break;
+                    }
+                    const char* txt = c2 + 1;
+                    char        txt_buf[304];
+                    snprintf(txt_buf, sizeof(txt_buf), "%s", txt);
+                    csilk_json_t* m = csilk_json_object();
+                    csilk_json_add_string(
+                        m, "file", make_relative_display(ctx->workspace_root, line));
+                    csilk_json_add_number(m, "line", (double)ln);
+                    csilk_json_add_string(m, "text", txt_buf);
+                    csilk_json_array_append(matches, m);
+                    found++;
+                }
+                free(line);
+                fclose(fp);
+            } else {
+                close(out_pipe[0]);
+            }
+            int status = 0;
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+            }
+            if (WIFEXITED(status) && (WEXITSTATUS(status) == 0 || WEXITSTATUS(status) == 1)) {
+                used_rg = true;
+            }
+        } else {
+            close(out_pipe[0]);
+        }
+    }
+
+    if (!used_rg) {
+        csilk_json_free(matches);
+        matches = csilk_json_array();
+        int found = 0;
+        search_fallback_walk(
+            ctx->workspace_root, resolved, pattern, 1, max_results, &found, &truncated, matches);
+    }
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_string(res, "pattern", pattern);
+    csilk_json_add_array(res, "matches", matches);
+    csilk_json_add_bool(res, "truncated", truncated);
+    return ai_tool_json_serialize_free(res);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Tool 4: apply_patch                                                        */
+/* -------------------------------------------------------------------------- */
+
+static char*
+exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+{
+    (void)tool;
+    if (ctx->sandbox_mode == AI_SANDBOX_READ_ONLY) {
+        return ai_tool_json_error("sandbox_mode is read-only; apply_patch is blocked", 0);
+    }
+    const char* rel_path = csilk_json_get_string(args, "path");
+    if (!rel_path || !rel_path[0]) {
+        return ai_tool_json_error("path is required", 0);
+    }
+
+    char resolved[PATH_MAX];
+    char err_buf[256] = {0};
+    bool allow_git_write = (ctx->sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS);
+    if (coding_resolve_path(ctx->workspace_root,
+                            rel_path,
+                            true,
+                            false,
+                            allow_git_write,
+                            resolved,
+                            sizeof(resolved),
+                            err_buf,
+                            sizeof(err_buf)) != 0) {
+        return ai_tool_json_error(err_buf[0] ? err_buf : "invalid write path", 0);
+    }
+
+    const char* old_text = csilk_json_get_string(args, "old_text");
+    const char* new_text = csilk_json_get_string(args, "new_text");
+    const char* patch = csilk_json_get_string(args, "patch");
+    bool        create_if_missing = (csilk_json_get_bool(args, "create_if_missing") != 0);
+    bool        replace_all = (csilk_json_get_bool(args, "replace_all") != 0);
+
+    bool   existed = (access(resolved, F_OK) == 0);
+    size_t old_len = 0;
+    char*  orig_content = existed ? read_entire_file(resolved, 8 * 1024 * 1024, &old_len) : strdup("");
+    if (!orig_content) {
+        return ai_tool_json_error("failed to read target file (missing or too large)", 0);
+    }
+
+    char*  updated = NULL;
+    size_t updated_len = 0;
+    if (patch && patch[0]) {
+        if (!existed) {
+            free(orig_content);
+            return ai_tool_json_error("target file does not exist for unified diff patch", 0);
+        }
+        if (apply_unified_diff_hunks(
+                orig_content, patch, &updated, &updated_len, err_buf, sizeof(err_buf)) != 0) {
+            free(orig_content);
+            return ai_tool_json_error(err_buf[0] ? err_buf : "patch failed", 0);
+        }
+    } else if (old_text && old_text[0]) {
+        if (!existed) {
+            free(orig_content);
+            return ai_tool_json_error("target file does not exist", 0);
+        }
+        updated = replace_substring(
+            orig_content, old_text, new_text ? new_text : "", replace_all, err_buf, sizeof(err_buf));
+        if (!updated) {
+            free(orig_content);
+            return ai_tool_json_error(err_buf[0] ? err_buf : "replacement failed", 0);
+        }
+        updated_len = strlen(updated);
+    } else if (new_text != NULL && (create_if_missing || !existed || old_len == 0)) {
+        updated = strdup(new_text);
+        updated_len = updated ? strlen(updated) : 0;
+    } else {
+        free(orig_content);
+        return ai_tool_json_error(
+            "provide (old_text + new_text), patch (unified diff), or (new_text + create_if_missing=true)",
+            0);
+    }
+
+    if (!updated) {
+        free(orig_content);
+        return ai_tool_json_error("out of memory applying patch", 0);
+    }
+
+    if (ensure_parent_dirs(resolved) != 0 || write_file_atomic(resolved, updated, updated_len) != 0) {
+        free(orig_content);
+        free(updated);
+        return ai_tool_json_error("failed to write file atomically", 0);
+    }
+
+    const char* disp = make_relative_display(ctx->workspace_root, resolved);
+    int         added = 0;
+    int         removed = 0;
+    char*       diff = generate_simple_diff(disp, orig_content, updated, &added, &removed);
+    free(orig_content);
+    free(updated);
+
+    if (ctx->on_file_diff && diff && diff[0]) {
+        ctx->on_file_diff(ctx->tool_call_id, disp, diff, ctx->callback_udata);
+    }
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", true);
+    csilk_json_add_string(res, "path", disp);
+    csilk_json_add_bool(res, "created", !existed);
+    csilk_json_add_number(res, "lines_added", (double)added);
+    csilk_json_add_number(res, "lines_removed", (double)removed);
+    csilk_json_add_string(res, "diff", diff ? diff : "");
+    free(diff);
+    return ai_tool_json_serialize_free(res);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Tool 5: shell_exec                                                         */
+/* -------------------------------------------------------------------------- */
+
+typedef struct {
+    const ai_tool_context_t* ctx;
+} shell_chunk_bridge_t;
+
+static void
+shell_chunk_forward(const char* stream, const char* chunk, void* udata)
+{
+    shell_chunk_bridge_t* b = (shell_chunk_bridge_t*)udata;
+    if (b && b->ctx && b->ctx->on_output_chunk) {
+        b->ctx->on_output_chunk(b->ctx->tool_call_id, stream, chunk, b->ctx->callback_udata);
+    }
+}
+
+static char*
+exec_shell_exec(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+{
+    (void)tool;
+    const char* command = csilk_json_get_string(args, "command");
+    const char* cwd = csilk_json_get_string(args, "cwd");
+    int         timeout_ms = (int)db_get_int(args, "timeout_ms");
+    bool        allow_net = (csilk_json_get_bool(args, "allow_network") != 0);
+    if (!command || !command[0]) {
+        return ai_tool_json_error("command is required", 0);
+    }
+
+    shell_chunk_bridge_t bridge = {.ctx = ctx};
+    coding_shell_result_t sres;
+    coding_shell_run(ctx->workspace_root,
+                     cwd,
+                     command,
+                     ctx->sandbox_mode,
+                     allow_net,
+                     timeout_ms,
+                     ctx->cancel_token,
+                     ctx->on_output_chunk ? shell_chunk_forward : NULL,
+                     &bridge,
+                     &sres);
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_number(res, "exit_code", (double)sres.exit_code);
+    csilk_json_add_bool(res, "timed_out", sres.timed_out);
+    csilk_json_add_bool(res, "cancelled", sres.cancelled);
+    csilk_json_add_bool(res, "truncated", sres.truncated);
+    csilk_json_add_string(res, "sandbox_backend", sres.sandbox_backend);
+    if (sres.log_path[0]) {
+        csilk_json_add_string(res, "log_path", sres.log_path);
+    }
+    csilk_json_add_string(res, "stdout", sres.stdout_buf ? sres.stdout_buf : "");
+    csilk_json_add_string(res, "stderr", sres.stderr_buf ? sres.stderr_buf : "");
+    coding_shell_result_free(&sres);
+    return ai_tool_json_serialize_free(res);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Registration                                                               */
+/* -------------------------------------------------------------------------- */
+
+bool
+ai_tool_coding_is_coding_tool(const char* tool_name)
+{
+    if (!tool_name || !tool_name[0]) {
+        return false;
+    }
+    return strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "list_dir") == 0 ||
+           strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "apply_patch") == 0 ||
+           strcmp(tool_name, "shell_exec") == 0;
+}
+
+void
+ai_tool_coding_register_all(void)
+{
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "path", "string", "File path relative to workspace root");
+        ai_schema_add_prop(s, "start_line", "integer", "1-based start line (default 1)");
+        ai_schema_add_prop(s, "end_line", "integer", "1-based inclusive end line (optional)");
+        ai_schema_add_required(s, "path");
+        ai_tool_t t = {
+            .name = "read_file",
+            .description = "Read a text file in the workspace with 1-based line numbers.",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_READ_ONLY,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = true,
+            .execute = exec_read_file,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "path", "string", "Directory path relative to workspace root (default .)");
+        ai_schema_add_prop(s, "max_depth", "integer", "Traversal depth 1..4 (default 2)");
+        ai_schema_add_prop(s, "max_entries", "integer", "Maximum entries to return (default 150)");
+        ai_tool_t t = {
+            .name = "list_dir",
+            .description = "List files and subdirectories in the workspace, skipping .git/node_modules/build.",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_READ_ONLY,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = true,
+            .execute = exec_list_dir,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "pattern", "string", "Search pattern (regex supported when rg is available)");
+        ai_schema_add_prop(s, "path", "string", "Subdirectory or file to search (default .)");
+        ai_schema_add_prop(s, "glob", "string", "Optional ripgrep glob filter, e.g. *.c");
+        ai_schema_add_prop(s, "max_results", "integer", "Maximum matches to return (default 50)");
+        ai_schema_add_required(s, "pattern");
+        ai_tool_t t = {
+            .name = "search_files",
+            .description = "Search for text or regex patterns across files in the workspace.",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_READ_ONLY,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = true,
+            .execute = exec_search_files,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "path", "string", "Target file path relative to workspace root");
+        ai_schema_add_prop(s, "old_text", "string", "Exact existing text to replace (must be unique unless replace_all=true)");
+        ai_schema_add_prop(s, "new_text", "string", "Replacement text (or full content when create_if_missing=true)");
+        ai_schema_add_prop(s, "patch", "string", "Unified diff patch containing @@ hunks (alternative to old_text/new_text)");
+        ai_schema_add_prop(s, "create_if_missing", "boolean", "Allow creating a new file when old_text is omitted");
+        ai_schema_add_prop(s, "replace_all", "boolean", "Replace all occurrences of old_text");
+        ai_schema_add_required(s, "path");
+        ai_tool_t t = {
+            .name = "apply_patch",
+            .description = "Atomically edit or create a workspace file via exact replacement or unified diff.",
+            .parameters_schema = s,
+            .permission = AI_PERM_WRITE,
+            .risk = AI_RISK_MEDIUM,
+            .is_mutation = true,
+            .is_coding_tool = true,
+            .parallel_safe = false,
+            .execute = exec_apply_patch,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "command", "string", "Shell command to run via /bin/sh -c");
+        ai_schema_add_prop(s, "cwd", "string", "Working directory relative to workspace root");
+        ai_schema_add_prop(s, "timeout_ms", "integer", "Command timeout in ms (default 30000, max 300000)");
+        ai_schema_add_prop(s, "allow_network", "boolean", "Allow network access inside sandbox (default false)");
+        ai_schema_add_required(s, "command");
+        ai_tool_t t = {
+            .name = "shell_exec",
+            .description = "Execute a shell command inside the configured sandbox and return stdout/stderr/exit_code.",
+            .parameters_schema = s,
+            .permission = AI_PERM_WRITE,
+            .risk = AI_RISK_HIGH,
+            .is_mutation = true,
+            .is_coding_tool = true,
+            .parallel_safe = false,
+            .execute = exec_shell_exec,
+        };
+        ai_tool_register(&t);
+    }
+}

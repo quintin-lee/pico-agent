@@ -1,0 +1,82 @@
+#pragma once
+
+#include "csilk/csilk.h"
+#include "services/ai/coding/coding_types.h"
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    int   exit_code;
+    bool  timed_out;
+    bool  cancelled;
+    bool  truncated;
+    char  sandbox_backend[32];
+    char  log_path[256];
+    char* stdout_buf;
+    char* stderr_buf;
+} coding_shell_result_t;
+
+void coding_shell_result_free(coding_shell_result_t* res);
+
+/**
+ * @brief Resolve and validate a file path relative to workspace_root.
+ *        Prevents path traversal outside workspace and blocks writes to protected .git metadata
+ *        unless allow_outside_read/danger mode is explicitly permitted by caller.
+ */
+int coding_resolve_path(const char* workspace_root,
+                        const char* input_path,
+                        bool        for_write,
+                        bool        allow_outside_read,
+                        bool        allow_protected_git_write,
+                        char*       out_path,
+                        size_t      out_cap,
+                        char*       err_buf,
+                        size_t      err_cap);
+
+/**
+ * @brief Returns true if bubblewrap (bwrap) works in the current environment.
+ */
+bool coding_bwrap_available(void);
+
+/**
+ * @brief Run a shell command with process-group isolation, timeout, cancel token,
+ *        optional bubblewrap sandboxing, streaming output callbacks, and head/tail truncation.
+ */
+int coding_shell_run(const char*          workspace_root,
+                     const char*          cwd,
+                     const char*          command,
+                     ai_sandbox_mode_t    sandbox_mode,
+                     bool                 allow_network,
+                     int                  timeout_ms,
+                     const volatile bool* cancel_token,
+                     ai_coding_output_cb  on_output_chunk,
+                     void*                chunk_udata,
+                     coding_shell_result_t* out_res);
+
+/**
+ * @brief Evaluate whether a coding tool call requires interactive user approval.
+ * @return true if approval is required before executing.
+ */
+bool coding_exec_policy_needs_approval(const char*                  tool_name,
+                                       const csilk_json_t*          args,
+                                       ai_sandbox_mode_t            sandbox_mode,
+                                       ai_approval_policy_t         policy,
+                                       ai_approval_session_cache_t* cache,
+                                       char*                        out_prefix_key,
+                                       size_t                       key_cap,
+                                       char*                        out_reason,
+                                       size_t                       reason_cap);
+
+/**
+ * @brief Check whether a path is inside canonical workspace root.
+ */
+bool coding_path_is_within(const char* canonical_root, const char* candidate);
+
+#ifdef __cplusplus
+}
+#endif

@@ -9,6 +9,7 @@
 #include "services/ai/policy/risk.h"
 #include "services/ai/tools/dispatcher.h"
 #include "services/ai/tools/registry.h"
+#include "services/ai/coding/coding_sandbox.h"
 #include "services/ai_tools.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,9 +70,14 @@ ai_parallel_batch_eligible(const char* const* names, size_t count)
         return false;
     }
     for (size_t i = 0; i < count; i++) {
-        if (!is_stateless_network_tool(names[i])) {
-            return false;
+        if (is_stateless_network_tool(names[i])) {
+            continue;
         }
+        const ai_tool_t* reg = names[i] ? ai_tool_find(names[i]) : NULL;
+        if (reg && reg->parallel_safe) {
+            continue;
+        }
+        return false;
     }
     return true;
 }
@@ -87,13 +93,25 @@ ai_parallel_tool_worker(void* arg)
     struct timespec     t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
 
-    task->result_str = ai_tools_execute_parsed_cancel(NULL,
-                                                      task->user_id,
-                                                      task->session_id,
-                                                      task->args,
-                                                      task->tool_name,
-                                                      task->cancel_token,
-                                                      task->metadata);
+    ai_tool_coding_exec_opts_t coding_opts = {
+        .workspace_root = task->workspace_root,
+        .sandbox_mode = task->sandbox_mode,
+        .approval_policy = task->approval_policy,
+        .tool_call_id = task->tool_call_id,
+        .runner_id = task->runner_id,
+        .on_output_chunk = task->cbs ? task->cbs->on_tool_output_chunk : NULL,
+        .on_file_diff = task->cbs ? task->cbs->on_file_diff : NULL,
+        .callback_udata = task->cb_udata,
+    };
+    const bool has_coding = (task->workspace_root[0] != '\0' || task->runner_id[0] != '\0');
+    task->result_str = ai_tools_execute_with_coding(NULL,
+                                                    task->user_id,
+                                                    task->session_id,
+                                                    task->args,
+                                                    task->tool_name,
+                                                    task->cancel_token,
+                                                    task->metadata,
+                                                    has_coding ? &coding_opts : NULL);
 
     clock_gettime(CLOCK_MONOTONIC, &t1);
     task->span_ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
@@ -278,6 +296,15 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
             tasks[t].session_id = ctx->session_id;
             tasks[t].cancel_token = ctx->cancel_token;
             tasks[t].metadata = ctx->metadata;
+            snprintf(tasks[t].workspace_root,
+                     sizeof(tasks[t].workspace_root),
+                     "%s",
+                     ctx->workspace_root);
+            tasks[t].sandbox_mode = ctx->sandbox_mode;
+            tasks[t].approval_policy = ctx->approval_policy;
+            snprintf(tasks[t].runner_id, sizeof(tasks[t].runner_id), "%s", ctx->runner_id);
+            tasks[t].cbs = cbs;
+            tasks[t].cb_udata = user_data;
             strncpy(
                 tasks[t].tool_call_id, tc->id ? tc->id : "", sizeof(tasks[t].tool_call_id) - 1);
             tasks[t].tool_name = strdup(tc->name ? tc->name : "");
@@ -333,7 +360,9 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
                 tasks[t].result_str = csilk_json_serialize(err_obj, &elen);
                 csilk_json_free(err_obj);
                 tasks[t].executed = false;
-            } else if (decision->requires_confirmation && !ai_tool_requires_id(tasks[t].tool_name)) {
+            } else if (decision->requires_confirmation &&
+                       !(reg_tool && reg_tool->is_coding_tool) &&
+                       !ai_tool_requires_id(tasks[t].tool_name)) {
                 tasks[t].result_str =
                     strdup("{\"error\":\"confirmation_required\",\"note\":\"this action needs "
                            "explicit user approval before it can run\"}");
@@ -534,6 +563,133 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                     strdup("{\"error\":\"internal_only_tool\",\"reason\":\"confirm_* tools cannot "
                            "be invoked directly by model\"}");
                 executed = 0;
+            } else if (reg_tool && reg_tool->is_coding_tool) {
+                if (!ctx->enable_coding_tools ||
+                    (!ctx->workspace_root[0] && !ctx->runner_id[0])) {
+                    result_str = strdup("{\"error\":\"coding_tools_disabled\",\"reason\":\"no "
+                                        "workspace or runner configured\"}");
+                    executed = 0;
+                } else if (loop_call_seen(seen_hashes, *seen_count, call_hash) &&
+                           strcmp(tc->name, "shell_exec") != 0 &&
+                           strcmp(tc->name, "apply_patch") != 0) {
+                    result_str = strdup("{\"error\":\"duplicate_call\",\"note\":\"identical tool "
+                                        "call already executed in this run; reuse the previous "
+                                        "result or answer directly\"}");
+                    executed = 0;
+                } else {
+                    char prefix_key[AI_APPROVAL_KEY_LEN] = {0};
+                    char reason[256] = {0};
+                    bool need_approval = coding_exec_policy_needs_approval(tc->name,
+                                                                           args,
+                                                                           ctx->sandbox_mode,
+                                                                           ctx->approval_policy,
+                                                                           ctx->approval_cache,
+                                                                           prefix_key,
+                                                                           sizeof(prefix_key),
+                                                                           reason,
+                                                                           sizeof(reason));
+                    bool approved = true;
+                    char feedback[512] = {0};
+                    if (need_approval) {
+                        if (cbs && cbs->on_approval_request) {
+                            ai_approval_request_t req;
+                            memset(&req, 0, sizeof(req));
+                            snprintf(req.request_id,
+                                     sizeof(req.request_id),
+                                     "apr_%lld_%zu",
+                                     (long long)time(NULL),
+                                     t);
+                            snprintf(req.tool_name, sizeof(req.tool_name), "%s", tc->name);
+                            snprintf(req.summary,
+                                     sizeof(req.summary),
+                                     "%s: %s",
+                                     tc->name,
+                                     reason[0] ? reason : "Approval required");
+                            const char* cmd = csilk_json_get_string(args, "command");
+                            const char* path = csilk_json_get_string(args, "path");
+                            const char* patch = csilk_json_get_string(args, "patch");
+                            if (cmd) {
+                                snprintf(req.command, sizeof(req.command), "%s", cmd);
+                            }
+                            if (path) {
+                                snprintf(req.path, sizeof(req.path), "%s", path);
+                            }
+                            snprintf(req.reason,
+                                     sizeof(req.reason),
+                                     "%s",
+                                     reason[0] ? reason : "Approval required");
+                            if (patch) {
+                                snprintf(req.diff_preview, sizeof(req.diff_preview), "%s", patch);
+                            } else if (strcmp(tc->name, "apply_patch") == 0) {
+                                const char* nt = csilk_json_get_string(args, "new_text");
+                                if (nt) {
+                                    snprintf(req.diff_preview, sizeof(req.diff_preview), "%s", nt);
+                                }
+                            }
+                            ai_approval_decision_t adec = AI_APPROVAL_DENY;
+                            int arc = cbs->on_approval_request(
+                                &req, &adec, feedback, sizeof(feedback), user_data);
+                            if (arc == 0 && adec == AI_APPROVAL_ALLOW_SESSION) {
+                                if (ctx->approval_cache && prefix_key[0]) {
+                                    ai_approval_session_cache_add(ctx->approval_cache, prefix_key);
+                                }
+                                approved = true;
+                            } else if (arc == 0 && adec == AI_APPROVAL_ALLOW_ONCE) {
+                                approved = true;
+                            } else {
+                                approved = false;
+                            }
+                        } else {
+                            approved = false;
+                            snprintf(feedback,
+                                     sizeof(feedback),
+                                     "Approval required (%s), but no interactive approver is attached. Run with --approval never to auto-approve.",
+                                     reason[0] ? reason : "policy");
+                        }
+                    }
+
+                    if (!approved) {
+                        csilk_json_t* err_obj = csilk_json_object();
+                        csilk_json_add_string(err_obj, "error", "approval_denied");
+                        csilk_json_add_string(
+                            err_obj,
+                            "feedback",
+                            feedback[0] ? feedback : "User denied tool execution");
+                        size_t elen = 0;
+                        result_str = csilk_json_serialize(err_obj, &elen);
+                        csilk_json_free(err_obj);
+                        executed = 0;
+                    } else {
+                        ai_tool_coding_exec_opts_t coding_opts = {
+                            .workspace_root = ctx->workspace_root,
+                            .sandbox_mode = ctx->sandbox_mode,
+                            .approval_policy = ctx->approval_policy,
+                            .tool_call_id = tc_id_copy ? tc_id_copy : "",
+                            .runner_id = ctx->runner_id,
+                            .on_output_chunk = cbs ? cbs->on_tool_output_chunk : NULL,
+                            .on_file_diff = cbs ? cbs->on_file_diff : NULL,
+                            .callback_udata = user_data,
+                        };
+                        result_str = ai_tools_execute_with_coding(pool,
+                                                                  ctx->user_id,
+                                                                  ctx->session_id,
+                                                                  args,
+                                                                  tc->name,
+                                                                  ctx->cancel_token,
+                                                                  ctx->metadata,
+                                                                  &coding_opts);
+                        executed = 1;
+                        tool_success = (result_str != NULL);
+                        if (!result_str) {
+                            result_str = strdup("{\"error\":\"tool execution failed\"}");
+                        }
+                        if (strcmp(tc->name, "shell_exec") != 0 &&
+                            strcmp(tc->name, "apply_patch") != 0 &&
+                            *seen_count < LOOP_DUP_CALL_SLOTS) {
+                            seen_hashes[(*seen_count)++] = call_hash;
+                        }
+                    }
+                }
             } else if (loop_call_seen(seen_hashes, *seen_count, call_hash)) {
                 result_str = strdup("{\"error\":\"duplicate_call\",\"note\":\"identical tool call "
                                     "already executed in this run; reuse the previous result or "

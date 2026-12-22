@@ -25,6 +25,13 @@ ai_permission_get_level(const char* tool_name)
     if (strcmp(tool_name, "delete_user_memory") == 0) {
         return AI_PERM_WRITE;
     }
+    if (strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "list_dir") == 0 ||
+        strcmp(tool_name, "search_files") == 0) {
+        return AI_PERM_READ;
+    }
+    if (strcmp(tool_name, "apply_patch") == 0 || strcmp(tool_name, "shell_exec") == 0) {
+        return AI_PERM_WRITE;
+    }
     if (strncmp(tool_name, "delete_", 7) == 0 ||
         strcmp(tool_name, "reset_account") == 0 ||
         strcmp(tool_name, "confirm_l3_skill") == 0 ||

@@ -14,6 +14,8 @@ ai_runtime_context_init(ai_runtime_context_t* ctx)
     ctx->temperature = 0.7;
     ctx->messages = csilk_json_array();
     ctx->metadata = csilk_json_object();
+    ctx->sandbox_mode = AI_SANDBOX_WORKSPACE_WRITE;
+    ctx->approval_policy = AI_APPROVAL_ON_REQUEST;
 }
 
 void

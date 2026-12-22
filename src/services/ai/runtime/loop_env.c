@@ -13,6 +13,7 @@
 #include "services/ai/tools/dispatcher.h"
 #include "services/ai/tools/registry.h"
 #include "services/ai/tools/tool_router.h"
+#include "services/ai/coding/coding_context.h"
 #include "services/ai_tools.h"
 #include "common/http_safety.h"
 #include "domain/ai/rules.h"
@@ -311,43 +312,76 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
     env->tool_count = ctx->disable_tools ? 0 : ctx->tool_count;
     env->tools = ctx->disable_tools ? NULL : ctx->tools;
     if (!ctx->disable_tools && !env->tools && env->tool_count == 0) {
-        env->merged_tools = mcp_bridge_merge_tools(db_get_pool(), ctx->user_id, &env->merged_tool_count);
-        env->mcp_merged = (env->merged_tools != NULL);
+        if (ctx->enable_coding_tools) {
+            /* Coding Agent 模式：注入全部内置 Coding 工具（可选保留用户 MCP/通用工具），跳过财务意图裁剪 */
+            csilk_db_pool_t* mcp_pool = db_get_pool();
+            if (mcp_pool) {
+                env->merged_tools =
+                    mcp_bridge_merge_tools(mcp_pool, ctx->user_id, &env->merged_tool_count);
+                env->mcp_merged = (env->merged_tools != NULL);
+            }
+            size_t coding_merged_count = 0;
+            env->coding_merged_tools = ai_tool_merge_with_coding_definitions(
+                env->merged_tools, env->merged_tool_count, &coding_merged_count);
+            if (env->coding_merged_tools && coding_merged_count > 0) {
+                env->tools = env->coding_merged_tools;
+                env->tool_count = coding_merged_count;
+            } else {
+                env->tools = ai_tool_get_coding_csilk_definitions(&env->tool_count);
+            }
+        } else {
+            env->merged_tools =
+                mcp_bridge_merge_tools(db_get_pool(), ctx->user_id, &env->merged_tool_count);
+            env->mcp_merged = (env->merged_tools != NULL);
 
-        const char* last_user_msg = NULL;
-        const char* rt_ctx_msg = NULL;
-        if (ctx->messages && csilk_json_is_array(ctx->messages)) {
-            size_t mcnt = csilk_json_array_size(ctx->messages);
-            for (size_t i = 0; i < mcnt; i++) {
-                csilk_json_t* item = csilk_json_array_get(ctx->messages, i);
-                const char*   role = item ? csilk_json_get_string(item, "role") : NULL;
-                const char*   content = item ? csilk_json_get_string(item, "content") : NULL;
-                if (!role || !content) {
-                    continue;
-                }
-                if (strcmp(role, "user") == 0) {
-                    last_user_msg = content;
-                } else if (i > 0 && strcmp(role, "system") == 0 && !rt_ctx_msg) {
-                    rt_ctx_msg = content;
+            const char* last_user_msg = NULL;
+            const char* rt_ctx_msg = NULL;
+            if (ctx->messages && csilk_json_is_array(ctx->messages)) {
+                size_t mcnt = csilk_json_array_size(ctx->messages);
+                for (size_t i = 0; i < mcnt; i++) {
+                    csilk_json_t* item = csilk_json_array_get(ctx->messages, i);
+                    const char*   role = item ? csilk_json_get_string(item, "role") : NULL;
+                    const char*   content = item ? csilk_json_get_string(item, "content") : NULL;
+                    if (!role || !content) {
+                        continue;
+                    }
+                    if (strcmp(role, "user") == 0) {
+                        last_user_msg = content;
+                    } else if (i > 0 && strcmp(role, "system") == 0 && !rt_ctx_msg) {
+                        rt_ctx_msg = content;
+                    }
                 }
             }
-        }
 
-        size_t routed_cnt = 0;
-        env->routed_tools = ai_tool_router_select(
-            env->merged_tools, env->merged_tool_count, last_user_msg, rt_ctx_msg, &routed_cnt);
-        if (env->routed_tools && routed_cnt > 0) {
-            env->tools = env->routed_tools;
-            env->tool_count = routed_cnt;
-        } else {
-            env->tools = env->merged_tools;
-            env->tool_count = env->merged_tool_count;
+            size_t routed_cnt = 0;
+            env->routed_tools = ai_tool_router_select(
+                env->merged_tools, env->merged_tool_count, last_user_msg, rt_ctx_msg, &routed_cnt);
+            if (env->routed_tools && routed_cnt > 0) {
+                env->tools = env->routed_tools;
+                env->tool_count = routed_cnt;
+            } else {
+                env->tools = env->merged_tools;
+                env->tool_count = env->merged_tool_count;
+            }
         }
     }
 
     /* 5. 组装初始消息结构数组 */
     char* skills_l1 =
-        ctx->disable_tools ? NULL : loop_build_skills_l1_prompt(db_get_pool(), ctx->user_id);
+        (ctx->disable_tools || !db_get_pool()) ? NULL : loop_build_skills_l1_prompt(db_get_pool(), ctx->user_id);
+    char* ws_prompt = NULL;
+    if (ctx->enable_coding_tools) {
+        if (ctx->runner_id[0]) {
+            ws_prompt = coding_build_remote_workspace_prompt(
+                ctx->workspace_root,
+                ctx->sandbox_mode,
+                ctx->approval_policy,
+                ctx->runner_context[0] ? ctx->runner_context : NULL);
+        } else if (ctx->workspace_root[0]) {
+            ws_prompt = coding_build_workspace_prompt(
+                ctx->workspace_root, ctx->sandbox_mode, ctx->approval_policy);
+        }
+    }
     size_t json_msg_count = ctx->messages ? csilk_json_array_size(ctx->messages) : 0;
     env->mc = json_msg_count;
     if (env->mc > 0) {
@@ -355,6 +389,7 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
         if (!env->msgs) {
             env->mc = 0;
             free(skills_l1);
+            free(ws_prompt);
             loop_cleanup_env(env);
             ai_runtime_status_set(&status,
                                   AI_RUNTIME_ERR_MODEL,
@@ -381,11 +416,17 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
                 (skills_l1 && strstr(env->msgs[0].content, "[AVAILABLE AGENT SKILLS") == NULL)
                     ? skills_l1
                     : "";
-            if (guard[0] != '\0' || sk_block[0] != '\0') {
-                size_t nlen = strlen(env->msgs[0].content) + strlen(guard) + strlen(sk_block) + 1;
+            const char* ws_block =
+                (ws_prompt && strstr(env->msgs[0].content, "[WORKSPACE CONTEXT]") == NULL &&
+                 strstr(env->msgs[0].content, "[REMOTE RUNNER WORKSPACE]") == NULL)
+                    ? ws_prompt
+                    : "";
+            if (guard[0] != '\0' || sk_block[0] != '\0' || ws_block[0] != '\0') {
+                size_t nlen = strlen(env->msgs[0].content) + strlen(guard) + strlen(sk_block) +
+                              strlen(ws_block) + 1;
                 char*  combined = (char*)malloc(nlen);
                 if (combined) {
-                    snprintf(combined, nlen, "%s%s%s", env->msgs[0].content, guard, sk_block);
+                    snprintf(combined, nlen, "%s%s%s%s", env->msgs[0].content, guard, sk_block, ws_block);
                     env->msgs[0].content = combined;
                     env->owner_sys_prompt = combined;
                 }
@@ -397,6 +438,7 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
         if (!env->msgs) {
             env->mc = 0;
             free(skills_l1);
+            free(ws_prompt);
             loop_cleanup_env(env);
             ai_runtime_status_set(&status,
                                   AI_RUNTIME_ERR_MODEL,
@@ -409,13 +451,15 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
         }
         const char* base_prompt = (env->cfg && env->cfg->system_prompt[0])
                                       ? env->cfg->system_prompt
-                                      : "你是一个专业的个人财务与财富管理AI助手。";
+                                      : "You are a helpful AI assistant.";
         const char* guard = ai_get_security_guardrail_prompt();
         const char* sk_block = skills_l1 ? skills_l1 : "";
-        size_t      total_sys_len = strlen(base_prompt) + strlen(guard) + strlen(sk_block) + 1;
+        const char* ws_block = ws_prompt ? ws_prompt : "";
+        size_t      total_sys_len =
+            strlen(base_prompt) + strlen(guard) + strlen(sk_block) + strlen(ws_block) + 1;
         char*       sys_full = (char*)malloc(total_sys_len);
         if (sys_full) {
-            snprintf(sys_full, total_sys_len, "%s%s%s", base_prompt, guard, sk_block);
+            snprintf(sys_full, total_sys_len, "%s%s%s%s", base_prompt, guard, sk_block, ws_block);
             env->msgs[0] = (csilk_ai_message_t){
                 .role = "system",
                 .content = sys_full,
@@ -429,6 +473,7 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
         }
     }
     free(skills_l1);
+    free(ws_prompt);
     env->initial_mc = env->mc;
 
     /* 6. 链路追踪初始化 */
@@ -474,6 +519,10 @@ loop_cleanup_env(loop_exec_env_t* env)
     if (env->routed_tools) {
         free(env->routed_tools);
         env->routed_tools = NULL;
+    }
+    if (env->coding_merged_tools) {
+        free(env->coding_merged_tools);
+        env->coding_merged_tools = NULL;
     }
     if (env->mcp_merged && env->merged_tools) {
         mcp_bridge_free_merged(env->merged_tools, env->merged_tool_count);

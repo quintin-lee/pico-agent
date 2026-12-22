@@ -42,6 +42,8 @@ ai_tool_context_create(csilk_db_pool_t* pool,
     strncpy(ctx->locale, "zh-CN", sizeof(ctx->locale) - 1);
     strncpy(ctx->timezone, "Asia/Shanghai", sizeof(ctx->timezone) - 1);
     ctx->metadata = csilk_json_object();
+    ctx->sandbox_mode = AI_SANDBOX_WORKSPACE_WRITE;
+    ctx->approval_policy = AI_APPROVAL_ON_REQUEST;
     return ctx;
 }
 

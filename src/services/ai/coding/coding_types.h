@@ -1,0 +1,68 @@
+#pragma once
+
+#include <pthread.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    AI_SANDBOX_READ_ONLY = 0,
+    AI_SANDBOX_WORKSPACE_WRITE = 1,
+    AI_SANDBOX_DANGER_FULL_ACCESS = 2
+} ai_sandbox_mode_t;
+
+typedef enum {
+    AI_APPROVAL_UNTRUSTED = 0,
+    AI_APPROVAL_ON_REQUEST = 1,
+    AI_APPROVAL_ON_FAILURE = 2,
+    AI_APPROVAL_NEVER = 3
+} ai_approval_policy_t;
+
+typedef enum {
+    AI_APPROVAL_DENY = 0,
+    AI_APPROVAL_ALLOW_ONCE = 1,
+    AI_APPROVAL_ALLOW_SESSION = 2
+} ai_approval_decision_t;
+
+typedef struct {
+    char request_id[64];
+    char tool_name[64];
+    char summary[256];
+    char command[1024];
+    char path[1024];
+    char reason[256];
+    char diff_preview[4096];
+} ai_approval_request_t;
+
+typedef void (*ai_coding_output_cb)(const char* stream, const char* chunk, void* udata);
+
+#define AI_APPROVAL_CACHE_MAX 64
+#define AI_APPROVAL_KEY_LEN 128
+
+typedef struct {
+    pthread_mutex_t lock;
+    bool            initialized;
+    size_t          count;
+    char            entries[AI_APPROVAL_CACHE_MAX][AI_APPROVAL_KEY_LEN];
+} ai_approval_session_cache_t;
+
+ai_sandbox_mode_t    ai_sandbox_mode_from_string(const char* str);
+const char*          ai_sandbox_mode_to_string(ai_sandbox_mode_t mode);
+ai_approval_policy_t ai_approval_policy_from_string(const char* str);
+const char*          ai_approval_policy_to_string(ai_approval_policy_t policy);
+ai_approval_decision_t ai_approval_decision_from_string(const char* str);
+const char*          ai_approval_decision_to_string(ai_approval_decision_t decision);
+
+void ai_approval_session_cache_init(ai_approval_session_cache_t* cache);
+bool ai_approval_session_cache_contains(ai_approval_session_cache_t* cache, const char* key);
+void ai_approval_session_cache_add(ai_approval_session_cache_t* cache, const char* key);
+void ai_approval_session_cache_clear(ai_approval_session_cache_t* cache);
+void ai_approval_session_cache_free(ai_approval_session_cache_t* cache);
+
+#ifdef __cplusplus
+}
+#endif

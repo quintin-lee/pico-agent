@@ -5,6 +5,7 @@
 #include "services/ai/runtime/error.h"
 #include "services/ai/runtime/limits.h"
 #include "services/ai/policy/permission.h"
+#include "services/ai/coding/coding_types.h"
 #include "services/ai/trace/trace.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -48,6 +49,15 @@ typedef struct {
     /* 7. 扩展元数据与追踪 */
     csilk_json_t* metadata;
     ai_trace_t*   trace;
+
+    /* 8. 本地 / Runner Coding Agent 上下文 */
+    bool                         enable_coding_tools;
+    char                         workspace_root[4096];
+    ai_sandbox_mode_t            sandbox_mode;
+    ai_approval_policy_t         approval_policy;
+    ai_approval_session_cache_t* approval_cache; /**< 可选，调用方持有的会话审批白名单 */
+    char                         runner_id[64];  /**< 非空表示通过远程 Runner 执行 Coding 工具 */
+    char                         runner_context[16384]; /**< 远程 Runner 上报的 workspace 上下文摘要 */
 } ai_runtime_context_t;
 
 void ai_runtime_context_init(ai_runtime_context_t* ctx);

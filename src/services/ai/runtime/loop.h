@@ -3,6 +3,7 @@
 #include "services/ai/runtime/context.h"
 #include "services/ai/runtime/error.h"
 #include "services/ai/runtime/limits.h"
+#include "services/ai/coding/coding_types.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -19,6 +20,16 @@ typedef struct {
     void (*on_done)(const ai_runtime_stats_t* stats, void* udata);
     /** 消息持久化完成回调（assistant 落库后携带真实数据库 ID，可为 NULL） */
     void (*on_message_persisted)(const char* role, int64_t message_id, void* udata);
+    /** Coding 工具实时输出回调（stdout/stderr，可为 NULL） */
+    void (*on_tool_output_chunk)(const char* call_id, const char* stream, const char* chunk, void* udata);
+    /** Coding 工具循环内阻塞式审批回调（返回 0 表示已写入 out_decision，可为 NULL） */
+    int (*on_approval_request)(const ai_approval_request_t* req,
+                               ai_approval_decision_t*      out_decision,
+                               char*                        out_feedback,
+                               size_t                       feedback_cap,
+                               void*                        udata);
+    /** Coding 文件补丁 diff 回调（可为 NULL） */
+    void (*on_file_diff)(const char* call_id, const char* path, const char* diff_text, void* udata);
 } ai_runtime_callbacks_t;
 
 typedef struct {

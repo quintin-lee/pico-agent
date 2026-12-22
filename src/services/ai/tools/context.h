@@ -1,5 +1,6 @@
 #pragma once
 #include "csilk/csilk.h"
+#include "services/ai/coding/coding_types.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -24,6 +25,15 @@ typedef struct {
     csilk_json_t*        metadata;        /**< 扩展元数据键值对 */
     const volatile bool* cancel_token;    /**< 协作式取消标志（NULL 表示未接入取消） */
     bool                 forbid_internal; /**< 禁止从模型/外部运行时调用 internal_only 工具 */
+    /* Coding workspace & sandbox context */
+    char                 workspace_root[4096];
+    ai_sandbox_mode_t    sandbox_mode;
+    ai_approval_policy_t approval_policy;
+    char                 tool_call_id[128];
+    char                 runner_id[64];
+    void (*on_output_chunk)(const char* call_id, const char* stream, const char* chunk, void* udata);
+    void (*on_file_diff)(const char* call_id, const char* path, const char* diff_text, void* udata);
+    void*                callback_udata;
 } ai_tool_context_t;
 
 /**

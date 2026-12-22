@@ -4,6 +4,7 @@
 #include "services/ai/tools/context.h"
 #include "services/ai/tools/report_tool.h"
 #include <stdlib.h>
+#include <stdio.h>
 
 const csilk_ai_tool_t*
 ai_tools_get_definitions(size_t* count)
@@ -35,6 +36,20 @@ ai_tools_execute_parsed_cancel(csilk_db_pool_t*     pool,
                                const volatile bool* cancel_token,
                                const csilk_json_t*  metadata)
 {
+    return ai_tools_execute_with_coding(
+        pool, user_id, session_id, args, name, cancel_token, metadata, NULL);
+}
+
+char*
+ai_tools_execute_with_coding(csilk_db_pool_t*                  pool,
+                             int64_t                           user_id,
+                             int64_t                           session_id,
+                             csilk_json_t*                     args,
+                             const char*                       name,
+                             const volatile bool*              cancel_token,
+                             const csilk_json_t*               metadata,
+                             const ai_tool_coding_exec_opts_t* coding_opts)
+{
     /* Parallel-tool worker threads pass pool=NULL (design §5: each thread
      * uses its own db_get_pool() for its own DB operations). Guard against
      * NULL here so the context is created with a safe pool pointer. */
@@ -48,6 +63,26 @@ ai_tools_execute_parsed_cancel(csilk_db_pool_t*     pool,
                 csilk_json_free(ctx->metadata);
             }
             ctx->metadata = csilk_json_copy(metadata);
+        }
+        if (coding_opts) {
+            if (coding_opts->workspace_root && coding_opts->workspace_root[0]) {
+                snprintf(ctx->workspace_root,
+                         sizeof(ctx->workspace_root),
+                         "%s",
+                         coding_opts->workspace_root);
+            }
+            ctx->sandbox_mode = coding_opts->sandbox_mode;
+            ctx->approval_policy = coding_opts->approval_policy;
+            if (coding_opts->tool_call_id && coding_opts->tool_call_id[0]) {
+                snprintf(
+                    ctx->tool_call_id, sizeof(ctx->tool_call_id), "%s", coding_opts->tool_call_id);
+            }
+            if (coding_opts->runner_id && coding_opts->runner_id[0]) {
+                snprintf(ctx->runner_id, sizeof(ctx->runner_id), "%s", coding_opts->runner_id);
+            }
+            ctx->on_output_chunk = coding_opts->on_output_chunk;
+            ctx->on_file_diff = coding_opts->on_file_diff;
+            ctx->callback_udata = coding_opts->callback_udata;
         }
     }
     char* result = ctx ? ai_tool_dispatch_parsed(ctx, name, args) : NULL;

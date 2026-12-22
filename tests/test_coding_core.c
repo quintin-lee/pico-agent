@@ -1,0 +1,237 @@
+#include "services/ai/coding/coding_context.h"
+#include "services/ai/coding/coding_sandbox.h"
+#include "services/ai/coding/coding_tools.h"
+#include "services/ai/coding/coding_types.h"
+#include "services/ai/policy/permission.h"
+#include "services/ai/tools/context.h"
+#include "services/ai/tools/dispatcher.h"
+#include "services/ai/tools/registry.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static void
+write_text(const char* path, const char* content)
+{
+    FILE* fp = fopen(path, "wb");
+    assert(fp != NULL);
+    fwrite(content, 1, strlen(content), fp);
+    fclose(fp);
+}
+
+static char*
+read_text(const char* path)
+{
+    FILE* fp = fopen(path, "rb");
+    assert(fp != NULL);
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    char* buf = (char*)malloc((size_t)sz + 1);
+    assert(buf != NULL);
+    size_t n = fread(buf, 1, (size_t)sz, fp);
+    buf[n] = '\0';
+    fclose(fp);
+    return buf;
+}
+
+static void
+assert_not_in_default_tools(const char* name)
+{
+    size_t                 count = 0;
+    const csilk_ai_tool_t* defs = ai_tool_get_csilk_definitions(&count);
+    for (size_t i = 0; i < count; i++) {
+        assert(strcmp(defs[i].function.name, name) != 0);
+    }
+}
+
+static void
+assert_in_coding_tools(const char* name)
+{
+    size_t                 count = 0;
+    const csilk_ai_tool_t* defs = ai_tool_get_coding_csilk_definitions(&count);
+    for (size_t i = 0; i < count; i++) {
+        if (strcmp(defs[i].function.name, name) == 0) {
+            return;
+        }
+    }
+    fprintf(stderr, "Missing coding tool definition: %s\n", name);
+    abort();
+}
+
+int
+main(void)
+{
+    ai_tool_registry_init();
+    ai_permission_set_user_role(1, AI_USER_ROLE_ADMIN);
+
+    /* 1. Security invariant: coding tools excluded from default HTTP toolset */
+    assert_not_in_default_tools("read_file");
+    assert_not_in_default_tools("list_dir");
+    assert_not_in_default_tools("search_files");
+    assert_not_in_default_tools("apply_patch");
+    assert_not_in_default_tools("shell_exec");
+
+    assert_in_coding_tools("read_file");
+    assert_in_coding_tools("list_dir");
+    assert_in_coding_tools("search_files");
+    assert_in_coding_tools("apply_patch");
+    assert_in_coding_tools("shell_exec");
+
+    /* 2. Temp workspace setup */
+    char tmpl[] = "/tmp/pico-coding-test-XXXXXX";
+    char* ws = mkdtemp(tmpl);
+    assert(ws != NULL);
+
+    char f_hello[512];
+    char f_agents[512];
+    char git_hooks_dir[512];
+    char git_dir[512];
+    snprintf(git_dir, sizeof(git_dir), "%s/.git", ws);
+    snprintf(git_hooks_dir, sizeof(git_hooks_dir), "%s/.git/hooks", ws);
+    snprintf(f_hello, sizeof(f_hello), "%s/hello.txt", ws);
+    snprintf(f_agents, sizeof(f_agents), "%s/AGENTS.md", ws);
+    mkdir(git_dir, 0755);
+    mkdir(git_hooks_dir, 0755);
+    write_text(f_hello, "line1\nline2\nline3\nline4\n");
+    write_text(f_agents, "# Test Agents Rules\nAlways run unit tests.\n");
+
+    /* 3. Path safety checks */
+    char resolved[1024];
+    char err[256];
+    assert(coding_resolve_path(ws, "../../etc/passwd", true, false, false, resolved, sizeof(resolved), err, sizeof(err)) != 0);
+    assert(coding_resolve_path(ws, ".git/hooks/pre-commit", true, false, false, resolved, sizeof(resolved), err, sizeof(err)) != 0);
+    assert(coding_resolve_path(ws, "hello.txt", false, false, false, resolved, sizeof(resolved), err, sizeof(err)) == 0);
+    assert(coding_resolve_path(ws, "new_sub/file.txt", true, false, false, resolved, sizeof(resolved), err, sizeof(err)) == 0);
+    assert(coding_resolve_path(ws, "new_sub/../../escape.txt", true, false, false, resolved, sizeof(resolved), err, sizeof(err)) != 0);
+
+    /* 4. Tool dispatch context */
+    ai_tool_context_t* ctx = ai_tool_context_create(NULL, 1, 0, "test-trace");
+    snprintf(ctx->workspace_root, sizeof(ctx->workspace_root), "%s", ws);
+    ctx->sandbox_mode = AI_SANDBOX_WORKSPACE_WRITE;
+
+    /* 4a. Dispatcher blocks coding tool if no workspace/runner */
+    ai_tool_context_t* no_ws_ctx = ai_tool_context_create(NULL, 1, 0, "no-ws");
+    char* blocked = ai_tool_dispatch(no_ws_ctx, "read_file", "{\"path\":\"hello.txt\"}");
+    assert(blocked && strstr(blocked, "coding_tools_disabled") != NULL);
+    free(blocked);
+    ai_tool_context_free(no_ws_ctx);
+
+    /* 4b. read_file */
+    char* r_read = ai_tool_dispatch(ctx, "read_file", "{\"path\":\"hello.txt\",\"start_line\":2,\"end_line\":3}");
+    assert(r_read && strstr(r_read, "2: line2") != NULL && strstr(r_read, "3: line3") != NULL);
+    assert(strstr(r_read, "1: line1") == NULL);
+    free(r_read);
+
+    /* 4c. list_dir skips .git */
+    char* r_list = ai_tool_dispatch(ctx, "list_dir", "{\"path\":\".\",\"max_depth\":2}");
+    assert(r_list && strstr(r_list, "hello.txt") != NULL && strstr(r_list, ".git") == NULL);
+    free(r_list);
+
+    /* 4d. search_files */
+    char* r_search = ai_tool_dispatch(ctx, "search_files", "{\"pattern\":\"line3\"}");
+    assert(r_search && strstr(r_search, "hello.txt") != NULL && strstr(r_search, "line3") != NULL);
+    free(r_search);
+
+    /* 4e. apply_patch old_text/new_text */
+    char* r_patch1 = ai_tool_dispatch(ctx, "apply_patch", "{\"path\":\"hello.txt\",\"old_text\":\"line2\",\"new_text\":\"LINE_TWO\"}");
+    assert(r_patch1 && strstr(r_patch1, "\"ok\":true") != NULL && strstr(r_patch1, "-line2") != NULL && strstr(r_patch1, "+LINE_TWO") != NULL);
+    free(r_patch1);
+
+    /* 4f. apply_patch unified diff */
+    char* r_patch2 = ai_tool_dispatch(
+        ctx,
+        "apply_patch",
+        "{\"path\":\"hello.txt\",\"patch\":\"@@ -2,3 +2,3 @@\\n LINE_TWO\\n-line3\\n+LINE_THREE\\n line4\\n\"}");
+    assert(r_patch2 && strstr(r_patch2, "\"ok\":true") != NULL);
+    free(r_patch2);
+    char* after = read_text(f_hello);
+    assert(strcmp(after, "line1\nLINE_TWO\nLINE_THREE\nline4\n") == 0);
+    free(after);
+
+    /* 4g. apply_patch atomic rejection on mismatch */
+    char* r_bad = ai_tool_dispatch(
+        ctx,
+        "apply_patch",
+        "{\"path\":\"hello.txt\",\"patch\":\"@@ -1,2 +1,2 @@\\n-NO_SUCH_LINE\\n+BOOM\\n\"}");
+    assert(r_bad && strstr(r_bad, "mismatch") != NULL);
+    free(r_bad);
+    after = read_text(f_hello);
+    assert(strcmp(after, "line1\nLINE_TWO\nLINE_THREE\nline4\n") == 0);
+    free(after);
+
+    /* 4h. apply_patch create new file */
+    char* r_new = ai_tool_dispatch(
+        ctx,
+        "apply_patch",
+        "{\"path\":\"sub/new.txt\",\"new_text\":\"created!\\n\",\"create_if_missing\":true}");
+    assert(r_new && strstr(r_new, "\"ok\":true") != NULL);
+    free(r_new);
+
+    /* 4i. read-only sandbox blocks apply_patch */
+    ctx->sandbox_mode = AI_SANDBOX_READ_ONLY;
+    char* r_ro = ai_tool_dispatch(ctx, "apply_patch", "{\"path\":\"hello.txt\",\"old_text\":\"line1\",\"new_text\":\"x\"}");
+    assert(r_ro && strstr(r_ro, "read-only") != NULL);
+    free(r_ro);
+    ctx->sandbox_mode = AI_SANDBOX_WORKSPACE_WRITE;
+
+    /* 5. shell_exec normal, timeout, and cancel */
+    char* r_sh = ai_tool_dispatch(ctx, "shell_exec", "{\"command\":\"echo hello_sandbox && pwd\"}");
+    assert(r_sh && strstr(r_sh, "hello_sandbox") != NULL && strstr(r_sh, "\"exit_code\":0") != NULL);
+    free(r_sh);
+
+    coding_shell_result_t tres;
+    coding_shell_run(ws, NULL, "sleep 5", AI_SANDBOX_READ_ONLY, false, 200, NULL, NULL, NULL, &tres);
+    assert(tres.timed_out);
+    coding_shell_result_free(&tres);
+
+    volatile bool cancel_flag = true;
+    coding_shell_result_t cres;
+    coding_shell_run(ws, NULL, "sleep 5", AI_SANDBOX_READ_ONLY, false, 5000, &cancel_flag, NULL, NULL, &cres);
+    assert(cres.cancelled);
+    coding_shell_result_free(&cres);
+
+    /* 6. ExecPolicy & session approval cache */
+    ai_approval_session_cache_t cache;
+    ai_approval_session_cache_init(&cache);
+    char pkey[AI_APPROVAL_KEY_LEN];
+    char reason[256];
+
+    csilk_json_t* ro_args = csilk_json_parse("{\"command\":\"git status\"}");
+    assert(!coding_exec_policy_needs_approval("shell_exec", ro_args, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, &cache, pkey, sizeof(pkey), reason, sizeof(reason)));
+    assert(coding_exec_policy_needs_approval("shell_exec", ro_args, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_UNTRUSTED, &cache, pkey, sizeof(pkey), reason, sizeof(reason)));
+    csilk_json_free(ro_args);
+
+    csilk_json_t* mut_args = csilk_json_parse("{\"command\":\"cmake --build build\"}");
+    assert(coding_exec_policy_needs_approval("shell_exec", mut_args, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, &cache, pkey, sizeof(pkey), reason, sizeof(reason)));
+    ai_approval_session_cache_add(&cache, pkey);
+    assert(!coding_exec_policy_needs_approval("shell_exec", mut_args, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, &cache, pkey, sizeof(pkey), reason, sizeof(reason)));
+    csilk_json_free(mut_args);
+
+    csilk_json_t* danger_args = csilk_json_parse("{\"command\":\"rm -rf /tmp/foo\"}");
+    assert(coding_exec_policy_needs_approval("shell_exec", danger_args, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, &cache, pkey, sizeof(pkey), reason, sizeof(reason)));
+    assert(!coding_exec_policy_needs_approval("shell_exec", danger_args, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_NEVER, &cache, pkey, sizeof(pkey), reason, sizeof(reason)));
+    csilk_json_free(danger_args);
+
+    /* 7. Workspace prompt loads AGENTS.md */
+    char* wsp = coding_build_workspace_prompt(ws, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST);
+    assert(wsp && strstr(wsp, "Always run unit tests.") != NULL);
+    free(wsp);
+
+    ai_approval_session_cache_free(&cache);
+    ai_tool_context_free(ctx);
+
+    /* Cleanup temp workspace */
+    char cmd[600];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", ws);
+    int ignored = system(cmd);
+    (void)ignored;
+
+    printf("ALL test_coding_core assertions PASSED (bwrap_available=%s)\n",
+           coding_bwrap_available() ? "true" : "false");
+    return 0;
+}

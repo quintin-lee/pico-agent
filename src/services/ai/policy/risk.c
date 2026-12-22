@@ -182,6 +182,16 @@ ai_risk_assess(const char* tool_name, const csilk_json_t* args)
     }
 
     /* 1. 明确的极高风险工具（破坏性操作） */
+    if (strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "list_dir") == 0 ||
+        strcmp(tool_name, "search_files") == 0) {
+        return AI_RISK_READ_ONLY;
+    }
+    if (strcmp(tool_name, "apply_patch") == 0) {
+        return AI_RISK_MEDIUM;
+    }
+    if (strcmp(tool_name, "shell_exec") == 0) {
+        return AI_RISK_HIGH;
+    }
     if (strcmp(tool_name, "delete_asset") == 0 || strcmp(tool_name, "delete_transaction") == 0 ||
         strcmp(tool_name, "reset_account") == 0 || strcmp(tool_name, "clear_all_data") == 0 ||
         strcmp(tool_name, "truncate_tables") == 0) {

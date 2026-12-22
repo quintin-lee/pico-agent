@@ -158,6 +158,60 @@ is_non_retryable_runtime_error(const char* emsg)
     return false;
 }
 
+static void
+loop_compact_messages_if_needed(csilk_ai_message_t* msgs, size_t mc, size_t initial_mc)
+{
+    if (!msgs || mc <= initial_mc + 12) {
+        return;
+    }
+    size_t threshold = 120 * 1024;
+    const char* env_th = getenv("PICO_AGENT_COMPACT_BYTES");
+    if (env_th && env_th[0]) {
+        long v = atol(env_th);
+        if (v >= 8192) {
+            threshold = (size_t)v;
+        }
+    }
+    size_t total_bytes = 0;
+    for (size_t i = 0; i < mc; i++) {
+        if (msgs[i].content) {
+            total_bytes += strlen(msgs[i].content);
+        }
+    }
+    if (total_bytes <= threshold) {
+        return;
+    }
+    size_t keep_recent = (mc > 10) ? (mc - 10) : initial_mc;
+    for (size_t i = initial_mc; i < keep_recent && total_bytes > threshold / 2; i++) {
+        if (!msgs[i].role || strcmp(msgs[i].role, "tool") != 0 || !msgs[i].content) {
+            continue;
+        }
+        size_t len = strlen(msgs[i].content);
+        if (len <= 1024) {
+            continue;
+        }
+        char preview[220];
+        size_t plen = len > 200 ? 200 : len;
+        while (plen > 0 && ((unsigned char)msgs[i].content[plen] & 0xC0) == 0x80) {
+            plen--;
+        }
+        memcpy(preview, msgs[i].content, plen);
+        preview[plen] = '\0';
+        char* stub = (char*)malloc(512);
+        if (!stub) {
+            continue;
+        }
+        snprintf(stub,
+                 512,
+                 "[compacted earlier tool output: %zu bytes; preview: %s...]",
+                 len,
+                 preview);
+        free((void*)msgs[i].content);
+        msgs[i].content = stub;
+        total_bytes = (total_bytes > len) ? (total_bytes - len + strlen(stub)) : strlen(stub);
+    }
+}
+
 /* -------------------------------------------------------------------------- */
 /* 主 Agent 循环                                                                */
 /* -------------------------------------------------------------------------- */
@@ -196,6 +250,9 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
     clock_gettime(CLOCK_MONOTONIC, &start_ts);
 
     int max_turns = (ctx->limits.max_iterations > 0) ? ctx->limits.max_iterations : 10;
+    if (ctx->enable_coding_tools && max_turns <= 10) {
+        max_turns = 40;
+    }
     int got_text = 0;
     int model_call_failed = 0;
     snprintf(ctx->stats.finish_reason, sizeof(ctx->stats.finish_reason), "stop");
@@ -216,6 +273,9 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
         if (!ai_runtime_limits_check_pre_turn(
                 &ctx->limits, &ctx->stats, ctx->cancel_token, elapsed_ms, &status)) {
             break;
+        }
+        if (ctx->enable_coding_tools) {
+            loop_compact_messages_if_needed(env.msgs, env.mc, env.initial_mc);
         }
 
         /* 重置流式累积缓冲区 */
