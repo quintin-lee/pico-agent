@@ -55,6 +55,26 @@ mf_ai_session_list(
 }
 
 csilk_json_t*
+mf_ai_session_list_since(csilk_db_pool_t* pool, int64_t user_id, int64_t since_ts, int limit)
+{
+    char uid[32];
+    uid_str(user_id, uid);
+    if (limit < 1 || limit > 500) {
+        limit = 100;
+    }
+    return csilk_db_query_param_json_typed(
+        pool,
+        "SELECT id, user_id, title, model, provider, created_at, updated_at "
+        "FROM ai_sessions "
+        "WHERE user_id=? AND updated_at >= datetime(?, 'unixepoch') "
+        "ORDER BY updated_at ASC, id ASC LIMIT ?",
+        (const csilk_db_param_t[]){db_param_text(uid),
+                                   db_param_i64(since_ts),
+                                   db_param_i64(limit),
+                                   csilk_db_params_end()});
+}
+
+csilk_json_t*
 mf_ai_session_get(csilk_db_pool_t* pool, int64_t user_id, int64_t id)
 {
     char uid[32], id_s[32];
@@ -264,6 +284,25 @@ mf_ai_message_recent(csilk_db_pool_t* pool, int64_t session_id, int limit)
         (const csilk_db_param_t[]){db_param_text(sid), db_param_i64(limit), csilk_db_params_end()});
 }
 
+csilk_json_t*
+mf_ai_message_list_after(csilk_db_pool_t* pool, int64_t session_id, int64_t after_id, int limit)
+{
+    char sid[32];
+    sid_str(session_id, sid);
+    if (limit < 1 || limit > 500) {
+        limit = 100;
+    }
+    return csilk_db_query_param_json_typed(
+        pool,
+        "SELECT id, session_id, role, content, thinking_content, tool_calls, memory_refs, model, "
+        "created_at "
+        "FROM ai_messages WHERE session_id=? AND id > ? ORDER BY id ASC LIMIT ?",
+        (const csilk_db_param_t[]){db_param_text(sid),
+                                   db_param_i64(after_id),
+                                   db_param_i64(limit),
+                                   csilk_db_params_end()});
+}
+
 int64_t
 mf_ai_message_insert_ex(csilk_db_pool_t* pool,
                         int64_t          session_id,
@@ -292,6 +331,17 @@ mf_ai_message_insert_ex(csilk_db_pool_t* pool,
         id = db_get_int(csilk_json_array_get(r, 0), "id");
     }
     csilk_json_free(r);
+
+    /* Keep session.updated_at fresh so incremental sync sees new messages. */
+    if (id > 0) {
+        csilk_json_t* touch = csilk_db_query_param_json_typed(
+            pool,
+            "UPDATE ai_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (const csilk_db_param_t[]){db_param_text(sid), csilk_db_params_end()});
+        if (touch) {
+            csilk_json_free(touch);
+        }
+    }
     return id;
 }
 

@@ -191,3 +191,145 @@ mf_auth_repo_revoke_all_refresh_tokens(csilk_db_pool_t* pool, int64_t user_id, i
     csilk_json_free(res);
     return 0;
 }
+
+/* ── 跨端登录票据与设备会话（V019） ───────────────────────────────── */
+
+int
+mf_auth_repo_create_device_ticket(csilk_db_pool_t* pool,
+                                  int64_t          user_id,
+                                  const char*      token_hash,
+                                  int64_t          token_version,
+                                  int64_t          expires_at,
+                                  int64_t          now_ts)
+{
+    if (!pool || user_id <= 0 || !token_hash || !token_hash[0]) {
+        return -1;
+    }
+    csilk_json_t* res = csilk_db_query_param_json_typed(
+        pool,
+        "INSERT INTO auth_device_tickets "
+        "(user_id, token_hash, token_version, expires_at, created_at) "
+        "VALUES (?, ?, ?, ?, ?) RETURNING id",
+        (const csilk_db_param_t[]){db_param_i64(user_id),
+                                   db_param_text(token_hash),
+                                   db_param_i64(token_version),
+                                   db_param_i64(expires_at),
+                                   db_param_i64(now_ts),
+                                   csilk_db_params_end()});
+    if (!res) {
+        return -1;
+    }
+    int ok = (csilk_json_array_size(res) > 0) ? 0 : -1;
+    csilk_json_free(res);
+    return ok;
+}
+
+int
+mf_auth_repo_consume_device_ticket(csilk_db_pool_t* pool,
+                                   const char*      token_hash,
+                                   int64_t          now_ts,
+                                   int64_t*         out_user_id,
+                                   int64_t*         out_token_version)
+{
+    if (!pool || !token_hash || !token_hash[0] || !out_user_id || !out_token_version) {
+        return -1;
+    }
+    *out_user_id = 0;
+    *out_token_version = -1;
+
+    /* Single statement: only an unused, unexpired ticket can be consumed;
+       writing used_at makes replay impossible even under concurrency. */
+    csilk_json_t* res = csilk_db_query_param_json_typed(
+        pool,
+        "UPDATE auth_device_tickets SET used_at = ? "
+        "WHERE token_hash = ? AND used_at IS NULL AND expires_at > ? "
+        "RETURNING user_id, token_version",
+        (const csilk_db_param_t[]){db_param_i64(now_ts),
+                                   db_param_text(token_hash),
+                                   db_param_i64(now_ts),
+                                   csilk_db_params_end()});
+    if (!res || csilk_json_array_size(res) == 0) {
+        if (res) {
+            csilk_json_free(res);
+        }
+        return -1;
+    }
+    const csilk_json_t* row = csilk_json_array_get(res, 0);
+    *out_user_id = (int64_t)db_get_int(row, "user_id");
+    *out_token_version = (int64_t)db_get_int(row, "token_version");
+    csilk_json_free(res);
+    return (*out_user_id > 0) ? 0 : -1;
+}
+
+int
+mf_auth_repo_list_device_sessions(csilk_db_pool_t*     pool,
+                                  int64_t              user_id,
+                                  int64_t              now_ts,
+                                  mf_device_session_t* out_items,
+                                  size_t               cap,
+                                  size_t*              out_count)
+{
+    if (!pool || user_id <= 0 || !out_items || cap == 0 || !out_count) {
+        return -1;
+    }
+    *out_count = 0;
+
+    csilk_json_t* res = csilk_db_query_param_json_typed(
+        pool,
+        "SELECT id, device_id, device_name, last_used_at, created_at "
+        "FROM user_refresh_tokens "
+        "WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? "
+        "ORDER BY created_at DESC LIMIT ?",
+        (const csilk_db_param_t[]){db_param_i64(user_id),
+                                   db_param_i64(now_ts),
+                                   db_param_i64((int64_t)cap),
+                                   csilk_db_params_end()});
+    if (!res) {
+        return -1;
+    }
+    size_t n = csilk_json_array_size(res);
+    for (size_t i = 0; i < n; i++) {
+        const csilk_json_t* row = csilk_json_array_get(res, i);
+        mf_device_session_t* item = &out_items[i];
+        memset(item, 0, sizeof(*item));
+        item->id = (int64_t)db_get_int(row, "id");
+        const char* s = csilk_json_get_string(row, "device_id");
+        if (s) {
+            snprintf(item->device_id, sizeof(item->device_id), "%s", s);
+        }
+        s = csilk_json_get_string(row, "device_name");
+        if (s) {
+            snprintf(item->device_name, sizeof(item->device_name), "%s", s);
+        }
+        item->last_used_at = (int64_t)db_get_int(row, "last_used_at");
+        item->created_at = (int64_t)db_get_int(row, "created_at");
+    }
+    *out_count = n;
+    csilk_json_free(res);
+    return 0;
+}
+
+int
+mf_auth_repo_revoke_refresh_token_by_id(csilk_db_pool_t* pool,
+                                        int64_t          user_id,
+                                        int64_t          record_id,
+                                        int64_t          now_ts)
+{
+    if (!pool || user_id <= 0 || record_id <= 0) {
+        return -1;
+    }
+    csilk_json_t* res = csilk_db_query_param_json_typed(
+        pool,
+        "UPDATE user_refresh_tokens SET revoked_at = ? "
+        "WHERE id = ? AND user_id = ? AND revoked_at IS NULL RETURNING id",
+        (const csilk_db_param_t[]){db_param_i64(now_ts),
+                                   db_param_i64(record_id),
+                                   db_param_i64(user_id),
+                                   csilk_db_params_end()});
+    if (!res) {
+        return -1;
+    }
+    int rc = (csilk_json_array_size(res) > 0) ? 0 : -2;
+    csilk_json_free(res);
+    return rc;
+}

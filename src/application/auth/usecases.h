@@ -88,6 +88,60 @@ int auth_usecase_mobile_biometric_revoke(csilk_db_pool_t*                       
                                          const mobile_biometric_revoke_cmd_t* cmd,
                                          auth_usecase_result_t*               out_res);
 
+/* ── 跨端登录（Web / Tauri 桌面端） ───────────────────────────────── */
+
+/**
+ * @brief 给已有令牌响应追加设备绑定的 refresh token 字段
+ * @param out_data 登录/ticket 兑换的 data 对象（函数会向其中加字段）
+ */
+int auth_usecase_issue_refresh_token(csilk_db_pool_t* pool,
+                                     int64_t          user_id,
+                                     const char*      device_id,
+                                     const char*      device_name,
+                                     int64_t          token_version,
+                                     csilk_json_t*    out_data);
+
+/**
+ * @brief 生成一次性登录票据（已登录调用）
+ */
+int auth_usecase_device_ticket_create(csilk_db_pool_t*       pool,
+                                      int64_t                user_id,
+                                      csilk_json_t**         out_data,
+                                      auth_usecase_result_t* out_res);
+
+/**
+ * @brief 兑换一次性票据，签发 JWT + refresh token（无需密码）
+ */
+int auth_usecase_device_ticket_exchange(csilk_db_pool_t*                       pool,
+                                        const device_ticket_exchange_cmd_t* cmd,
+                                        csilk_ctx_t*                        c,
+                                        csilk_json_t**                      out_data,
+                                        auth_usecase_result_t*              out_res);
+
+/**
+ * @brief 通用 refresh（与 mobile refresh 同语义，供 Web/桌面端使用）
+ */
+int auth_usecase_refresh(csilk_db_pool_t*       pool,
+                         const mobile_refresh_cmd_t* cmd,
+                         csilk_ctx_t*            c,
+                         csilk_json_t**          out_data,
+                         auth_usecase_result_t*  out_res);
+
+/**
+ * @brief 列出当前用户的设备会话
+ */
+int auth_usecase_devices_list(csilk_db_pool_t*       pool,
+                              int64_t                user_id,
+                              csilk_json_t**         out_data,
+                              auth_usecase_result_t* out_res);
+
+/**
+ * @brief 吊销单个设备会话（不影响其他设备）
+ */
+int auth_usecase_device_revoke(csilk_db_pool_t*             pool,
+                               const device_revoke_cmd_t* cmd,
+                               auth_usecase_result_t*     out_res);
+
 /**
  * @brief 校验 OIDC ID Token（声明检查 + 可选 JWKS RS256/ES256 验签 + 可选 nonce 校验）并提取 sub 与用户名
  * @return 0 校验通过；-1 校验失败

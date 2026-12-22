@@ -93,3 +93,14 @@ typedef struct mf_refresh_token {
     int64_t revoked_at;
     int64_t created_at;
 } mf_refresh_token_t;
+
+/**
+ * @brief 设备会话视图（用于 /api/auth/devices，不含 token_hash）
+ */
+typedef struct mf_device_session {
+    int64_t id;
+    char    device_id[128];
+    char    device_name[128];
+    int64_t last_used_at;
+    int64_t created_at;
+} mf_device_session_t;

@@ -13,6 +13,9 @@ typedef struct login_user_cmd {
     const char* username;
     const char* password_enc;
     const char* plain_password;
+    /* 可选：提供时登录响应额外签发设备绑定 refresh token（跨端长期会话） */
+    const char* device_id;
+    const char* device_name;
 } login_user_cmd_t;
 
 typedef struct change_password_cmd {
@@ -89,3 +92,17 @@ typedef struct mobile_biometric_revoke_cmd {
     int64_t     user_id;
     const char* device_id; /* NULL/空表示吊销该用户全部设备 */
 } mobile_biometric_revoke_cmd_t;
+
+/* ── 跨端登录（Web / Tauri 桌面端） ───────────────────────────────── */
+
+typedef struct device_ticket_exchange_cmd {
+    const char* ticket;
+    const char* device_id;
+    const char* device_name;
+    const char* platform;
+} device_ticket_exchange_cmd_t;
+
+typedef struct device_revoke_cmd {
+    int64_t user_id;
+    int64_t device_session_id;
+} device_revoke_cmd_t;

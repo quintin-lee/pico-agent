@@ -7,11 +7,13 @@
 void api_ai_models_handler(csilk_ctx_t* c);
 void api_ai_chat_handler(csilk_ctx_t* c);
 void api_ai_sessions_list_handler(csilk_ctx_t* c);
+void api_ai_sessions_sync_handler(csilk_ctx_t* c);
 void api_ai_sessions_create_handler(csilk_ctx_t* c);
 void api_ai_sessions_get_handler(csilk_ctx_t* c);
 void api_ai_sessions_update_handler(csilk_ctx_t* c);
 void api_ai_sessions_delete_handler(csilk_ctx_t* c);
 void api_ai_messages_list_handler(csilk_ctx_t* c);
+void api_ai_messages_sync_handler(csilk_ctx_t* c);
 void api_ai_settings_get_handler(csilk_ctx_t* c);
 void api_ai_settings_update_handler(csilk_ctx_t* c);
 void api_ai_test_connection_handler(csilk_ctx_t* c);

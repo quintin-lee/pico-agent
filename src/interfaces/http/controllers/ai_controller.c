@@ -657,6 +657,53 @@ api_ai_workflows_run_handler(csilk_ctx_t* c)
 }
 
 void
+api_ai_sessions_sync_handler(csilk_ctx_t* c)
+{
+    int64_t user_id = ctx_user_id(c);
+    if (user_id < 0) {
+        return;
+    }
+
+    int64_t since = parse_query_int_strict(csilk_ctx_get_query(c, "since"), 0);
+    csilk_json_t*       out_data = NULL;
+    ai_usecase_result_t res = {0};
+    int rc = ai_usecase_sessions_sync(db_get_pool(), user_id, since, &out_data, &res);
+    if (rc == 0 && res.code == 0) {
+        respond_ok(c, out_data);
+    } else {
+        respond_error(c, res.code ? res.code : 500, res.message);
+    }
+}
+
+void
+api_ai_messages_sync_handler(csilk_ctx_t* c)
+{
+    int64_t user_id = ctx_user_id(c);
+    if (user_id < 0) {
+        return;
+    }
+
+    int64_t session_id = parse_query_int_strict(csilk_ctx_get_param(c, "id"), -1);
+    if (session_id <= 0) {
+        respond_bad_request(c, "缺少或无效的 id");
+        return;
+    }
+    int64_t after_id = parse_query_int_strict(csilk_ctx_get_query(c, "after_id"), 0);
+
+    csilk_json_t*       out_data = NULL;
+    ai_usecase_result_t res = {0};
+    int rc =
+        ai_usecase_messages_sync(db_get_pool(), user_id, session_id, after_id, &out_data, &res);
+    if (rc == 0 && res.code == 0) {
+        respond_ok(c, out_data);
+    } else if (res.code == 1003) {
+        respond_not_found(c);
+    } else {
+        respond_error(c, res.code ? res.code : 500, res.message);
+    }
+}
+
+void
 register_ai_routes(csilk_app_t* app)
 {
     csilk_app_get_ext(app,
@@ -677,6 +724,14 @@ register_ai_routes(csilk_app_t* app)
         app, "/api/ai/sessions", api_ai_sessions_list_handler, NULL, NULL, "List sessions", "");
     csilk_app_post_ext(
         app, "/api/ai/sessions", api_ai_sessions_create_handler, NULL, NULL, "Create session", "");
+    /* Register the static sync route before the :id wildcard. */
+    csilk_app_get_ext(app,
+                      "/api/ai/sessions/sync",
+                      api_ai_sessions_sync_handler,
+                      NULL,
+                      NULL,
+                      "Sync sessions",
+                      "List sessions updated since a unix timestamp");
     csilk_app_get_ext(
         app, "/api/ai/sessions/:id", api_ai_sessions_get_handler, NULL, NULL, "Get session", "");
     csilk_app_put_ext(app,
@@ -700,6 +755,13 @@ register_ai_routes(csilk_app_t* app)
                       NULL,
                       "List messages",
                       "");
+    csilk_app_get_ext(app,
+                      "/api/ai/sessions/:id/messages/sync",
+                      api_ai_messages_sync_handler,
+                      NULL,
+                      NULL,
+                      "Sync messages",
+                      "List messages with id greater than after_id");
     csilk_app_get_ext(
         app, "/api/settings/ai", api_ai_settings_get_handler, NULL, NULL, "Get AI config", "");
     csilk_app_put_ext(app,

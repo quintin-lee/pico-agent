@@ -335,6 +335,13 @@ auth_usecase_login(csilk_db_pool_t*                   pool,
         free(token);
     }
 
+    /* 跨端长期会话：前端传入 device_id 时一并签发设备绑定 refresh token。
+       未传时保持旧行为（仅 24h JWT），兼容原有调用方。 */
+    if (cmd->device_id && cmd->device_id[0]) {
+        (void)auth_usecase_issue_refresh_token(
+            pool, user.id, cmd->device_id, cmd->device_name, user.token_version, resp);
+    }
+
     *out_data = resp;
     out_res->code = 0;
     snprintf(out_res->message, sizeof(out_res->message), "ok");

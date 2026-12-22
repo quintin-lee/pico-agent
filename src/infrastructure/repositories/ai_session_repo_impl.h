@@ -13,6 +13,12 @@ csilk_json_t* mf_ai_session_list(
 
 csilk_json_t* mf_ai_session_get(csilk_db_pool_t* pool, int64_t user_id, int64_t id);
 
+/**
+ * @brief 增量同步：列出 updated_at 晚于 since_ts（unix 秒）的会话
+ */
+csilk_json_t* mf_ai_session_list_since(
+    csilk_db_pool_t* pool, int64_t user_id, int64_t since_ts, int limit);
+
 int64_t mf_ai_session_find_by_title(csilk_db_pool_t* pool, int64_t user_id, const char* title);
 
 int64_t mf_ai_session_insert(csilk_db_pool_t* pool,
@@ -30,6 +36,12 @@ csilk_json_t* mf_ai_message_list(
     csilk_db_pool_t* pool, int64_t session_id, int64_t page, int64_t page_size, int64_t* total);
 
 csilk_json_t* mf_ai_message_recent(csilk_db_pool_t* pool, int64_t session_id, int limit);
+
+/**
+ * @brief 增量同步：列出 session 中 id 大于 after_id 的消息（按 id 升序）
+ */
+csilk_json_t* mf_ai_message_list_after(
+    csilk_db_pool_t* pool, int64_t session_id, int64_t after_id, int limit);
 
 int64_t mf_ai_message_insert(csilk_db_pool_t* pool,
                              int64_t          session_id,

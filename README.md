@@ -77,3 +77,32 @@ curl http://localhost:8080/healthz
 - 配置：`config/ai.json` 以只读方式挂载，可在宿主机修改模型配置后重启容器生效。
 - 其余环境变量见 `.env.example`；容器内保留鉴权，`JWT_SECRET` 必需。
 - 健康检查：`GET /healthz`。
+
+## Web / 桌面端（骨架）
+
+`web/` 是 React + TypeScript + Vite 单页应用，Web 与 Tauri 桌面端共用同一份源码；
+`desktop/src-tauri/` 是 Tauri 壳，`frontendDist` 指向 `web/dist`。
+
+```bash
+# Web 开发（默认连接 http://localhost:8080，可用 VITE_API_BASE_URL 覆盖）
+cd web && npm install && npm run dev
+
+# Web 构建
+cd web && npm run build
+
+# 桌面端：先构建 web，再编译 Tauri 壳
+cd desktop/src-tauri && cargo tauri dev
+```
+
+跨端会话共享依赖后端扩展接口（迁移 `V019` 自动应用）：
+
+- `POST /api/auth/login` 传 `device_id` 时返回 `refresh_token` 与 `device_session_id`；
+- `POST /api/auth/device-ticket`（已登录）生成 60s 单次票据，桌面端通过
+  `pico-agent://auth?ticket=...` 深链调用 `POST /api/auth/device-ticket/exchange` 免密登录；
+- `POST /api/auth/refresh` 轮换 refresh token；
+- `GET /api/auth/devices` / `DELETE /api/auth/devices/:id` 管理与单独吊销设备会话；
+- `GET /api/ai/sessions/sync?since=<unix秒>` 与
+  `GET /api/ai/sessions/:id/messages/sync?after_id=<消息ID>` 做增量同步（对话历史按 `user_id` 天然跨端共享）。
+
+Web 令牌存 `localStorage`；Tauri 令牌存系统钥匙串（IPC `auth_store` / `auth_load` / `auth_clear`），
+设备 ID 持久化在应用配置目录。骨架阶段采用「SSE 流式输出 + 轮询同步」，多端实时广播留待后续。

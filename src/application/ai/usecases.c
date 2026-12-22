@@ -47,6 +47,79 @@ ai_usecase_sessions_list(csilk_db_pool_t*                pool,
 }
 
 int
+ai_usecase_sessions_sync(csilk_db_pool_t*       pool,
+                         int64_t                user_id,
+                         int64_t                since_ts,
+                         csilk_json_t**         out_data,
+                         ai_usecase_result_t*   out_res)
+{
+    if (!out_res) {
+        return -1;
+    }
+    memset(out_res, 0, sizeof(*out_res));
+    if (!pool || user_id <= 0 || !out_data) {
+        out_res->code = 1001;
+        snprintf(out_res->message, sizeof(out_res->message), "未授权");
+        return -1;
+    }
+    if (since_ts < 0) {
+        since_ts = 0;
+    }
+
+    csilk_json_t* list = mf_ai_session_list_since(pool, user_id, since_ts, 100);
+    if (!list) {
+        out_res->code = 500;
+        snprintf(out_res->message, sizeof(out_res->message), "查询失败");
+        return -1;
+    }
+    *out_data = list;
+    out_res->code = 0;
+    snprintf(out_res->message, sizeof(out_res->message), "ok");
+    return 0;
+}
+
+int
+ai_usecase_messages_sync(csilk_db_pool_t*       pool,
+                         int64_t                user_id,
+                         int64_t                session_id,
+                         int64_t                after_id,
+                         csilk_json_t**         out_data,
+                         ai_usecase_result_t*   out_res)
+{
+    if (!out_res) {
+        return -1;
+    }
+    memset(out_res, 0, sizeof(*out_res));
+    if (!pool || user_id <= 0 || session_id <= 0 || !out_data) {
+        out_res->code = 1001;
+        snprintf(out_res->message, sizeof(out_res->message), "未授权");
+        return -1;
+    }
+    if (after_id < 0) {
+        after_id = 0;
+    }
+
+    csilk_json_t* sess = mf_ai_session_get(pool, user_id, session_id);
+    if (!sess) {
+        out_res->code = 1003;
+        snprintf(out_res->message, sizeof(out_res->message), "会话不存在");
+        return -1;
+    }
+    csilk_json_free(sess);
+
+    csilk_json_t* list = mf_ai_message_list_after(pool, session_id, after_id, 200);
+    if (!list) {
+        out_res->code = 500;
+        snprintf(out_res->message, sizeof(out_res->message), "查询会话消息失败");
+        return -1;
+    }
+    *out_data = list;
+    out_res->code = 0;
+    snprintf(out_res->message, sizeof(out_res->message), "ok");
+    return 0;
+}
+
+int
 ai_usecase_sessions_create(csilk_db_pool_t*                          pool,
                            const ai_create_session_cmd_t* cmd,
                            int64_t*                       out_id,

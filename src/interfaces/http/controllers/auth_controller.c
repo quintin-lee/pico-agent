@@ -51,6 +51,8 @@ api_auth_login(csilk_ctx_t* c)
         .username = csilk_json_get_string(body, "username"),
         .password_enc = csilk_json_get_string(body, "password_enc"),
         .plain_password = csilk_json_get_string(body, "password"),
+        .device_id = csilk_json_get_string(body, "device_id"),
+        .device_name = csilk_json_get_string(body, "device_name"),
     };
 
     csilk_json_t*         out_data = NULL;
@@ -413,6 +415,123 @@ api_auth_mobile_biometric_revoke(csilk_ctx_t* c)
 }
 
 void
+api_auth_device_ticket_create(csilk_ctx_t* c)
+{
+    int64_t user_id = ctx_user_id(c);
+    if (user_id <= 0) {
+        return;
+    }
+
+    csilk_json_t*         out_data = NULL;
+    auth_usecase_result_t res = {0};
+    int                   rc = auth_usecase_device_ticket_create(db_get_pool(), user_id, &out_data, &res);
+
+    if (rc == 0 && res.code == 0) {
+        respond_ok(c, out_data);
+    } else {
+        respond_error(c, res.code ? res.code : 500, res.message);
+    }
+}
+
+void
+api_auth_device_ticket_exchange(csilk_ctx_t* c)
+{
+    csilk_json_t* body = mf_bind_json(c);
+    if (!body) {
+        respond_bad_request(c, "请求体必须为 JSON");
+        return;
+    }
+
+    device_ticket_exchange_cmd_t cmd = {
+        .ticket = csilk_json_get_string(body, "ticket"),
+        .device_id = csilk_json_get_string(body, "device_id"),
+        .device_name = csilk_json_get_string(body, "device_name"),
+        .platform = csilk_json_get_string(body, "platform"),
+    };
+
+    csilk_json_t*         out_data = NULL;
+    auth_usecase_result_t res = {0};
+    int rc = auth_usecase_device_ticket_exchange(db_get_pool(), &cmd, c, &out_data, &res);
+    csilk_json_free(body);
+
+    if (rc == 0 && res.code == 0) {
+        respond_ok(c, out_data);
+    } else {
+        respond_error(c, res.code ? res.code : 1001, res.message);
+    }
+}
+
+void
+api_auth_refresh(csilk_ctx_t* c)
+{
+    csilk_json_t* body = mf_bind_json(c);
+    if (!body) {
+        respond_bad_request(c, "请求体必须为 JSON");
+        return;
+    }
+
+    mobile_refresh_cmd_t cmd = {
+        .device_id = csilk_json_get_string(body, "device_id"),
+        .refresh_token = csilk_json_get_string(body, "refresh_token"),
+    };
+
+    csilk_json_t*         out_data = NULL;
+    auth_usecase_result_t res = {0};
+    int                   rc = auth_usecase_refresh(db_get_pool(), &cmd, c, &out_data, &res);
+    csilk_json_free(body);
+
+    if (rc == 0 && res.code == 0) {
+        respond_ok(c, out_data);
+    } else {
+        respond_error(c, res.code ? res.code : 1001, res.message);
+    }
+}
+
+void
+api_auth_devices_list(csilk_ctx_t* c)
+{
+    int64_t user_id = ctx_user_id(c);
+    if (user_id <= 0) {
+        return;
+    }
+
+    csilk_json_t*         out_data = NULL;
+    auth_usecase_result_t res = {0};
+    int                   rc = auth_usecase_devices_list(db_get_pool(), user_id, &out_data, &res);
+
+    if (rc == 0 && res.code == 0) {
+        respond_ok(c, out_data);
+    } else {
+        respond_error(c, res.code ? res.code : 500, res.message);
+    }
+}
+
+void
+api_auth_device_revoke(csilk_ctx_t* c)
+{
+    int64_t user_id = ctx_user_id(c);
+    if (user_id <= 0) {
+        return;
+    }
+
+    int64_t id = parse_query_int_strict(csilk_ctx_get_param(c, "id"), -1);
+    if (id <= 0) {
+        respond_bad_request(c, "缺少或无效的 id");
+        return;
+    }
+
+    device_revoke_cmd_t cmd = {.user_id = user_id, .device_session_id = id};
+    auth_usecase_result_t res = {0};
+    int                   rc = auth_usecase_device_revoke(db_get_pool(), &cmd, &res);
+
+    if (rc == 0 && res.code == 0) {
+        respond_ok_null(c);
+    } else {
+        respond_error(c, res.code ? res.code : 500, res.message);
+    }
+}
+
+void
 register_auth_routes(csilk_app_t* app)
 {
     csilk_app_post_ext(app,
@@ -527,4 +646,41 @@ register_auth_routes(csilk_app_t* app)
                        NULL,
                        "Revoke mobile biometric refresh token",
                        "Revoke biometric refresh token(s) for current device or all user devices");
+
+    /* Cross-device (Web <-> Tauri desktop) session sharing */
+    csilk_app_post_ext(app,
+                       "/api/auth/device-ticket",
+                       api_auth_device_ticket_create,
+                       NULL,
+                       NULL,
+                       "Create one-time device login ticket",
+                       "Issue a 60s single-use ticket for passwordless login on another client");
+    csilk_app_post_ext(app,
+                       "/api/auth/device-ticket/exchange",
+                       api_auth_device_ticket_exchange,
+                       NULL,
+                       NULL,
+                       "Exchange device login ticket",
+                       "Redeem a one-time ticket for JWT and device-bound refresh token");
+    csilk_app_post_ext(app,
+                       "/api/auth/refresh",
+                       api_auth_refresh,
+                       NULL,
+                       NULL,
+                       "Refresh access token",
+                       "Rotate a device-bound refresh token and issue a fresh JWT");
+    csilk_app_get_ext(app,
+                      "/api/auth/devices",
+                      api_auth_devices_list,
+                      NULL,
+                      NULL,
+                      "List device sessions",
+                      "List active device-bound refresh sessions for the current user");
+    csilk_app_delete_ext(app,
+                         "/api/auth/devices/:id",
+                         api_auth_device_revoke,
+                         NULL,
+                         NULL,
+                         "Revoke device session",
+                         "Revoke one device session without affecting other devices");
 }

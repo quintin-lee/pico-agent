@@ -114,6 +114,8 @@ static const char* s_jwt_exclude_paths[] = {"/api/auth/login",
                                             "/api/auth/oauth/providers",
                                             "/api/auth/oauth/callback",
                                             "/api/auth/mobile/refresh",
+                                            "/api/auth/refresh",
+                                            "/api/auth/device-ticket/exchange",
                                             NULL};
 
 static bool

@@ -15,6 +15,25 @@ int ai_usecase_sessions_list(csilk_db_pool_t*                pool,
                              int64_t*             out_total,
                              ai_usecase_result_t* out_res);
 
+/**
+ * @brief 增量同步：列出 updated_at 晚于 since_ts 的会话
+ */
+int ai_usecase_sessions_sync(csilk_db_pool_t*       pool,
+                             int64_t                user_id,
+                             int64_t                since_ts,
+                             csilk_json_t**         out_data,
+                             ai_usecase_result_t*   out_res);
+
+/**
+ * @brief 增量同步：列出会话中 id 大于 after_id 的消息
+ */
+int ai_usecase_messages_sync(csilk_db_pool_t*       pool,
+                             int64_t                user_id,
+                             int64_t                session_id,
+                             int64_t                after_id,
+                             csilk_json_t**         out_data,
+                             ai_usecase_result_t*   out_res);
+
 int ai_usecase_sessions_create(csilk_db_pool_t*                          pool,
                                const ai_create_session_cmd_t* cmd,
                                int64_t*                       out_id,

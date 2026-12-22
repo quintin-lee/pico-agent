@@ -189,3 +189,44 @@ int mf_auth_repo_totp_consume_step(
  * @brief 清除指定用户的 TOTP 已消费时间步记录（2FA 启用/停用/删号时调用）
  */
 int mf_auth_repo_totp_clear_user_steps(csilk_db_pool_t* pool, int64_t user_id);
+
+/* ── 跨端登录票据与设备会话（V019） ───────────────────────────────── */
+
+/**
+ * @brief 创建一次性设备登录票据
+ */
+int mf_auth_repo_create_device_ticket(csilk_db_pool_t* pool,
+                                      int64_t          user_id,
+                                      const char*      token_hash,
+                                      int64_t          token_version,
+                                      int64_t          expires_at,
+                                      int64_t          now_ts);
+
+/**
+ * @brief 原子消费一次性票据（未使用且未过期才成功，成功后写入 used_at）
+ * @return 0 成功；-1 不存在/已用/已过期/DB 错误
+ */
+int mf_auth_repo_consume_device_ticket(csilk_db_pool_t* pool,
+                                       const char*      token_hash,
+                                       int64_t          now_ts,
+                                       int64_t*         out_user_id,
+                                       int64_t*         out_token_version);
+
+/**
+ * @brief 列出用户未吊销的 Refresh Token 会话（不含 token_hash）
+ * @return 0 成功；-1 DB 错误
+ */
+int mf_auth_repo_list_device_sessions(csilk_db_pool_t*     pool,
+                                      int64_t              user_id,
+                                      int64_t              now_ts,
+                                      mf_device_session_t* out_items,
+                                      size_t               cap,
+                                      size_t*              out_count);
+
+/**
+ * @brief 按记录 id 吊销指定用户的单个设备会话
+ */
+int mf_auth_repo_revoke_refresh_token_by_id(csilk_db_pool_t* pool,
+                                            int64_t          user_id,
+                                            int64_t          record_id,
+                                            int64_t          now_ts);
