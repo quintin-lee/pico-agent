@@ -186,6 +186,19 @@ void loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                                     csilk_ai_message_t**          msgs_ptr,
                                     size_t*                       mc_ptr);
 
+void loop_dispatch_mixed_tools(csilk_db_pool_t*              pool,
+                               ai_runtime_context_t*         ctx,
+                               csilk_ai_tool_call_t*         tool_calls,
+                               size_t                        n_calls,
+                               ai_trace_t*                   trace,
+                               const ai_runtime_callbacks_t* cbs,
+                               void*                         user_data,
+                               csilk_json_t*                 tc_record,
+                               uint64_t*                     seen_hashes,
+                               size_t*                       seen_count,
+                               csilk_ai_message_t**          msgs_ptr,
+                               size_t*                       mc_ptr);
+
 /* -------------------------------------------------------------------------- */
 /* loop_convergence.c 导出                                                    */
 /* -------------------------------------------------------------------------- */

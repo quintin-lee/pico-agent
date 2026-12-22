@@ -103,6 +103,37 @@ bool is_stateless_network_tool(const char* name);
  */
 bool ai_parallel_batch_eligible(const char* const* names, size_t count);
 
+typedef struct {
+    size_t start;
+    size_t count;
+    bool   parallel;
+} ai_tool_dispatch_run_t;
+
+/**
+ * @brief Partition a sequence of tool calls into maximal consecutive parallel
+ *        read-only runs (>=2 eligible calls) and serial barrier runs (size 1).
+ * @param eligible Array of length n_calls where eligible[i] indicates call i is
+ *                 parallel-safe and needs no interactive approval.
+ * @param n_calls  Total tool calls.
+ * @param out_runs Caller-provided array of size at least n_calls.
+ * @return Number of runs written to out_runs.
+ */
+size_t ai_loop_partition_tool_runs(const bool*             eligible,
+                                   size_t                  n_calls,
+                                   ai_tool_dispatch_run_t* out_runs);
+
+/**
+ * @brief Parse optional Retry-After / "try again in Xs" hint from an error message (in ms),
+ *        or return -1 if none found.
+ */
+long ai_loop_parse_retry_after_ms(const char* emsg);
+
+/**
+ * @brief Compute retry backoff delay in ms with optional Retry-After override and bounded jitter.
+ *        jitter_unit in [0.0, 1.0] scales jitter deterministically (pass < 0 for automatic PRNG jitter).
+ */
+long ai_loop_compute_retry_delay_ms(int attempt, const char* emsg, double jitter_unit);
+
 /**
  * @brief 并发/串行执行双工具批次（测试与高层辅助）
  */

@@ -23,6 +23,7 @@
 #include "infrastructure/repositories/skill_repo_impl.h"
 #include "common/db.h"
 #include <ctype.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -238,8 +239,63 @@ loop_retry_max_attempts(void)
     return 3;
 }
 
-static long
-loop_retry_delay_ms(int attempt, bool rate_limited)
+long
+ai_loop_parse_retry_after_ms(const char* emsg)
+{
+    if (!emsg || !emsg[0]) {
+        return -1;
+    }
+    static const char* const k_prefixes[] = {
+        "retry-after:",
+        "retry-after=",
+        "retry after ",
+        "try again in ",
+        "wait ",
+    };
+    for (size_t i = 0; i < sizeof(k_prefixes) / sizeof(k_prefixes[0]); i++) {
+        const char* p = strcasestr(emsg, k_prefixes[i]);
+        while (p) {
+            const char* num = p + strlen(k_prefixes[i]);
+            while (*num == ' ' || *num == '\t') {
+                num++;
+            }
+            if (isdigit((unsigned char)*num)) {
+                char*  end = NULL;
+                double val = strtod(num, &end);
+                if (end && end != num && val > 0.0) {
+                    while (*end == ' ' || *end == '\t') {
+                        end++;
+                    }
+                    double ms = val * 1000.0;
+                    if (strncasecmp(end, "ms", 2) == 0 &&
+                        !isalpha((unsigned char)end[2])) {
+                        ms = val;
+                    } else if (strncasecmp(end, "milliseconds", 12) == 0 ||
+                               strncasecmp(end, "millisecond", 11) == 0) {
+                        ms = val;
+                    } else if (strncasecmp(end, "seconds", 7) == 0 ||
+                               strncasecmp(end, "second", 6) == 0 ||
+                               strncasecmp(end, "sec", 3) == 0 ||
+                               (tolower((unsigned char)end[0]) == 's' &&
+                                !isalpha((unsigned char)end[1]))) {
+                        ms = val * 1000.0;
+                    }
+                    if (ms < 100.0) {
+                        ms = 100.0;
+                    } else if (ms > 60000.0) {
+                        ms = 60000.0;
+                    }
+                    return (long)(ms + 0.5);
+                }
+            }
+            p = strcasestr(p + 1, k_prefixes[i]);
+        }
+    }
+    return -1;
+}
+
+long
+ai_loop_compute_retry_delay_ms(int attempt, const char* emsg, double jitter_unit)
 {
     long base = 500L;
     const char* env = getenv("PICO_AGENT_RETRY_BASE_MS");
@@ -249,15 +305,120 @@ loop_retry_delay_ms(int attempt, bool rate_limited)
             base = v;
         }
     }
-    int shift = (attempt < 0) ? 0 : (attempt < 5 ? attempt : 5);
+    bool rate_limited = is_rate_limit_or_overload_msg(emsg);
+    int  shift = (attempt < 0) ? 0 : (attempt < 5 ? attempt : 5);
     long delay = base * (1L << shift);
     if (rate_limited) {
         delay *= 2L;
     }
-    if (base <= 15000L && delay > 15000L) {
-        delay = 15000L;
+    long cap = rate_limited ? 30000L : 15000L;
+    if (delay > cap) {
+        delay = cap;
     }
-    return delay;
+    long ra_ms = ai_loop_parse_retry_after_ms(emsg);
+    if (ra_ms > 0) {
+        if (ra_ms > delay) {
+            delay = ra_ms;
+        }
+        if (delay > 60000L) {
+            delay = 60000L;
+        }
+    }
+    double u = jitter_unit;
+    if (u < 0.0) {
+        static atomic_uint_fast64_t s_jitter_seq = 0;
+        uint_fast64_t seq = atomic_fetch_add(&s_jitter_seq, 1) + 1;
+        struct timespec ts = {0};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        uint64_t x = (uint64_t)ts.tv_nsec ^ ((uint64_t)ts.tv_sec * 11400714819323198485ULL) ^
+                     ((uint64_t)seq * 0x9e3779b97f4a7c15ULL);
+        x ^= x >> 30;
+        x *= 0xbf58476d1ce4e5b9ULL;
+        x ^= x >> 27;
+        x *= 0x94d049bb133111ebULL;
+        x ^= x >> 31;
+        u = (double)(x & 0xFFFFULL) / 65535.0;
+    } else if (u > 1.0) {
+        u = 1.0;
+    }
+    double factor = 0.8 + 0.4 * u;
+    long jittered = (long)((double)delay * factor + 0.5);
+    if (jittered < 10L) {
+        jittered = 10L;
+    }
+    return jittered;
+}
+
+static bool
+loop_tool_result_is_error(const char* content)
+{
+    if (!content || !content[0]) {
+        return false;
+    }
+    if (strstr(content, "\"error\"") != NULL) {
+        return true;
+    }
+    const char* ec = strstr(content, "\"exit_code\":");
+    if (ec) {
+        ec += strlen("\"exit_code\":");
+        while (*ec == ' ' || *ec == '\t') {
+            ec++;
+        }
+        if (*ec != '0' || isdigit((unsigned char)ec[1])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static uint64_t
+loop_turn_calls_signature(const csilk_ai_tool_call_t* calls, size_t n_calls)
+{
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < n_calls; i++) {
+        const char* p = calls[i].name ? calls[i].name : "";
+        while (*p) {
+            h ^= (unsigned char)*p++;
+            h *= 1099511628211ULL;
+        }
+        h ^= 0x1e;
+        h *= 1099511628211ULL;
+        p = calls[i].arguments ? calls[i].arguments : "";
+        while (*p) {
+            h ^= (unsigned char)*p++;
+            h *= 1099511628211ULL;
+        }
+        h ^= 0x1f;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static bool
+loop_append_user_notice(csilk_ai_message_t** msgs_ptr, size_t* mc_ptr, const char* text)
+{
+    if (!msgs_ptr || !mc_ptr || !text || !text[0]) {
+        return false;
+    }
+    csilk_ai_message_t* grown =
+        (csilk_ai_message_t*)realloc(*msgs_ptr, sizeof(csilk_ai_message_t) * (*mc_ptr + 1));
+    if (!grown) {
+        return false;
+    }
+    char* copy = strdup(text);
+    if (!copy) {
+        *msgs_ptr = grown;
+        return false;
+    }
+    *msgs_ptr = grown;
+    (*msgs_ptr)[(*mc_ptr)++] = (csilk_ai_message_t){
+        .role = "user",
+        .content = copy,
+        .tool_call_id = NULL,
+        .tool_calls = NULL,
+        .tool_call_count = 0,
+    };
+    return true;
 }
 
 static bool
@@ -471,7 +632,7 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
         if (is_non_retryable_runtime_error(emsg)) {
             break;
         }
-        long delay_ms = loop_retry_delay_ms(attempt, is_rate_limit_or_overload_msg(emsg));
+        long delay_ms = ai_loop_compute_retry_delay_ms(attempt, emsg, -1.0);
         if (cbs && cbs->on_retry) {
             cbs->on_retry(attempt + 1, max_retries, (int)delay_ms, emsg, user_data);
         }
@@ -543,6 +704,11 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
     int got_text = 0;
     int model_call_failed = 0;
     int full_compacts_done = 0;
+    int empty_recoveries = 0;
+    uint64_t last_err_sig = 0;
+    int consecutive_same_err = 0;
+    int consecutive_all_err_turns = 0;
+    int doom_nudges = 0;
     snprintf(ctx->stats.finish_reason, sizeof(ctx->stats.finish_reason), "stop");
 
     /* 单次运行内同参工具调用去重表 */
@@ -658,6 +824,19 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
                 (bridge.thinking_accumulated && bridge.thinking_accumulated[0])
                     ? bridge.thinking_accumulated
                     : (ai_res.reasoning_content ? ai_res.reasoning_content : NULL);
+            if ((!final_text || !final_text[0]) && ctx->stats.iterations_done > 0 &&
+                empty_recoveries < 1 && ctx->stats.iterations_done + 1 < max_turns &&
+                !(ctx->cancel_token && *(ctx->cancel_token))) {
+                empty_recoveries++;
+                (void)loop_append_user_notice(
+                    &env.msgs,
+                    &env.mc,
+                    "The previous turn returned an empty response after tool execution. "
+                    "Please provide a concise final answer based on the tool outputs above.");
+                csilk_ai_chat_response_free(&ai_res);
+                ctx->stats.iterations_done++;
+                continue;
+            }
             if (!req.stream && cbs) {
                 if (final_thinking && final_thinking[0] && cbs->on_thinking_chunk) {
                     cbs->on_thinking_chunk(final_thinking, user_data);
@@ -706,64 +885,62 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
             break;
         }
 
-        /* 检查当前批次是否全为无状态网络只读工具（上限 8 个） */
-        const char* tool_names[8];
-        bool        batch_eligible = (n_calls > 1 && n_calls <= 8);
-        if (batch_eligible) {
-            for (size_t t = 0; t < n_calls; t++) {
-                tool_names[t] = env.msgs[asst_idx].tool_calls[t].name;
-            }
-            batch_eligible = ai_parallel_batch_eligible(tool_names, n_calls);
-        }
+        size_t mc_before_dispatch = env.mc;
+        loop_dispatch_mixed_tools(pool,
+                                  ctx,
+                                  env.msgs[asst_idx].tool_calls,
+                                  n_calls,
+                                  env.trace,
+                                  cbs,
+                                  user_data,
+                                  tc_record,
+                                  seen_hashes,
+                                  &seen_count,
+                                  &env.msgs,
+                                  &env.mc);
 
-        if (batch_eligible) {
-            loop_dispatch_parallel_tools(ctx,
-                                         env.msgs[asst_idx].tool_calls,
-                                         n_calls,
-                                         env.trace,
-                                         cbs,
-                                         user_data,
-                                         tc_record,
-                                         seen_hashes,
-                                         &seen_count,
-                                         &env.msgs,
-                                         &env.mc);
-        } else {
-            loop_dispatch_sequential_tools(pool,
-                                           ctx,
-                                           env.msgs[asst_idx].tool_calls,
-                                           n_calls,
-                                           env.trace,
-                                           cbs,
-                                           user_data,
-                                           tc_record,
-                                           seen_hashes,
-                                           &seen_count,
-                                           &env.msgs,
-                                           &env.mc);
+        size_t appended_tool_msgs = (env.mc > mc_before_dispatch) ? (env.mc - mc_before_dispatch) : 0;
+        if (appended_tool_msgs > 0 && !(ctx->cancel_token && *(ctx->cancel_token))) {
+            size_t err_cnt = 0;
+            for (size_t k = mc_before_dispatch; k < env.mc; k++) {
+                if (loop_tool_result_is_error(env.msgs[k].content)) {
+                    err_cnt++;
+                }
+            }
+            if (err_cnt == appended_tool_msgs) {
+                consecutive_all_err_turns++;
+                uint64_t sig = loop_turn_calls_signature(env.msgs[asst_idx].tool_calls, n_calls);
+                if (sig == last_err_sig) {
+                    consecutive_same_err++;
+                } else {
+                    last_err_sig = sig;
+                    consecutive_same_err = 1;
+                }
+            } else {
+                consecutive_all_err_turns = 0;
+                consecutive_same_err = 0;
+                last_err_sig = 0;
+            }
+            if ((consecutive_same_err >= 3 || consecutive_all_err_turns >= 5) && doom_nudges < 2) {
+                doom_nudges++;
+                consecutive_same_err = 0;
+                consecutive_all_err_turns = 0;
+                seen_count = 0;
+                (void)loop_append_user_notice(
+                    &env.msgs,
+                    &env.mc,
+                    "[Runtime notice] Multiple consecutive tool calls failed without progress. "
+                    "Stop repeating the same failing call, inspect the exact error reason, "
+                    "try a different approach, or explain the blocker concisely to the user.");
+            }
         }
 
         csilk_ai_chat_response_free(&ai_res);
         if (cbs && cbs->on_steer_poll && !(ctx->cancel_token && *(ctx->cancel_token))) {
             char steer_buf[4096] = {0};
             if (cbs->on_steer_poll(steer_buf, sizeof(steer_buf), user_data) && steer_buf[0]) {
-                csilk_ai_message_t* grown =
-                    (csilk_ai_message_t*)realloc(env.msgs, sizeof(csilk_ai_message_t) * (env.mc + 1));
-                if (grown) {
-                    char* scopy = strdup(steer_buf);
-                    if (scopy) {
-                        env.msgs = grown;
-                        env.msgs[env.mc++] = (csilk_ai_message_t){
-                            .role = "user",
-                            .content = scopy,
-                            .tool_call_id = NULL,
-                            .tool_calls = NULL,
-                            .tool_call_count = 0,
-                        };
-                        seen_count = 0;
-                    } else {
-                        env.msgs = grown;
-                    }
+                if (loop_append_user_notice(&env.msgs, &env.mc, steer_buf)) {
+                    seen_count = 0;
                 }
             }
         }
@@ -1034,6 +1211,27 @@ exec_extra_steer_poll(char* out_msg, size_t cap, void* udata)
     return false;
 }
 
+static void
+exec_extra_compact(const char* trigger,
+                   const char* strategy,
+                   size_t      messages_compacted,
+                   size_t      tokens_before,
+                   size_t      tokens_after,
+                   const char* summary,
+                   void*       udata)
+{
+    exec_extra_ctx_t* e = (exec_extra_ctx_t*)udata;
+    if (e->extra && e->extra->on_compact) {
+        e->extra->on_compact(trigger,
+                             strategy,
+                             messages_compacted,
+                             tokens_before,
+                             tokens_after,
+                             summary,
+                             e->extra_udata);
+    }
+}
+
 ai_runtime_result_t
 ai_runtime_execute_with_callbacks(csilk_db_pool_t*              pool,
                                   ai_runtime_context_t*         ctx,
@@ -1066,6 +1264,7 @@ ai_runtime_execute_with_callbacks(csilk_db_pool_t*              pool,
                                      ? exec_extra_user_input_request
                                      : NULL,
         .on_steer_poll = (extra_cbs && extra_cbs->on_steer_poll) ? exec_extra_steer_poll : NULL,
+        .on_compact = (extra_cbs && extra_cbs->on_compact) ? exec_extra_compact : NULL,
     };
 
     ai_trace_t* pre_created = NULL;

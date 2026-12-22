@@ -40,6 +40,35 @@ loop_call_hash(const char* name, const char* args)
     return h;
 }
 
+static bool
+is_stateful_orchestration_tool(const char* name)
+{
+    if (!name) {
+        return false;
+    }
+    return (strcmp(name, "delegate_task") == 0 ||
+            strcmp(name, "spawn_agent") == 0 ||
+            strcmp(name, "send_to_agent") == 0 ||
+            strcmp(name, "wait_agent") == 0 ||
+            strcmp(name, "list_agents") == 0);
+}
+
+static bool
+is_mutating_cache_invalidator(const char* name)
+{
+    if (!name) {
+        return false;
+    }
+    return (strcmp(name, "shell_exec") == 0 ||
+            strcmp(name, "shell_start") == 0 ||
+            strcmp(name, "shell_stop") == 0 ||
+            strcmp(name, "apply_patch") == 0 ||
+            strcmp(name, "delegate_task") == 0 ||
+            strcmp(name, "spawn_agent") == 0 ||
+            strcmp(name, "send_to_agent") == 0 ||
+            strcmp(name, "wait_agent") == 0);
+}
+
 static int
 loop_call_seen(const uint64_t* hashes, size_t count, uint64_t h)
 {
@@ -81,6 +110,48 @@ ai_parallel_batch_eligible(const char* const* names, size_t count)
         return false;
     }
     return true;
+}
+
+size_t
+ai_loop_partition_tool_runs(const bool*             eligible,
+                            size_t                  n_calls,
+                            ai_tool_dispatch_run_t* out_runs)
+{
+    if (!eligible || !out_runs || n_calls == 0) {
+        return 0;
+    }
+    size_t run_count = 0;
+    size_t i = 0;
+    while (i < n_calls) {
+        if (eligible[i]) {
+            size_t j = i + 1;
+            while (j < n_calls && eligible[j]) {
+                j++;
+            }
+            if (j - i >= 2) {
+                out_runs[run_count++] = (ai_tool_dispatch_run_t){
+                    .start = i,
+                    .count = j - i,
+                    .parallel = true,
+                };
+            } else {
+                out_runs[run_count++] = (ai_tool_dispatch_run_t){
+                    .start = i,
+                    .count = 1,
+                    .parallel = false,
+                };
+            }
+            i = j;
+        } else {
+            out_runs[run_count++] = (ai_tool_dispatch_run_t){
+                .start = i,
+                .count = 1,
+                .parallel = false,
+            };
+            i++;
+        }
+    }
+    return run_count;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -411,7 +482,7 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
                     strdup("{\"error\":\"confirmation_required\",\"note\":\"this action needs "
                            "explicit user approval before it can run\"}");
                 tasks[t].executed = false;
-            } else {
+            } else if (!is_stateful_orchestration_tool(tasks[t].tool_name)) {
                 uint64_t call_hash = loop_call_hash(tasks[t].tool_name, tasks[t].raw_arguments);
                 if (loop_call_seen(seen_hashes, *seen_count, call_hash)) {
                     tasks[t].result_str =
@@ -483,8 +554,12 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
         free(spawned);
 
         /* 3. 主线程保序汇聚屏障 */
+        bool batch_mutated = false;
         for (size_t t = 0; t < chunk_calls; t++) {
             if (tasks[t].executed) {
+                if (is_mutating_cache_invalidator(tasks[t].tool_name)) {
+                    batch_mutated = true;
+                }
                 ai_runtime_limits_record_tool_call(&ctx->stats, 1);
                 if (ctx->enable_coding_tools) {
                     coding_hooks_run_post_tool(ctx->workspace_root,
@@ -549,6 +624,9 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
             free(tasks[t].tool_name);
             free(tasks[t].raw_arguments);
             free(tasks[t].result_str);
+        }
+        if (batch_mutated && seen_count) {
+            *seen_count = 0;
         }
     }
 }
@@ -686,7 +764,7 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                            strcmp(tc->name, "apply_patch") != 0 &&
                            strcmp(tc->name, "update_plan") != 0 &&
                            strcmp(tc->name, "request_user_input") != 0 &&
-                           strcmp(tc->name, "delegate_task") != 0) {
+                           !is_stateful_orchestration_tool(tc->name)) {
                     result_str = strdup("{\"error\":\"duplicate_call\",\"note\":\"identical tool "
                                         "call already executed in this run; reuse the previous "
                                         "result or answer directly\"}");
@@ -932,14 +1010,11 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                         if (!result_str) {
                             result_str = strdup("{\"error\":\"tool execution failed\"}");
                         }
-                        if (strcmp(tc->name, "shell_exec") == 0 ||
-                            strcmp(tc->name, "shell_start") == 0 ||
-                            strcmp(tc->name, "shell_stop") == 0 ||
-                            strcmp(tc->name, "apply_patch") == 0) {
-                            /* Mutating tool ran: reset read/search dedup cache so follow-up inspection sees fresh state */
+                        if (is_mutating_cache_invalidator(tc->name)) {
+                            /* Mutating local or subagent tool ran: reset read/search dedup cache so follow-up inspection sees fresh state */
                             *seen_count = 0;
                         } else if (strcmp(tc->name, "shell_poll") != 0 &&
-                                   strcmp(tc->name, "delegate_task") != 0 &&
+                                   !is_stateful_orchestration_tool(tc->name) &&
                                    *seen_count < LOOP_DUP_CALL_SLOTS) {
                             seen_hashes[(*seen_count)++] = call_hash;
                         }
@@ -1060,5 +1135,148 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
         }
 
         free(result_str);
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* 混合批次并行/串行分段调度                                                     */
+/* -------------------------------------------------------------------------- */
+
+void
+loop_dispatch_mixed_tools(csilk_db_pool_t*              pool,
+                          ai_runtime_context_t*         ctx,
+                          csilk_ai_tool_call_t*         tool_calls,
+                          size_t                        n_calls,
+                          ai_trace_t*                   trace,
+                          const ai_runtime_callbacks_t* cbs,
+                          void*                         user_data,
+                          csilk_json_t*                 tc_record,
+                          uint64_t*                     seen_hashes,
+                          size_t*                       seen_count,
+                          csilk_ai_message_t**          msgs_ptr,
+                          size_t*                       mc_ptr)
+{
+    if (!ctx || !tool_calls || n_calls == 0 || !msgs_ptr || !mc_ptr) {
+        return;
+    }
+    if (n_calls == 1) {
+        loop_dispatch_sequential_tools(pool,
+                                       ctx,
+                                       tool_calls,
+                                       1,
+                                       trace,
+                                       cbs,
+                                       user_data,
+                                       tc_record,
+                                       seen_hashes,
+                                       seen_count,
+                                       msgs_ptr,
+                                       mc_ptr);
+        return;
+    }
+
+    bool                   stack_elig[64];
+    ai_tool_dispatch_run_t stack_runs[64];
+    bool*                  elig = stack_elig;
+    ai_tool_dispatch_run_t* runs = stack_runs;
+    bool                   heap_alloc = false;
+    if (n_calls > 64) {
+        elig = (bool*)calloc(n_calls, sizeof(bool));
+        runs = (ai_tool_dispatch_run_t*)calloc(n_calls, sizeof(ai_tool_dispatch_run_t));
+        if (!elig || !runs) {
+            free(elig);
+            free(runs);
+            loop_dispatch_sequential_tools(pool,
+                                           ctx,
+                                           tool_calls,
+                                           n_calls,
+                                           trace,
+                                           cbs,
+                                           user_data,
+                                           tc_record,
+                                           seen_hashes,
+                                           seen_count,
+                                           msgs_ptr,
+                                           mc_ptr);
+            return;
+        }
+        heap_alloc = true;
+    }
+
+    for (size_t i = 0; i < n_calls; i++) {
+        elig[i] = false;
+        const char* name = tool_calls[i].name;
+        if (!name || !name[0]) {
+            continue;
+        }
+        bool is_net = is_stateless_network_tool(name);
+        const ai_tool_t* reg = ai_tool_find(name);
+        bool is_psafe = is_net || (reg && reg->parallel_safe);
+        if (!is_psafe) {
+            continue;
+        }
+        if (reg && reg->is_coding_tool) {
+            if (!ctx->enable_coding_tools || (!ctx->workspace_root[0] && !ctx->runner_id[0])) {
+                continue;
+            }
+            csilk_json_t* args =
+                csilk_json_parse(tool_calls[i].arguments ? tool_calls[i].arguments : "{}");
+            if (args && csilk_json_is_object(args)) {
+                if (!coding_exec_policy_needs_approval(name,
+                                                       args,
+                                                       ctx->sandbox_mode,
+                                                       ctx->approval_policy,
+                                                       ctx->approval_cache,
+                                                       NULL,
+                                                       0,
+                                                       NULL,
+                                                       0)) {
+                    elig[i] = true;
+                }
+            }
+            if (args) {
+                csilk_json_free(args);
+            }
+        } else {
+            elig[i] = true;
+        }
+    }
+
+    size_t run_count = ai_loop_partition_tool_runs(elig, n_calls, runs);
+    for (size_t r = 0; r < run_count; r++) {
+        if (ctx->cancel_token && *ctx->cancel_token) {
+            break;
+        }
+        if (runs[r].parallel) {
+            loop_dispatch_parallel_tools(ctx,
+                                         &tool_calls[runs[r].start],
+                                         runs[r].count,
+                                         trace,
+                                         cbs,
+                                         user_data,
+                                         tc_record,
+                                         seen_hashes,
+                                         seen_count,
+                                         msgs_ptr,
+                                         mc_ptr);
+        } else {
+            loop_dispatch_sequential_tools(pool,
+                                           ctx,
+                                           &tool_calls[runs[r].start],
+                                           runs[r].count,
+                                           trace,
+                                           cbs,
+                                           user_data,
+                                           tc_record,
+                                           seen_hashes,
+                                           seen_count,
+                                           msgs_ptr,
+                                           mc_ptr);
+        }
+    }
+
+    if (heap_alloc) {
+        free(elig);
+        free(runs);
     }
 }
