@@ -51,6 +51,26 @@ int pico_cli_run_review(int argc, char** argv);
 int pico_cli_run_mcp(int argc, char** argv);
 
 /**
+ * @brief Run a command directly inside the configured sandbox.
+ */
+int pico_cli_run_sandbox(int argc, char** argv);
+
+/**
+ * @brief Inspect and update layered coding config.
+ */
+int pico_cli_run_config(int argc, char** argv);
+
+/**
+ * @brief Generate shell completion scripts (bash|zsh|fish).
+ */
+int pico_cli_run_completion(int argc, char** argv);
+
+/**
+ * @brief Apply a unified or Codex multi-file patch directly without invoking an LLM.
+ */
+int pico_cli_run_apply(int argc, char** argv);
+
+/**
  * @brief Validate text (optionally wrapped in markdown code fences) against a JSON Schema subset.
  */
 bool pico_cli_validate_json_schema(const char*         text,

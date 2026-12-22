@@ -158,6 +158,18 @@ main(int argc, char** argv)
         if (strcmp(argv[1], "mcp") == 0) {
             return pico_cli_run_mcp(argc - 2, argv + 2);
         }
+        if (strcmp(argv[1], "sandbox") == 0) {
+            return pico_cli_run_sandbox(argc - 2, argv + 2);
+        }
+        if (strcmp(argv[1], "config") == 0) {
+            return pico_cli_run_config(argc - 2, argv + 2);
+        }
+        if (strcmp(argv[1], "completion") == 0) {
+            return pico_cli_run_completion(argc - 2, argv + 2);
+        }
+        if (strcmp(argv[1], "apply") == 0) {
+            return pico_cli_run_apply(argc - 2, argv + 2);
+        }
         if (strcmp(argv[1], "app-server") == 0) {
             return pico_app_server_run(argc - 2, argv + 2);
         }
@@ -204,6 +216,10 @@ main(int argc, char** argv)
                    "  pico-agent fork [--last|<id>] [options]\n"
                    "  pico-agent review [--base <ref>|--uncommitted|--commit <sha>] [options]\n"
                    "  pico-agent mcp [list|add|remove|test] [options]\n"
+                   "  pico-agent sandbox [-C <dir>] [-s <mode>] [--allow-network] [--] <command...>\n"
+                   "  pico-agent config [show|set <k> <v>|profiles] [options]\n"
+                   "  pico-agent completion <bash|zsh|fish>\n"
+                   "  pico-agent apply [-C <dir>] [--path <file>] [<patch-file>|-]\n"
                    "  pico-agent app-server [options]\n"
                    "  pico-agent runner --server <url> [options]\n");
             return 0;

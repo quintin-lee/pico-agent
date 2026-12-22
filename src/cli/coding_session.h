@@ -157,6 +157,14 @@ bool pico_cli_check_provider_ready(const char* provider_override,
                                    char*       out_warn,
                                    size_t      warn_cap);
 
+void pico_cli_fire_notify(const char* notify_cmd,
+                          const char* session_id,
+                          const char* workspace_root,
+                          const char* status,
+                          int         total_tokens,
+                          const char* last_message,
+                          bool        wait_bounded);
+
 #ifdef __cplusplus
 }
 #endif

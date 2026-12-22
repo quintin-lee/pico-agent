@@ -17,6 +17,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -1921,4 +1922,74 @@ pico_cli_check_provider_ready(const char* provider_override,
         return false;
     }
     return true;
+}
+
+void
+pico_cli_fire_notify(const char* notify_cmd,
+                     const char* session_id,
+                     const char* workspace_root,
+                     const char* status,
+                     int         total_tokens,
+                     const char* last_message,
+                     bool        wait_bounded)
+{
+    if (!notify_cmd || !notify_cmd[0]) {
+        return;
+    }
+    csilk_json_t* obj = csilk_json_object();
+    csilk_json_add_string(obj, "event", "turn_complete");
+    csilk_json_add_string(obj, "session_id", session_id ? session_id : "");
+    csilk_json_add_string(obj, "workspace", workspace_root ? workspace_root : "");
+    csilk_json_add_string(obj, "status", status ? status : "ok");
+    csilk_json_add_number(obj, "total_tokens", (double)total_tokens);
+    char snip[513] = {0};
+    if (last_message && last_message[0]) {
+        size_t len = strlen(last_message);
+        if (len > 512) {
+            len = 512;
+            while (len > 0 && ((unsigned char)last_message[len] & 0xC0) == 0x80) {
+                len--;
+            }
+        }
+        memcpy(snip, last_message, len);
+        snip[len] = '\0';
+    }
+    csilk_json_add_string(obj, "last_message", snip);
+    char* payload = csilk_json_serialize(obj, NULL);
+    csilk_json_free(obj);
+    if (!payload) {
+        return;
+    }
+
+    char cmd_copy[512];
+    snprintf(cmd_copy, sizeof(cmd_copy), "%s", notify_cmd);
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        (void)setsid();
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) {
+                close(devnull);
+            }
+        }
+        execl("/bin/sh", "sh", "-c", cmd_copy, "pico-notify", payload, (char*)NULL);
+        _exit(127);
+    }
+    free(payload);
+
+    if (pid > 0 && wait_bounded) {
+        int st = 0;
+        for (int i = 0; i < 30; i++) {
+            pid_t w = waitpid(pid, &st, WNOHANG);
+            if (w == pid || w < 0) {
+                break;
+            }
+            struct timespec ts = {.tv_sec = 0, .tv_nsec = 50000000L};
+            nanosleep(&ts, NULL);
+        }
+    }
 }

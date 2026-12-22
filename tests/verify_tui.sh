@@ -276,6 +276,12 @@ echo "[5/6] Testing exec/cli/resume/fork/review/mcp --help, mcp CRUD, and exec a
 ./build/pico-agent fork --help | grep -q -- "--last"
 ./build/pico-agent review --help | grep -q -- "--uncommitted"
 ./build/pico-agent mcp --help | grep -q -- "add"
+./build/pico-agent sandbox --help | grep -q -- "--env-policy"
+./build/pico-agent config --help | grep -q -- "profiles"
+./build/pico-agent completion bash | grep -q "sandbox"
+./build/pico-agent completion zsh | grep -q "config"
+./build/pico-agent completion fish | grep -q "apply"
+./build/pico-agent apply --help | grep -q -- "--path"
 
 python3 - "$ROOT" <<'PY'
 import json
@@ -305,21 +311,50 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
     r = subprocess.run([bin_path, "mcp", "list"], env=env, capture_output=True, text=True)
     assert "No local MCP servers" in r.stdout, r.stdout
 
-    # Local mock OpenAI server for exec -o / --output-schema / exec resume --last / review
+    # Local mock OpenAI server for exec -o / --output-schema / exec resume --last / review / --search / -i / notify
     seen_msgs = []
+    saw_web_search_tool = []
+    saw_vision_image = []
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
         def do_POST(self):
             ln = int(self.headers.get("Content-Length", "0"))
             body = json.loads(self.rfile.read(ln).decode("utf-8"))
-            seen_msgs.append(body.get("messages", []))
+            msgs = body.get("messages", [])
+            # Detect vision request
+            has_img = False
+            for m in msgs:
+                c = m.get("content")
+                if isinstance(c, list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in c):
+                    has_img = True
+            if has_img:
+                saw_vision_image.append(True)
+                resp = {
+                    "id": "vis-1",
+                    "object": "chat.completion",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "MOCK_IMAGE_DESC_OK"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10},
+                }
+                raw = json.dumps(resp).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            tools = body.get("tools") or []
+            if any(isinstance(t, dict) and t.get("function", {}).get("name") == "web_search" for t in tools):
+                saw_web_search_tool.append(True)
+            seen_msgs.append(msgs)
             if len(seen_msgs) == 1:
                 text = '{"status":"ok","count":2}'
             elif len(seen_msgs) == 2:
                 text = "RESUMED_TURN_OK"
-            else:
+            elif len(seen_msgs) == 3:
                 text = "REVIEW_FINDINGS_OK"
+            else:
+                text = "SEARCH_IMG_NOTIFY_OK"
             if body.get("stream"):
                 ev = {
                     "id": "cmpl-1",
@@ -384,6 +419,45 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
         r = subprocess.run([bin_path, "review", "--uncommitted", "-C", ws, "--config", ai_cfg, "-o", out3], env=env, capture_output=True, text=True)
         assert r.returncode == 0, f"review failed: {r.stderr}\n{r.stdout}"
         assert "REVIEW_FINDINGS_OK" in open(out3).read()
+
+        # sandbox subcommand & secret scrubbing
+        env_sb = env.copy()
+        env_sb["AI_API_KEY"] = "secret123"
+        r = subprocess.run([bin_path, "sandbox", "-C", ws, "-s", "read-only", "--", "echo", "sandbox_ok"], env=env_sb, capture_output=True, text=True)
+        assert r.returncode == 0 and "sandbox_ok" in r.stdout, r.stderr + r.stdout
+        r = subprocess.run([bin_path, "sandbox", "-C", ws, "-s", "workspace-write", "--", "sh", "-c", 'echo "k=$AI_API_KEY"'], env=env_sb, capture_output=True, text=True)
+        assert r.returncode == 0 and "k=" in r.stdout and "secret123" not in r.stdout, r.stdout
+
+        # config set / show --json / profiles
+        r = subprocess.run([bin_path, "config", "set", "model", "gpt-5-codex"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "config", "show", "-C", ws, "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and json.loads(r.stdout)["model"] == "gpt-5-codex", r.stdout
+        r = subprocess.run([bin_path, "config", "profiles", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+
+        # apply subcommand (Codex *** Begin Patch)
+        patch_text = "*** Begin Patch\n*** Add File: applied.txt\n+hello_from_apply\n*** End Patch\n"
+        r = subprocess.run([bin_path, "apply", "-C", ws, "-"], input=patch_text, env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr + r.stdout
+        assert open(os.path.join(ws, "applied.txt")).read().strip() == "hello_from_apply"
+
+        # exec --search -i <png> -c notify=...
+        img_path = os.path.join(ws, "sample.png")
+        with open(img_path, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
+        notify_out = os.path.join(td, "notify.json")
+        out4 = os.path.join(td, "out4.txt")
+        r = subprocess.run(
+            [bin_path, "exec", "-C", ws, "--config", ai_cfg, "--search", "-i", img_path,
+             "-c", f'notify=printf "%s" "$1" > {notify_out}', "-o", out4, "inspect image"],
+            env=env, capture_output=True, text=True,
+        )
+        assert r.returncode == 0, f"exec --search -i notify failed: {r.stderr}\n{r.stdout}"
+        assert "SEARCH_IMG_NOTIFY_OK" in open(out4).read()
+        assert saw_web_search_tool, "web_search tool was not injected when --search was set"
+        assert saw_vision_image, "vision request was not sent when -i was set"
+        assert os.path.exists(notify_out) and json.loads(open(notify_out).read())["event"] == "turn_complete"
         print("Codex CLI subcommands & exec automation PASSED.")
     finally:
         srv.shutdown()
