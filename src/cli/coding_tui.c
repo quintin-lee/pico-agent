@@ -623,6 +623,7 @@ static const slash_cmd_t k_slash_cmds[] = {
     {"/ps", "List or stop background shell processes"},
     {"/add-dir ", "Add extra writable directory to sandbox"},
     {"/config", "Show effective runtime configuration"},
+    {"/debug-config", "Inspect config layers, rules, docs & trust"},
     {"/diff", "Show git status and diff (/diff <file>)"},
     {"/undo", "Revert file edits from the last N turns"},
     {"/rewind", "Interactive checkpoint rollback (or Esc Esc)"},
@@ -645,7 +646,7 @@ static const slash_cmd_t k_slash_cmds[] = {
     {"/statusline", "Toggle header/footer segments (git|tokens|effort)"},
     {"/mcp", "Inspect, toggle & test local MCP servers"},
     {"/export", "Export conversation to Markdown"},
-    {"/copy", "Copy last assistant reply via OSC52"},
+    {"/copy", "Copy last reply or code block (/copy [code])"},
     {"/init", "Create starter AGENTS.md in workspace"},
     {"/new", "Start a fresh session (alias for /clear)"},
     {"/clear", "Clear conversation and start fresh session"},
@@ -661,6 +662,7 @@ static const slash_cmd_t k_slash_cmds[] = {
 static struct termios        g_orig_termios;
 static volatile sig_atomic_t g_term_raw_active = 0;
 static volatile sig_atomic_t g_resize_flag = 0;
+static volatile sig_atomic_t g_cont_flag = 0;
 static volatile sig_atomic_t g_fatal_sig = 0;
 static int                   g_wake_write_fd = -1;
 static int                   g_orig_stderr_fd = -1;
@@ -699,6 +701,14 @@ tui_sigwinch_handler(int sig)
 {
     (void)sig;
     g_resize_flag = 1;
+    tui_wake_from_signal();
+}
+
+static void
+tui_sigcont_handler(int sig)
+{
+    (void)sig;
+    g_cont_flag = 1;
     tui_wake_from_signal();
 }
 
@@ -879,6 +889,7 @@ typedef struct {
     sbuf_t          input;
     size_t          cursor;
     bool            in_paste;
+    bool            paste_prev_cr;
     char            in_buf[TUI_IN_BUF_CAP];
     size_t          in_len;
     bool            esc_pending;
@@ -3231,7 +3242,7 @@ is_exact_slash_cmd(const char* line)
         "/plan",     "/personality", "/features", "/experimental", "/hooks",
         "/review",   "/cwd",       "/sandbox",   "/approval",    "/model",
         "/provider", "/thinking",  "/search",    "/image",       "/ps",
-        "/add-dir",  "/config",    "/diff",      "/undo",        "/compact",
+        "/add-dir",  "/config",    "/debug-config", "/diff",      "/undo",        "/compact",
         "/status",   "/stats",     "/cost",      "/sessions",    "/resume",
         "/fork",     "/skills",    "/mcp",       "/export",      "/copy",
         "/steer",    "/find",      "/theme",     "/statusline",
@@ -3701,18 +3712,25 @@ tui_handle_slash(tui_app_t* app, const char* line)
         return;
     }
     if (strcmp(line, "/config") == 0) {
+        char ws_copy[PATH_MAX];
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
+        pthread_mutex_unlock(&app->state_lock);
+        pico_coding_config_t cfg;
+        pico_coding_config_load(ws_copy, NULL, &cfg);
         ai_shell_env_policy_t ep;
         coding_shell_env_policy_get(&ep);
         ai_exec_policy_rule_t rules[AI_MAX_EXEC_POLICY_RULES];
         size_t                rcnt = coding_exec_policy_get_rules(rules, AI_MAX_EXEC_POLICY_RULES);
-        char                  msg[1024];
+        char                  msg[1280];
         pthread_mutex_lock(&app->state_lock);
         snprintf(msg,
                  sizeof(msg),
                  "Provider/Model:   %s / %s (effort: %s)\n"
-                 "Sandbox/Approval: %s / %s (%s)\n"
-                 "Web search:       %s | Auto-compact: %d%% | Bell: %s\n"
-                 "Env policy:       %s | ExecPolicy rules: %zu\n"
+                 "Sandbox/Approval: %s / %s (%s, net: %s)\n"
+                 "Web search:       %s | Auto-compact: %d%% | Bell: %s | Mouse: %s\n"
+                 "Env policy:       %s | ExecPolicy rules: %zu | History: %s\n"
+                 "Verbosity:        %s | Doc budget: %d bytes\n"
                  "Notify hook:      %s\n"
                  "Extra write dirs: %zu",
                  app->provider[0] ? app->provider : "(default)",
@@ -3721,15 +3739,89 @@ tui_handle_slash(tui_app_t* app, const char* line)
                  ai_sandbox_mode_to_string(app->sandbox),
                  ai_approval_policy_to_string(app->approval),
                  app->bwrap_ok ? "bwrap" : "direct",
+                 (cfg.has_sandbox_network && cfg.sandbox_network_access) ? "allow" : "blocked",
                  app->enable_web_search ? "on" : "off",
                  app->auto_compact_pct > 0 ? app->auto_compact_pct : 0,
                  app->enable_bell ? "on" : "off",
+                 app->mouse_scroll_enabled ? "on" : "off",
                  ai_env_policy_mode_to_string(ep.mode),
                  rcnt,
+                 app->history_disabled ? "none" : "save-all",
+                 cfg.model_verbosity[0] ? cfg.model_verbosity : "default",
+                 cfg.project_doc_max_bytes > 0 ? cfg.project_doc_max_bytes : 32768,
                  app->notify_cmd[0] ? app->notify_cmd : "(none)",
                  app->extra_writable_dir_count);
         pthread_mutex_unlock(&app->state_lock);
         tui_add_system_msg(app, msg);
+        return;
+    }
+    if (strcmp(line, "/debug-config") == 0) {
+        char ws_copy[PATH_MAX];
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
+        pthread_mutex_unlock(&app->state_lock);
+
+        pico_coding_config_t cfg;
+        pico_coding_config_load(ws_copy, NULL, &cfg);
+        sbuf_t b = {0};
+        sb_printf(&b, "Workspace: %s\n", ws_copy);
+        sb_printf(&b,
+                  "Trust:     %s (restricted: %s)\n",
+                  cfg.workspace_trust_level[0] ? cfg.workspace_trust_level : "unset",
+                  cfg.workspace_trust_restricted ? "yes" : "no");
+        sb_append(&b, "Config layers:\n");
+        const char* env_ph = getenv("PICO_AGENT_HOME");
+        const char* home = getenv("HOME");
+        char        ph[PATH_MAX] = {0};
+        if (env_ph && env_ph[0]) {
+            snprintf(ph, sizeof(ph), "%s", env_ph);
+        } else if (home && home[0]) {
+            snprintf(ph, sizeof(ph), "%s/.pico-agent", home);
+        }
+        char lpath[PATH_MAX + 64];
+        if (!env_ph && home && home[0]) {
+            snprintf(lpath, sizeof(lpath), "%s/.codex/config.toml", home);
+            sb_printf(&b, "  [%s] %s\n", access(lpath, R_OK) == 0 ? "loaded" : "absent", lpath);
+        }
+        if (ph[0]) {
+            snprintf(lpath, sizeof(lpath), "%s/config.toml", ph);
+            sb_printf(&b, "  [%s] %s\n", access(lpath, R_OK) == 0 ? "loaded" : "absent", lpath);
+            snprintf(lpath, sizeof(lpath), "%s/config.json", ph);
+            sb_printf(&b, "  [%s] %s\n", access(lpath, R_OK) == 0 ? "loaded" : "absent", lpath);
+        }
+        snprintf(lpath, sizeof(lpath), "%s/.codex/config.toml", ws_copy);
+        sb_printf(&b, "  [%s] %s\n", access(lpath, R_OK) == 0 ? "loaded" : "absent", lpath);
+        snprintf(lpath, sizeof(lpath), "%s/.pico-agent/config.toml", ws_copy);
+        sb_printf(&b, "  [%s] %s\n", access(lpath, R_OK) == 0 ? "loaded" : "absent", lpath);
+        snprintf(lpath, sizeof(lpath), "%s/.pico-agent/config.json", ws_copy);
+        sb_printf(&b, "  [%s] %s\n", access(lpath, R_OK) == 0 ? "loaded" : "absent", lpath);
+
+        coding_local_mcp_server_info_t mcps[32];
+        size_t                         mcp_cnt = coding_local_mcp_list_servers(ws_copy, mcps, 32);
+        char                           inst_paths[34][PATH_MAX];
+        size_t                         inst_cnt = coding_discover_instruction_files(ws_copy, inst_paths, 34);
+        sb_printf(&b,
+                  "Policy:    net=%s | mouse=%s | history=%s | verbosity=%s | doc_max=%d\n"
+                  "Counts:    rules=%zu | hooks=%zu | mcp_servers=%zu | instructions=%zu\n",
+                  (cfg.has_sandbox_network && cfg.sandbox_network_access) ? "allow" : "blocked",
+                  cfg.tui_mouse_scroll ? "on" : "off",
+                  cfg.history_disabled ? "none" : "save-all",
+                  cfg.model_verbosity[0] ? cfg.model_verbosity : "default",
+                  cfg.project_doc_max_bytes > 0 ? cfg.project_doc_max_bytes : 32768,
+                  cfg.exec_rule_count,
+                  coding_hooks_total_count(),
+                  mcp_cnt,
+                  inst_cnt);
+        sb_append(&b, "Instruction files:\n");
+        if (inst_cnt == 0) {
+            sb_append(&b, "  (none)");
+        } else {
+            for (size_t i = 0; i < inst_cnt; i++) {
+                sb_printf(&b, "  - %s%s", inst_paths[i], i + 1 < inst_cnt ? "\n" : "");
+            }
+        }
+        tui_add_system_msg(app, b.data ? b.data : "");
+        sb_free(&b);
         return;
     }
     if (strcmp(line, "/undo") == 0 || strncmp(line, "/undo ", 6) == 0) {
@@ -4344,19 +4436,79 @@ tui_handle_slash(tui_app_t* app, const char* line)
         }
         return;
     }
-    if (strcmp(line, "/copy") == 0) {
-        char*  copied = NULL;
-        size_t clen = 0;
+    if (strcmp(line, "/copy") == 0 || strncmp(line, "/copy ", 6) == 0) {
+        const char* mode = (line[5] == ' ') ? (line + 6) : "last";
+        while (*mode == ' ') {
+            mode++;
+        }
+        bool copy_code = false;
+        if (!mode[0] || strcmp(mode, "last") == 0) {
+            copy_code = false;
+        } else if (strcmp(mode, "code") == 0) {
+            copy_code = true;
+        } else {
+            tui_add_system_msg(app, "Usage: /copy [last|code]");
+            return;
+        }
+
+        char*  last_reply = NULL;
+        size_t rlen = 0;
         pthread_mutex_lock(&app->state_lock);
         for (size_t i = app->entry_count; i > 0; i--) {
             if (app->entries[i - 1].kind == ENTRY_ASSISTANT && app->entries[i - 1].text.data &&
                 app->entries[i - 1].text.len > 0) {
-                copied = strdup(app->entries[i - 1].text.data);
-                clen = app->entries[i - 1].text.len;
+                last_reply = strdup(app->entries[i - 1].text.data);
+                rlen = app->entries[i - 1].text.len;
                 break;
             }
         }
         pthread_mutex_unlock(&app->state_lock);
+
+        char*  copied = NULL;
+        size_t clen = 0;
+        if (last_reply && rlen > 0) {
+            if (!copy_code) {
+                copied = last_reply;
+                last_reply = NULL;
+                clen = rlen;
+            } else {
+                const char* best_start = NULL;
+                const char* best_end = NULL;
+                const char* p = last_reply;
+                const char* endp = last_reply + rlen;
+                bool        in_fence = false;
+                const char* cur_start = NULL;
+                while (p < endp) {
+                    const char* nl = (const char*)memchr(p, '\n', (size_t)(endp - p));
+                    const char* line_end = nl ? nl : endp;
+                    size_t      llen = (size_t)(line_end - p);
+                    if (llen >= 3 && p[0] == '`' && p[1] == '`' && p[2] == '`') {
+                        if (!in_fence) {
+                            in_fence = true;
+                            cur_start = nl ? (nl + 1) : endp;
+                        } else {
+                            in_fence = false;
+                            best_start = cur_start;
+                            best_end = p;
+                        }
+                    }
+                    p = nl ? (nl + 1) : endp;
+                }
+                if (best_start && best_end && best_end >= best_start) {
+                    clen = (size_t)(best_end - best_start);
+                    while (clen > 0 && (best_start[clen - 1] == '\n' || best_start[clen - 1] == '\r')) {
+                        clen--;
+                    }
+                    copied = (char*)malloc(clen + 1);
+                    if (copied) {
+                        memcpy(copied, best_start, clen);
+                        copied[clen] = '\0';
+                    }
+                }
+            }
+        }
+        free(last_reply);
+
         if (copied && clen > 0) {
             pico_cli_osc52_copy(copied, clen);
             const char* clip_cmd = NULL;
@@ -4378,10 +4530,13 @@ tui_handle_slash(tui_app_t* app, const char* line)
             char msg[128];
             snprintf(msg,
                      sizeof(msg),
-                     "Copied last reply (%zu bytes) via OSC52%s.",
+                     "Copied %s (%zu bytes) via OSC52%s.",
+                     copy_code ? "last code block" : "last reply",
                      clen,
                      sys_copied ? " + system clipboard" : "");
             tui_add_system_msg(app, msg);
+        } else if (copy_code && rlen > 0) {
+            tui_add_system_msg(app, "No fenced code block found in last assistant reply.");
         } else {
             tui_add_system_msg(app, "No assistant reply to copy yet.");
         }
@@ -6426,6 +6581,7 @@ typedef enum {
     EV_CTRL_T,
     EV_CTRL_U,
     EV_CTRL_W,
+    EV_CTRL_Z,
     EV_MOUSE_WHEEL_UP,
     EV_MOUSE_WHEEL_DOWN,
     EV_MOUSE_OTHER,
@@ -6781,6 +6937,10 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
         ev->kind = EV_CTRL_W;
         return 1;
     }
+    if (c == 0x1a) {
+        ev->kind = EV_CTRL_Z;
+        return 1;
+    }
     if (c < 0x20) {
         ev->kind = EV_UNKNOWN_SEQ;
         return 1;
@@ -7000,21 +7160,48 @@ tui_open_external_editor(tui_app_t* app)
 }
 
 static void
+tui_suspend_to_shell(tui_app_t* app)
+{
+    if (tui_is_running(app)) {
+        tui_add_system_msg(app, "Wait for active task to finish before suspending (Ctrl+Z).");
+        return;
+    }
+    tui_restore_terminal();
+    raise(SIGSTOP);
+    g_cont_flag = 0;
+    tui_enter_raw_screen(app->mouse_scroll_enabled);
+    tui_update_winsize(app);
+    app->dirty = true;
+}
+
+static void
 tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
 {
     if (ev->kind == EV_PASTE_START) {
         app->in_paste = true;
+        app->paste_prev_cr = false;
         return;
     }
     if (ev->kind == EV_PASTE_END) {
         app->in_paste = false;
+        app->paste_prev_cr = false;
         return;
     }
     if (app->in_paste) {
-        if (ev->kind == EV_NEWLINE) {
+        if (ev->kind == EV_ENTER) {
             tui_insert_bytes(app, "\n", 1);
+            app->paste_prev_cr = true;
+        } else if (ev->kind == EV_NEWLINE) {
+            if (!app->paste_prev_cr) {
+                tui_insert_bytes(app, "\n", 1);
+            }
+            app->paste_prev_cr = false;
+        } else if (ev->kind == EV_TAB) {
+            tui_insert_bytes(app, "\t", 1);
+            app->paste_prev_cr = false;
         } else if (ev->kind == EV_CHAR && ev->utf8_len > 0) {
             tui_insert_bytes(app, ev->utf8, ev->utf8_len);
+            app->paste_prev_cr = false;
         }
         return;
     }
@@ -7600,6 +7787,9 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
     case EV_CTRL_F:
         tui_modal_open_find(app);
         break;
+    case EV_CTRL_Z:
+        tui_suspend_to_shell(app);
+        break;
     case EV_CTRL_U:
         if (app->input.data && app->cursor > 0) {
             memmove(app->input.data, app->input.data + app->cursor, app->input.len - app->cursor + 1);
@@ -7844,11 +8034,18 @@ pico_tui_run(const pico_tui_options_t* opts)
 
     g_fatal_sig = 0;
     g_resize_flag = 0;
+    g_cont_flag = 0;
     struct sigaction sa_winch;
     memset(&sa_winch, 0, sizeof(sa_winch));
     sa_winch.sa_handler = tui_sigwinch_handler;
     sigemptyset(&sa_winch.sa_mask);
     sigaction(SIGWINCH, &sa_winch, NULL);
+
+    struct sigaction sa_cont;
+    memset(&sa_cont, 0, sizeof(sa_cont));
+    sa_cont.sa_handler = tui_sigcont_handler;
+    sigemptyset(&sa_cont.sa_mask);
+    sigaction(SIGCONT, &sa_cont, NULL);
 
     struct sigaction sa_term;
     memset(&sa_term, 0, sizeof(sa_term));
@@ -7955,6 +8152,14 @@ pico_tui_run(const pico_tui_options_t* opts)
         if (g_resize_flag) {
             g_resize_flag = 0;
             tui_update_winsize(&app);
+        }
+        if (g_cont_flag) {
+            g_cont_flag = 0;
+            if (!g_term_raw_active) {
+                tui_enter_raw_screen(app.mouse_scroll_enabled);
+            }
+            tui_update_winsize(&app);
+            app.dirty = true;
         }
         if (prc > 0 && wake_idx >= 0 && (pfds[wake_idx].revents & POLLIN)) {
             char drain[64];

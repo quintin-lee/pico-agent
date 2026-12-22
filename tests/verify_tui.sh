@@ -136,6 +136,10 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     buf += read_for(master, 0.25)
     assert "/sandbox" in buf and "PgUp/PgDn" in buf, "/help output missing in TUI"
 
+    os.write(master, b"/debug-config\r")
+    buf += read_for(master, 0.25)
+    assert "Config layers:" in buf and "Trust:" in buf, "/debug-config output missing in TUI"
+
     os.write(master, b"/sandbox read-only\r")
     buf += read_for(master, 0.25)
     assert "read-only" in buf, "/sandbox update missing in TUI"
@@ -309,6 +313,43 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     assert rc2b == 0, f"Opt-in TUI exited with {rc2b}"
     assert "\x1b[?1049l" in out2b and "\x1b[?1006l" in out2b, "Opt-in TUI did not restore terminal"
     print("PTY opt-in mouse reporting test PASSED.")
+
+    # Test 2c: Ctrl+Z suspend (SIGSTOP) & SIGCONT resume
+    import signal
+    master2c, slave2c = pty.openpty()
+    set_winsize(slave2c, 24, 80)
+    proc2c = subprocess.Popen(
+        [f"{root}/build/pico-agent", "cli", "--cwd", root],
+        stdin=slave2c,
+        stdout=slave2c,
+        stderr=slave2c,
+        close_fds=True,
+        preexec_fn=os.setsid,
+        env=env,
+    )
+    os.close(slave2c)
+    out2c = read_for(master2c, 0.5)
+    assert "\x1b[?1049h" in out2c, "TUI did not enter alt screen before Ctrl+Z"
+    os.write(master2c, b"\x1a")
+    stopped = False
+    for _ in range(30):
+        wpid, wst = os.waitpid(proc2c.pid, os.WUNTRACED | os.WNOHANG)
+        if wpid == proc2c.pid and os.WIFSTOPPED(wst):
+            stopped = True
+            break
+        time.sleep(0.05)
+    assert stopped, "TUI did not suspend on Ctrl+Z"
+    out2c += read_for(master2c, 0.2)
+    assert "\x1b[?1049l" in out2c, "TUI did not restore terminal before suspending"
+    os.kill(proc2c.pid, signal.SIGCONT)
+    resumed_out = read_for(master2c, 0.4)
+    assert "\x1b[?1049h" in resumed_out, "TUI did not re-enter alt screen after SIGCONT"
+    os.write(master2c, b"/exit\r")
+    resumed_out += read_for(master2c, 0.6)
+    os.close(master2c)
+    rc2c = proc2c.wait(timeout=5)
+    assert rc2c == 0, f"TUI after SIGCONT exited with {rc2c}"
+    print("PTY Ctrl+Z suspend/resume test PASSED.")
 
     # Test 3: `exec` inside a PTY must NOT enter TUI alternate screen!
     master3, slave3 = pty.openpty()

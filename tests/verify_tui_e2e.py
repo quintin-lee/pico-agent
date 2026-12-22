@@ -1203,6 +1203,14 @@ def main() -> int:
             assert "✔" in raw13 and "▶" in raw13 and "○" in raw13, "Plan status markers missing"
             assert "╭─ c" in raw13 and "return" in raw13, "Code block missing"
             check_sync_frames(raw13, 24, 80)
+            pc13 = s.mark()
+            s.write(b"/copy code\r")
+            s.wait_for("Copied last code block", timeout=5, start_pos=pc13)
+            # Bracketed paste with CR and CRLF must stay in composer without auto-submitting
+            pp13 = s.mark()
+            s.write(b"\x1b[200~alpha\rbeta\r\ngamma\x1b[201~")
+            s.wait_for("gamma", timeout=4, start_pos=pp13)
+            s.write(b"\x15\x15\x15")
             s.write(b"/exit\r")
             rc13, _ = s.close_wait()
             assert rc13 == 0
