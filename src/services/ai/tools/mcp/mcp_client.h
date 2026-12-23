@@ -35,6 +35,12 @@ typedef struct {
     size_t tail;
 } mcp_io_reader_t;
 
+typedef int (*mf_mcp_elicitation_cb_t)(const char* server_name,
+                                       const char* params_json,
+                                       char*       out_response_json,
+                                       size_t      out_cap,
+                                       void*       user_data);
+
 /** MCP client handle (one per user per server, short-lived, created and torn down within a function) */
 typedef struct {
     mf_mcp_server_t        server_storage; /* Hold a deep copy of the server config to prevent dangling stack pointers after pooling (UAF) */
@@ -46,10 +52,19 @@ typedef struct {
     pid_t                  child_pid;      /* stdio child process; 0 = http */
     mcp_io_reader_t        framer;         /* Block-buffered reader */
     const volatile bool*   cancel_token;   /* Optional cooperative cancellation flag (must be set to NULL before returning to pool) */
+    mf_mcp_elicitation_cb_t elicitation_cb;
+    void*                  elicitation_udata;
+    int                    last_http_status;
+    char                   last_www_authenticate[512];
+    char                   oauth_bearer[1024];
     char                   last_error[1024];
 } mf_mcp_client_t;
 
 void mf_mcp_client_set_cancel_token(mf_mcp_client_t* c, const volatile bool* cancel_token);
+void mf_mcp_client_set_elicitation_handler(mf_mcp_client_t*        c,
+                                           mf_mcp_elicitation_cb_t cb,
+                                           void*                   user_data);
+void mf_mcp_client_set_oauth_bearer(mf_mcp_client_t* c, const char* token);
 
 /**
  * @brief Send an initialize handshake to the remote MCP server.

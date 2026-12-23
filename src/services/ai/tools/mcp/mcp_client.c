@@ -219,7 +219,32 @@ mf_mcp_client_free(mf_mcp_client_t* c)
         close(c->err_fd);
     }
     free(c->session_id);
+    OPENSSL_cleanse(c->oauth_bearer, sizeof(c->oauth_bearer));
     free(c);
+}
+
+void
+mf_mcp_client_set_elicitation_handler(mf_mcp_client_t*        c,
+                                      mf_mcp_elicitation_cb_t cb,
+                                      void*                   user_data)
+{
+    if (!c) {
+        return;
+    }
+    c->elicitation_cb = cb;
+    c->elicitation_udata = user_data;
+}
+
+void
+mf_mcp_client_set_oauth_bearer(mf_mcp_client_t* c, const char* token)
+{
+    if (!c) {
+        return;
+    }
+    OPENSSL_cleanse(c->oauth_bearer, sizeof(c->oauth_bearer));
+    if (token && token[0]) {
+        snprintf(c->oauth_bearer, sizeof(c->oauth_bearer), "%s", token);
+    }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -238,12 +263,13 @@ mf_mcp_client_initialize(mf_mcp_client_t* c, char* out_err, size_t err_sz)
     csilk_json_add_string(client_info, "name", "pico-agent");
     csilk_json_add_string(client_info, "version", "1.0.0");
     csilk_json_add_object(params, "clientInfo", client_info);
-    csilk_json_add_string(params, "protocolVersion", "2024-11-05");
-    /* capabilities is a required field of initialize.params in MCP 2024-11-05 spec: even when the client declares
-       no capabilities it must pass an empty object {}. Servers based on @modelcontextprotocol/sdk (e.g. a-share-mcp)
-       validate strictly with zod; missing this field returns JSON-RPC error -32603 (no result), and the client
-       mistakenly reports "initialize: no result". add_object transfers caps ownership to params, freed with params. */
+    csilk_json_add_string(params, "protocolVersion", c->elicitation_cb ? "2025-06-18" : "2024-11-05");
+    /* capabilities is a required field of initialize.params in MCP spec: even when the client declares
+       no capabilities it must pass an empty object {}. */
     csilk_json_t* caps = csilk_json_object();
+    if (c->elicitation_cb) {
+        csilk_json_add_object(caps, "elicitation", csilk_json_object());
+    }
     csilk_json_add_object(params, "capabilities", caps);
 
     char* req = build_request("initialize", params);

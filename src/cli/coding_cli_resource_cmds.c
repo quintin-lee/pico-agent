@@ -745,6 +745,70 @@ pico_cli_run_mcp(int argc, char** argv)
         return 0;
     }
 
+    if (strcmp(sub, "login") == 0) {
+        if (argc < 2) {
+            fprintf(stderr, "Usage: pico-agent mcp login <name> [--scopes <s1,s2>] [--timeout <sec>] [-C <dir>]\n");
+            return 1;
+        }
+        const char* srv_name = argv[1];
+        const char* scopes = NULL;
+        const char* cwd = ".";
+        int         timeout_sec = 120;
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "--scopes") == 0 && i + 1 < argc) {
+                scopes = argv[++i];
+            } else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
+                timeout_sec = atoi(argv[++i]);
+            } else if ((strcmp(argv[i], "--cwd") == 0 || strcmp(argv[i], "-C") == 0) && i + 1 < argc) {
+                cwd = argv[++i];
+            }
+        }
+        char ws_real[PATH_MAX];
+        if (!realpath(cwd, ws_real)) snprintf(ws_real, sizeof(ws_real), "%s", cwd);
+        char auth_url[2048] = {0};
+        char login_id[64] = {0};
+        char err_buf[256] = {0};
+        coding_mcp_oauth_pending_t* pending = NULL;
+        if (coding_local_mcp_oauth_start_login(ws_real,
+                                               srv_name,
+                                               scopes,
+                                               "auto",
+                                               auth_url,
+                                               sizeof(auth_url),
+                                               login_id,
+                                               sizeof(login_id),
+                                               &pending,
+                                               err_buf,
+                                               sizeof(err_buf)) != 0) {
+            fprintf(stderr, "Error: %s\n", err_buf[0] ? err_buf : "failed to start MCP OAuth login");
+            return 1;
+        }
+        printf("Open this URL to authorize MCP server '%s':\n%s\n", srv_name, auth_url);
+        fflush(stdout);
+        int lrc = coding_local_mcp_oauth_await_login(pending, timeout_sec, err_buf, sizeof(err_buf));
+        coding_local_mcp_oauth_pending_free(pending);
+        if (lrc != 0) {
+            fprintf(stderr, "Error: %s\n", err_buf[0] ? err_buf : "MCP OAuth login failed");
+            return 1;
+        }
+        printf("MCP OAuth login succeeded for '%s'.\n", srv_name);
+        return 0;
+    }
+
+    if (strcmp(sub, "logout") == 0) {
+        if (argc < 2) {
+            fprintf(stderr, "Usage: pico-agent mcp logout <name>\n");
+            return 1;
+        }
+        char err_buf[256] = {0};
+        if (coding_local_mcp_oauth_logout(argv[1], err_buf, sizeof(err_buf)) != 0) {
+            fprintf(stderr, "Error: %s\n", err_buf[0] ? err_buf : "failed to clear MCP OAuth token");
+            return 1;
+        }
+        printf("Cleared MCP OAuth token for '%s'.\n", argv[1]);
+        return 0;
+    }
+
     fprintf(stderr, "Unknown mcp subcommand: %s\n", sub);
     return 1;
 }

@@ -15,8 +15,30 @@ typedef struct {
     char transport[16]; /* "stdio" or "http" */
     char target[512];   /* command or url */
     bool enabled;
+    bool lazy_startup;
     int  timeout_ms;
 } coding_local_mcp_server_info_t;
+
+typedef struct {
+    char   name[128];
+    char   transport[16];
+    bool   enabled;
+    bool   lazy_startup;
+    char   startup_state[24]; /* "idle" | "starting" | "ready" | "error" | "disabled" */
+    char   auth_status[24];   /* "unsupported" | "not_logged_in" | "bearer_token" | "oauth" | "oauth_required" */
+    size_t tool_count;
+    size_t resource_count;
+    char   last_error[256];
+    long   last_duration_ms;
+} coding_local_mcp_status_t;
+
+typedef int (*coding_mcp_elicitation_cb_t)(const char* server_name,
+                                           const char* params_json,
+                                           char*       out_response_json,
+                                           size_t      out_cap,
+                                           void*       user_data);
+
+typedef struct coding_mcp_oauth_pending_s coding_mcp_oauth_pending_t;
 
 /**
  * @brief List configured local MCP servers from user/workspace mcp.json & config.json.
@@ -95,6 +117,57 @@ void coding_local_mcp_set_pool_enabled(bool enabled);
  * @brief Returns true if persistent stdio MCP session pooling is enabled.
  */
 bool coding_local_mcp_is_pool_enabled(void);
+
+/**
+ * @brief Enable or disable lazy MCP server startup globally.
+ */
+void coding_local_mcp_set_lazy_startup(bool enabled);
+bool coding_local_mcp_is_lazy_startup(void);
+
+/**
+ * @brief Register the process-level MCP elicitation callback (UI / app-server).
+ */
+void coding_local_mcp_set_elicitation_handler(coding_mcp_elicitation_cb_t cb, void* user_data);
+
+/**
+ * @brief Snapshot startup and auth status for all configured local MCP servers.
+ */
+size_t coding_local_mcp_get_status_list(const char*                workspace_root,
+                                        coding_local_mcp_status_t* out,
+                                        size_t                     max_items);
+
+/**
+ * @brief Call a specific server's tool directly (triggers lazy connect if needed).
+ */
+char* coding_local_mcp_call_server_tool(const char*          workspace_root,
+                                        const char*          server_name,
+                                        const char*          tool_name,
+                                        const csilk_json_t*  args,
+                                        const volatile bool* cancel_token,
+                                        bool*                out_is_error,
+                                        char*                err_buf,
+                                        size_t               err_cap);
+
+/* ---- OAuth helpers (coding_local_mcp_oauth.c) ---- */
+int  coding_local_mcp_oauth_get_bearer(const char* server_name, char* out_tok, size_t tok_cap);
+bool coding_local_mcp_oauth_has_token(const char* server_name);
+int  coding_local_mcp_oauth_logout(const char* server_name, char* err_buf, size_t err_cap);
+int  coding_local_mcp_oauth_start_login(const char*                  workspace_root,
+                                        const char*                  server_name,
+                                        const char*                  scopes_override,
+                                        const char*                  client_registration,
+                                        char*                        out_auth_url,
+                                        size_t                       url_cap,
+                                        char*                        out_login_id,
+                                        size_t                       login_cap,
+                                        coding_mcp_oauth_pending_t** out_pending,
+                                        char*                        err_buf,
+                                        size_t                       err_cap);
+int  coding_local_mcp_oauth_await_login(coding_mcp_oauth_pending_t* pending,
+                                        int                         timeout_sec,
+                                        char*                       err_buf,
+                                        size_t                      err_cap);
+void coding_local_mcp_oauth_pending_free(coding_mcp_oauth_pending_t* pending);
 
 /**
  * @brief List discovered tool names (unqualified) for a given local MCP server.

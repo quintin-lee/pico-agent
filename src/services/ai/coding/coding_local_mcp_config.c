@@ -359,6 +359,56 @@ merge_servers_object(const csilk_json_t* map, coding_lmcp_cfg_t* cfg)
         }
         s->timeout_ms = (tmo > 0 && tmo <= 120000) ? tmo : 15000;
 
+        {
+            const csilk_json_t* lazy_n = csilk_json_get(entry, "lazy_startup");
+            const char*         sm = csilk_json_get_string(entry, "startup_mode");
+            if (lazy_n) {
+                cfg->extras[slot].lazy_startup = csilk_json_as_bool(lazy_n, false);
+            } else if (sm && strcasecmp(sm, "lazy") == 0) {
+                cfg->extras[slot].lazy_startup = true;
+            }
+            const csilk_json_t* oa = csilk_json_get_object(entry, "oauth");
+            if (oa && csilk_json_is_object(oa)) {
+                const char* v = csilk_json_get_string(oa, "authorization_url");
+                if (v && v[0]) {
+                    snprintf(cfg->extras[slot].oauth_authorization_url,
+                             sizeof(cfg->extras[slot].oauth_authorization_url),
+                             "%s",
+                             v);
+                }
+                v = csilk_json_get_string(oa, "token_url");
+                if (v && v[0]) {
+                    snprintf(cfg->extras[slot].oauth_token_url,
+                             sizeof(cfg->extras[slot].oauth_token_url),
+                             "%s",
+                             v);
+                }
+                v = csilk_json_get_string(oa, "client_id");
+                if (v && v[0]) {
+                    snprintf(cfg->extras[slot].oauth_client_id,
+                             sizeof(cfg->extras[slot].oauth_client_id),
+                             "%s",
+                             v);
+                }
+                v = csilk_json_get_string(oa, "client_secret");
+                if (v && v[0]) {
+                    char buf[256];
+                    expand_env_refs(v, buf, sizeof(buf));
+                    snprintf(cfg->extras[slot].oauth_client_secret,
+                             sizeof(cfg->extras[slot].oauth_client_secret),
+                             "%s",
+                             buf);
+                }
+                v = csilk_json_get_string(oa, "scopes");
+                if (v && v[0]) {
+                    snprintf(cfg->extras[slot].oauth_scopes,
+                             sizeof(cfg->extras[slot].oauth_scopes),
+                             "%s",
+                             v);
+                }
+            }
+        }
+
         if (slot == cfg->count) {
             cfg->count++;
         }
@@ -485,6 +535,7 @@ coding_local_mcp_list_servers(const char*                     workspace_root,
                  cfg.servers[i].transport == MCP_TRANSPORT_HTTP ? cfg.servers[i].url
                                                                 : cfg.servers[i].command);
         out[i].enabled = cfg.servers[i].enabled;
+        out[i].lazy_startup = cfg.extras[i].lazy_startup || coding_local_mcp_is_lazy_startup();
         out[i].timeout_ms = cfg.servers[i].timeout_ms;
     }
     return n;

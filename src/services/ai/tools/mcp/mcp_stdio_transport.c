@@ -498,17 +498,37 @@ stdio_handle_non_matching_frame(mf_mcp_client_t* c,
 
     if (has_method && !has_res) {
         if (has_id) {
-            /* Unsupported server-initiated JSON-RPC request: reply -32601 so server does not hang */
-            csilk_json_t* err_resp = csilk_json_object();
-            csilk_json_add_string(err_resp, "jsonrpc", "2.0");
-            csilk_json_add_object(err_resp, "id", csilk_json_copy((csilk_json_t*)id_node));
-            csilk_json_t* eobj = csilk_json_object();
-            csilk_json_add_int(eobj, "code", -32601);
-            csilk_json_add_string(eobj, "message", "Method not supported by client");
-            csilk_json_add_object(err_resp, "error", eobj);
+            const char* req_method = csilk_json_get_string(msg, "method");
+            csilk_json_t* resp = csilk_json_object();
+            csilk_json_add_string(resp, "jsonrpc", "2.0");
+            csilk_json_add_object(resp, "id", csilk_json_copy((csilk_json_t*)id_node));
+            if (req_method && strcmp(req_method, "elicitation/create") == 0) {
+                const csilk_json_t* rparams = csilk_json_get(msg, "params");
+                char* pjson = rparams ? csilk_json_serialize(rparams, NULL) : strdup("{}");
+                char  out_resp[8192] = {0};
+                int   erc = -1;
+                if (c->elicitation_cb) {
+                    const char* sname = (c->server && c->server->name[0]) ? c->server->name : "mcp";
+                    erc = c->elicitation_cb(sname, pjson ? pjson : "{}", out_resp, sizeof(out_resp), c->elicitation_udata);
+                }
+                free(pjson);
+                csilk_json_t* res_obj = (erc == 0 && out_resp[0]) ? csilk_json_parse(out_resp) : NULL;
+                if (!res_obj || !csilk_json_is_object(res_obj)) {
+                    csilk_json_free(res_obj);
+                    res_obj = csilk_json_object();
+                    csilk_json_add_string(res_obj, "action", "decline");
+                }
+                csilk_json_add_object(resp, "result", res_obj);
+            } else {
+                /* Unsupported server-initiated JSON-RPC request: reply -32601 so server does not hang */
+                csilk_json_t* eobj = csilk_json_object();
+                csilk_json_add_int(eobj, "code", -32601);
+                csilk_json_add_string(eobj, "message", "Method not supported by client");
+                csilk_json_add_object(resp, "error", eobj);
+            }
             size_t elen = 0;
-            char*  estr = csilk_json_serialize(err_resp, &elen);
-            csilk_json_free(err_resp);
+            char*  estr = csilk_json_serialize(resp, &elen);
+            csilk_json_free(resp);
             if (estr && c->write_fd >= 0) {
                 char* eframe = (char*)malloc(elen + 2);
                 if (eframe) {

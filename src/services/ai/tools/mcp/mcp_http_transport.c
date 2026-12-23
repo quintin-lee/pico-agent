@@ -62,8 +62,91 @@ http_is_jsonrpc_notification(const csilk_json_t* msg)
     return !has_id && !has_res;
 }
 
+static void
+http_reply_elicitation(mf_mcp_client_t* c, const csilk_json_t* req_msg, long timeout_ms)
+{
+    if (!c || !req_msg) {
+        return;
+    }
+    const csilk_json_t* id_node = csilk_json_get(req_msg, "id");
+    if (!id_node || csilk_json_is_null(id_node)) {
+        return;
+    }
+    const csilk_json_t* rparams = csilk_json_get(req_msg, "params");
+    char* pjson = rparams ? csilk_json_serialize(rparams, NULL) : strdup("{}");
+    char  out_resp[8192] = {0};
+    int   erc = -1;
+    if (c->elicitation_cb) {
+        const char* sname = (c->server && c->server->name[0]) ? c->server->name : "mcp";
+        erc = c->elicitation_cb(sname, pjson ? pjson : "{}", out_resp, sizeof(out_resp), c->elicitation_udata);
+    }
+    free(pjson);
+    csilk_json_t* res_obj = (erc == 0 && out_resp[0]) ? csilk_json_parse(out_resp) : NULL;
+    if (!res_obj || !csilk_json_is_object(res_obj)) {
+        csilk_json_free(res_obj);
+        res_obj = csilk_json_object();
+        csilk_json_add_string(res_obj, "action", "decline");
+    }
+    csilk_json_t* resp = csilk_json_object();
+    csilk_json_add_string(resp, "jsonrpc", "2.0");
+    csilk_json_add_object(resp, "id", csilk_json_copy((csilk_json_t*)id_node));
+    csilk_json_add_object(resp, "result", res_obj);
+    char* rstr = csilk_json_serialize(resp, NULL);
+    csilk_json_free(resp);
+    if (!rstr) {
+        return;
+    }
+    const mf_mcp_server_t* s = c->server;
+    char url_buf[512] = {0};
+    char resolve_entry[320] = {0};
+    if (s && s->url[0]) {
+        snprintf(url_buf, sizeof(url_buf), "%s", s->url);
+    }
+    if (!s || !url_buf[0] ||
+        mf_http_validate_and_resolve_url(url_buf,
+                                         sizeof(url_buf),
+                                         mf_mcp_config_allow_local(),
+                                         false,
+                                         resolve_entry,
+                                         sizeof(resolve_entry)) != 0) {
+        free(rstr);
+        return;
+    }
+    CURL* curl = curl_easy_init();
+    if (!curl) {
+        free(rstr);
+        return;
+    }
+    struct curl_slist* headers = NULL;
+    headers = curl_slist_append(headers, "Content-Type: application/json");
+    if (c->session_id && c->session_id[0] && !strpbrk(c->session_id, "\r\n")) {
+        char hdr[320];
+        snprintf(hdr, sizeof(hdr), "Mcp-Session-Id: %s", c->session_id);
+        headers = curl_slist_append(headers, hdr);
+    }
+    if (c->oauth_bearer[0] && !strpbrk(c->oauth_bearer, "\r\n")) {
+        char hdr[1100];
+        snprintf(hdr, sizeof(hdr), "Authorization: Bearer %s", c->oauth_bearer);
+        headers = curl_slist_append(headers, hdr);
+        OPENSSL_cleanse(hdr, sizeof(hdr));
+    }
+    struct curl_slist* resolve_list = mf_http_curl_apply_security(curl, resolve_entry, NULL, false);
+    curl_easy_setopt(curl, CURLOPT_URL, url_buf);
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, rstr);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms > 0 ? timeout_ms : 15000L);
+    (void)curl_easy_perform(curl);
+    if (resolve_list) {
+        curl_slist_free_all(resolve_list);
+    }
+    curl_slist_free_all(headers);
+    curl_easy_cleanup(curl);
+    free(rstr);
+}
+
 static csilk_json_t*
-parse_sse_jsonrpc_response(const char* body)
+parse_sse_jsonrpc_response(mf_mcp_client_t* c, const char* body, long timeout_ms)
 {
     if (!body || !body[0]) {
         return NULL;
@@ -90,10 +173,17 @@ parse_sse_jsonrpc_response(const char* body)
                     csilk_json_t* item = csilk_json_parse(tmp);
                     free(tmp);
                     if (item) {
-                        if (!http_is_jsonrpc_notification(item)) {
+                        const char* imethod = csilk_json_get_string(item, "method");
+                        bool has_res = (csilk_json_get(item, "result") != NULL ||
+                                        csilk_json_get(item, "error") != NULL);
+                        if (imethod && !has_res && strcmp(imethod, "elicitation/create") == 0) {
+                            http_reply_elicitation(c, item, timeout_ms);
+                            csilk_json_free(item);
+                        } else if (!http_is_jsonrpc_notification(item)) {
                             return item;
+                        } else {
+                            csilk_json_free(item);
                         }
-                        csilk_json_free(item);
                     }
                 }
             }
@@ -132,6 +222,18 @@ curl_header_cb(char* buffer, size_t size, size_t nitems, void* userdata)
             free(c->session_id);
             c->session_id = strdup(sid);
         }
+    } else if (strncasecmp(buffer, "www-authenticate:", 17) == 0) {
+        const char* end = buffer + total;
+        const char* val = buffer + 17;
+        while (val < end && (*val == ' ' || *val == '\t')) {
+            val++;
+        }
+        size_t idx = 0;
+        while (val < end && *val != '\0' && *val != '\r' && *val != '\n' &&
+               idx < sizeof(c->last_www_authenticate) - 1) {
+            c->last_www_authenticate[idx++] = *val++;
+        }
+        c->last_www_authenticate[idx] = '\0';
     }
     return total;
 }
@@ -252,6 +354,10 @@ mf_mcp_http_call(mf_mcp_client_t*    c,
         headers = curl_slist_append(headers, hdr);
     }
     /* User custom headers */
+    c->last_http_status = 0;
+    c->last_www_authenticate[0] = '\0';
+    bool has_explicit_auth = (s->secret_ref[0] != '\0') ||
+                             (s->headers_json[0] && strcasestr(s->headers_json, "\"authorization\"") != NULL);
     append_header_json(s->headers_json, &headers, s->secret_ref[0] != '\0');
     /* Credentials: when secret_ref is non-empty attach Authorization (whitelist recheck + CRLF blocking + memory wipe) */
     if (s->secret_ref[0] && mf_mcp_secret_ref_valid(s->secret_ref)) {
@@ -264,6 +370,11 @@ mf_mcp_http_call(mf_mcp_client_t*    c,
             OPENSSL_cleanse(hdr, sizeof(hdr));
         }
         OPENSSL_cleanse(tok, sizeof(tok));
+    } else if (!has_explicit_auth && c->oauth_bearer[0] && !strpbrk(c->oauth_bearer, "\r\n")) {
+        char hdr[1100];
+        snprintf(hdr, sizeof(hdr), "Authorization: Bearer %s", c->oauth_bearer);
+        headers = curl_slist_append(headers, hdr);
+        OPENSSL_cleanse(hdr, sizeof(hdr));
     }
 
     struct curl_slist* resolve_list = mf_http_curl_apply_security(curl, resolve_entry, NULL, false);
@@ -285,10 +396,11 @@ mf_mcp_http_call(mf_mcp_client_t*    c,
     if (resolve_list) {
         curl_slist_free_all(resolve_list);
     }
+    long resp_code = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &resp_code);
+    c->last_http_status = (int)resp_code;
     if (out_http_code) {
-        long code = 0;
-        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
-        *out_http_code = (int)code;
+        *out_http_code = (int)resp_code;
     }
 
     if (res != CURLE_OK) {
@@ -313,7 +425,7 @@ mf_mcp_http_call(mf_mcp_client_t*    c,
     /* Handle SSE data frames ("data: {...}" lines): MCP streamable-HTTP may return text/event-stream */
     csilk_json_t* parsed = csilk_json_parse(chunk.data);
     if (!parsed) {
-        parsed = parse_sse_jsonrpc_response(chunk.data);
+        parsed = parse_sse_jsonrpc_response(c, chunk.data, timeout_ms);
         if (!parsed) {
             free(chunk.data);
             curl_slist_free_all(headers);
