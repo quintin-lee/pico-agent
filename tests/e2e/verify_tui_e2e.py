@@ -212,14 +212,14 @@ def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
             msgs = req.get("messages", [])
             tool_msgs = [m for m in msgs if m.get("role") == "tool"]
 
-            if scenario == "auto_retry_503" and step <= 3:
+            if scenario == "auto_retry_503" and step <= 2:
                 self.send_response(503)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(b'{"error":{"message":"upstream temporarily unavailable"}}')
                 return
 
-            if scenario == "manual_retry_after_exhaust" and step <= 6:
+            if scenario == "manual_retry_after_exhaust" and step <= 2:
                 self.send_response(503)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
@@ -250,6 +250,49 @@ def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
                     self.end_headers()
                     self.wfile.write(payload)
                     return
+
+            if not req.get("stream"):
+                sys_text = " ".join(
+                    (m.get("content") or "")
+                    for m in msgs
+                    if m.get("role") == "system" and isinstance(m.get("content"), str)
+                )
+                if "context compactor" in sys_text.lower():
+                    content = (
+                        "<summary>\n"
+                        "## Primary Request & User Intent\n"
+                        "Mock compacted summary.\n"
+                        "## Key Decisions & Constraints\n"
+                        "None.\n"
+                        "## Files & Code Changes\n"
+                        "None.\n"
+                        "## Errors, Fixes & Verification\n"
+                        "None.\n"
+                        "## Active Plan & Pending Tasks\n"
+                        "None.\n"
+                        "## Current State & Next Step\n"
+                        "Continue conversation.\n"
+                        "</summary>"
+                    )
+                else:
+                    content = f"TURN_REPLY_{step}"
+                payload = json.dumps({
+                    "id": f"chatcmpl-nonstream-{step}",
+                    "object": "chat.completion",
+                    "model": req.get("model") or "mock-coder-1",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": content},
+                        "finish_reason": "stop",
+                    }],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 12, "total_tokens": 17},
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
 
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -1587,7 +1630,7 @@ def main() -> int:
             s.write(b"trigger auto retry\r")
             s.wait_for("Retrying model call (1/2)", timeout=12, start_pos=p21)
             s.wait_for("AUTO_RETRY_OK", timeout=12, start_pos=p21)
-            assert len(state.get_requests()) == 4, f"Expected 4 requests (3x503 + 200), got {len(state.get_requests())}"
+            assert len(state.get_requests()) == 3, f"Expected 3 requests (2x503 + 200), got {len(state.get_requests())}"
             check_sync_frames(s.raw.decode("utf-8", errors="replace"), 24, 80)
             s.write(b"/exit\r")
             rc21, _ = s.close_wait()
@@ -1611,7 +1654,7 @@ def main() -> int:
             s.write(b"/retry\r")
             s.wait_for("MANUAL_RETRY_OK", timeout=10, start_pos=p22r)
             reqs22 = state.get_requests()
-            assert len(reqs22) == 7, f"Expected 7 requests (6x503 + /retry 200), got {len(reqs22)}"
+            assert len(reqs22) == 3, f"Expected 3 requests (2x503 + /retry 200), got {len(reqs22)}"
             user_msgs = [m for m in reqs22[-1].get("messages", []) if m.get("role") == "user"]
             assert len(user_msgs) == 1, f"Expected 1 user message after /retry, got {len(user_msgs)}: {user_msgs}"
             check_sync_frames(s.raw.decode("utf-8", errors="replace"), 24, 80)

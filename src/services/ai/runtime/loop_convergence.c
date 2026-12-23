@@ -46,6 +46,7 @@ loop_effective_max_tokens(bool is_openai_driver, int requested_max_tokens)
 }
 
 static int loop_retry_max_attempts(void);
+static int loop_effective_max_retries(const ai_runtime_context_t* ctx);
 static bool loop_append_user_notice(csilk_ai_message_t** msgs_ptr, size_t* mc_ptr, const char* text);
 static int loop_chat_with_retry(csilk_ai_t*                   ai_inst,
                                 csilk_ai_chat_request_t*      req,
@@ -121,7 +122,7 @@ loop_execute_budget_wrap(csilk_db_pool_t*              pool,
         .timeout_ms = http_timeout_ms,
     };
     csilk_ai_chat_response_t wrap_res = {0};
-    int                      wrap_max_retries = loop_retry_max_attempts();
+    int                      wrap_max_retries = loop_effective_max_retries(ctx);
     if (wrap_max_retries > 2) {
         wrap_max_retries = 2;
     }
@@ -309,6 +310,21 @@ loop_retry_max_attempts(void)
         }
     }
     return 5;
+}
+
+static int
+loop_effective_max_retries(const ai_runtime_context_t* ctx)
+{
+    if (ctx && ctx->has_max_retries) {
+        if (ctx->max_retries < 0) {
+            return 0;
+        }
+        if (ctx->max_retries > 10) {
+            return 10;
+        }
+        return ctx->max_retries;
+    }
+    return loop_retry_max_attempts();
 }
 
 long
@@ -1007,7 +1023,7 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
                                                            &env.msgs,
                                                            &env.mc,
                                                            true,
-                                                           loop_retry_max_attempts());
+                                                           loop_effective_max_retries(ctx));
 
         /* 记录 Token 消耗与费用
          * 流式模式下部分驱动不报告 usage；用累积缓冲区长度估算 token 兜底预算 */

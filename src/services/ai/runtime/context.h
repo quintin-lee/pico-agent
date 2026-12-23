@@ -41,6 +41,8 @@ typedef struct {
     bool   enable_thinking;
     char   reasoning_effort[16];
     bool   disable_stream;
+    bool   has_max_retries;
+    int    max_retries;
 
     /* 6. 限制、统计与取消 */
     ai_runtime_limits_t limits;

@@ -1130,6 +1130,8 @@ run_llm_compaction_summary(const char*                     transcript,
     rctx.user_id = 1;
     rctx.disable_tools = true;
     rctx.disable_stream = true;
+    rctx.has_max_retries = true;
+    rctx.max_retries = 1;
     rctx.enable_coding_tools = false;
     rctx.limits.max_iterations = 1;
     rctx.max_tokens = 4096;
