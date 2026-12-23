@@ -55,8 +55,10 @@ ai_tool_coding_is_coding_tool(const char* tool_name)
            strcmp(tool_name, "shell_start") == 0 || strcmp(tool_name, "shell_poll") == 0 ||
            strcmp(tool_name, "shell_stop") == 0 || strcmp(tool_name, "view_image") == 0 ||
            strcmp(tool_name, "delegate_task") == 0 || strcmp(tool_name, "spawn_agent") == 0 ||
-           strcmp(tool_name, "send_to_agent") == 0 || strcmp(tool_name, "wait_agent") == 0 ||
+           strcmp(tool_name, "send_to_agent") == 0 || strcmp(tool_name, "send_input") == 0 ||
+           strcmp(tool_name, "wait_agent") == 0 || strcmp(tool_name, "wait") == 0 ||
            strcmp(tool_name, "list_agents") == 0 || strcmp(tool_name, "close_agent") == 0 ||
+           strcmp(tool_name, "resume_agent") == 0 || strcmp(tool_name, "spawn_agents_on_csv") == 0 ||
            strcmp(tool_name, "update_plan") == 0 ||
            strcmp(tool_name, "request_user_input") == 0 ||
            strcmp(tool_name, "list_mcp_resources") == 0 ||
@@ -518,20 +520,22 @@ ai_tool_coding_register_all(void)
     {
         csilk_json_t* s = ai_schema_create_object();
         ai_schema_add_prop(s, "task", "string", "Clear, self-contained sub-task prompt");
+        ai_schema_add_prop(s, "message", "string", "Alias for task (Codex compatibility)");
         ai_schema_add_prop(s, "role", "string", "Subagent role preset ('auto' or omit to auto-infer from task, or default, explorer, reviewer, worker, custom agent name)");
+        ai_schema_add_prop(s, "agent_type", "string", "Alias for role (Codex compatibility)");
+        ai_schema_add_prop(s, "nickname", "string", "Optional display label for the spawned subagent");
         static const char* const k_modes[] = {"read-only", "workspace-write"};
         ai_schema_add_prop_enum(s, "mode", "Sandbox mode (default from role or read-only)", k_modes, 2);
         ai_schema_add_prop(s, "max_turns", "integer", "Maximum iterations per turn (default 10, max 30)");
         ai_schema_add_prop(s, "model", "string", "Optional model override");
-        static const char* const k_efforts[] = {"auto", "low", "medium", "high"};
-        ai_schema_add_prop_enum(s, "reasoning_effort", "Optional reasoning effort override", k_efforts, 4);
+        static const char* const k_efforts[] = {"auto", "minimal", "low", "medium", "high", "xhigh"};
+        ai_schema_add_prop_enum(s, "reasoning_effort", "Optional reasoning effort override", k_efforts, 6);
         ai_schema_add_prop(s, "background", "boolean", "Run asynchronously in background (default true)");
         ai_schema_add_prop(s, "fork_context", "boolean", "Inherit recent parent conversation context (default false)");
         ai_schema_add_prop(s, "cwd", "string", "Optional workspace-relative subdirectory");
         ai_schema_add_prop(s, "tools", "string", "Optional comma-separated tool allowlist override");
         static const char* const k_iso_s[] = {"none", "worktree"};
         ai_schema_add_prop_enum(s, "isolation", "Optional isolation mode ('worktree' creates an isolated detached git worktree)", k_iso_s, 2);
-        ai_schema_add_required(s, "task");
         ai_tool_t t = {
             .name = "spawn_agent",
             .description = "Spawn a managed subagent (async by default). Proactively spawn in parallel for independent exploration, review, or multi-part tracks; omit role or pass 'auto' to auto-infer. Collect via wait_agent and close via close_agent.",
@@ -548,14 +552,15 @@ ai_tool_coding_register_all(void)
     {
         csilk_json_t* s = ai_schema_create_object();
         ai_schema_add_prop(s, "agent_id", "string", "Target subagent ID (e.g. sa_1)");
+        ai_schema_add_prop(s, "id", "string", "Alias for agent_id");
         ai_schema_add_prop(s, "message", "string", "Follow-up prompt (or mid-turn steer if running)");
+        ai_schema_add_prop(s, "interrupt", "boolean", "If running, cancel current turn first before starting the new prompt");
         ai_schema_add_prop(s, "wait", "boolean", "Wait for turn completion (default true)");
         ai_schema_add_prop(s, "timeout_ms", "integer", "Wait timeout in ms (default 120000, range 100..300000)");
-        ai_schema_add_required(s, "agent_id");
         ai_schema_add_required(s, "message");
         ai_tool_t t = {
             .name = "send_to_agent",
-            .description = "Send a follow-up turn to an existing subagent, or steer it mid-turn if it is currently running.",
+            .description = "Send a follow-up turn to an existing subagent, or steer/interrupt it mid-turn if it is currently running.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_LOW,
@@ -568,7 +573,30 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "id", "string", "Target subagent ID (e.g. sa_1)");
+        ai_schema_add_prop(s, "agent_id", "string", "Alias for id");
+        ai_schema_add_prop(s, "message", "string", "Message or prompt to deliver to the agent");
+        ai_schema_add_prop(s, "interrupt", "boolean", "If running, cancel current turn first before starting the new message");
+        ai_schema_add_prop(s, "wait", "boolean", "Wait for turn completion (default false)");
+        ai_schema_add_prop(s, "timeout_ms", "integer", "Wait timeout in ms (default 120000, range 100..300000)");
+        ai_schema_add_required(s, "message");
+        ai_tool_t t = {
+            .name = "send_input",
+            .description = "Codex alias for send_to_agent: deliver input to a running or idle subagent (async by default, supports interrupt=true).",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_LOW,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = false,
+            .execute = coding_tool_exec_send_input,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
         ai_schema_add_prop(s, "agent_id", "string", "Optional single subagent ID to wait on");
+        ai_schema_add_prop(s, "id", "string", "Alias for agent_id");
         csilk_json_t* props = csilk_json_get(s, "properties");
         csilk_json_t* ids_prop = csilk_json_object();
         csilk_json_add_string(ids_prop, "type", "array");
@@ -577,6 +605,13 @@ ai_tool_coding_register_all(void)
         csilk_json_add_string(ids_item, "type", "string");
         csilk_json_add_object(ids_prop, "items", ids_item);
         csilk_json_add_object(props, "agent_ids", ids_prop);
+        csilk_json_t* ids2_prop = csilk_json_object();
+        csilk_json_add_string(ids2_prop, "type", "array");
+        csilk_json_add_string(ids2_prop, "description", "Alias for agent_ids");
+        csilk_json_t* ids2_item = csilk_json_object();
+        csilk_json_add_string(ids2_item, "type", "string");
+        csilk_json_add_object(ids2_prop, "items", ids2_item);
+        csilk_json_add_object(props, "ids", ids2_prop);
         ai_schema_add_prop(s, "wait_all", "boolean", "Wait for all target agents (true) or first completion (false); default true");
         ai_schema_add_prop(s, "timeout_ms", "integer", "Wait timeout in ms (default 120000, range 100..300000)");
         ai_tool_t t = {
@@ -589,6 +624,88 @@ ai_tool_coding_register_all(void)
             .is_coding_tool = true,
             .parallel_safe = true,
             .execute = coding_tool_exec_wait_agent,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "agent_id", "string", "Optional single subagent ID to wait on");
+        ai_schema_add_prop(s, "id", "string", "Alias for agent_id");
+        csilk_json_t* props = csilk_json_get(s, "properties");
+        csilk_json_t* ids_prop = csilk_json_object();
+        csilk_json_add_string(ids_prop, "type", "array");
+        csilk_json_add_string(ids_prop, "description", "Optional array of subagent IDs to wait on (omit to wait on all)");
+        csilk_json_t* ids_item = csilk_json_object();
+        csilk_json_add_string(ids_item, "type", "string");
+        csilk_json_add_object(ids_prop, "items", ids_item);
+        csilk_json_add_object(props, "ids", ids_prop);
+        csilk_json_t* ids2_prop = csilk_json_object();
+        csilk_json_add_string(ids2_prop, "type", "array");
+        csilk_json_add_string(ids2_prop, "description", "Alias for ids");
+        csilk_json_t* ids2_item = csilk_json_object();
+        csilk_json_add_string(ids2_item, "type", "string");
+        csilk_json_add_object(ids2_prop, "items", ids2_item);
+        csilk_json_add_object(props, "agent_ids", ids2_prop);
+        ai_schema_add_prop(s, "wait_all", "boolean", "Wait for all target agents (true) or first completion (false); default true");
+        ai_schema_add_prop(s, "timeout_ms", "integer", "Wait timeout in ms (default 120000, range 100..300000)");
+        ai_tool_t t = {
+            .name = "wait",
+            .description = "Codex alias for wait_agent: wait for one or more spawned subagents to finish.",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_READ_ONLY,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = true,
+            .execute = coding_tool_exec_wait_agent,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "id", "string", "Closed or active subagent ID to resume");
+        ai_schema_add_prop(s, "agent_id", "string", "Alias for id");
+        ai_schema_add_prop(s, "message", "string", "Optional follow-up message to send immediately after resuming");
+        ai_schema_add_prop(s, "wait", "boolean", "When message is provided, wait for completion (default true)");
+        ai_schema_add_prop(s, "timeout_ms", "integer", "Wait timeout in ms (default 120000, range 100..300000)");
+        ai_tool_t t = {
+            .name = "resume_agent",
+            .description = "Resume a previously closed subagent with its retained conversation history and optionally send a follow-up message.",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_LOW,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = false,
+            .execute = coding_tool_exec_resume_agent,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "csv_path", "string", "Workspace-relative path to input RFC-4180 CSV file");
+        ai_schema_add_prop(s, "instruction", "string", "Prompt template with {column_name} placeholders for each CSV row");
+        ai_schema_add_prop(s, "id_column", "string", "Optional CSV column used as row identifier");
+        ai_schema_add_prop(s, "output_csv_path", "string", "Optional workspace-relative path to write results CSV");
+        ai_schema_add_prop(s, "role", "string", "Subagent role preset (default 'default')");
+        ai_schema_add_prop(s, "agent_type", "string", "Alias for role");
+        static const char* const k_csv_modes[] = {"read-only", "workspace-write"};
+        ai_schema_add_prop_enum(s, "mode", "Sandbox mode (default read-only)", k_csv_modes, 2);
+        ai_schema_add_prop(s, "max_concurrency", "integer", "Maximum parallel workers (default 4, clamped to subagent limit)");
+        ai_schema_add_prop(s, "max_runtime_seconds", "integer", "Maximum total runtime in seconds (default from config, range 5..300)");
+        ai_schema_add_prop(s, "max_items", "integer", "Maximum CSV rows to process (default 32, max 64)");
+        ai_schema_add_required(s, "csv_path");
+        ai_schema_add_required(s, "instruction");
+        ai_tool_t t = {
+            .name = "spawn_agents_on_csv",
+            .description = "Fan out bounded parallel subagents over rows of a CSV file using {column} prompt templating and optionally write results to output_csv_path.",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_LOW,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = false,
+            .execute = coding_tool_exec_spawn_agents_on_csv,
         };
         ai_tool_register(&t);
     }
@@ -611,8 +728,8 @@ ai_tool_coding_register_all(void)
     {
         csilk_json_t* s = ai_schema_create_object();
         ai_schema_add_prop(s, "agent_id", "string", "Target subagent ID or 'all'");
+        ai_schema_add_prop(s, "id", "string", "Alias for agent_id");
         ai_schema_add_prop(s, "cancel_only", "boolean", "Cancel without removing slot (default false)");
-        ai_schema_add_required(s, "agent_id");
         ai_tool_t t = {
             .name = "close_agent",
             .description = "Cancel or close a managed subagent (or 'all') and release its resources.",

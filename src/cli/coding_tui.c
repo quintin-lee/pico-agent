@@ -91,6 +91,7 @@ pico_tui_run(const pico_tui_options_t* opts)
         coding_subagent_set_limits(scfg.subagent_max_concurrent,
                                    scfg.subagent_max_depth,
                                    scfg.subagent_default_max_turns);
+        coding_subagent_set_job_max_runtime(scfg.subagent_job_max_runtime_sec);
         coding_subagent_set_auto_mode(
             coding_subagent_auto_mode_from_string(app.subagent_auto_mode));
         if (app.enable_web_search) {

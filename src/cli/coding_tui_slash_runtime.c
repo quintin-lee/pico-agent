@@ -53,8 +53,11 @@ tui_handle_slash_runtime(tui_app_t* app, const char* line)
         }
         return true;
     }
-    if (strcmp(line, "/agents") == 0 || strncmp(line, "/agents ", 8) == 0) {
-        const char* arg = (strncmp(line, "/agents ", 8) == 0) ? line + 8 : "";
+    if (strcmp(line, "/agents") == 0 || strncmp(line, "/agents ", 8) == 0 ||
+        strcmp(line, "/agent") == 0 || strncmp(line, "/agent ", 7) == 0) {
+        const char* arg = (strncmp(line, "/agents ", 8) == 0)
+                              ? (line + 8)
+                              : ((strncmp(line, "/agent ", 7) == 0) ? (line + 7) : "");
         while (*arg == ' ') {
             arg++;
         }

@@ -105,6 +105,7 @@ typedef struct {
     int                   subagent_max_concurrent;
     int                   subagent_max_depth;
     int                   subagent_default_max_turns;
+    int                   subagent_job_max_runtime_sec;
     char                  profile[64];
     char                  workspace_trust_level[16]; /* "trusted", "untrusted", or "unset" */
     bool                  workspace_trust_restricted;

@@ -20,7 +20,7 @@ const slash_cmd_t k_slash_cmds[] = {
     {"/tools", "Inspect active tools (coding, web, subagents, memories, MCP)"},
     {"/image ", "Attach image file for next turn (/image clear)"},
     {"/ps", "List or stop background shell processes"},
-    {"/agents", "Manage subagents (/agents defs|auto [off|auto|aggressive]|route <task>|inspect <id>|stop <id|all>)"},
+    {"/agents", "Manage subagents (/agent alias; defs|auto|route|inspect|stop)"},
     {"/add-dir ", "Add extra writable directory to sandbox"},
     {"/config", "Show effective runtime configuration"},
     {"/debug-config", "Inspect config layers, rules, docs & trust"},

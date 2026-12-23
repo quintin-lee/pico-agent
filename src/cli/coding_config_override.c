@@ -390,6 +390,15 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
         cfg->subagent_default_max_turns = v;
         return 0;
     }
+    if (strcmp(key, "agents.job_max_runtime_seconds") == 0 ||
+        strcmp(key, "subagents.job_max_runtime_seconds") == 0) {
+        int v = atoi(val);
+        if (v < 10 || v > 3600) {
+            return -1;
+        }
+        cfg->subagent_job_max_runtime_sec = v;
+        return 0;
+    }
     if (strcmp(key, "subagents.auto_mode") == 0) {
         if (strcasecmp(val, "off") == 0 || strcasecmp(val, "manual") == 0 ||
             strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0) {

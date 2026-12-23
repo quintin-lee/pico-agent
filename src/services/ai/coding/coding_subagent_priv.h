@@ -28,6 +28,7 @@ typedef struct {
     volatile bool            cancel_requested;
     char                     agent_id[32];
     char                     role[64];
+    char                     nickname[64];
     char                     parent_agent_id[32];
     char                     task_preview[256];
     char                     workspace_root[PATH_MAX];
@@ -117,6 +118,7 @@ extern unsigned                    g_coding_sa_next_gen;
 extern int                         g_coding_sa_max_concurrent;
 extern int                         g_coding_sa_max_depth;
 extern int                         g_coding_sa_default_max_turns;
+extern int                         g_coding_sa_job_max_runtime_sec;
 
 int64_t coding_sa_now_unix(void);
 void    coding_sa_emit_event(const char* event_type, const coding_subagent_info_t* info, const char* detail);

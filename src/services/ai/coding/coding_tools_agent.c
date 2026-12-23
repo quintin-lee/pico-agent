@@ -173,6 +173,9 @@ subagent_info_to_json(const coding_subagent_info_t* info, const char* summary)
     csilk_json_t* o = csilk_json_object();
     csilk_json_add_string(o, "agent_id", info->agent_id);
     csilk_json_add_string(o, "role", info->role);
+    if (info->nickname[0]) {
+        csilk_json_add_string(o, "nickname", info->nickname);
+    }
     csilk_json_add_string(o, "status", coding_subagent_status_to_string(info->status));
     csilk_json_add_string(o, "mode", ai_sandbox_mode_to_string(info->sandbox_mode));
     csilk_json_add_string(o, "task", info->task_preview);
@@ -216,7 +219,10 @@ exec_subagent_spawn_common(const ai_tool_context_t* ctx,
 {
     const char* task = csilk_json_get_string(args, "task");
     if (!task || !task[0]) {
-        return ai_tool_json_error("task is required", 0);
+        task = csilk_json_get_string(args, "message");
+    }
+    if (!task || !task[0]) {
+        return ai_tool_json_error("task (or message) is required", 0);
     }
     bool background = default_background;
     const csilk_json_t* bg_n = csilk_json_get(args, "background");
@@ -238,10 +244,15 @@ exec_subagent_spawn_common(const ai_tool_context_t* ctx,
 
     const char* isolation = csilk_json_get_string(args, "isolation");
     bool        use_worktree = (isolation && strcasecmp(isolation, "worktree") == 0);
+    const char* role = csilk_json_get_string(args, "role");
+    if (!role || !role[0]) {
+        role = csilk_json_get_string(args, "agent_type");
+    }
     coding_subagent_spawn_opts_t sopts = {
         .user_id = (int)ctx->user_id,
         .task = task,
-        .role = csilk_json_get_string(args, "role"),
+        .role = role,
+        .nickname = csilk_json_get_string(args, "nickname"),
         .mode = csilk_json_get_string(args, "mode"),
         .workspace_root = ctx->workspace_root,
         .cwd = csilk_json_get_string(args, "cwd"),
@@ -308,19 +319,28 @@ coding_tool_exec_spawn_agent(const ai_tool_t* tool, const ai_tool_context_t* ctx
     return exec_subagent_spawn_common(ctx, args, true);
 }
 
-char*
-coding_tool_exec_send_to_agent(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+static char*
+exec_send_common(const ai_tool_context_t* ctx,
+                 const csilk_json_t*      args,
+                 bool                     default_wait)
 {
-    (void)tool;
     const char* agent_id = csilk_json_get_string(args, "agent_id");
+    if (!agent_id || !agent_id[0]) {
+        agent_id = csilk_json_get_string(args, "id");
+    }
     const char* message = csilk_json_get_string(args, "message");
     if (!agent_id || !agent_id[0] || !message || !message[0]) {
-        return ai_tool_json_error("agent_id and message are required", 0);
+        return ai_tool_json_error("agent_id (or id) and message are required", 0);
     }
-    bool wait = true;
+    bool wait = default_wait;
     const csilk_json_t* w_n = csilk_json_get(args, "wait");
     if (w_n && csilk_json_is_bool(w_n)) {
         wait = csilk_json_bool_value(w_n);
+    }
+    bool interrupt = false;
+    const csilk_json_t* int_n = csilk_json_get(args, "interrupt");
+    if (int_n && csilk_json_is_bool(int_n)) {
+        interrupt = csilk_json_bool_value(int_n);
     }
     int timeout_ms = (int)db_get_int(args, "timeout_ms");
     if (timeout_ms <= 0) {
@@ -332,16 +352,17 @@ coding_tool_exec_send_to_agent(const ai_tool_t* tool, const ai_tool_context_t* c
     char* summary = NULL;
     bool  steered = false;
     char  err_buf[256] = {0};
-    if (coding_subagent_send_cancel(agent_id,
-                                    message,
-                                    wait,
-                                    timeout_ms,
-                                    &info,
-                                    wait ? &summary : NULL,
-                                    &steered,
-                                    ctx ? ctx->cancel_token : NULL,
-                                    err_buf,
-                                    sizeof(err_buf)) != 0) {
+    if (coding_subagent_send_ex(agent_id,
+                                message,
+                                interrupt,
+                                wait,
+                                timeout_ms,
+                                &info,
+                                wait ? &summary : NULL,
+                                &steered,
+                                ctx ? ctx->cancel_token : NULL,
+                                err_buf,
+                                sizeof(err_buf)) != 0) {
         free(summary);
         return ai_tool_json_error(err_buf[0] ? err_buf : "send_to_agent failed", 0);
     }
@@ -349,8 +370,23 @@ coding_tool_exec_send_to_agent(const ai_tool_t* tool, const ai_tool_context_t* c
     bool          ok = (!wait) || steered || (info.status == CODING_SUBAGENT_COMPLETED);
     csilk_json_add_bool(res, "ok", ok);
     csilk_json_add_bool(res, "steered", steered);
+    csilk_json_add_bool(res, "interrupted", interrupt);
     free(summary);
     return ai_tool_json_serialize_free(res);
+}
+
+char*
+coding_tool_exec_send_to_agent(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+{
+    (void)tool;
+    return exec_send_common(ctx, args, true);
+}
+
+char*
+coding_tool_exec_send_input(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+{
+    (void)tool;
+    return exec_send_common(ctx, args, false);
 }
 
 char*
@@ -361,10 +397,16 @@ coding_tool_exec_wait_agent(const ai_tool_t* tool, const ai_tool_context_t* ctx,
     size_t      id_cnt = 0;
 
     const char* single_id = csilk_json_get_string(args, "agent_id");
+    if (!single_id || !single_id[0]) {
+        single_id = csilk_json_get_string(args, "id");
+    }
     if (single_id && single_id[0]) {
         id_ptrs[id_cnt++] = single_id;
     }
     const csilk_json_t* arr = csilk_json_get_array(args, "agent_ids");
+    if (!arr || !csilk_json_is_array(arr)) {
+        arr = csilk_json_get_array(args, "ids");
+    }
     if (arr && csilk_json_is_array(arr)) {
         size_t n = csilk_json_array_size(arr);
         for (size_t i = 0; i < n && id_cnt < CODING_SUBAGENT_MAX_SLOTS; i++) {
@@ -483,6 +525,9 @@ coding_tool_exec_close_agent(const ai_tool_t* tool, const ai_tool_context_t* ctx
     (void)ctx;
     const char* agent_id = csilk_json_get_string(args, "agent_id");
     if (!agent_id || !agent_id[0]) {
+        agent_id = csilk_json_get_string(args, "id");
+    }
+    if (!agent_id || !agent_id[0]) {
         return ai_tool_json_error("agent_id is required (id or 'all')", 0);
     }
     bool cancel_only = args ? (csilk_json_get_bool(args, "cancel_only") != 0) : false;
@@ -496,6 +541,62 @@ coding_tool_exec_close_agent(const ai_tool_t* tool, const ai_tool_context_t* ctx
     csilk_json_add_bool(res, "ok", true);
     csilk_json_add_string(res, "agent_id", agent_id);
     csilk_json_add_string(res, "action", cancel_only ? "cancelled" : "closed");
+    return ai_tool_json_serialize_free(res);
+}
+
+char*
+coding_tool_exec_resume_agent(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+{
+    (void)tool;
+    const char* agent_id = csilk_json_get_string(args, "id");
+    if (!agent_id || !agent_id[0]) {
+        agent_id = csilk_json_get_string(args, "agent_id");
+    }
+    if (!agent_id || !agent_id[0]) {
+        return ai_tool_json_error("id (or agent_id) is required", 0);
+    }
+    coding_subagent_info_t info;
+    memset(&info, 0, sizeof(info));
+    char err_buf[256] = {0};
+    if (coding_subagent_resume(agent_id, &info, err_buf, sizeof(err_buf)) != 0) {
+        return ai_tool_json_error(err_buf[0] ? err_buf : "resume_agent failed", 0);
+    }
+    const char* message = csilk_json_get_string(args, "message");
+    if (message && message[0]) {
+        bool wait = true;
+        const csilk_json_t* w_n = csilk_json_get(args, "wait");
+        if (w_n && csilk_json_is_bool(w_n)) {
+            wait = csilk_json_bool_value(w_n);
+        }
+        int timeout_ms = (int)db_get_int(args, "timeout_ms");
+        if (timeout_ms <= 0) {
+            timeout_ms = 120000;
+        }
+        char* summary = NULL;
+        bool  steered = false;
+        if (coding_subagent_send_ex(agent_id,
+                                    message,
+                                    false,
+                                    wait,
+                                    timeout_ms,
+                                    &info,
+                                    wait ? &summary : NULL,
+                                    &steered,
+                                    ctx ? ctx->cancel_token : NULL,
+                                    err_buf,
+                                    sizeof(err_buf)) != 0) {
+            free(summary);
+            return ai_tool_json_error(err_buf[0] ? err_buf : "resume_agent follow-up failed", 0);
+        }
+        csilk_json_t* res = subagent_info_to_json(&info, summary ? summary : NULL);
+        csilk_json_add_bool(res, "ok", (!wait) || (info.status == CODING_SUBAGENT_COMPLETED));
+        csilk_json_add_bool(res, "resumed", true);
+        free(summary);
+        return ai_tool_json_serialize_free(res);
+    }
+    csilk_json_t* res = subagent_info_to_json(&info, NULL);
+    csilk_json_add_bool(res, "ok", true);
+    csilk_json_add_bool(res, "resumed", true);
     return ai_tool_json_serialize_free(res);
 }
 

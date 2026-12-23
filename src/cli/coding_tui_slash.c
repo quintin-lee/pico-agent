@@ -78,6 +78,7 @@ is_exact_slash_cmd(const char* line)
         "/review",   "/cwd",       "/sandbox",   "/approval",    "/model",
         "/provider", "/thinking",  "/mouse",     "/retry",       "/search",    "/fetch",      "/tools",     "/image",       "/ps",       "/agents",
         "/add-dir",  "/config",    "/debug-config", "/diff",      "/worktree",  "/memories",  "/undo",        "/compact",
+        "/agent",
         "/status",   "/stats",     "/cost",      "/sessions",    "/resume",
         "/fork",     "/skills",    "/mcp",       "/export",      "/copy",
         "/steer",    "/find",      "/theme",     "/statusline",

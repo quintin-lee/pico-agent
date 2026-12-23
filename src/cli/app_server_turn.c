@@ -122,7 +122,7 @@ turn_worker_thread(void* arg)
     if (!sa_on) {
         snprintf(rctx.disallowed_tools,
                  sizeof(rctx.disallowed_tools),
-                 "delegate_task,spawn_agent,send_to_agent,wait_agent,list_agents,close_agent");
+                 "delegate_task,spawn_agent,send_to_agent,send_input,wait_agent,wait,list_agents,close_agent,resume_agent,spawn_agents_on_csv");
     }
     bool mem_on = true;
     pthread_mutex_lock(&srv->state_lock);

@@ -238,7 +238,7 @@ tui_turn_worker(void* arg)
     if (!app->enable_subagents) {
         snprintf(rctx.disallowed_tools,
                  sizeof(rctx.disallowed_tools),
-                 "delegate_task,spawn_agent,send_to_agent,wait_agent,list_agents,close_agent");
+                 "delegate_task,spawn_agent,send_to_agent,send_input,wait_agent,wait,list_agents,close_agent,resume_agent,spawn_agents_on_csv");
     }
     if (!app->enable_memories || app->ephemeral) {
         size_t dl = strlen(rctx.disallowed_tools);

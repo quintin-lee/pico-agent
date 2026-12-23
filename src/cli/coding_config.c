@@ -1078,6 +1078,13 @@ apply_json_layer_ex(const csilk_json_t*   obj,
                 cfg->subagent_default_max_turns = v;
             }
         }
+        sv = csilk_json_get(cur_sa, "job_max_runtime_seconds");
+        if (sv && csilk_json_is_number(sv)) {
+            int v = (int)csilk_json_int_value(sv);
+            if (v >= 10 && v <= 3600) {
+                cfg->subagent_job_max_runtime_sec = v;
+            }
+        }
         const char* am = csilk_json_get_string(cur_sa, "auto_mode");
         if (am && am[0]) {
             if (strcasecmp(am, "off") == 0 || strcasecmp(am, "manual") == 0 ||

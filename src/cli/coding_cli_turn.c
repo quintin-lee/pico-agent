@@ -818,7 +818,7 @@ coding_cli_run_single_turn(const char*                  workspace_root,
         if (scfg.has_subagents_enabled && !scfg.subagents_enabled) {
             snprintf(rctx.disallowed_tools,
                      sizeof(rctx.disallowed_tools),
-                     "delegate_task,spawn_agent,send_to_agent,wait_agent,list_agents,close_agent");
+                     "delegate_task,spawn_agent,send_to_agent,send_input,wait_agent,wait,list_agents,close_agent,resume_agent,spawn_agents_on_csv");
         }
         if (scfg.has_memories_enabled && !scfg.memories_enabled) {
             size_t dl = strlen(rctx.disallowed_tools);

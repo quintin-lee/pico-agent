@@ -504,6 +504,7 @@ coding_cli_apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_codi
     coding_subagent_set_limits(out_cfg->subagent_max_concurrent,
                                out_cfg->subagent_max_depth,
                                out_cfg->subagent_default_max_turns);
+    coding_subagent_set_job_max_runtime(out_cfg->subagent_job_max_runtime_sec);
     coding_subagent_set_auto_mode(out_cfg->has_subagent_auto_mode
                                       ? coding_subagent_auto_mode_from_string(out_cfg->subagent_auto_mode)
                                       : CODING_SUBAGENT_AUTO_BALANCED);

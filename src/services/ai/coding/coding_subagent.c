@@ -27,6 +27,7 @@ unsigned                           g_coding_sa_next_gen = 1;
 int                                g_coding_sa_max_concurrent = CODING_SUBAGENT_DEFAULT_MAX_CONCURRENT;
 int                                g_coding_sa_max_depth = CODING_SUBAGENT_DEFAULT_MAX_DEPTH;
 int                                g_coding_sa_default_max_turns = CODING_SUBAGENT_DEFAULT_MAX_TURNS;
+int                                g_coding_sa_job_max_runtime_sec = 120;
 static coding_subagent_auto_mode_t s_auto_mode = CODING_SUBAGENT_AUTO_BALANCED;
 
 static pthread_mutex_t          s_ev_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -188,6 +189,27 @@ coding_subagent_get_limits(int* out_max_concurrent,
     pthread_mutex_unlock(&g_coding_sa_lock);
 }
 
+void
+coding_subagent_set_job_max_runtime(int seconds)
+{
+    pthread_mutex_lock(&g_coding_sa_lock);
+    if (seconds == 0) {
+        g_coding_sa_job_max_runtime_sec = 120;
+    } else if (seconds >= 10 && seconds <= 3600) {
+        g_coding_sa_job_max_runtime_sec = seconds;
+    }
+    pthread_mutex_unlock(&g_coding_sa_lock);
+}
+
+int
+coding_subagent_get_job_max_runtime(void)
+{
+    pthread_mutex_lock(&g_coding_sa_lock);
+    int v = g_coding_sa_job_max_runtime_sec;
+    pthread_mutex_unlock(&g_coding_sa_lock);
+    return v;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Helpers                                                                    */
 /* -------------------------------------------------------------------------- */
@@ -321,6 +343,7 @@ coding_sa_slot_snapshot_info_locked(const subagent_slot_t* s, coding_subagent_in
     memset(out, 0, sizeof(*out));
     snprintf(out->agent_id, sizeof(out->agent_id), "%s", s->agent_id);
     snprintf(out->role, sizeof(out->role), "%s", s->role);
+    snprintf(out->nickname, sizeof(out->nickname), "%s", s->nickname);
     snprintf(out->parent_agent_id, sizeof(out->parent_agent_id), "%s", s->parent_agent_id);
     snprintf(out->task_preview, sizeof(out->task_preview), "%s", s->task_preview);
     snprintf(out->workspace_root, sizeof(out->workspace_root), "%s", s->workspace_root);
@@ -751,6 +774,10 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
     s->cancel_requested = false;
     snprintf(s->agent_id, sizeof(s->agent_id), "sa_%u", s_next_seq++);
     snprintf(s->role, sizeof(s->role), "%s", found_def ? def.name : req_role);
+    snprintf(s->nickname,
+             sizeof(s->nickname),
+             "%s",
+             (opts->nickname && opts->nickname[0]) ? opts->nickname : "");
     snprintf(s->parent_agent_id,
              sizeof(s->parent_agent_id),
              "%s",

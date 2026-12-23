@@ -434,6 +434,7 @@ pico_app_server_run(int argc, char** argv)
     coding_subagent_set_limits(srv.coding_cfg.subagent_max_concurrent,
                                srv.coding_cfg.subagent_max_depth,
                                srv.coding_cfg.subagent_default_max_turns);
+    coding_subagent_set_job_max_runtime(srv.coding_cfg.subagent_job_max_runtime_sec);
     coding_subagent_set_auto_mode(srv.coding_cfg.has_subagent_auto_mode
                                       ? coding_subagent_auto_mode_from_string(srv.coding_cfg.subagent_auto_mode)
                                       : CODING_SUBAGENT_AUTO_BALANCED);

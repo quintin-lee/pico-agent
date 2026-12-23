@@ -92,6 +92,7 @@ typedef struct {
 typedef struct {
     char                     agent_id[32];
     char                     role[64];
+    char                     nickname[64];
     char                     parent_agent_id[32];
     char                     task_preview[256];
     char                     workspace_root[PATH_MAX];
@@ -124,6 +125,7 @@ typedef struct {
     int                  user_id;
     const char*          task;
     const char*          role;
+    const char*          nickname;
     const char*          mode;
     const char*          workspace_root;
     const char*          cwd;
@@ -170,6 +172,8 @@ void coding_subagent_set_limits(int max_concurrent, int max_depth, int default_m
 void coding_subagent_get_limits(int* out_max_concurrent,
                                 int* out_max_depth,
                                 int* out_default_max_turns);
+void coding_subagent_set_job_max_runtime(int seconds);
+int  coding_subagent_get_job_max_runtime(void);
 
 size_t coding_subagent_discover_defs(const char*            workspace_root,
                                      coding_subagent_def_t* out,
@@ -227,6 +231,18 @@ int coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
                           char*                               err_buf,
                           size_t                              err_cap);
 
+int coding_subagent_send_ex(const char*             agent_id,
+                            const char*             message,
+                            bool                    interrupt,
+                            bool                    wait,
+                            int                     timeout_ms,
+                            coding_subagent_info_t* out_info,
+                            char**                  out_summary,
+                            bool*                   out_steered,
+                            const volatile bool*    cancel_token,
+                            char*                   err_buf,
+                            size_t                  err_cap);
+
 int coding_subagent_send_cancel(const char*             agent_id,
                                 const char*             message,
                                 bool                    wait,
@@ -279,6 +295,11 @@ int coding_subagent_get(const char*             agent_id,
                         coding_subagent_info_t* out_info,
                         char**                  out_summary,
                         char**                  out_log);
+
+int coding_subagent_resume(const char*             agent_id,
+                           coding_subagent_info_t* out_info,
+                           char*                   err_buf,
+                           size_t                  err_cap);
 
 int coding_subagent_cancel(const char* agent_id_or_all, char* err_buf, size_t err_cap);
 int coding_subagent_close(const char* agent_id_or_all, char* err_buf, size_t err_cap);
