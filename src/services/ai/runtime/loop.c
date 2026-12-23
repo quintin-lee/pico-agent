@@ -15,6 +15,6 @@
 
 /*
  * 所有函数实现已移至上述三个模块。
- * CMake GLOB_RECURSE "src/*.c" 会自动编译 loop_env.c / loop_safety.c / loop_dispatch.c / loop_convergence.c。
+ * CMake GLOB_RECURSE ("src/" 下的 *.c) 会自动编译 loop_env.c / loop_safety.c / loop_dispatch.c / loop_convergence.c。
  * 此文件作为编译单元占位与 re-export 保障（确保 loop.h 中的符号可被链接器解析）。
  */

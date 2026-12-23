@@ -215,7 +215,7 @@ jwt_authenticate_ctx(csilk_ctx_t* c, int64_t* out_user_id)
         }
     }
     /* IM 绑定码 (type=im_bind) 仅放行 /api/im/{platform}/bind、/api/im/{platform}/chat 与
-     * /api/im/tasks/*；禁止访问 '..'、/api/im/instances、/api/im/bindings* 与 /api/im/pending-actions*。 */
+     * /api/im/tasks/<id>；禁止访问 '..'、/api/im/instances、/api/im/bindings* 与 /api/im/pending-actions*。 */
     if (token_type && strcmp(token_type, "im_bind") == 0) {
         if (!path || strncmp(path, "/api/im/", 8) != 0 ||
             strncmp(path, "/api/im/instances", 17) == 0 ||
@@ -230,7 +230,7 @@ jwt_authenticate_ctx(csilk_ctx_t* c, int64_t* out_user_id)
         }
     }
     /* IM 长效对话令牌 (type=im_chat) 严格仅放行 /api/im/{qq,wechat}/{chat,confirm,cancel,pending}
-     * 与 /api/im/tasks/*，严禁访问 /bind、/bind-auth 或任何绑定管理接口。 */
+     * 与 /api/im/tasks/<id>，严禁访问 /bind、/bind-auth 或任何绑定管理接口。 */
     if (token_type && strcmp(token_type, "im_chat") == 0) {
         bool allowed_im_chat =
             (path && strstr(path, "..") == NULL &&

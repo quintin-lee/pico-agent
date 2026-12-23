@@ -84,7 +84,7 @@ ensure_dir_exists(const char* path)
 }
 
 typedef struct {
-    char   name[128];
+    char   name[256];
     time_t mtime;
     size_t size;
 } backup_file_entry_t;
@@ -353,8 +353,14 @@ db_backup_rotate(const char* backup_dir, int max_keep)
 
     size_t to_delete = count - (size_t)max_keep;
     for (size_t i = 0; i < to_delete; i++) {
-        char full[512];
-        snprintf(full, sizeof(full), "%s/%s", dir, entries[i].name);
+        char full[1024];
+        int  n = snprintf(full, sizeof(full), "%s/%s", dir, entries[i].name);
+        if (n < 0 || (size_t)n >= sizeof(full)) {
+            CSILK_LOG_W("Skipping backup rotation due to path truncation: %s/%s",
+                        dir,
+                        entries[i].name);
+            continue;
+        }
         CSILK_LOG_I("Rotating out old backup: %s", full);
         unlink(full);
     }

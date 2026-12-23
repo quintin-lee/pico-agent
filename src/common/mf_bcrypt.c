@@ -61,7 +61,7 @@ static const uint32_t pg[18] = {0x243F6A88U,
  * Full 1024-entry S-box table. Sourced from OpenBSD's passwd.c / blowfish.c
  * (public domain). Layout: 4 sub-boxes × 256 entries each.
  */
-static const uint32_t sg_init[4][256] = {
+static const uint32_t sg_init[4 * 256] = {
 #include "blowfish_sboxes.h"
 };
 
@@ -230,6 +230,7 @@ bcrypt_hash_internal(const uint8_t password[],
 
     mf_bcrypt_state_t state;
     memcpy(state.P, pg, sizeof(pg));
+    static_assert(sizeof(state.S) == sizeof(sg_init), "sg_init size mismatch");
     memcpy(state.S, sg_init, sizeof(sg_init));
 
     blowfish_expandstate(salt, MF_BCRYPT_SALT_BYTES, key_buf, key_len, &state);
@@ -242,7 +243,7 @@ bcrypt_hash_internal(const uint8_t password[],
     }
 
     /* Final 64x ECB encryption of "OrpheanBeholderScryDoubt". */
-    static const uint8_t magic[24] = "OrpheanBeholderScryDoubt";
+    static const uint8_t magic[] = "OrpheanBeholderScryDoubt";
     uint32_t             cdata[6];
     for (int i = 0; i < 6; i++) {
         cdata[i] = ((uint32_t)magic[i * 4] << 24) | ((uint32_t)magic[i * 4 + 1] << 16) |

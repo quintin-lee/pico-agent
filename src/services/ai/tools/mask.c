@@ -300,7 +300,7 @@ ai_mask_pii_text(const char* in, char* out, size_t out_len)
  * -------------------------------------------------------------------------- */
 
 static void
-attach_node(csilk_json_t* dst, const char* key, csilk_json_t* child, bool* changed)
+attach_node(csilk_json_t* dst, const char* key, csilk_json_t* child)
 {
     if (!dst || !child) {
         return;
@@ -428,7 +428,7 @@ mask_node(const csilk_json_t* v, const char* key, ai_privacy_mode_t mode, bool* 
                 csilk_json_free(out);
                 return NULL;
             }
-            attach_node(out, k, masked_child, changed);
+            attach_node(out, k, masked_child);
         }
         return out;
     }

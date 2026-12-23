@@ -9,44 +9,6 @@
 #include <string.h>
 #include <strings.h>
 
-static bool
-extract_url_host(const char* url, char* host_out, size_t host_cap)
-{
-    if (!url || !host_out || host_cap < 2) {
-        return false;
-    }
-    host_out[0] = '\0';
-    const char* p = NULL;
-    if (strncmp(url, "https://", 8) == 0) {
-        p = url + 8;
-    } else if (strncmp(url, "http://", 7) == 0) {
-        p = url + 7;
-    } else {
-        return false;
-    }
-    if (*p == '[') {
-        p++;
-        const char* endb = strchr(p, ']');
-        if (!endb) {
-            return false;
-        }
-        size_t len = (size_t)(endb - p);
-        if (len == 0 || len >= host_cap) {
-            return false;
-        }
-        memcpy(host_out, p, len);
-        host_out[len] = '\0';
-        return true;
-    }
-    size_t i = 0;
-    while (p[i] && p[i] != '/' && p[i] != ':' && p[i] != '?' && p[i] != '#' && i + 1 < host_cap) {
-        host_out[i] = p[i];
-        i++;
-    }
-    host_out[i] = '\0';
-    return i > 0;
-}
-
 bool
 ai_embedding_is_local_endpoint_ex(const char* base_url,
                                   const char* provider_id,
