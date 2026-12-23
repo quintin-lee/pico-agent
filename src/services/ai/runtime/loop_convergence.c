@@ -274,11 +274,20 @@ is_rate_limit_or_overload_msg(const char* emsg)
         return false;
     }
     return msg_has_http_status_code(emsg, 429) ||
+           msg_has_http_status_code(emsg, 502) ||
            msg_has_http_status_code(emsg, 503) ||
+           msg_has_http_status_code(emsg, 504) ||
+           msg_has_http_status_code(emsg, 520) ||
+           msg_has_http_status_code(emsg, 522) ||
+           msg_has_http_status_code(emsg, 523) ||
+           msg_has_http_status_code(emsg, 524) ||
            msg_has_http_status_code(emsg, 529) ||
            strcasestr(emsg, "rate limit") != NULL ||
            strcasestr(emsg, "too many requests") != NULL ||
-           strcasestr(emsg, "overloaded") != NULL;
+           strcasestr(emsg, "overloaded") != NULL ||
+           strcasestr(emsg, "bad gateway") != NULL ||
+           strcasestr(emsg, "service unavailable") != NULL ||
+           strcasestr(emsg, "gateway timeout") != NULL;
 }
 
 static int
@@ -298,7 +307,7 @@ loop_retry_max_attempts(void)
             return (int)v;
         }
     }
-    return 3;
+    return 5;
 }
 
 long
@@ -500,7 +509,7 @@ is_non_retryable_runtime_error(const char* emsg)
     }
     static const char* const k_tokens[] = {
         "Auth", "Quota", "Cancelled", "InvalidArgument",
-        "Unsupported", "Protocol", "SSRF",
+        "Unsupported", "SSRF",
     };
     for (size_t i = 0; i < sizeof(k_tokens) / sizeof(k_tokens[0]); i++) {
         if (strstr(emsg, k_tokens[i]) != NULL) {
@@ -610,6 +619,146 @@ loop_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
     }
 }
 
+/* -------------------------------------------------------------------------- */
+/* 全局 LLM 并发闸门与自适应过载冷却（AIMD）                                    */
+/* -------------------------------------------------------------------------- */
+
+static pthread_mutex_t s_llm_gate_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  s_llm_gate_cond = PTHREAD_COND_INITIALIZER;
+static int             s_llm_in_flight = 0;
+static int             s_llm_configured_limit = 0;
+static int             s_llm_effective_limit = 0;
+static int             s_llm_consecutive_ok = 0;
+static int64_t         s_llm_cooldown_until_ms = 0;
+
+static int64_t
+loop_monotonic_ms(void)
+{
+    struct timespec ts = {0};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static int
+loop_llm_max_concurrency(void)
+{
+    const char* env = getenv("PICO_AGENT_MAX_LLM_CONCURRENCY");
+    if (env && env[0]) {
+        char* end = NULL;
+        long  v = strtol(env, &end, 10);
+        if (end && end != env && *end == '\0' && v >= 1 && v <= 16) {
+            return (int)v;
+        }
+    }
+    return 2;
+}
+
+static bool
+loop_llm_gate_acquire(const volatile bool* cancel_token)
+{
+    pthread_mutex_lock(&s_llm_gate_lock);
+    int cfg_lim = loop_llm_max_concurrency();
+    if (s_llm_configured_limit != cfg_lim) {
+        s_llm_configured_limit = cfg_lim;
+        if (s_llm_effective_limit <= 0 || s_llm_effective_limit > cfg_lim) {
+            s_llm_effective_limit = cfg_lim;
+        }
+    }
+    for (;;) {
+        if (cancel_token && *cancel_token) {
+            pthread_mutex_unlock(&s_llm_gate_lock);
+            return false;
+        }
+        int64_t now_ms = loop_monotonic_ms();
+        bool    cooling = (now_ms < s_llm_cooldown_until_ms);
+        int     eff = (s_llm_effective_limit > 0) ? s_llm_effective_limit : cfg_lim;
+        if (!cooling && s_llm_in_flight < eff) {
+            s_llm_in_flight++;
+            pthread_mutex_unlock(&s_llm_gate_lock);
+            return true;
+        }
+        struct timespec absts = {0};
+        clock_gettime(CLOCK_REALTIME, &absts);
+        absts.tv_nsec += 50000000L;
+        if (absts.tv_nsec >= 1000000000L) {
+            absts.tv_sec += 1;
+            absts.tv_nsec -= 1000000000L;
+        }
+        pthread_cond_timedwait(&s_llm_gate_cond, &s_llm_gate_lock, &absts);
+    }
+}
+
+static void
+loop_llm_gate_release(void)
+{
+    pthread_mutex_lock(&s_llm_gate_lock);
+    if (s_llm_in_flight > 0) {
+        s_llm_in_flight--;
+    }
+    pthread_cond_broadcast(&s_llm_gate_cond);
+    pthread_mutex_unlock(&s_llm_gate_lock);
+}
+
+static void
+loop_llm_gate_note_overload(long cooldown_ms)
+{
+    if (cooldown_ms < 500L) {
+        cooldown_ms = 500L;
+    } else if (cooldown_ms > 15000L) {
+        cooldown_ms = 15000L;
+    }
+    pthread_mutex_lock(&s_llm_gate_lock);
+    s_llm_effective_limit = 1;
+    s_llm_consecutive_ok = 0;
+    int64_t until = loop_monotonic_ms() + cooldown_ms;
+    if (until > s_llm_cooldown_until_ms) {
+        s_llm_cooldown_until_ms = until;
+    }
+    pthread_mutex_unlock(&s_llm_gate_lock);
+}
+
+static void
+loop_llm_gate_note_success(void)
+{
+    pthread_mutex_lock(&s_llm_gate_lock);
+    s_llm_consecutive_ok++;
+    if (s_llm_effective_limit > 0 && s_llm_effective_limit < s_llm_configured_limit &&
+        s_llm_consecutive_ok >= 3) {
+        s_llm_effective_limit++;
+        s_llm_consecutive_ok = 0;
+        pthread_cond_broadcast(&s_llm_gate_cond);
+    }
+    pthread_mutex_unlock(&s_llm_gate_lock);
+}
+
+static int
+loop_invoke_chat_gated(csilk_ai_t*               ai_inst,
+                       csilk_ai_chat_request_t*  req,
+                       csilk_ai_chat_response_t* out_res,
+                       const volatile bool*      cancel_token)
+{
+    if (!loop_llm_gate_acquire(cancel_token)) {
+        out_res->error_message = strdup("Execution cancelled while waiting for LLM concurrency slot");
+        return -1;
+    }
+    int rc = csilk_ai_chat(ai_inst, req, out_res);
+    loop_llm_gate_release();
+    if (rc == 0) {
+        loop_llm_gate_note_success();
+    } else {
+        const char* emsg =
+            (out_res->error_message && out_res->error_message[0]) ? out_res->error_message : "";
+        if (is_rate_limit_or_overload_msg(emsg)) {
+            long cd = ai_loop_parse_retry_after_ms(emsg);
+            if (cd <= 0) {
+                cd = 1500L;
+            }
+            loop_llm_gate_note_overload(cd);
+        }
+    }
+    return rc;
+}
+
 static int
 loop_chat_with_retry(csilk_ai_t*                   ai_inst,
                      csilk_ai_chat_request_t*      req,
@@ -624,7 +773,7 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
                      bool                          allow_overflow_compact,
                      int                           max_retries)
 {
-    int rc = csilk_ai_chat(ai_inst, req, out_res);
+    int rc = loop_invoke_chat_gated(ai_inst, req, out_res, ctx ? ctx->cancel_token : NULL);
     int overflow_attempts = 0;
     for (int attempt = 0; rc != 0 && attempt < max_retries; attempt++) {
         const char* emsg =
@@ -689,7 +838,7 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
             req->message_count = *mc_ptr;
             csilk_ai_chat_response_free(out_res);
             memset(out_res, 0, sizeof(*out_res));
-            rc = csilk_ai_chat(ai_inst, req, out_res);
+            rc = loop_invoke_chat_gated(ai_inst, req, out_res, ctx ? ctx->cancel_token : NULL);
             continue;
         }
         if (is_non_retryable_runtime_error(emsg)) {
@@ -709,7 +858,7 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
         if (ctx && ctx->cancel_token && *(ctx->cancel_token)) {
             break;
         }
-        rc = csilk_ai_chat(ai_inst, req, out_res);
+        rc = loop_invoke_chat_gated(ai_inst, req, out_res, ctx ? ctx->cancel_token : NULL);
     }
     return rc;
 }

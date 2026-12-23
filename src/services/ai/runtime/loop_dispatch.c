@@ -1147,7 +1147,7 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                             int ct = (int)csilk_json_as_int64(csilk_json_get(ag, "completion_tokens"), 0);
                             double cu = csilk_json_number_value(csilk_json_get(ag, "cost_usd"));
                             if (pt > 0 || ct > 0 || cu > 0.0) {
-                                ai_runtime_limits_record_tokens(&ctx->stats, pt, ct, cu);
+                                ai_runtime_limits_record_subagent_tokens(&ctx->stats, pt, ct, cu);
                             }
                         }
                     } else {
@@ -1155,7 +1155,7 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                         int ct = (int)csilk_json_as_int64(csilk_json_get(sres, "completion_tokens"), 0);
                         double cu = csilk_json_number_value(csilk_json_get(sres, "cost_usd"));
                         if (pt > 0 || ct > 0 || cu > 0.0) {
-                            ai_runtime_limits_record_tokens(&ctx->stats, pt, ct, cu);
+                            ai_runtime_limits_record_subagent_tokens(&ctx->stats, pt, ct, cu);
                         }
                     }
                 }

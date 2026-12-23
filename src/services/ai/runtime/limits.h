@@ -46,6 +46,11 @@ void ai_runtime_limits_record_tokens(ai_runtime_stats_t* stats,
                                      int                 completion_tokens,
                                      double              cost);
 
+void ai_runtime_limits_record_subagent_tokens(ai_runtime_stats_t* stats,
+                                              int                 prompt_tokens,
+                                              int                 completion_tokens,
+                                              double              cost);
+
 void ai_runtime_limits_record_tool_call(ai_runtime_stats_t* stats, int count);
 
 #ifdef __cplusplus

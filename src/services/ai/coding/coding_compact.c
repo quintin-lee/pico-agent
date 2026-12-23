@@ -218,6 +218,8 @@ coding_compact_model_context_window(const char* model_name)
     if (strcasestr(model_name, "gemini-2.5") != NULL ||
         strcasestr(model_name, "gemini-3") != NULL ||
         strcasestr(model_name, "gemini-1.5") != NULL ||
+        strcasestr(model_name, "agnes-2.5") != NULL ||
+        strcasestr(model_name, "agnes-3") != NULL ||
         strcasestr(model_name, "gpt-4.1") != NULL) {
         return 1000000;
     }

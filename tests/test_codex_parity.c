@@ -133,9 +133,21 @@ test_retry_after_and_jitter(void)
     assert(d_mid == 500);
     assert(d1 == 600);
 
-    /* Rate limit doubles base delay */
+    /* Rate limit & gateway overload double base delay */
     long drl = ai_loop_compute_retry_delay_ms(0, "HTTP 429 rate limit exceeded", 0.5);
     assert(drl == 1000);
+    assert(ai_loop_compute_retry_delay_ms(0, "HTTP 502 (Provider): HTTP 502", 0.5) == 1000);
+    assert(ai_loop_compute_retry_delay_ms(0, "HTTP 524", 0.5) == 1000);
+
+    /* Subagent token aggregation must not overwrite parent last_prompt_tokens */
+    ai_runtime_stats_t st = {0};
+    ai_runtime_limits_record_tokens(&st, 8000, 200, 0.10);
+    ai_runtime_limits_record_subagent_tokens(&st, 50000, 1000, 0.25);
+    assert(st.last_prompt_tokens == 8000);
+    assert(st.prompt_tokens == 58000);
+    assert(st.completion_tokens == 1200);
+    assert(st.total_tokens == 59200);
+    assert(st.total_cost > 0.34 && st.total_cost < 0.36);
 
     /* Retry-After overrides smaller exponential backoff */
     long dra = ai_loop_compute_retry_delay_ms(0, "HTTP 429; Retry-After: 5", 0.5);
@@ -645,6 +657,8 @@ test_model_context_window_detection(void)
     assert(coding_compact_model_context_window("gpt-5") == 400000);
     assert(coding_compact_model_context_window("gpt-4.1-mini") == 1000000);
     assert(coding_compact_model_context_window("gemini-2.5-pro") == 1000000);
+    assert(coding_compact_model_context_window("agnes-3.0-pro") == 1000000);
+    assert(coding_compact_model_context_window("agnes-2.5-flash") == 1000000);
     assert(coding_compact_model_context_window("claude-sonnet-4") == 200000);
     assert(coding_compact_model_context_window("o3-mini") == 200000);
     assert(coding_compact_model_context_window("openai/o4-mini") == 200000);

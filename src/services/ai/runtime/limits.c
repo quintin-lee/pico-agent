@@ -129,6 +129,28 @@ ai_runtime_limits_record_tokens(ai_runtime_stats_t* stats,
 }
 
 void
+ai_runtime_limits_record_subagent_tokens(ai_runtime_stats_t* stats,
+                                         int                 prompt_tokens,
+                                         int                 completion_tokens,
+                                         double              cost)
+{
+    if (!stats) {
+        return;
+    }
+    /* 子代理累加总消耗，但不覆盖父会话的 last_prompt_tokens 上下文水位 */
+    if (prompt_tokens > 0) {
+        stats->prompt_tokens += prompt_tokens;
+    }
+    if (completion_tokens > 0) {
+        stats->completion_tokens += completion_tokens;
+    }
+    stats->total_tokens = stats->prompt_tokens + stats->completion_tokens;
+    if (cost > 0.0) {
+        stats->total_cost += cost;
+    }
+}
+
+void
 ai_runtime_limits_record_tool_call(ai_runtime_stats_t* stats, int count)
 {
     if (!stats || count <= 0) {
