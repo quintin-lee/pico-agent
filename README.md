@@ -137,22 +137,24 @@ The JSON-RPC 2.0 stdio sidecar mirrors local TUI capabilities for the Tauri desk
 |---|---|
 | `serve` *(default)* | Start the HTTP/SSE server (`--port N`, `--workers N`, `--loopback-only`) |
 | `cli` | Interactive full-screen TUI (falls back to line-oriented REPL when non-TTY or with `--plain`) |
-| `exec` | Non-interactive one-shot execution (supports `exec resume --last|<id>`, `--output-schema`, `--experimental-json`, `--search`, `-i`) |
+| `exec` | Non-interactive one-shot execution (`exec resume --last\|<id>`, `--approve-for-me`, `--strict-config`, `--ignore-user-config`, `--ignore-rules`, `--remote`, `--output-schema`, `--experimental-json`, `--search`, `-i`) |
 | `resume` / `fork` | Resume or branch a saved session (`--last`, `<id>`, or interactive picker) |
 | `sessions` | Manage persisted sessions (`list`, `search`, `show`, `rename`, `delete`, `export`, `prune`) |
 | `review` | Read-only git code review (`--uncommitted`, `--base <ref>`, `--commit <sha>`, `--title <name>`) |
-| `mcp` | Manage local MCP servers (`list`, `add`, `get`, `enable`, `disable`, `remove`, `test`, `tools`, `resources`, `read-resource`) |
+| `mcp` | Manage local MCP servers (`list`, `add`, `get`, `enable`, `disable`, `remove`, `test`, `tools`, `resources`, `read-resource`, `login`, `logout`) |
 | `mcp-server` | Expose `pico-agent` as a stdio MCP server |
 | `sandbox` | Execute an arbitrary command directly inside the configured sandbox |
 | `config` | Inspect and update layered config (`show`, `get`, `set`, `unset`, `trust`, `untrust`, `rules`, `profiles`) |
-| `execpolicy` | Evaluate and validate shell commands and `.rules` files (`check`, `validate`) |
+| `execpolicy` | Evaluate and validate shell commands and `.rules` files (`check --ignore-rules`, `validate`) |
 | `apply` | Apply a patch directly without calling an LLM (`--check`, `--stat`, `--path`) |
+| `worktree` | Manage isolated git worktrees (`list`, `create`, `diff`, `apply`, `merge`, `remove`, `clean`) |
+| `memories` | Manage cross-session local memories (`list`, `add`, `forget`, `clear`) |
 | `doctor` | Check config, auth, sandbox, MCP, subagent definitions, and trust health (`--json`) |
 | `agents` | Inspect and scaffold built-in/custom subagent definitions (`list`, `show <name>`, `create <name>`) |
 | `login` / `logout` / `auth` | Manage local API credentials in `auth.json` (`0600`) |
-| `features` | List, enable, or disable feature flags (`web_search`, `hooks`, `mcp_pool`, `auto_compact`, `bell`, `thinking`, `subagents`) |
+| `features` | List, enable, or disable feature flags (`web_search`, `hooks`, `mcp_pool`, `mcp_lazy_startup`, `auto_compact`, `bell`, `thinking`, `subagents`, `memories`) |
 | `completion` | Generate shell completion scripts (`bash`, `zsh`, `fish`) |
-| `app-server` | Run the JSON-RPC 2.0 stdio sidecar for the desktop local workbench |
+| `app-server` | Run the JSON-RPC 2.0 server (`--listen stdio://\|unix://PATH`, `generate-json-schema --out <DIR>`, `generate-ts --out <DIR>`) |
 | `runner` | Run a local workspace Runner connected to a remote `serve` instance |
 | `--version` / `-V` | Print binary version |
 
@@ -190,8 +192,13 @@ JWT_SECRET='your-strong-random-secret' ./scripts/run.sh
 ./build/pico-agent config set model gpt-4o-mini
 ./build/pico-agent features enable web_search
 
-# Desktop sidecar and distributed local Runner
+# Desktop sidecar, schema generation, remote unix socket, and distributed local Runner
 ./build/pico-agent app-server --cwd /path/to/repo --sandbox workspace-write --approval on-request
+./build/pico-agent app-server generate-json-schema --out docs/protocol/app-server-v2
+./build/pico-agent app-server generate-ts --out web/src/coding
+./build/pico-agent app-server --listen unix:///tmp/pico.sock --cwd /path/to/repo
+./build/pico-agent exec --remote unix:///tmp/pico.sock "summarize repo status"
+./build/pico-agent cli --no-alt-screen --approve-for-me --strict-config --cwd /path/to/repo
 ./build/pico-agent runner --server http://your-server:8080 --token "$JWT" \
   --cwd /path/to/repo --sandbox workspace-write --approval on-request
 ```

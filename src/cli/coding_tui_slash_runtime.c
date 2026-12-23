@@ -368,14 +368,19 @@ tui_handle_slash_runtime(tui_app_t* app, const char* line)
         snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
         pthread_mutex_unlock(&app->state_lock);
 
+        pico_coding_config_load_opts_t lopts = {0};
+        pico_coding_config_get_default_load_opts(&lopts);
         pico_coding_config_t cfg;
         pico_coding_config_load(ws_copy, NULL, &cfg);
         sbuf_t b = {0};
         sb_printf(&b, "Workspace: %s\n", ws_copy);
         sb_printf(&b,
-                  "Trust:     %s (restricted: %s)\n",
+                  "Trust:     %s (restricted: %s) | strict=%s | ignore_user=%s | ignore_rules=%s\n",
                   cfg.workspace_trust_level[0] ? cfg.workspace_trust_level : "unset",
-                  cfg.workspace_trust_restricted ? "yes" : "no");
+                  cfg.workspace_trust_restricted ? "yes" : "no",
+                  lopts.strict ? "yes" : "no",
+                  lopts.ignore_user_config ? "yes" : "no",
+                  lopts.ignore_rules ? "yes" : "no");
         sb_append(&b, "Config layers:\n");
         const char* env_ph = getenv("PICO_AGENT_HOME");
         const char* home = getenv("HOME");

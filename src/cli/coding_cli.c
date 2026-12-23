@@ -221,9 +221,16 @@ coding_cli_print_exec_usage(void)
            "  -a, --approval <pol>   untrusted | on-request | on-failure | never\n"
            "  --full-auto            Shortcut: --sandbox workspace-write --approval on-request\n"
            "  --auto, --yolo         Shortcut: --sandbox workspace-write --approval never\n"
+           "  --approve-for-me       Auto-approve inside workspace-write sandbox (preserves -s)\n"
            "  --dangerously-bypass-approvals-and-sandbox\n"
            "                         Shortcut: --sandbox danger-full-access --approval never\n"
            "  --plan                 Shortcut: --sandbox read-only --approval on-request\n"
+           "  --strict-config        Error out on invalid or unrecognized config fields\n"
+           "  --ignore-user-config   Do not load user config files (auth.json still used)\n"
+           "  --ignore-rules         Do not load execpolicy .rules files or inline rules\n"
+           "  --remote <ADDR>        Connect to remote app-server (unix://PATH) or HTTP serve\n"
+           "  --remote-auth-token-env <ENV>\n"
+           "                         Env var containing Bearer token for remote HTTP mode\n"
            "  -m, --model <name>     Override model name\n"
            "  --provider <id>        Override provider id\n"
            "  --effort <level>       Reasoning effort: auto | low | medium | high\n"
@@ -260,9 +267,16 @@ coding_cli_print_cli_usage(void)
            "  -a, --approval <pol>   untrusted | on-request | on-failure | never\n"
            "  --full-auto            Shortcut: --sandbox workspace-write --approval on-request\n"
            "  --auto, --yolo         Shortcut: --sandbox workspace-write --approval never\n"
+           "  --approve-for-me       Auto-approve inside workspace-write sandbox (preserves -s)\n"
            "  --dangerously-bypass-approvals-and-sandbox\n"
            "                         Shortcut: --sandbox danger-full-access --approval never\n"
            "  --plan                 Shortcut: --sandbox read-only --approval on-request\n"
+           "  --strict-config        Error out on invalid or unrecognized config fields\n"
+           "  --ignore-user-config   Do not load user config files (auth.json still used)\n"
+           "  --ignore-rules         Do not load execpolicy .rules files or inline rules\n"
+           "  --remote <ADDR>        Connect to remote app-server (unix://PATH) or HTTP serve\n"
+           "  --remote-auth-token-env <ENV>\n"
+           "                         Env var containing Bearer token for remote HTTP mode\n"
            "  -m, --model <name>     Override model name\n"
            "  --provider <id>        Override provider id\n"
            "  --effort <level>       Reasoning effort: auto | low | medium | high\n"
@@ -279,6 +293,7 @@ coding_cli_print_cli_usage(void)
            "  --continue, -c         Resume latest session for this workspace\n"
            "  --resume <id>          Resume a specific session by ID or prefix\n"
            "  --ephemeral            Do not persist session to disk\n"
+           "  --no-alt-screen        Disable alternate screen mode in TUI (inline scrollback)\n"
            "  --plain                Use line-oriented REPL instead of full-screen TUI\n"
            "  -v, --verbose          Show thinking, tool calls, diffs, and progress on stderr\n"
            "  --help                 Show this help message\n"
@@ -332,6 +347,26 @@ coding_cli_parse_opts(int argc, char** argv, cli_opts_t* opts, bool allow_positi
             opts->approval = AI_APPROVAL_NEVER;
             opts->has_sandbox = true;
             opts->has_approval = true;
+        } else if (strcmp(a, "--approve-for-me") == 0) {
+            opts->approve_for_me = true;
+            opts->approval = AI_APPROVAL_NEVER;
+            opts->has_approval = true;
+            if (!opts->has_sandbox) {
+                opts->sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+                opts->has_sandbox = true;
+            }
+        } else if (strcmp(a, "--strict-config") == 0) {
+            opts->strict_config = true;
+        } else if (strcmp(a, "--ignore-user-config") == 0) {
+            opts->ignore_user_config = true;
+        } else if (strcmp(a, "--ignore-rules") == 0) {
+            opts->ignore_rules = true;
+        } else if (strcmp(a, "--no-alt-screen") == 0) {
+            opts->no_alt_screen = true;
+        } else if (strcmp(a, "--remote") == 0 && i + 1 < argc) {
+            opts->remote_url = argv[++i];
+        } else if (strcmp(a, "--remote-auth-token-env") == 0 && i + 1 < argc) {
+            opts->remote_auth_token_env = argv[++i];
         } else if (strcmp(a, "--dangerously-bypass-approvals-and-sandbox") == 0) {
             opts->sandbox = AI_SANDBOX_DANGER_FULL_ACCESS;
             opts->approval = AI_APPROVAL_NEVER;
@@ -427,12 +462,26 @@ coding_cli_parse_opts(int argc, char** argv, cli_opts_t* opts, bool allow_positi
     return 0;
 }
 
-void
+int
 coding_cli_apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_coding_config_t* out_cfg)
 {
-    pico_coding_config_load(ws_real, opts->profile, out_cfg);
+    pico_coding_config_load_opts_t load_opts = {
+        .strict = opts->strict_config,
+        .ignore_user_config = opts->ignore_user_config,
+        .ignore_rules = opts->ignore_rules,
+    };
+    pico_coding_config_set_default_load_opts(&load_opts);
+    char cfg_err[256] = {0};
+    if (pico_coding_config_load_ex(ws_real, opts->profile, &load_opts, out_cfg, cfg_err, sizeof(cfg_err)) != 0) {
+        fprintf(stderr, "Config error: %s\n", cfg_err[0] ? cfg_err : "invalid configuration");
+        return -1;
+    }
     for (size_t i = 0; i < opts->config_override_count; i++) {
         if (pico_coding_config_apply_override(out_cfg, opts->config_overrides[i]) != 0) {
+            if (opts->strict_config) {
+                fprintf(stderr, "Config error: invalid -c override: %s\n", opts->config_overrides[i]);
+                return -1;
+            }
             fprintf(stderr, "WARN: ignored invalid -c override: %s\n", opts->config_overrides[i]);
         }
     }
@@ -444,6 +493,9 @@ coding_cli_apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_codi
     }
     if (out_cfg->has_mcp_pool) {
         coding_local_mcp_set_pool_enabled(out_cfg->mcp_pool);
+    }
+    if (out_cfg->has_mcp_lazy_startup) {
+        coding_local_mcp_set_lazy_startup(out_cfg->mcp_lazy_startup);
     }
     coding_subagent_set_limits(out_cfg->subagent_max_concurrent,
                                out_cfg->subagent_max_depth,
@@ -511,6 +563,7 @@ coding_cli_apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_codi
          i++) {
         opts->extra_writable_dirs[opts->extra_writable_dir_count++] = out_cfg->extra_writable_dirs[i];
     }
+    return 0;
 }
 
 char*

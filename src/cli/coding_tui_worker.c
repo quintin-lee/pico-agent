@@ -430,6 +430,11 @@ tui_turn_worker(void* arg)
                           was_cancelled ? "cancelled" : (status.code == AI_RUNTIME_ERR_OK ? "ok" : "error"),
                           last_tok_copy,
                           last_msg_copy);
+    coding_hooks_run_notification(ws_copy,
+                                  sid_copy,
+                                  was_cancelled ? "turn_cancelled" : (status.code == AI_RUNTIME_ERR_OK ? "turn_complete" : "turn_error"),
+                                  "tui",
+                                  was_cancelled ? "Turn cancelled" : (status.code == AI_RUNTIME_ERR_OK ? "Turn completed" : "Turn failed"));
     if (notify_copy[0]) {
         pico_cli_fire_notify(notify_copy,
                              sid_copy,

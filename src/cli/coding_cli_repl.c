@@ -1,3 +1,4 @@
+#include "cli/app_server_priv.h"
 #include "cli/coding_cli_priv.h"
 #include "cli/coding_config.h"
 #include "cli/coding_session.h"
@@ -63,6 +64,11 @@ run_interactive_with_opts(cli_opts_t* opts)
         snprintf(wt_name, sizeof(wt_name), "%.127s", bn ? bn + 1 : ws_real);
     }
 
+    if (opts->remote_url && opts->remote_url[0]) {
+        return pico_remote_run_repl(
+            opts->remote_url, opts->remote_auth_token_env, opts->model, opts->prompt);
+    }
+
     char err_buf[256] = {0};
     if (pico_local_runtime_init(opts->config_path, err_buf, sizeof(err_buf)) != 0) {
         fprintf(stderr, "FATAL: %s\n", err_buf[0] ? err_buf : "local runtime init failed");
@@ -70,7 +76,10 @@ run_interactive_with_opts(cli_opts_t* opts)
     }
 
     pico_coding_config_t cfg;
-    coding_cli_apply_layered_config(ws_real, opts, &cfg);
+    if (coding_cli_apply_layered_config(ws_real, opts, &cfg) != 0) {
+        pico_local_runtime_shutdown();
+        return 1;
+    }
     if (!opts->has_web_search && !cfg.has_web_search) {
         opts->enable_web_search = true;
         ai_web_search_set_mode("live");
@@ -90,6 +99,7 @@ run_interactive_with_opts(cli_opts_t* opts)
             .auto_compact_pct = cfg.auto_compact_pct,
             .enable_bell = cfg.has_bell ? cfg.bell : false,
             .enable_mouse_scroll = cfg.tui_mouse_scroll,
+            .no_alt_screen = opts->no_alt_screen || (cfg.has_tui_alt_screen && !cfg.tui_alt_screen),
             .history_disabled = cfg.history_disabled,
             .notify_cmd = cfg.notify_cmd,
             .image_count = opts->image_count,
@@ -210,6 +220,10 @@ run_interactive_with_opts(cli_opts_t* opts)
         warn_buf[0]) {
         fprintf(stderr, "WARN: %s\n", warn_buf);
     }
+
+    char* ss_ctx = NULL;
+    coding_hooks_run_session_start(ws_real, session_id, (opts->resume_id || opts->continue_latest) ? "resume" : "cli", &ss_ctx);
+    free(ss_ctx);
 
     if (opts->prompt && opts->prompt[0]) {
         g_cli_verbose = opts->verbose;
@@ -712,6 +726,11 @@ run_interactive_with_opts(cli_opts_t* opts)
             total_tool_calls += st.tool_calls_count;
             total_cost += st.total_cost;
             coding_hooks_run_stop(ws_real, session_id, trc == 0 ? "ok" : "error", st.total_tokens, "");
+            coding_hooks_run_notification(ws_real,
+                                          session_id,
+                                          trc == 0 ? "turn_complete" : "turn_error",
+                                          "repl",
+                                          trc == 0 ? "Turn completed" : "Turn failed");
             if (cfg.notify_cmd[0]) {
                 pico_cli_fire_notify(cfg.notify_cmd, session_id, ws_real, trc == 0 ? "ok" : "error", st.total_tokens, "", false);
             }
@@ -729,6 +748,7 @@ run_interactive_with_opts(cli_opts_t* opts)
         }
     }
 
+    coding_hooks_run_session_end(ws_real, session_id, "exit");
     free(last_failed_prompt);
     free(line);
     pico_undo_stack_free(&undo_stack);

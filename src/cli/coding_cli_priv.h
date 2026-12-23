@@ -49,6 +49,13 @@ typedef struct {
     const char*          color_mode;
     bool                 skip_git_repo_check;
     bool                 plain;
+    bool                 no_alt_screen;
+    bool                 approve_for_me;
+    bool                 strict_config;
+    bool                 ignore_user_config;
+    bool                 ignore_rules;
+    const char*          remote_url;
+    const char*          remote_auth_token_env;
     bool                 verbose;
     bool                 help;
     const char*          output_last_message;
@@ -65,7 +72,7 @@ bool coding_cli_shell_escape_single_quoted(const char* src, char* out, size_t ca
 void coding_cli_print_exec_usage(void);
 void coding_cli_print_cli_usage(void);
 int coding_cli_parse_opts(int argc, char** argv, cli_opts_t* opts, bool allow_positional);
-void coding_cli_apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_coding_config_t* out_cfg);
+int coding_cli_apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_coding_config_t* out_cfg);
 char* coding_cli_read_stdin_all(void);
 void coding_cli_truncate_history_to(csilk_json_t** history_ptr, size_t keep_len);
 void coding_cli_pop_trailing_user_msg(csilk_json_t** history_ptr);

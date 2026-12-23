@@ -825,7 +825,7 @@ tui_open_external_editor(tui_app_t* app)
         }
     }
 
-    tui_enter_raw_screen(app->mouse_scroll_enabled);
+    tui_enter_raw_screen(app->mouse_scroll_enabled, !app->no_alt_screen);
     tui_update_winsize(app);
 
     FILE* fp = fopen(tmp_path, "rb");
@@ -858,7 +858,7 @@ tui_suspend_to_shell(tui_app_t* app)
     tui_restore_terminal();
     raise(SIGSTOP);
     g_cont_flag = 0;
-    tui_enter_raw_screen(app->mouse_scroll_enabled);
+    tui_enter_raw_screen(app->mouse_scroll_enabled, !app->no_alt_screen);
     tui_update_winsize(app);
     app->dirty = true;
 }

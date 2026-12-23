@@ -8,6 +8,7 @@
 
 struct termios        g_orig_termios;
 volatile sig_atomic_t g_term_raw_active = 0;
+static volatile sig_atomic_t g_term_alt_screen = 1;
 volatile sig_atomic_t g_resize_flag = 0;
 volatile sig_atomic_t g_cont_flag = 0;
 volatile sig_atomic_t g_fatal_sig = 0;
@@ -32,7 +33,9 @@ tui_restore_terminal(void)
         return;
     }
     g_term_raw_active = 0;
-    const char* seq = "\x1b[?2026l\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?1007h\x1b[?25h\x1b[?1049l";
+    const char* seq = g_term_alt_screen
+                          ? "\x1b[?2026l\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?1007h\x1b[?25h\x1b[?1049l"
+                          : "\x1b[?2026l\x1b[?2004l\x1b[?1006l\x1b[?1000l\r\n\x1b[?25h";
     ssize_t     r = write(STDOUT_FILENO, seq, strlen(seq));
     (void)r;
     if (g_orig_stderr_fd >= 0) {
@@ -76,7 +79,7 @@ tui_apply_mouse_scroll_seq(bool enabled)
 }
 
 void
-tui_enter_raw_screen(bool enable_mouse_scroll)
+tui_enter_raw_screen(bool enable_mouse_scroll, bool use_alt_screen)
 {
     struct termios raw = g_orig_termios;
     raw.c_iflag &= ~(unsigned long)(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
@@ -107,9 +110,17 @@ tui_enter_raw_screen(bool enable_mouse_scroll)
                 close(saved_err);
             }
         }
-        const char* enter = enable_mouse_scroll
-                                ? "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h"
-                                : "\x1b[?1049h\x1b[?2004h\x1b[?1007h";
+        g_term_alt_screen = use_alt_screen ? 1 : 0;
+        const char* enter = NULL;
+        if (use_alt_screen) {
+            enter = enable_mouse_scroll
+                        ? "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h"
+                        : "\x1b[?1049h\x1b[?2004h\x1b[?1007h";
+        } else {
+            enter = enable_mouse_scroll
+                        ? "\x1b[?1000h\x1b[?1006h\x1b[?2004h"
+                        : "\x1b[?2004h";
+        }
         ssize_t     r = write(STDOUT_FILENO, enter, strlen(enter));
         (void)r;
     }

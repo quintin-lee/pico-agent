@@ -75,6 +75,7 @@ pico_tui_run(const pico_tui_options_t* opts)
     app.enable_thinking = opts->enable_thinking;
     app.show_thinking = opts->enable_thinking;
     app.enable_web_search = opts->enable_web_search;
+    app.no_alt_screen = opts->no_alt_screen;
     {
         pico_coding_config_t scfg;
         pico_coding_config_load(app.workspace_root, NULL, &scfg);
@@ -177,7 +178,7 @@ pico_tui_run(const pico_tui_options_t* opts)
     app.hist_count = app.history_disabled
                          ? 0
                          : (int)pico_cli_history_load(app.input_hist, TUI_MAX_INPUT_HIST);
-    tui_enter_raw_screen(app.mouse_scroll_enabled);
+    tui_enter_raw_screen(app.mouse_scroll_enabled, !app.no_alt_screen);
 
     g_fatal_sig = 0;
     g_resize_flag = 0;
@@ -306,7 +307,7 @@ pico_tui_run(const pico_tui_options_t* opts)
         if (g_cont_flag) {
             g_cont_flag = 0;
             if (!g_term_raw_active) {
-                tui_enter_raw_screen(app.mouse_scroll_enabled);
+                tui_enter_raw_screen(app.mouse_scroll_enabled, !app.no_alt_screen);
             }
             tui_update_winsize(&app);
             app.dirty = true;
@@ -412,6 +413,7 @@ pico_tui_run(const pico_tui_options_t* opts)
     sb_free(&app.feedback_input);
     sb_free(&app.modal_filter);
     free(app.modal_items);
+    coding_hooks_run_session_end(app.workspace_root, app.session_id, "exit");
     coding_subagent_set_event_callback(NULL, NULL);
     coding_subagent_shutdown_all();
     csilk_json_free(app.history);

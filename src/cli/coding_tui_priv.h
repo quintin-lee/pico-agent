@@ -250,6 +250,7 @@ typedef struct {
     int           auto_compact_pct;
     bool          enable_bell;
     bool          mouse_scroll_enabled;
+    bool          no_alt_screen;
     bool          history_disabled;
     char          notify_cmd[512];
     char          pending_images[AI_VISION_MAX_IMAGES][PATH_MAX];
@@ -396,7 +397,7 @@ extern const char* tui_sandbox_backend_label(const tui_app_t* app);
 extern void tui_push_history(tui_app_t* app, const char* line);
 extern bool tui_shell_escape_single_quoted(const char* src, char* out, size_t cap);
 extern void tui_apply_mouse_scroll_seq(bool enabled);
-extern void tui_enter_raw_screen(bool enable_mouse_scroll);
+extern void tui_enter_raw_screen(bool enable_mouse_scroll, bool use_alt_screen);
 extern void tui_update_winsize(tui_app_t* app);
 
 /* ── Runtime callbacks ────────────────────────────────────────────────── */

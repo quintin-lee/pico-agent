@@ -636,6 +636,7 @@ pico_cli_run_execpolicy(int argc, char** argv)
     ai_approval_policy_t  approval = AI_APPROVAL_ON_REQUEST;
     bool                  has_approval = false;
     bool                  allow_network = false;
+    bool                  ignore_rules = false;
     bool                  json_out = false;
     ai_exec_policy_rule_t inline_rules[AI_MAX_EXEC_POLICY_RULES];
     size_t                inline_cnt = 0;
@@ -660,6 +661,8 @@ pico_cli_run_execpolicy(int argc, char** argv)
             has_approval = true;
         } else if (strcmp(a, "--allow-network") == 0) {
             allow_network = true;
+        } else if (strcmp(a, "--ignore-rules") == 0) {
+            ignore_rules = true;
         } else if (strcmp(a, "--json") == 0) {
             json_out = true;
         } else if ((strcmp(a, "--rules") == 0 || strcmp(a, "--rules-file") == 0) && i + 1 < argc) {
@@ -741,7 +744,12 @@ pico_cli_run_execpolicy(int argc, char** argv)
     }
 
     pico_coding_config_t cfg;
-    pico_coding_config_load(cwd, NULL, &cfg);
+    pico_coding_config_load_opts_t lopts = {0};
+    pico_coding_config_get_default_load_opts(&lopts);
+    if (ignore_rules) {
+        lopts.ignore_rules = true;
+    }
+    (void)pico_coding_config_load_ex(cwd, NULL, &lopts, &cfg, NULL, 0);
     if (!has_sandbox && cfg.has_sandbox) {
         sandbox = cfg.sandbox;
     }

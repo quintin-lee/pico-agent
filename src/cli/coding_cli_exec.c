@@ -1,3 +1,4 @@
+#include "cli/app_server_priv.h"
 #include "cli/coding_cli_priv.h"
 #include "cli/coding_config.h"
 #include "cli/coding_session.h"
@@ -490,6 +491,19 @@ pico_cli_run_exec(int argc, char** argv)
         free(schema_text);
     }
 
+    if (opts.remote_url && opts.remote_url[0]) {
+        int rrc = pico_remote_run_exec(opts.remote_url,
+                                       opts.remote_auth_token_env,
+                                       opts.model,
+                                       prompt,
+                                       opts.json_output,
+                                       opts.output_last_message);
+        csilk_json_free(parsed_output_schema);
+        free(schema_wrapped_prompt);
+        free(stdin_prompt);
+        return rrc;
+    }
+
     char err_buf[256] = {0};
     if (pico_local_runtime_init(opts.config_path, err_buf, sizeof(err_buf)) != 0) {
         fprintf(stderr, "FATAL: %s\n", err_buf[0] ? err_buf : "local runtime init failed");
@@ -500,7 +514,13 @@ pico_cli_run_exec(int argc, char** argv)
     }
 
     pico_coding_config_t cfg;
-    coding_cli_apply_layered_config(ws_real, &opts, &cfg);
+    if (coding_cli_apply_layered_config(ws_real, &opts, &cfg) != 0) {
+        csilk_json_free(parsed_output_schema);
+        free(schema_wrapped_prompt);
+        free(stdin_prompt);
+        pico_local_runtime_shutdown();
+        return 1;
+    }
 
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -634,6 +654,11 @@ pico_cli_run_exec(int argc, char** argv)
                           rc == 0 ? "ok" : "error",
                           stats.total_tokens,
                           last_msg ? last_msg : "");
+    coding_hooks_run_notification(ws_real,
+                                  session_id,
+                                  rc == 0 ? "turn_complete" : "turn_error",
+                                  "exec",
+                                  rc == 0 ? "Execution completed" : "Execution failed");
     if (cfg.notify_cmd[0]) {
         pico_cli_fire_notify(cfg.notify_cmd,
                              session_id,
@@ -755,6 +780,7 @@ pico_cli_run_exec(int argc, char** argv)
                            history);
     }
 
+    coding_hooks_run_session_end(ws_real, session_id, rc == 0 ? "exit" : "error");
     g_cli_codex_events = false;
     g_cli_verbose = false;
     g_cli_thread_id[0] = '\0';
@@ -880,7 +906,10 @@ pico_cli_run_review(int argc, char** argv)
     }
 
     pico_coding_config_t cfg;
-    coding_cli_apply_layered_config(ws_real, &opts, &cfg);
+    if (coding_cli_apply_layered_config(ws_real, &opts, &cfg) != 0) {
+        pico_local_runtime_shutdown();
+        return 1;
+    }
     /* Force read-only sandbox for code review */
     opts.sandbox = AI_SANDBOX_READ_ONLY;
 
@@ -977,6 +1006,12 @@ pico_cli_run_review(int argc, char** argv)
                           rc == 0 ? "ok" : "error",
                           0,
                           last_msg ? last_msg : "");
+    coding_hooks_run_notification(ws_real,
+                                  "",
+                                  rc == 0 ? "turn_complete" : "turn_error",
+                                  "review",
+                                  rc == 0 ? "Review completed" : "Review failed");
+    coding_hooks_run_session_end(ws_real, "", rc == 0 ? "exit" : "error");
     if (cfg.notify_cmd[0]) {
         pico_cli_fire_notify(cfg.notify_cmd,
                              "",
