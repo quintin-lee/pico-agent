@@ -338,7 +338,7 @@ app_srv_handle_command_exec(app_server_t* srv, const csilk_json_t* id_node, cons
                         sb,
                         allow_net,
                         timeout_ms,
-                        NULL,
+                        &srv->shutdown_requested,
                         NULL,
                         NULL,
                         &sres);

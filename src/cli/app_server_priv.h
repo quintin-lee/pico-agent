@@ -42,7 +42,7 @@ struct app_server_s {
     ai_sandbox_mode_t    sandbox;
     ai_approval_policy_t approval;
     bool                 enable_web_search;
-    bool                 shutdown_requested;
+    volatile bool        shutdown_requested;
 
     bool                 turn_running;
     pthread_t            turn_thread;
@@ -117,6 +117,7 @@ void app_srv_send_notification(app_server_t* srv, const char* method, csilk_json
 void app_srv_send_result_with_id(app_server_t* srv, const csilk_json_t* id_node, csilk_json_t* result);
 void app_srv_send_error_with_id(app_server_t* srv, const csilk_json_t* id_node, int code, const char* message);
 const char* app_srv_effective_sandbox_backend(ai_sandbox_mode_t sb);
+bool app_srv_dispatch_request(app_server_t* srv, const csilk_json_t* req);
 void app_srv_emit_session_compacted(app_server_t* srv, const char* session_id, const char* trigger, const char* strategy, size_t msgs_compacted, size_t tok_before, size_t tok_after, const char* summary);
 void app_srv_on_subagent_event(const char* event_type, const coding_subagent_info_t* info, const char* detail, void* udata);
 void app_srv_handle_initialize(app_server_t* srv, const csilk_json_t* id_node);

@@ -411,6 +411,7 @@ app_srv_handle_session_compact(app_server_t* srv, const csilk_json_t* id_node, c
     copts.keep_min_messages = 4;
     copts.allow_llm = use_llm;
     copts.run_hooks = true;
+    copts.cancel_token = &srv->shutdown_requested;
 
     coding_compact_result_t cres;
     memset(&cres, 0, sizeof(cres));
