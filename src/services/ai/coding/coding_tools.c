@@ -26,7 +26,10 @@ ai_tool_coding_is_coding_tool(const char* tool_name)
            strcmp(tool_name, "update_plan") == 0 ||
            strcmp(tool_name, "request_user_input") == 0 ||
            strcmp(tool_name, "list_mcp_resources") == 0 ||
-           strcmp(tool_name, "read_mcp_resource") == 0;
+           strcmp(tool_name, "read_mcp_resource") == 0 ||
+           strcmp(tool_name, "save_memory") == 0 ||
+           strcmp(tool_name, "list_memories") == 0 ||
+           strcmp(tool_name, "forget_memory") == 0;
 }
 
 void
@@ -581,6 +584,60 @@ ai_tool_coding_register_all(void)
             .is_coding_tool = true,
             .parallel_safe = true,
             .execute = coding_tool_exec_read_mcp_resource,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "content", "string", "Concise durable fact, preference, or repo convention to remember across sessions");
+        static const char* const k_scopes[] = {"workspace", "global"};
+        ai_schema_add_prop_enum(s, "scope", "Memory scope (default 'workspace')", k_scopes, 2);
+        ai_schema_add_prop(s, "category", "string", "Short category label (e.g. build, style, preference, workflow)");
+        ai_schema_add_prop(s, "pinned", "boolean", "Pin memory so it is prioritized in context (default false)");
+        ai_schema_add_required(s, "content");
+        ai_tool_t t = {
+            .name = "save_memory",
+            .description = "Save a concise durable preference or repo fact to local user memory (~/.pico-agent/memories/).",
+            .parameters_schema = s,
+            .permission = AI_PERM_WRITE,
+            .risk = AI_RISK_LOW,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = false,
+            .execute = coding_tool_exec_save_memory,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "include_global", "boolean", "Include global memories alongside workspace ones (default true)");
+        ai_tool_t t = {
+            .name = "list_memories",
+            .description = "List saved local cross-session memories for this workspace and globally.",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_READ_ONLY,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = true,
+            .execute = coding_tool_exec_list_memories,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "id", "string", "Memory entry ID to delete (e.g. mem_1234abcd)");
+        ai_schema_add_required(s, "id");
+        ai_tool_t t = {
+            .name = "forget_memory",
+            .description = "Delete a previously saved local memory entry by ID.",
+            .parameters_schema = s,
+            .permission = AI_PERM_WRITE,
+            .risk = AI_RISK_LOW,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = false,
+            .execute = coding_tool_exec_forget_memory,
         };
         ai_tool_register(&t);
     }

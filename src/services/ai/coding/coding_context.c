@@ -1,4 +1,5 @@
 #include "services/ai/coding/coding_context.h"
+#include "services/ai/coding/coding_memories.h"
 #include "services/ai/coding/coding_sandbox.h"
 
 #include <dirent.h>
@@ -509,6 +510,19 @@ static const char* k_coding_instructions =
     "- Use short bullet lists or compact Markdown only when structure aids readability; for simple answers, respond in 1-3 direct sentences.\n"
     "- For code changes, report only: changed file paths (`path:line` when relevant), what changed, and exact verification outcomes (omit sections with nothing to report).\n";
 
+static pthread_mutex_t s_mem_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool            s_memories_enabled = true;
+static int             s_memories_max_bytes = CODING_MEMORY_DEFAULT_MAX_BYTES;
+
+void
+coding_context_set_memories_config(bool enabled, int max_bytes)
+{
+    pthread_mutex_lock(&s_mem_cfg_lock);
+    s_memories_enabled = enabled;
+    s_memories_max_bytes = (max_bytes > 0) ? max_bytes : CODING_MEMORY_DEFAULT_MAX_BYTES;
+    pthread_mutex_unlock(&s_mem_cfg_lock);
+}
+
 char*
 coding_build_workspace_prompt(const char*          workspace_root,
                               ai_sandbox_mode_t    sandbox_mode,
@@ -643,6 +657,20 @@ coding_build_workspace_prompt(const char*          workspace_root,
     }
     if (coding_context_get_plan_mode()) {
         sb_append(&sb, coding_context_plan_mode_prompt());
+    }
+
+    bool mem_on = true;
+    int  mem_budget = CODING_MEMORY_DEFAULT_MAX_BYTES;
+    pthread_mutex_lock(&s_mem_cfg_lock);
+    mem_on = s_memories_enabled;
+    mem_budget = s_memories_max_bytes;
+    pthread_mutex_unlock(&s_mem_cfg_lock);
+    if (mem_on) {
+        char* mem_block = coding_memories_build_prompt(workspace_root, mem_budget);
+        if (mem_block && mem_block[0]) {
+            sb_append(&sb, mem_block);
+        }
+        free(mem_block);
     }
 
     /* Volatile per-turn environment snapshot placed at the end to preserve prefix caching */

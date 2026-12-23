@@ -50,6 +50,11 @@ const char* coding_context_plan_mode_prompt(void);
 void coding_context_get_personality(char* out, size_t cap);
 
 /**
+ * @brief Configure local cross-session memories prompt injection.
+ */
+void coding_context_set_memories_config(bool enabled, int max_bytes);
+
+/**
  * @brief Build Codex-style workspace system prompt block (OS, git branch/status,
  *        top-level tree, AGENTS.md / CLAUDE.md auto-load, instructions).
  * @return Heap-allocated string (caller frees).
