@@ -474,9 +474,10 @@ coding_resolve_path(const char* workspace_root,
 static pthread_once_t s_bwrap_once = PTHREAD_ONCE_INIT;
 static bool           s_bwrap_ok = false;
 static bool           s_bwrap_unshare_pid = false;
+static bool           s_bwrap_cap_drop = false;
 
 static bool
-run_bwrap_probe(bool with_unshare_pid)
+run_bwrap_probe(bool with_unshare_pid, bool with_cap_drop)
 {
     pid_t pid = fork();
     if (pid < 0) {
@@ -492,34 +493,27 @@ run_bwrap_probe(bool with_unshare_pid)
                 close(devnull);
             }
         }
+        const char* argv[16];
+        int         idx = 0;
+        argv[idx++] = "bwrap";
+        argv[idx++] = "--ro-bind";
+        argv[idx++] = "/";
+        argv[idx++] = "/";
         if (with_unshare_pid) {
-            char* const argv[] = {
-                (char*)"bwrap",
-                (char*)"--ro-bind",
-                (char*)"/",
-                (char*)"/",
-                (char*)"--dev",
-                (char*)"/dev",
-                (char*)"--proc",
-                (char*)"/proc",
-                (char*)"--unshare-pid",
-                (char*)"--",
-                (char*)"/bin/true",
-                NULL,
-            };
-            execvp("bwrap", argv);
-        } else {
-            char* const argv[] = {
-                (char*)"bwrap",
-                (char*)"--ro-bind",
-                (char*)"/",
-                (char*)"/",
-                (char*)"--",
-                (char*)"/bin/true",
-                NULL,
-            };
-            execvp("bwrap", argv);
+            argv[idx++] = "--dev";
+            argv[idx++] = "/dev";
+            argv[idx++] = "--proc";
+            argv[idx++] = "/proc";
+            argv[idx++] = "--unshare-pid";
         }
+        if (with_cap_drop) {
+            argv[idx++] = "--cap-drop";
+            argv[idx++] = "ALL";
+        }
+        argv[idx++] = "--";
+        argv[idx++] = "/bin/true";
+        argv[idx] = NULL;
+        execvp("bwrap", (char* const*)argv);
         _exit(127);
     }
     int status = 0;
@@ -529,8 +523,9 @@ run_bwrap_probe(bool with_unshare_pid)
 static void
 probe_bwrap_once(void)
 {
-    s_bwrap_ok = run_bwrap_probe(false);
-    s_bwrap_unshare_pid = s_bwrap_ok ? run_bwrap_probe(true) : false;
+    s_bwrap_ok = run_bwrap_probe(false, false);
+    s_bwrap_unshare_pid = s_bwrap_ok ? run_bwrap_probe(true, false) : false;
+    s_bwrap_cap_drop = s_bwrap_ok ? run_bwrap_probe(false, true) : false;
 }
 
 bool
@@ -545,6 +540,13 @@ coding_bwrap_unshare_pid_available(void)
 {
     pthread_once(&s_bwrap_once, probe_bwrap_once);
     return s_bwrap_unshare_pid;
+}
+
+bool
+coding_bwrap_cap_drop_available(void)
+{
+    pthread_once(&s_bwrap_once, probe_bwrap_once);
+    return s_bwrap_cap_drop;
 }
 
 static pthread_once_t s_landlock_once = PTHREAD_ONCE_INIT;
@@ -605,11 +607,12 @@ landlock_add_path(int ruleset_fd, const char* path, uint64_t access, uint64_t fi
 #endif
 
 bool
-coding_landlock_apply(const char*        workspace_root,
-                      const char* const* extra_writable_dirs,
-                      size_t             extra_writable_dir_count,
-                      ai_sandbox_mode_t  sandbox_mode,
-                      bool               allow_pty)
+coding_landlock_apply_ex(const char*        workspace_root,
+                         const char* const* extra_writable_dirs,
+                         size_t             extra_writable_dir_count,
+                         ai_sandbox_mode_t  sandbox_mode,
+                         bool               allow_pty,
+                         bool               allow_network)
 {
     if (sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS) {
         return true;
@@ -650,12 +653,28 @@ coding_landlock_apply(const char*        workspace_root,
     }
 #endif
 
-    struct landlock_ruleset_attr ruleset_attr;
+    struct {
+        uint64_t handled_access_fs;
+        uint64_t handled_access_net;
+    } ruleset_attr;
     memset(&ruleset_attr, 0, sizeof(ruleset_attr));
     ruleset_attr.handled_access_fs = fs_read | fs_write;
+    size_t attr_sz = sizeof(uint64_t);
+    if (abi >= 4 && !allow_network) {
+#ifndef PICO_LL_NET_BIND_TCP
+#define PICO_LL_NET_BIND_TCP    (1ULL << 0)
+#define PICO_LL_NET_CONNECT_TCP (1ULL << 1)
+#endif
+        ruleset_attr.handled_access_net = PICO_LL_NET_BIND_TCP | PICO_LL_NET_CONNECT_TCP;
+        attr_sz = sizeof(ruleset_attr);
+    }
 
-    int ruleset_fd = (int)syscall(
-        SYS_landlock_create_ruleset, &ruleset_attr, sizeof(ruleset_attr), 0);
+    int ruleset_fd = (int)syscall(SYS_landlock_create_ruleset, &ruleset_attr, attr_sz, 0);
+    if (ruleset_fd < 0 && attr_sz > sizeof(uint64_t)) {
+        /* Fallback to FS-only ruleset if kernel rejects net field */
+        ruleset_attr.handled_access_net = 0;
+        ruleset_fd = (int)syscall(SYS_landlock_create_ruleset, &ruleset_attr, sizeof(uint64_t), 0);
+    }
     if (ruleset_fd < 0) {
         return false;
     }
@@ -664,6 +683,7 @@ coding_landlock_apply(const char*        workspace_root,
     landlock_add_path(ruleset_fd, "/dev/null", fs_file_rw, file_mask);
     if (allow_pty) {
         landlock_add_path(ruleset_fd, "/dev/tty", fs_file_rw, file_mask);
+        landlock_add_path(ruleset_fd, "/dev/ptmx", fs_file_rw, file_mask);
         landlock_add_path(ruleset_fd, "/dev/pts", fs_read | fs_write, file_mask);
     }
     if (sandbox_mode == AI_SANDBOX_WORKSPACE_WRITE) {
@@ -691,8 +711,20 @@ coding_landlock_apply(const char*        workspace_root,
     (void)extra_writable_dirs;
     (void)extra_writable_dir_count;
     (void)allow_pty;
+    (void)allow_network;
     return false;
 #endif
+}
+
+bool
+coding_landlock_apply(const char*        workspace_root,
+                      const char* const* extra_writable_dirs,
+                      size_t             extra_writable_dir_count,
+                      ai_sandbox_mode_t  sandbox_mode,
+                      bool               allow_pty)
+{
+    return coding_landlock_apply_ex(
+        workspace_root, extra_writable_dirs, extra_writable_dir_count, sandbox_mode, allow_pty, true);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1152,13 +1184,22 @@ coding_shell_run_ex(const char*            workspace_root,
     char git_common_root[PATH_MAX];
     char git_hooks_path[PATH_MAX + 32];
     char git_config_path[PATH_MAX + 32];
+    char git_head_path[PATH_MAX + 32];
+    char git_file_path[PATH_MAX + 16];
     char git_common_hooks[PATH_MAX + 32];
     char git_common_config[PATH_MAX + 32];
     bool has_git_hooks = false;
     bool has_git_config = false;
+    bool has_git_head = false;
+    bool has_git_file = false;
     bool has_common_hooks = false;
     bool has_common_config = false;
     struct stat gst;
+    if (snprintf(git_file_path, sizeof(git_file_path), "%s/.git", root_real) <
+            (int)sizeof(git_file_path) &&
+        stat(git_file_path, &gst) == 0 && S_ISREG(gst.st_mode)) {
+        has_git_file = true;
+    }
     if (resolve_git_dir_for_root(
             root_real, git_dir_root, sizeof(git_dir_root), git_common_root, sizeof(git_common_root))) {
         if (snprintf(git_hooks_path, sizeof(git_hooks_path), "%s/hooks", git_dir_root) <
@@ -1170,6 +1211,11 @@ coding_shell_run_ex(const char*            workspace_root,
                 (int)sizeof(git_config_path) &&
             stat(git_config_path, &gst) == 0 && S_ISREG(gst.st_mode)) {
             has_git_config = true;
+        }
+        if (snprintf(git_head_path, sizeof(git_head_path), "%s/HEAD", git_dir_root) <
+                (int)sizeof(git_head_path) &&
+            stat(git_head_path, &gst) == 0 && S_ISREG(gst.st_mode)) {
+            has_git_head = true;
         }
         if (git_common_root[0]) {
             if (snprintf(git_common_hooks, sizeof(git_common_hooks), "%s/hooks", git_common_root) <
@@ -1207,6 +1253,18 @@ coding_shell_run_ex(const char*            workspace_root,
         }
     }
     bool use_unshare_pid = use_bwrap && coding_bwrap_unshare_pid_available();
+    bool use_cap_drop = use_bwrap && coding_bwrap_cap_drop_available();
+    if (sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS && !use_bwrap && !use_landlock) {
+        const char* strict_sb = getenv("PICO_AGENT_SANDBOX_STRICT");
+        if (strict_sb && strcmp(strict_sb, "1") == 0) {
+            snprintf(out_res->sandbox_backend, sizeof(out_res->sandbox_backend), "unavailable");
+            out_res->exit_code = -1;
+            out_res->stdout_buf = strdup("");
+            out_res->stderr_buf = strdup(
+                "sandbox backend unavailable (PICO_AGENT_SANDBOX_STRICT=1 refuses unsandboxed execution)");
+            return -1;
+        }
+    }
     if (sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS) {
         snprintf(out_res->sandbox_backend, sizeof(out_res->sandbox_backend), "danger-full-access");
     } else if (use_bwrap) {
@@ -1241,15 +1299,20 @@ coding_shell_run_ex(const char*            workspace_root,
     bool extra_has_agents[AI_MAX_EXTRA_WRITABLE_DIRS] = {false};
     for (size_t i = 0; i < extra_n; i++) {
         struct stat egst;
-        if (snprintf(extra_git_hooks[i], sizeof(extra_git_hooks[i]), "%s/.git/hooks", extra_real[i]) <
-                (int)sizeof(extra_git_hooks[i]) &&
-            stat(extra_git_hooks[i], &egst) == 0 && S_ISDIR(egst.st_mode)) {
-            extra_has_hooks[i] = true;
-        }
-        if (snprintf(extra_git_config[i], sizeof(extra_git_config[i]), "%s/.git/config", extra_real[i]) <
-                (int)sizeof(extra_git_config[i]) &&
-            stat(extra_git_config[i], &egst) == 0 && S_ISREG(egst.st_mode)) {
-            extra_has_config[i] = true;
+        char        egdir[PATH_MAX];
+        char        egcommon[PATH_MAX];
+        if (resolve_git_dir_for_root(
+                extra_real[i], egdir, sizeof(egdir), egcommon, sizeof(egcommon))) {
+            if (snprintf(extra_git_hooks[i], sizeof(extra_git_hooks[i]), "%s/hooks", egdir) <
+                    (int)sizeof(extra_git_hooks[i]) &&
+                stat(extra_git_hooks[i], &egst) == 0 && S_ISDIR(egst.st_mode)) {
+                extra_has_hooks[i] = true;
+            }
+            if (snprintf(extra_git_config[i], sizeof(extra_git_config[i]), "%s/config", egdir) <
+                    (int)sizeof(extra_git_config[i]) &&
+                stat(extra_git_config[i], &egst) == 0 && S_ISREG(egst.st_mode)) {
+                extra_has_config[i] = true;
+            }
         }
         if (snprintf(extra_pico_dir[i], sizeof(extra_pico_dir[i]), "%s/.pico-agent", extra_real[i]) <
                 (int)sizeof(extra_pico_dir[i]) &&
@@ -1337,6 +1400,10 @@ coding_shell_run_ex(const char*            workspace_root,
             if (use_unshare_pid) {
                 argv[idx++] = "--unshare-pid";
             }
+            if (use_cap_drop) {
+                argv[idx++] = "--cap-drop";
+                argv[idx++] = "ALL";
+            }
             if (!allow_network) {
                 argv[idx++] = "--unshare-net";
             }
@@ -1349,6 +1416,11 @@ coding_shell_run_ex(const char*            workspace_root,
                     argv[idx++] = extra_real[i];
                     argv[idx++] = extra_real[i];
                 }
+                if (has_git_file && idx + 3 < 180) {
+                    argv[idx++] = "--ro-bind";
+                    argv[idx++] = git_file_path;
+                    argv[idx++] = git_file_path;
+                }
                 if (has_git_hooks && idx + 3 < 180) {
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = git_hooks_path;
@@ -1358,6 +1430,11 @@ coding_shell_run_ex(const char*            workspace_root,
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = git_config_path;
                     argv[idx++] = git_config_path;
+                }
+                if (has_git_head && idx + 3 < 180) {
+                    argv[idx++] = "--ro-bind";
+                    argv[idx++] = git_head_path;
+                    argv[idx++] = git_head_path;
                 }
                 if (has_common_hooks && idx + 3 < 180) {
                     argv[idx++] = "--ro-bind";
@@ -1443,7 +1520,8 @@ coding_shell_run_ex(const char*            workspace_root,
             for (size_t i = 0; i < extra_n; i++) {
                 extra_ptrs[i] = extra_real[i];
             }
-            if (!coding_landlock_apply(root_real, extra_ptrs, extra_n, sandbox_mode, false)) {
+            if (!coding_landlock_apply_ex(
+                    root_real, extra_ptrs, extra_n, sandbox_mode, false, allow_network)) {
                 _exit(125);
             }
         }
@@ -1629,13 +1707,54 @@ coding_shell_run(const char*            workspace_root,
 }
 
 static bool
+has_unquoted_single_amp(const char* command)
+{
+    if (!command) {
+        return false;
+    }
+    char quote = 0;
+    for (const char* p = command; *p; p++) {
+        if (quote) {
+            if (*p == '\\' && quote == '"' && p[1]) {
+                p++;
+                continue;
+            }
+            if (*p == quote) {
+                quote = 0;
+            }
+            continue;
+        }
+        if (*p == '\\' && p[1]) {
+            p++;
+            continue;
+        }
+        if (*p == '\'' || *p == '"') {
+            quote = *p;
+            continue;
+        }
+        if (*p == '&') {
+            if (p[1] == '&' || (p > command && p[-1] == '&')) {
+                return true;
+            }
+            /* Skip fd redirection forms like 2>&1, >&2, <&0 */
+            if (p > command && (p[-1] == '>' || p[-1] == '<')) {
+                continue;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool
 command_has_shell_chaining(const char* command)
 {
     if (!command || !command[0]) {
         return false;
     }
-    return strpbrk(command, ";|`\n><") != NULL || strstr(command, "&&") != NULL ||
-           strstr(command, "||") != NULL || strstr(command, "$(") != NULL;
+    return strpbrk(command, ";|`\n><") != NULL || has_unquoted_single_amp(command) ||
+           strstr(command, "&&") != NULL || strstr(command, "||") != NULL ||
+           strstr(command, "$(") != NULL;
 }
 
 static void
@@ -1713,17 +1832,100 @@ normalize_leading_binary(const char* seg, char* out, size_t cap)
     if (!seg || !seg[0]) {
         return;
     }
-    const char* p = skip_leading_env_assignments(seg);
+    const char* p = seg;
+    /* Strip leading subshell/grouping tokens like `(rm -rf /)` or `{ ls; }` */
+    while (*p && (isspace((unsigned char)*p) || *p == '(' || *p == '{')) {
+        p++;
+    }
+    p = skip_leading_env_assignments(p);
     if (!p || !p[0]) {
         return;
     }
+    /* Collapse runs of whitespace and unquote/de-escape the leading command token */
+    char   tmp[2048];
+    size_t tpos = 0;
+    bool   in_lead = true;
+    char   quote = 0;
+    bool   prev_space = false;
+    for (const char* q = p; *q && tpos + 1 < sizeof(tmp); q++) {
+        if (in_lead) {
+            if (quote) {
+                if (*q == '\\' && quote == '"' && q[1]) {
+                    tmp[tpos++] = *++q;
+                    continue;
+                }
+                if (*q == quote) {
+                    quote = 0;
+                    continue;
+                }
+                tmp[tpos++] = *q;
+                continue;
+            }
+            if (*q == '\\' && q[1] && !isspace((unsigned char)q[1])) {
+                tmp[tpos++] = *++q;
+                continue;
+            }
+            if (*q == '\'' || *q == '"') {
+                quote = *q;
+                continue;
+            }
+            if (isspace((unsigned char)*q)) {
+                in_lead = false;
+                if (tpos > 0) {
+                    tmp[tpos++] = ' ';
+                    prev_space = true;
+                }
+                continue;
+            }
+            tmp[tpos++] = *q;
+        } else {
+            if (quote) {
+                if (*q == '\\' && quote == '"' && q[1]) {
+                    tmp[tpos++] = *q++;
+                    if (tpos + 1 < sizeof(tmp)) {
+                        tmp[tpos++] = *q;
+                    }
+                    continue;
+                }
+                if (*q == quote) {
+                    quote = 0;
+                }
+                tmp[tpos++] = *q;
+                prev_space = false;
+                continue;
+            }
+            if (*q == '\'' || *q == '"') {
+                quote = *q;
+                tmp[tpos++] = *q;
+                prev_space = false;
+                continue;
+            }
+            if (isspace((unsigned char)*q)) {
+                if (!prev_space) {
+                    tmp[tpos++] = ' ';
+                    prev_space = true;
+                }
+                continue;
+            }
+            tmp[tpos++] = *q;
+            prev_space = false;
+        }
+    }
+    while (tpos > 0 && tmp[tpos - 1] == ' ') {
+        tpos--;
+    }
+    tmp[tpos] = '\0';
+    if (!tmp[0]) {
+        return;
+    }
+
     /* Find end of first token */
-    const char* tok_end = p;
+    const char* tok_end = tmp;
     while (*tok_end && !isspace((unsigned char)*tok_end)) {
         tok_end++;
     }
     const char* slash = NULL;
-    for (const char* q = p; q < tok_end; q++) {
+    for (const char* q = tmp; q < tok_end; q++) {
         if (*q == '/') {
             slash = q;
         }
@@ -1737,7 +1939,7 @@ normalize_leading_binary(const char* seg, char* out, size_t cap)
             return;
         }
     }
-    snprintf(out, cap, "%s", p);
+    snprintf(out, cap, "%s", tmp);
 }
 
 static bool
@@ -1856,9 +2058,50 @@ unwrap_shell_wrapper(const char* seg, char* out, size_t cap, bool* out_was_shell
             }
             break;
         }
-        if (strcmp(tok, "nohup") == 0 || strcmp(tok, "command") == 0) {
+        if (strcmp(tok, "nohup") == 0 || strcmp(tok, "command") == 0 ||
+            strcmp(tok, "exec") == 0 || strcmp(tok, "time") == 0 ||
+            strcmp(tok, "setsid") == 0 || strcmp(tok, "stdbuf") == 0 ||
+            strcmp(tok, "eval") == 0 || strcmp(tok, "sudo") == 0) {
+            if (strcmp(tok, "stdbuf") == 0 || strcmp(tok, "sudo") == 0) {
+                char opt[128];
+                const char* save = p;
+                while (extract_next_shell_token(&p, opt, sizeof(opt))) {
+                    if (strcmp(opt, "--") == 0) {
+                        save = p;
+                        break;
+                    }
+                    if ((strcmp(tok, "sudo") == 0 &&
+                         (strcmp(opt, "-u") == 0 || strcmp(opt, "-g") == 0 ||
+                          strcmp(opt, "-C") == 0 || strcmp(opt, "-h") == 0)) ||
+                        (strcmp(tok, "stdbuf") == 0 &&
+                         (strcmp(opt, "-i") == 0 || strcmp(opt, "-o") == 0 ||
+                          strcmp(opt, "-e") == 0))) {
+                        char skip_arg[128];
+                        (void)extract_next_shell_token(&p, skip_arg, sizeof(skip_arg));
+                        save = p;
+                        continue;
+                    }
+                    if (opt[0] == '-') {
+                        save = p;
+                        continue;
+                    }
+                    p = save;
+                    break;
+                }
+            }
             while (*p && isspace((unsigned char)*p)) {
                 p++;
+            }
+            if (strcmp(tok, "eval") == 0 && *p) {
+                char inner_eval[2048];
+                if (extract_next_shell_token(&p, inner_eval, sizeof(inner_eval)) && inner_eval[0]) {
+                    snprintf(cur, sizeof(cur), "%s", inner_eval);
+                    unwrapped_any = true;
+                    if (out_was_shell_c) {
+                        *out_was_shell_c = true;
+                    }
+                    continue;
+                }
             }
             if (*p && *p != '-') {
                 snprintf(cur, sizeof(cur), "%s", p);
@@ -1959,6 +2202,12 @@ unwrap_shell_wrapper(const char* seg, char* out, size_t cap, bool* out_was_shell
                 }
             }
             if (saw_c) {
+                const char* save_c = p;
+                char        maybe_dd[16];
+                if (extract_next_shell_token(&p, maybe_dd, sizeof(maybe_dd)) &&
+                    strcmp(maybe_dd, "--") != 0) {
+                    p = save_c;
+                }
                 char inner[2048];
                 if (extract_next_shell_token(&p, inner, sizeof(inner)) && inner[0]) {
                     snprintf(cur, sizeof(cur), "%s", inner);
@@ -2060,9 +2309,9 @@ is_safe_readonly_command(const char* command)
     if (!command || !command[0]) {
         return false;
     }
-    /* Reject shell chaining / redirections / newlines as safe read-only. */
-    if (strpbrk(command, ";|><`$\n") != NULL || strstr(command, "&&") != NULL ||
-        strstr(command, "||") != NULL) {
+    /* Reject shell chaining / backgrounding / redirections / grouping / newlines as safe read-only. */
+    if (strpbrk(command, ";|><`$\n(){}") != NULL || has_unquoted_single_amp(command) ||
+        strstr(command, "&&") != NULL || strstr(command, "||") != NULL) {
         return false;
     }
     char norm[2048];
@@ -2311,6 +2560,9 @@ match_single_segment_locked(const char* seg, char* out_just, size_t just_cap)
                 } else if (q[0] == '|' && q[1] == '|') {
                     is_sep = true;
                     sep_len = 2;
+                } else if (*q == '&' && !(q > inner && (q[-1] == '>' || q[-1] == '<'))) {
+                    is_sep = true;
+                    sep_len = 1;
                 } else if (*q == ';' || *q == '|' || *q == '\n') {
                     is_sep = true;
                     sep_len = 1;
@@ -2431,6 +2683,9 @@ coding_exec_policy_match_rule_ex(const char* command,
             } else if (p[0] == '|' && p[1] == '|') {
                 is_sep = true;
                 sep_len = 2;
+            } else if (*p == '&' && !(p > command && (p[-1] == '>' || p[-1] == '<'))) {
+                is_sep = true;
+                sep_len = 1;
             } else if (*p == ';' || *p == '|' || *p == '\n') {
                 is_sep = true;
                 sep_len = 1;
@@ -3310,6 +3565,12 @@ coding_exec_policy_evaluate(const char*                  tool_name,
         }
 
         if (policy == AI_APPROVAL_NEVER) {
+            if (req_escalated && sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS) {
+                out->prefix_key[0] = '\0';
+                snprintf(out->reason,
+                         sizeof(out->reason),
+                         "require_escalated is forbidden under approval_policy=never");
+            }
             return;
         }
 

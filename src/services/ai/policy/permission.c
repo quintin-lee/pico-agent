@@ -26,10 +26,18 @@ ai_permission_get_level(const char* tool_name)
         return AI_PERM_WRITE;
     }
     if (strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "list_dir") == 0 ||
-        strcmp(tool_name, "search_files") == 0) {
+        strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "find_files") == 0 ||
+        strcmp(tool_name, "view_image") == 0 || strcmp(tool_name, "update_plan") == 0 ||
+        strcmp(tool_name, "request_user_input") == 0 || strcmp(tool_name, "shell_poll") == 0 ||
+        strcmp(tool_name, "shell_stop") == 0 || strcmp(tool_name, "list_agents") == 0 ||
+        strcmp(tool_name, "wait_agent") == 0 || strcmp(tool_name, "list_mcp_resources") == 0 ||
+        strcmp(tool_name, "read_mcp_resource") == 0) {
         return AI_PERM_READ;
     }
-    if (strcmp(tool_name, "apply_patch") == 0 || strcmp(tool_name, "shell_exec") == 0) {
+    if (strcmp(tool_name, "apply_patch") == 0 || strcmp(tool_name, "shell_exec") == 0 ||
+        strcmp(tool_name, "shell_start") == 0 || strcmp(tool_name, "delegate_task") == 0 ||
+        strcmp(tool_name, "spawn_agent") == 0 || strcmp(tool_name, "send_to_agent") == 0 ||
+        strcmp(tool_name, "close_agent") == 0) {
         return AI_PERM_WRITE;
     }
     if (strncmp(tool_name, "delete_", 7) == 0 ||

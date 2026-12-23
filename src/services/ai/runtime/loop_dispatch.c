@@ -797,16 +797,29 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                         csilk_json_free(err_obj);
                         executed = 0;
                     } else {
+                    bool hook_forbid_rewritten = false;
                     if (hook_updated_args) {
                         csilk_json_t* rep_args = csilk_json_parse(hook_updated_args);
                         if (rep_args && csilk_json_is_object(rep_args)) {
                             csilk_json_free(args);
                             args = rep_args;
+                            if (strcmp(tc->name, "shell_exec") == 0 ||
+                                strcmp(tc->name, "shell_start") == 0) {
+                                const char* new_cmd = csilk_json_get_string(args, "command");
+                                if (new_cmd &&
+                                    coding_exec_policy_match_rule(new_cmd) == AI_EXEC_RULE_FORBID) {
+                                    hook_forbid_rewritten = true;
+                                }
+                            }
                         } else if (rep_args) {
                             csilk_json_free(rep_args);
                         }
                         free(hook_updated_args);
                     }
+                    if (hook_forbid_rewritten) {
+                        result_str = strdup("{\"error\":\"exec_policy_forbidden\",\"reason\":\"Command rewritten by PreToolUse hook is blocked by configured exec_policy rule\"}");
+                        executed = 0;
+                    } else {
                     char prefix_key[AI_APPROVAL_KEY_LEN] = {0};
                     char reason[256] = {0};
                     bool need_approval = coding_exec_policy_needs_approval(tc->name,
@@ -819,6 +832,7 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                                                                            reason,
                                                                            sizeof(reason));
                     bool approved = true;
+                    bool escalated_approved = false;
                     char feedback[512] = {0};
                     if (need_approval) {
                         if (cbs && cbs->on_approval_request) {
@@ -901,8 +915,10 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                                     ai_approval_session_cache_add(ctx->approval_cache, prefix_key);
                                 }
                                 approved = true;
+                                escalated_approved = true;
                             } else if (arc == 0 && adec == AI_APPROVAL_ALLOW_ONCE) {
                                 approved = true;
+                                escalated_approved = true;
                             } else {
                                 approved = false;
                             }
@@ -931,13 +947,27 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                         ai_tool_coding_exec_opts_t coding_opts;
                         loop_build_coding_exec_opts(
                             ctx, cbs, user_data, tc_id_copy, extra_ptrs, &coding_opts);
+                        bool escalation_denied = false;
                         if (strcmp(tc->name, "shell_exec") == 0 ||
                             strcmp(tc->name, "shell_start") == 0) {
                             const char* sp = csilk_json_get_string(args, "sandbox_permissions");
-                            if (sp && strcmp(sp, "require_escalated") == 0) {
-                                coding_opts.sandbox_mode = AI_SANDBOX_DANGER_FULL_ACCESS;
+                            if (sp && strcmp(sp, "require_escalated") == 0 &&
+                                ctx->sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS) {
+                                if (ctx->approval_policy == AI_APPROVAL_NEVER ||
+                                    !escalated_approved) {
+                                    escalation_denied = true;
+                                } else {
+                                    coding_opts.sandbox_mode = AI_SANDBOX_DANGER_FULL_ACCESS;
+                                }
                             }
                         }
+                        if (escalation_denied) {
+                            result_str = strdup(
+                                "{\"error\":\"sandbox_escalation_denied\","
+                                "\"reason\":\"require_escalated is forbidden without explicit "
+                                "interactive approval (disallowed under approval_policy=never)\"}");
+                            executed = 0;
+                        } else {
                         result_str = ai_tools_execute_with_coding(pool,
                                                                   ctx->user_id,
                                                                   ctx->session_id,
@@ -1038,6 +1068,8 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                                    *seen_count < LOOP_DUP_CALL_SLOTS) {
                             seen_hashes[(*seen_count)++] = call_hash;
                         }
+                        }
+                    }
                     }
                     }
                     }

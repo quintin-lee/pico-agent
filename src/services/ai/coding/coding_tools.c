@@ -2702,11 +2702,25 @@ exec_shell_start(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
         free(initial_out);
         return ai_tool_json_error(err_buf[0] ? err_buf : "failed to start background process", 0);
     }
+    const char* sb_backend = "direct";
+    const char* forced_sb = getenv("PICO_AGENT_SANDBOX_BACKEND");
+    if (ctx->sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS) {
+        sb_backend = "danger-full-access";
+    } else if (forced_sb && strcasecmp(forced_sb, "landlock") == 0) {
+        sb_backend = coding_landlock_available() ? "landlock" : "direct";
+    } else if (forced_sb && strcasecmp(forced_sb, "direct") == 0) {
+        sb_backend = "direct";
+    } else if (coding_bwrap_available()) {
+        sb_backend = "bwrap";
+    } else if (coding_landlock_available()) {
+        sb_backend = "landlock";
+    }
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_bool(res, "ok", true);
     csilk_json_add_string(res, "proc_id", proc_id);
     csilk_json_add_bool(res, "running", running);
     csilk_json_add_bool(res, "tty", use_pty);
+    csilk_json_add_string(res, "sandbox_backend", sb_backend);
     csilk_json_add_number(res, "exit_code", (double)exit_code);
     csilk_json_add_string(res, "output", initial_out ? initial_out : "");
     free(initial_out);

@@ -56,6 +56,11 @@ int coding_resolve_path(const char* workspace_root,
 bool coding_bwrap_available(void);
 
 /**
+ * @brief Returns true if bubblewrap supports --cap-drop ALL in the current environment.
+ */
+bool coding_bwrap_cap_drop_available(void);
+
+/**
  * @brief Returns true if Linux Landlock LSM is supported by the running kernel.
  */
 bool coding_landlock_available(void);
@@ -64,6 +69,16 @@ bool coding_landlock_available(void);
  * @brief Returns the active Linux Landlock ABI version (0 if unsupported).
  */
 int coding_landlock_abi_version(void);
+
+/**
+ * @brief Apply Linux Landlock filesystem (and ABI v4+ TCP network) restrictions to the calling process.
+ */
+bool coding_landlock_apply_ex(const char*        workspace_root,
+                              const char* const* extra_writable_dirs,
+                              size_t             extra_writable_dir_count,
+                              ai_sandbox_mode_t  sandbox_mode,
+                              bool               allow_pty,
+                              bool               allow_network);
 
 /**
  * @brief Apply Linux Landlock filesystem restrictions to the calling process.

@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <termios.h>
@@ -335,6 +336,45 @@ coding_bg_proc_start_pty(const char*        workspace_root,
             (int)sizeof(root_agents_dir) &&
         stat(root_agents_dir, &gst) == 0 && S_ISDIR(gst.st_mode);
 
+    char extra_git_hooks[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
+    char extra_git_config[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
+    char extra_pico_dir[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
+    char extra_codex_dir[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
+    char extra_agents_dir[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
+    bool extra_has_hooks[AI_MAX_EXTRA_WRITABLE_DIRS] = {false};
+    bool extra_has_config[AI_MAX_EXTRA_WRITABLE_DIRS] = {false};
+    bool extra_has_pico[AI_MAX_EXTRA_WRITABLE_DIRS] = {false};
+    bool extra_has_codex[AI_MAX_EXTRA_WRITABLE_DIRS] = {false};
+    bool extra_has_agents[AI_MAX_EXTRA_WRITABLE_DIRS] = {false};
+    for (size_t i = 0; i < extra_n; i++) {
+        struct stat egst;
+        char        egdir[PATH_MAX];
+        char        egcommon[PATH_MAX];
+        if (coding_resolve_git_dirs(
+                extra_real[i], egdir, sizeof(egdir), egcommon, sizeof(egcommon))) {
+            extra_has_hooks[i] =
+                snprintf(extra_git_hooks[i], sizeof(extra_git_hooks[i]), "%s/hooks", egdir) <
+                    (int)sizeof(extra_git_hooks[i]) &&
+                stat(extra_git_hooks[i], &egst) == 0 && S_ISDIR(egst.st_mode);
+            extra_has_config[i] =
+                snprintf(extra_git_config[i], sizeof(extra_git_config[i]), "%s/config", egdir) <
+                    (int)sizeof(extra_git_config[i]) &&
+                stat(extra_git_config[i], &egst) == 0 && S_ISREG(egst.st_mode);
+        }
+        extra_has_pico[i] =
+            snprintf(extra_pico_dir[i], sizeof(extra_pico_dir[i]), "%s/.pico-agent", extra_real[i]) <
+                (int)sizeof(extra_pico_dir[i]) &&
+            stat(extra_pico_dir[i], &egst) == 0 && S_ISDIR(egst.st_mode);
+        extra_has_codex[i] =
+            snprintf(extra_codex_dir[i], sizeof(extra_codex_dir[i]), "%s/.codex", extra_real[i]) <
+                (int)sizeof(extra_codex_dir[i]) &&
+            stat(extra_codex_dir[i], &egst) == 0 && S_ISDIR(egst.st_mode);
+        extra_has_agents[i] =
+            snprintf(extra_agents_dir[i], sizeof(extra_agents_dir[i]), "%s/.agents", extra_real[i]) <
+                (int)sizeof(extra_agents_dir[i]) &&
+            stat(extra_agents_dir[i], &egst) == 0 && S_ISDIR(egst.st_mode);
+    }
+
     const char* forced_backend = getenv("PICO_AGENT_SANDBOX_BACKEND");
     bool        use_bwrap = false;
     bool        use_landlock = false;
@@ -350,6 +390,16 @@ coding_bg_proc_start_pty(const char*        workspace_root,
         }
     }
     bool use_unshare_pid = use_bwrap && coding_bwrap_unshare_pid_available();
+    bool use_cap_drop = use_bwrap && coding_bwrap_cap_drop_available();
+    if (sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS && !use_bwrap && !use_landlock) {
+        const char* strict_sb = getenv("PICO_AGENT_SANDBOX_STRICT");
+        if (strict_sb && strcmp(strict_sb, "1") == 0) {
+            set_err(err_buf,
+                    err_cap,
+                    "sandbox backend unavailable (PICO_AGENT_SANDBOX_STRICT=1 refuses unsandboxed execution)");
+            return -1;
+        }
+    }
 
     pthread_mutex_lock(&s_bg_lock);
     int slot_idx = -1;
@@ -455,10 +505,15 @@ coding_bg_proc_start_pty(const char*        workspace_root,
     if (pid < 0) {
         coding_shell_free_child_env(child_env);
         free(buf);
-        close(in_pipe[0]);
-        close(in_pipe[1]);
-        close(out_pipe[0]);
-        close(out_pipe[1]);
+        if (pty_ok) {
+            close(pty_master);
+            close(pty_slave);
+        } else {
+            close(in_pipe[0]);
+            close(in_pipe[1]);
+            close(out_pipe[0]);
+            close(out_pipe[1]);
+        }
         pthread_mutex_unlock(&s_bg_lock);
         set_err(err_buf, err_cap, "fork failed");
         return -1;
@@ -490,8 +545,14 @@ coding_bg_proc_start_pty(const char*        workspace_root,
             close(out_pipe[1]);
         }
 
+#ifdef __linux__
+        if (sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS) {
+            struct rlimit rl = {0, 0};
+            (void)setrlimit(RLIMIT_CORE, &rl);
+        }
+#endif
         if (use_bwrap) {
-            const char* argv[128];
+            const char* argv[224];
             int         idx = 0;
             argv[idx++] = "bwrap";
             argv[idx++] = "--die-with-parent";
@@ -508,6 +569,10 @@ coding_bg_proc_start_pty(const char*        workspace_root,
             if (use_unshare_pid) {
                 argv[idx++] = "--unshare-pid";
             }
+            if (use_cap_drop) {
+                argv[idx++] = "--cap-drop";
+                argv[idx++] = "ALL";
+            }
             if (!allow_network) {
                 argv[idx++] = "--unshare-net";
             }
@@ -515,51 +580,86 @@ coding_bg_proc_start_pty(const char*        workspace_root,
                 argv[idx++] = "--bind";
                 argv[idx++] = root_real;
                 argv[idx++] = root_real;
-                for (size_t i = 0; i < extra_n && idx + 3 < 110; i++) {
+                for (size_t i = 0; i < extra_n && idx + 3 < 150; i++) {
                     argv[idx++] = "--bind";
                     argv[idx++] = extra_real[i];
                     argv[idx++] = extra_real[i];
                 }
-                if (has_git_hooks && idx + 3 < 120) {
+                if (has_git_hooks && idx + 3 < 170) {
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = git_hooks_path;
                     argv[idx++] = git_hooks_path;
                 }
-                if (has_git_config && idx + 3 < 120) {
+                if (has_git_config && idx + 3 < 170) {
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = git_config_path;
                     argv[idx++] = git_config_path;
                 }
-                if (has_common_hooks && idx + 3 < 120) {
+                if (has_common_hooks && idx + 3 < 170) {
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = git_common_hooks;
                     argv[idx++] = git_common_hooks;
                 }
-                if (has_common_config && idx + 3 < 120) {
+                if (has_common_config && idx + 3 < 170) {
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = git_common_config;
                     argv[idx++] = git_common_config;
                 }
-                if (has_root_pico && idx + 3 < 120) {
+                if (has_root_pico && idx + 3 < 170) {
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = root_pico_dir;
                     argv[idx++] = root_pico_dir;
                 }
-                if (has_root_codex && idx + 3 < 120) {
+                if (has_root_codex && idx + 3 < 170) {
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = root_codex_dir;
                     argv[idx++] = root_codex_dir;
                 }
-                if (has_root_agents && idx + 3 < 120) {
+                if (has_root_agents && idx + 3 < 170) {
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = root_agents_dir;
                     argv[idx++] = root_agents_dir;
+                }
+                for (size_t i = 0; i < extra_n && idx + 15 < 215; i++) {
+                    if (extra_has_hooks[i]) {
+                        argv[idx++] = "--ro-bind";
+                        argv[idx++] = extra_git_hooks[i];
+                        argv[idx++] = extra_git_hooks[i];
+                    }
+                    if (extra_has_config[i]) {
+                        argv[idx++] = "--ro-bind";
+                        argv[idx++] = extra_git_config[i];
+                        argv[idx++] = extra_git_config[i];
+                    }
+                    if (extra_has_pico[i]) {
+                        argv[idx++] = "--ro-bind";
+                        argv[idx++] = extra_pico_dir[i];
+                        argv[idx++] = extra_pico_dir[i];
+                    }
+                    if (extra_has_codex[i]) {
+                        argv[idx++] = "--ro-bind";
+                        argv[idx++] = extra_codex_dir[i];
+                        argv[idx++] = extra_codex_dir[i];
+                    }
+                    if (extra_has_agents[i]) {
+                        argv[idx++] = "--ro-bind";
+                        argv[idx++] = extra_agents_dir[i];
+                        argv[idx++] = extra_agents_dir[i];
+                    }
                 }
             } else {
                 if (strncmp(root_real, "/tmp/", 5) == 0 || strcmp(root_real, "/tmp") == 0) {
                     argv[idx++] = "--ro-bind";
                     argv[idx++] = root_real;
                     argv[idx++] = root_real;
+                }
+                for (size_t i = 0; i < extra_n && idx + 3 < 170; i++) {
+                    if (strncmp(extra_real[i], "/tmp/", 5) == 0 ||
+                        strcmp(extra_real[i], "/tmp") == 0) {
+                        argv[idx++] = "--ro-bind";
+                        argv[idx++] = extra_real[i];
+                        argv[idx++] = extra_real[i];
+                    }
                 }
             }
             argv[idx++] = "--chdir";
@@ -578,7 +678,8 @@ coding_bg_proc_start_pty(const char*        workspace_root,
             for (size_t i = 0; i < extra_n; i++) {
                 extra_ptrs[i] = extra_real[i];
             }
-            if (!coding_landlock_apply(root_real, extra_ptrs, extra_n, sandbox_mode, pty_ok)) {
+            if (!coding_landlock_apply_ex(
+                    root_real, extra_ptrs, extra_n, sandbox_mode, pty_ok, allow_network)) {
                 _exit(125);
             }
         }
@@ -752,14 +853,25 @@ coding_bg_proc_poll(const char* proc_id,
     }
 
     if (stdin_data && stdin_data[0] && s->in_fd >= 0 && s->running) {
-        size_t len = strlen(stdin_data);
-        size_t off = 0;
+        size_t  len = strlen(stdin_data);
+        size_t  off = 0;
+        int64_t write_deadline = mono_ms() + 200;
         while (off < len) {
             ssize_t w = write(s->in_fd, stdin_data + off, len - off);
             if (w > 0) {
                 off += (size_t)w;
             } else if (w < 0 && errno == EINTR) {
                 continue;
+            } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                int64_t rem = write_deadline - mono_ms();
+                if (rem <= 0) {
+                    break;
+                }
+                struct pollfd wpfd = {.fd = s->in_fd, .events = POLLOUT, .revents = 0};
+                if (poll(&wpfd, 1, (int)rem) <= 0 ||
+                    (wpfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                    break;
+                }
             } else {
                 break;
             }
