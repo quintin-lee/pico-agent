@@ -31,6 +31,11 @@ if [[ -n "$PICO_SANITIZE_FLAGS" ]]; then
   SAN_FLAGS="-fsanitize=$PICO_SANITIZE_FLAGS -fno-omit-frame-pointer -g"
 fi
 
+C_STD_FLAG="-std=c23"
+if ! gcc -std=c23 -x c -fsyntax-only /dev/null >/dev/null 2>&1; then
+  C_STD_FLAG="-std=c2x"
+fi
+
 EXTRA_DB_LIBS=()
 if nm -u "$CSILK_BUILD_DIR/libcsilk-db.a" 2>/dev/null | grep -q 'PQconnectdb'; then
   EXTRA_DB_LIBS+=(-lpq)
@@ -41,7 +46,7 @@ echo "[1/4] Checking runner CLI help..."
 
 echo "[2/4] Compiling & running tests/test_runner_broker.c..."
 TEST_BIN="/tmp/pico-test-runner-broker"
-gcc -std=c23 -Wall -Wextra -D_GNU_SOURCE \
+gcc $C_STD_FLAG -Wall -Wextra -D_GNU_SOURCE \
   ${SAN_FLAGS} \
   -I"$ROOT/src" \
   -I"$CSILK_ROOT/include" \
