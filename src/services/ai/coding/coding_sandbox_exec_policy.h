@@ -18,7 +18,6 @@ bool coding_sandbox_exec_is_dangerous_command(const char* command);
 bool coding_sandbox_exec_is_safe_readonly_command(const char* command);
 
 bool coding_sandbox_exec_command_has_shell_chaining(const char* command);
-bool coding_sandbox_exec_extract_command_prefix(const char* command, char* out, size_t cap);
 
 #ifdef __cplusplus
 }
