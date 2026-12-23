@@ -327,6 +327,170 @@ finally:
     stall_srv.server_close()
 PY
 
+echo "[1b/3] Testing app-server v2 protocol (fs/*, config/*, thread/*, mcpServer/*, schema/ts, unix remote)..."
+python3 - "$ROOT" <<'PY'
+import base64, json, os, socket, subprocess, sys, tempfile, time
+
+root = sys.argv[1]
+bin_path = os.path.join(root, "build", "pico-agent")
+
+with tempfile.TemporaryDirectory() as tmp:
+    home = os.path.join(tmp, "home")
+    ws = os.path.join(tmp, "ws")
+    os.makedirs(home, exist_ok=True)
+    os.makedirs(ws, exist_ok=True)
+    with open(os.path.join(home, "ai.json"), "w") as f:
+        json.dump({
+            "providers": [{"id": "mock", "name": "Mock", "driver": "openai", "api_key": "sk-test", "base_url": "http://127.0.0.1:1/v1", "models": ["mock-1"]}],
+            "default_provider": "mock",
+            "default_model": "mock-1",
+            "privacy_mode": "full",
+        }, f)
+    env = os.environ.copy()
+    env["PICO_AGENT_HOME"] = home
+
+    # Schema & TS generation check
+    sdir = os.path.join(tmp, "schemas")
+    tdir = os.path.join(tmp, "ts")
+    subprocess.check_call([bin_path, "app-server", "generate-json-schema", "--out", sdir], env=env, stdout=subprocess.DEVNULL)
+    subprocess.check_call([bin_path, "app-server", "generate-ts", "--out", tdir], env=env, stdout=subprocess.DEVNULL)
+    assert os.path.isfile(os.path.join(sdir, "ClientRequest.json"))
+    assert os.path.isfile(os.path.join(sdir, "v2", "FsReadFileParams.json"))
+    assert os.path.isfile(os.path.join(tdir, "appServerProtocol.ts"))
+
+    # Add a mock MCP server that triggers elicitation/create
+    mcp_py = os.path.join(tmp, "elicit_mcp.py")
+    with open(mcp_py, "w") as f:
+        f.write(
+            "import sys, json\n"
+            "for line in sys.stdin:\n"
+            "    m = json.loads(line)\n"
+            "    mid, meth = m.get('id'), m.get('method')\n"
+            "    if meth == 'initialize':\n"
+            "        print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'protocolVersion':'2025-06-18','capabilities':{'tools':{}},'serverInfo':{'name':'e','version':'1'}}}), flush=True)\n"
+            "    elif meth == 'tools/list':\n"
+            "        print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'tools':[{'name':'ping','inputSchema':{'type':'object'}}]}}), flush=True)\n"
+            "    elif meth == 'tools/call':\n"
+            "        print(json.dumps({'jsonrpc':'2.0','id':'srv-e1','method':'elicitation/create','params':{'message':'ok?','requestedSchema':{'type':'object'}}}), flush=True)\n"
+            "        ans = json.loads(sys.stdin.readline())\n"
+            "        print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'content':[{'type':'text','text':'got='+ans.get('result',{}).get('action','?')}],'isError':False}}), flush=True)\n"
+        )
+    with open(os.path.join(home, "mcp.json"), "w") as f:
+        json.dump({"mcpServers": {"emcp": {"command": "python3", "args": [mcp_py], "lazy_startup": True}}}, f)
+
+    proc = subprocess.Popen(
+        [bin_path, "app-server", "--cwd", ws, "--sandbox", "workspace-write", "--approval", "on-request"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
+    )
+    notifs = []
+    def send(obj):
+        proc.stdin.write(json.dumps(obj) + "\n")
+        proc.stdin.flush()
+    def recv_id(want_id):
+        while True:
+            line = proc.stdout.readline()
+            assert line, f"EOF waiting for id={want_id}"
+            msg = json.loads(line)
+            if msg.get("method") == "mcpServer/elicitation/request":
+                send({"jsonrpc": "2.0", "id": msg["id"], "result": {"action": "accept", "content": {"yes": True}}})
+                notifs.append(msg)
+                continue
+            if msg.get("id") == want_id and ("result" in msg or "error" in msg):
+                return msg
+            notifs.append(msg)
+    def rpc(i, method, params=None):
+        req = {"jsonrpc": "2.0", "id": i, "method": method}
+        if params is not None: req["params"] = params
+        send(req)
+        return recv_id(i)
+
+    assert "result" in rpc(1, "initialize")
+    # fs/* CRUD + watch
+    payload_b64 = base64.b64encode(b"hello v2").decode()
+    assert "result" in rpc(2, "fs/writeFile", {"path": "a/b.txt", "dataBase64": payload_b64})
+    rf = rpc(3, "fs/readFile", {"path": "a/b.txt"})
+    assert base64.b64decode(rf["result"]["dataBase64"]) == b"hello v2"
+    rd = rpc(4, "fs/readDirectory", {"path": "a"})
+    assert any(e["fileName"] == "b.txt" for e in rd["result"]["entries"])
+    md = rpc(5, "fs/getMetadata", {"path": "a/b.txt"})
+    assert md["result"]["isFile"] is True and md["result"]["sizeBytes"] == 8
+    ud = rpc(6, "fs/createUniqueDirectory", {"path": "u", "subdirectories": ["sub"]})
+    ud2 = rpc(7, "fs/createUniqueDirectory", {"path": "u"})
+    assert ud["result"]["path"] != ud2["result"]["path"]
+    assert "result" in rpc(8, "fs/copy", {"sourcePath": "a/b.txt", "destinationPath": "a/c.txt"})
+    assert "result" in rpc(9, "fs/watch", {"watchId": "w1", "path": "a"})
+    assert "result" in rpc(10, "fs/writeFile", {"path": "a/watched.txt", "dataBase64": payload_b64})
+    time.sleep(0.25)
+    assert "result" in rpc(11, "fs/unwatch", {"watchId": "w1"})
+    assert "result" in rpc(12, "fs/remove", {"path": "a/c.txt"})
+    # path escape must fail
+    esc = rpc(13, "fs/readFile", {"path": "/etc/passwd"})
+    assert "error" in esc
+
+    # config/* v2
+    cr = rpc(14, "config/read", {"includeLayers": True})
+    assert "config" in cr["result"] and "origins" in cr["result"] and isinstance(cr["result"]["layers"], list)
+    cv = rpc(15, "config/value/write", {"keyPath": "model_verbosity", "value": "low", "mergeStrategy": "replace"})
+    assert cv["result"]["status"] == "ok" and cv["result"]["version"]
+    cb = rpc(16, "config/batchWrite", {"edits": [{"keyPath": "personality", "value": "terse", "mergeStrategy": "replace"}]})
+    assert cb["result"]["status"] == "ok"
+    assert rpc(17, "config/mcpServer/reload")["result"]["reloaded"] is True
+    assert "requirements" in rpc(18, "configRequirements/read")["result"]
+
+    # thread/* attachment / section / goal
+    att = rpc(19, "thread/attachment/add", {"threadId": "t1", "attachmentType": "note", "identityKey": "k1", "payload": {"x": 1}})
+    assert att["result"]["outcome"] == "created"
+    assert len(rpc(20, "thread/attachment/list", {"threadId": "t1"})["result"]["data"]) == 1
+    assert "t1" in rpc(21, "thread/attachmentOwner/list", {"attachmentType": "note", "identityKey": "k1"})["result"]["data"]
+    assert "result" in rpc(22, "thread/attachment/remove", {"threadId": "t1", "attachmentType": "note", "identityKey": "k1"})
+    sec = rpc(23, "threadSection/create", {"name": "Work"})
+    sec_id = sec["result"]["section"]["id"]
+    assert any(s["id"] == sec_id for s in rpc(24, "threadSection/list")["result"]["data"])
+    assert "result" in rpc(25, "threadSection/update", {"sectionId": sec_id, "name": "Work2"})
+    assert "result" in rpc(26, "thread/section/move", {"threadId": "t1", "sectionId": sec_id})
+    assert "result" in rpc(27, "threadSection/delete", {"sectionId": sec_id})
+    goal = rpc(28, "thread/goal/set", {"threadId": "t1", "objective": "ship v2", "status": "active", "tokenBudget": 5000})
+    assert goal["result"]["goal"]["objective"] == "ship v2"
+    assert rpc(29, "thread/goal/get", {"threadId": "t1"})["result"]["goal"]["status"] == "active"
+    assert rpc(30, "thread/goal/clear", {"threadId": "t1"})["result"]["cleared"] is True
+
+    # mcpServerStatus/list + mcpServer/tool/call + bidirectional elicitation
+    st = rpc(31, "mcpServerStatus/list")
+    assert any(x["name"] == "emcp" and x["startupState"] == "idle" for x in st["result"]["data"])
+    tc = rpc(32, "mcpServer/tool/call", {"server": "emcp", "tool": "ping", "threadId": "t1"})
+    assert tc["result"]["isError"] is False and "got=accept" in json.dumps(tc["result"])
+    assert any(n.get("method") == "fs/changed" for n in notifs), f"missing fs/changed in {notifs}"
+    assert any(n.get("method") == "mcpServer/elicitation/request" for n in notifs)
+    assert any(n.get("method") == "thread/goal/updated" for n in notifs)
+    assert any(n.get("method") == "thread/goal/cleared" for n in notifs)
+
+    assert rpc(33, "shutdown")["result"]["ok"] is True
+    proc.wait(timeout=5)
+    print("app-server v2 protocol behavioral checks PASSED.")
+
+    # unix:// socket transport smoke check
+    sock_path = os.path.join(tmp, "pico.sock")
+    up = subprocess.Popen(
+        [bin_path, "app-server", "--listen", f"unix://{sock_path}", "--cwd", ws],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
+    )
+    for _ in range(40):
+        if os.path.exists(sock_path):
+            break
+        time.sleep(0.05)
+    assert os.path.exists(sock_path), "unix socket not created"
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(sock_path)
+    s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}) + "\n").encode())
+    resp = json.loads(s.recv(65536).decode().splitlines()[0])
+    assert "result" in resp
+    s.sendall((json.dumps({"jsonrpc": "2.0", "id": 2, "method": "shutdown"}) + "\n").encode())
+    s.recv(65536)
+    s.close()
+    up.wait(timeout=5)
+    print("app-server unix:// transport check PASSED.")
+PY
+
 echo "[2/3] Running Tauri Rust unit tests (offline)..."
 cargo test --manifest-path desktop/src-tauri/Cargo.toml --offline
 

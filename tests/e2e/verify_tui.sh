@@ -379,6 +379,28 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     assert rc2c == 0, f"TUI after SIGCONT exited with {rc2c}"
     print("PTY Ctrl+Z suspend/resume test PASSED.")
 
+    # Test 2d: --no-alt-screen inline mode must NOT emit ?1049h / ?1049l
+    master2d, slave2d = pty.openpty()
+    set_winsize(slave2d, 24, 80)
+    proc2d = subprocess.Popen(
+        [f"{root}/build/pico-agent", "cli", "--cwd", root, "--no-alt-screen"],
+        stdin=slave2d,
+        stdout=slave2d,
+        stderr=slave2d,
+        close_fds=True,
+        preexec_fn=os.setsid,
+        env=env,
+    )
+    os.close(slave2d)
+    out2d = read_for(master2d, 0.5)
+    os.write(master2d, b"/exit\r")
+    out2d += read_for(master2d, 0.6)
+    os.close(master2d)
+    rc2d = proc2d.wait(timeout=5)
+    assert rc2d == 0, f"--no-alt-screen TUI exited with {rc2d}"
+    assert "\x1b[?1049h" not in out2d and "\x1b[?1049l" not in out2d, "--no-alt-screen must not emit alt-screen sequences"
+    print("PTY --no-alt-screen test PASSED.")
+
     # Test 3: `exec` inside a PTY must NOT enter TUI alternate screen!
     master3, slave3 = pty.openpty()
     set_winsize(slave3, 24, 80)
@@ -936,6 +958,31 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
         print("Codex CLI subcommands & exec automation PASSED.")
     finally:
         srv.shutdown()
+PY
+
+echo "[5b/6] Verifying Track 3 CLI flags (--strict-config, --ignore-user-config, --ignore-rules, --approve-for-me)..."
+python3 - "$ROOT" <<'PY'
+import json, os, subprocess, sys, tempfile
+root = sys.argv[1]
+bin_p = os.path.join(root, "build", "pico-agent")
+with tempfile.TemporaryDirectory() as tmp:
+    home = os.path.join(tmp, "home")
+    ws = os.path.join(tmp, "ws")
+    os.makedirs(home); os.makedirs(ws)
+    env = os.environ.copy()
+    env["PICO_AGENT_HOME"] = home
+    with open(os.path.join(home, "ai.json"), "w") as f:
+        json.dump({"providers":[{"id":"m","name":"M","driver":"openai","api_key":"sk","base_url":"http://127.0.0.1:1/v1","models":["m1"]}],"default_provider":"m","default_model":"m1"}, f)
+    with open(os.path.join(home, "config.json"), "w") as f:
+        json.dump({"bad_unknown_field": True, "exec_policy":[{"prefix":"echo","action":"forbid"}]}, f)
+    r_strict = subprocess.run([bin_p, "exec", "-C", ws, "--strict-config", "--config", os.path.join(home, "ai.json"), "hi"], env=env, capture_output=True, text=True)
+    assert r_strict.returncode != 0 and "bad_unknown_field" in (r_strict.stderr + r_strict.stdout), r_strict.stderr
+    r_ign_rules = subprocess.run([bin_p, "execpolicy", "check", "-C", ws, "--ignore-rules", "--json", "--", "echo", "hi"], env=env, capture_output=True, text=True)
+    assert r_ign_rules.returncode == 0 and json.loads(r_ign_rules.stdout)["matched_rule"] == "none", r_ign_rules.stdout
+    r_help = subprocess.run([bin_p, "exec", "--help"], env=env, capture_output=True, text=True)
+    for flag in ("--approve-for-me", "--strict-config", "--ignore-user-config", "--ignore-rules", "--remote"):
+        assert flag in r_help.stdout, f"missing {flag} in exec --help"
+    print("Track 3 CLI flags check PASSED.")
 PY
 
 echo "[6/6] Running E2E real-PTY + mock-LLM TUI suite..."
