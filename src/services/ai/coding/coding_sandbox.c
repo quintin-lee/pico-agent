@@ -3501,6 +3501,7 @@ coding_exec_policy_evaluate(const char*                  tool_name,
 
     if (strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "list_dir") == 0 ||
         strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "find_files") == 0 ||
+        strcmp(tool_name, "file_outline") == 0 ||
         strcmp(tool_name, "update_plan") == 0 || strcmp(tool_name, "shell_poll") == 0 ||
         strcmp(tool_name, "shell_stop") == 0 || strcmp(tool_name, "view_image") == 0 ||
         strcmp(tool_name, "delegate_task") == 0 ||

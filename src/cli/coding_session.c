@@ -2490,6 +2490,15 @@ pico_cli_format_tool_call(const char* name,
     } else if (strcmp(nm, "list_dir") == 0) {
         const char* path = csilk_json_get_string(args, "path");
         snprintf(out, cap, "%s", (path && path[0]) ? path : ".");
+    } else if (strcmp(nm, "file_outline") == 0) {
+        const csilk_json_t* paths = csilk_json_get_array(args, "paths");
+        size_t              pn = paths ? csilk_json_array_size(paths) : 0;
+        if (pn > 0) {
+            snprintf(out, cap, "%zu file(s)", pn);
+        } else {
+            const char* p = csilk_json_get_string(args, "path");
+            snprintf(out, cap, "%s", (p && p[0]) ? p : "");
+        }
     } else if (strcmp(nm, "search_files") == 0) {
         const char* pat = csilk_json_get_string(args, "pattern");
         const char* path = csilk_json_get_string(args, "path");
@@ -2637,6 +2646,9 @@ pico_cli_format_tool_result(const char* name,
                                 : 0;
         bool          tr = (csilk_json_get_bool(obj, "truncated") != 0);
         snprintf(out, cap, "%zu entries%s", cnt, tr ? " (truncated)" : "");
+    } else if (strcmp(nm, "file_outline") == 0) {
+        int64_t cnt = db_get_int(obj, "count");
+        snprintf(out, cap, "%lld file(s) outlined", (long long)cnt);
     } else if (strcmp(nm, "search_files") == 0) {
         csilk_json_t* matches = csilk_json_get(obj, "matches");
         size_t        cnt = (matches && csilk_json_is_array(matches))

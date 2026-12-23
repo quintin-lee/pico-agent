@@ -184,6 +184,7 @@ ai_risk_assess(const char* tool_name, const csilk_json_t* args)
     /* 1. 明确的极高风险工具（破坏性操作） */
     if (strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "list_dir") == 0 ||
         strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "find_files") == 0 ||
+        strcmp(tool_name, "file_outline") == 0 ||
         strcmp(tool_name, "view_image") == 0 || strcmp(tool_name, "update_plan") == 0 ||
         strcmp(tool_name, "list_agents") == 0 || strcmp(tool_name, "wait_agent") == 0 ||
         strcmp(tool_name, "list_mcp_resources") == 0 ||

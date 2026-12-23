@@ -2003,7 +2003,8 @@ tui_is_exploration_tool_entry(const tui_entry_t* e)
     return (strcmp(e->title, "read_file") == 0 ||
             strcmp(e->title, "list_dir") == 0 ||
             strcmp(e->title, "search_files") == 0 ||
-            strcmp(e->title, "find_files") == 0);
+            strcmp(e->title, "find_files") == 0 ||
+            strcmp(e->title, "file_outline") == 0);
 }
 
 static void*

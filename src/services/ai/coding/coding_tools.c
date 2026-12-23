@@ -2,6 +2,7 @@
 #include "services/ai/coding/coding_bg_proc.h"
 #include "services/ai/coding/coding_image.h"
 #include "services/ai/coding/coding_local_mcp.h"
+#include "services/ai/coding/coding_outline.h"
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai/coding/coding_subagent.h"
 #include "services/ai/runtime/loop.h"
@@ -1095,6 +1096,163 @@ exec_read_file_indentation(const char*         workspace_root,
     return ai_tool_json_serialize_free(res);
 }
 
+typedef struct {
+    int64_t start;
+    int64_t end;
+} line_range_t;
+
+static char*
+exec_read_file_ranges(const char*         workspace_root,
+                      const char*         resolved,
+                      FILE*               fp,
+                      const csilk_json_t* ranges_arr)
+{
+    size_t       rcnt = csilk_json_array_size(ranges_arr);
+    line_range_t ranges[16];
+    size_t       valid_n = 0;
+    for (size_t i = 0; i < rcnt && valid_n < 16; i++) {
+        const csilk_json_t* r = csilk_json_array_get(ranges_arr, i);
+        if (!r || !csilk_json_is_array(r) || csilk_json_array_size(r) < 2) {
+            continue;
+        }
+        int64_t s = (int64_t)csilk_json_int_value(csilk_json_array_get(r, 0));
+        int64_t e = (int64_t)csilk_json_int_value(csilk_json_array_get(r, 1));
+        if (s < 1) {
+            s = 1;
+        }
+        if (e < s) {
+            continue;
+        }
+        ranges[valid_n].start = s;
+        ranges[valid_n].end = e;
+        valid_n++;
+    }
+    if (valid_n == 0) {
+        fclose(fp);
+        return ai_tool_json_error("ranges must contain [start_line, end_line] pairs with 1 <= start <= end", 0);
+    }
+
+    char**  lines = NULL;
+    size_t* lens = NULL;
+    size_t  total = 0;
+    size_t  cap_arr = 0;
+    char*   line = NULL;
+    size_t  lcap = 0;
+    ssize_t llen = 0;
+    while ((llen = getline(&line, &lcap, fp)) >= 0) {
+        if (total >= cap_arr) {
+            size_t  ncap = (cap_arr == 0) ? 256 : cap_arr * 2;
+            char**  nl = (char**)realloc(lines, ncap * sizeof(char*));
+            size_t* nlen = (size_t*)realloc(lens, ncap * sizeof(size_t));
+            if (!nl || !nlen) {
+                if (nl) lines = nl;
+                if (nlen) lens = nlen;
+                free(line);
+                fclose(fp);
+                for (size_t i = 0; i < total; i++) free(lines[i]);
+                free(lines);
+                free(lens);
+                return ai_tool_json_error("out of memory reading file", 0);
+            }
+            lines = nl;
+            lens = nlen;
+            cap_arr = ncap;
+        }
+        lines[total] = (char*)malloc((size_t)llen + 1);
+        if (!lines[total]) {
+            free(line);
+            fclose(fp);
+            for (size_t i = 0; i < total; i++) free(lines[i]);
+            free(lines);
+            free(lens);
+            return ai_tool_json_error("out of memory reading file", 0);
+        }
+        memcpy(lines[total], line, (size_t)llen);
+        lines[total][llen] = '\0';
+        lens[total] = (size_t)llen;
+        total++;
+    }
+    free(line);
+    fclose(fp);
+
+    /* Sort ranges by start_line */
+    for (size_t i = 0; i + 1 < valid_n; i++) {
+        for (size_t j = i + 1; j < valid_n; j++) {
+            if (ranges[j].start < ranges[i].start) {
+                line_range_t tmp = ranges[i];
+                ranges[i] = ranges[j];
+                ranges[j] = tmp;
+            }
+        }
+    }
+
+    tbuf_t  out = {0};
+    int     emitted_lines = 0;
+    int     ranges_returned = 0;
+    bool    truncated = false;
+    for (size_t r = 0; r < valid_n; r++) {
+        if (ranges[r].start > (int64_t)total) {
+            continue;
+        }
+        if (emitted_lines >= 2000 || out.len >= READ_FILE_MAX_BYTES) {
+            truncated = true;
+            break;
+        }
+        int64_t s = ranges[r].start;
+        int64_t e = ranges[r].end;
+        if (e > (int64_t)total) {
+            e = (int64_t)total;
+        }
+        char hdr[64];
+        snprintf(hdr, sizeof(hdr), "--- lines %lld-%lld ---\n", (long long)s, (long long)e);
+        tb_append(&out, hdr);
+        ranges_returned++;
+        for (int64_t ln = s; ln <= e; ln++) {
+            if (emitted_lines >= 2000 || out.len >= READ_FILE_MAX_BYTES) {
+                truncated = true;
+                break;
+            }
+            size_t idx = (size_t)(ln - 1);
+            char   prefix[32];
+            snprintf(prefix, sizeof(prefix), "%lld: ", (long long)ln);
+            tb_append(&out, prefix);
+            if (lens[idx] > READ_FILE_MAX_LINE_BYTES) {
+                size_t cut = READ_FILE_MAX_LINE_BYTES;
+                while (cut > 0 && ((unsigned char)lines[idx][cut] & 0xC0) == 0x80) {
+                    cut--;
+                }
+                tb_append_n(&out, lines[idx], cut);
+                char note[64];
+                snprintf(note, sizeof(note), " ... [line truncated, %zu bytes total]\n", lens[idx]);
+                tb_append(&out, note);
+                truncated = true;
+            } else {
+                tb_append_n(&out, lines[idx], lens[idx]);
+                if (lens[idx] == 0 || lines[idx][lens[idx] - 1] != '\n') {
+                    tb_append_n(&out, "\n", 1);
+                }
+            }
+            emitted_lines++;
+        }
+    }
+
+    for (size_t i = 0; i < total; i++) {
+        free(lines[i]);
+    }
+    free(lines);
+    free(lens);
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_string(res, "path", make_relative_display(workspace_root, resolved));
+    csilk_json_add_string(res, "mode", "ranges");
+    csilk_json_add_number(res, "ranges_returned", (double)ranges_returned);
+    csilk_json_add_number(res, "total_lines", (double)total);
+    csilk_json_add_bool(res, "truncated", truncated);
+    csilk_json_add_string(res, "content", out.data ? out.data : "");
+    free(out.data);
+    return ai_tool_json_serialize_free(res);
+}
+
 static char*
 exec_read_file(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
 {
@@ -1154,6 +1312,11 @@ exec_read_file(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_
     if (fseeko(fp, 0, SEEK_SET) != 0) {
         fclose(fp);
         return ai_tool_json_error("failed to rewind file", 0);
+    }
+
+    const csilk_json_t* ranges_arr = csilk_json_get_array(args, "ranges");
+    if (ranges_arr && csilk_json_is_array(ranges_arr) && csilk_json_array_size(ranges_arr) > 0) {
+        return exec_read_file_ranges(ctx->workspace_root, resolved, fp, ranges_arr);
     }
 
     if (mode && strcasecmp(mode, "indentation") == 0) {
@@ -3553,6 +3716,86 @@ exec_read_mcp_resource(const ai_tool_t*         tool,
     return res;
 }
 
+static char*
+exec_file_outline(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+{
+    (void)tool;
+    const csilk_json_t* paths_arr = csilk_json_get_array(args, "paths");
+    const char*         single_path = csilk_json_get_string(args, "path");
+    int                 max_symbols = (int)db_get_int(args, "max_symbols");
+    if (max_symbols <= 0) {
+        max_symbols = 120;
+    }
+    if (max_symbols > 400) {
+        max_symbols = 400;
+    }
+
+    const char* paths[20];
+    size_t      path_count = 0;
+    if (paths_arr && csilk_json_is_array(paths_arr)) {
+        size_t n = csilk_json_array_size(paths_arr);
+        for (size_t i = 0; i < n && path_count < 20; i++) {
+            const csilk_json_t* it = csilk_json_array_get(paths_arr, i);
+            const char*         p = it ? csilk_json_string_value(it) : NULL;
+            if (p && p[0]) {
+                paths[path_count++] = p;
+            }
+        }
+    }
+    if (path_count == 0 && single_path && single_path[0]) {
+        paths[path_count++] = single_path;
+    }
+    if (path_count == 0) {
+        return ai_tool_json_error("paths (array of 1..20 file paths) or path is required", 0);
+    }
+
+    csilk_json_t* files_arr = csilk_json_array();
+    bool          allow_outside = (ctx->sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS);
+
+    for (size_t i = 0; i < path_count; i++) {
+        csilk_json_t* entry = csilk_json_object();
+        char          resolved[PATH_MAX];
+        char          err_buf[256] = {0};
+        if (coding_resolve_path_ex(ctx->workspace_root,
+                                   (const char* const*)ctx->extra_writable_dirs,
+                                   ctx->extra_writable_dir_count,
+                                   paths[i],
+                                   false,
+                                   allow_outside,
+                                   false,
+                                   resolved,
+                                   sizeof(resolved),
+                                   err_buf,
+                                   sizeof(err_buf)) != 0) {
+            csilk_json_add_string(entry, "path", paths[i]);
+            csilk_json_add_string(entry, "error", err_buf[0] ? err_buf : "invalid path");
+            csilk_json_array_append(files_arr, entry);
+            continue;
+        }
+        csilk_json_t* syms = NULL;
+        int           total_lines = 0;
+        bool          truncated = false;
+        if (coding_outline_file(
+                resolved, max_symbols, &syms, &total_lines, &truncated, err_buf, sizeof(err_buf)) !=
+            0) {
+            csilk_json_add_string(entry, "path", make_relative_display(ctx->workspace_root, resolved));
+            csilk_json_add_string(entry, "error", err_buf[0] ? err_buf : "outline failed");
+            csilk_json_array_append(files_arr, entry);
+            continue;
+        }
+        csilk_json_add_string(entry, "path", make_relative_display(ctx->workspace_root, resolved));
+        csilk_json_add_number(entry, "total_lines", (double)total_lines);
+        csilk_json_add_bool(entry, "truncated", truncated);
+        csilk_json_add_array(entry, "symbols", syms);
+        csilk_json_array_append(files_arr, entry);
+    }
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_array(res, "files", files_arr);
+    csilk_json_add_number(res, "count", (double)path_count);
+    return ai_tool_json_serialize_free(res);
+}
+
 /* -------------------------------------------------------------------------- */
 /* Registration                                                               */
 /* -------------------------------------------------------------------------- */
@@ -3565,6 +3808,7 @@ ai_tool_coding_is_coding_tool(const char* tool_name)
     }
     return strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "list_dir") == 0 ||
            strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "find_files") == 0 ||
+           strcmp(tool_name, "file_outline") == 0 ||
            strcmp(tool_name, "apply_patch") == 0 || strcmp(tool_name, "shell_exec") == 0 ||
            strcmp(tool_name, "shell_start") == 0 || strcmp(tool_name, "shell_poll") == 0 ||
            strcmp(tool_name, "shell_stop") == 0 || strcmp(tool_name, "view_image") == 0 ||
@@ -3598,11 +3842,22 @@ ai_tool_coding_register_all(void)
             ai_schema_add_prop(ind_s, "include_header", "boolean", "Include contiguous leading doc comments/attributes (default true)");
             ai_schema_add_prop(ind_s, "max_lines", "integer", "Maximum lines returned in indentation mode (default 200)");
             csilk_json_add_object(rprops, "indentation", ind_s);
+
+            csilk_json_t* ranges_prop = csilk_json_object();
+            csilk_json_add_string(ranges_prop, "type", "array");
+            csilk_json_add_string(ranges_prop, "description", "Optional list of [start_line, end_line] 1-based inclusive slices to read in one call (max 16)");
+            csilk_json_t* pair_schema = csilk_json_object();
+            csilk_json_add_string(pair_schema, "type", "array");
+            csilk_json_t* pair_item = csilk_json_object();
+            csilk_json_add_string(pair_item, "type", "integer");
+            csilk_json_add_object(pair_schema, "items", pair_item);
+            csilk_json_add_object(ranges_prop, "items", pair_schema);
+            csilk_json_add_object(rprops, "ranges", ranges_prop);
         }
         ai_schema_add_required(s, "path");
         ai_tool_t t = {
             .name = "read_file",
-            .description = "Read a text file in the workspace with 1-based line numbers (default 400 lines, max 2000 lines per call). For large files, prefer search_files to locate symbols or batch parallel read_file calls.",
+            .description = "Read a text file in the workspace with 1-based line numbers (default 400 lines, max 2000 lines per call). Supports multi-range slices via `ranges: [[s1,e1],[s2,e2]]`. For large files, prefer file_outline first.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
@@ -3682,6 +3937,31 @@ ai_tool_coding_register_all(void)
             .is_coding_tool = true,
             .parallel_safe = true,
             .execute = exec_find_files,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        csilk_json_t* props = csilk_json_get(s, "properties");
+        csilk_json_t* paths_prop = csilk_json_object();
+        csilk_json_add_string(paths_prop, "type", "array");
+        csilk_json_add_string(paths_prop, "description", "Array of 1..20 relative file paths to outline");
+        csilk_json_t* path_item = csilk_json_object();
+        csilk_json_add_string(path_item, "type", "string");
+        csilk_json_add_object(paths_prop, "items", path_item);
+        csilk_json_add_object(props, "paths", paths_prop);
+        ai_schema_add_prop(s, "path", "string", "Optional single file path shorthand");
+        ai_schema_add_prop(s, "max_symbols", "integer", "Maximum symbols per file (default 120, max 400)");
+        ai_tool_t t = {
+            .name = "file_outline",
+            .description = "Extract fast symbol/section line-range outlines for 1..20 files (C/C++/H, JS/TS/Vue/Svelte, Python, Go, Rust, Markdown, JSON) before ranged read_file calls.",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_READ_ONLY,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = true,
+            .execute = exec_file_outline,
         };
         ai_tool_register(&t);
     }
