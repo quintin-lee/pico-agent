@@ -19,6 +19,39 @@ static size_t          s_doc_max_bytes = 0;
 static char            s_doc_fallbacks[8][64];
 static size_t          s_doc_fallback_count = 0;
 static char            s_verbosity[16];
+static bool            s_plan_mode = false;
+
+void
+coding_context_set_plan_mode(bool enabled)
+{
+    pthread_mutex_lock(&s_ctx_ovr_lock);
+    s_plan_mode = enabled;
+    pthread_mutex_unlock(&s_ctx_ovr_lock);
+}
+
+bool
+coding_context_get_plan_mode(void)
+{
+    pthread_mutex_lock(&s_ctx_ovr_lock);
+    bool v = s_plan_mode;
+    pthread_mutex_unlock(&s_ctx_ovr_lock);
+    return v;
+}
+
+const char*
+coding_context_plan_mode_prompt(void)
+{
+    return "\n\n[COLLABORATION MODE: PLAN]\n"
+           "You are in Plan Mode (read-only exploration and design).\n"
+           "1. Explore the repository thoroughly with read-only tools before proposing changes.\n"
+           "2. If key requirements or design choices are ambiguous, ask focused questions via `request_user_input` when available.\n"
+           "3. Do NOT attempt file modifications (`apply_patch`) or mutating shell commands while in Plan Mode.\n"
+           "4. Present your final plan inside a `<proposed_plan>...</proposed_plan>` block containing:\n"
+           "   - Goal & scope\n"
+           "   - Exact files to modify/add\n"
+           "   - Ordered implementation steps & edge cases\n"
+           "   - Concrete verification commands\n";
+}
 
 void
 coding_context_set_doc_config(size_t max_bytes,
@@ -599,6 +632,9 @@ coding_build_workspace_prompt(const char*          workspace_root,
         sb_append(&sb, "\n[DEVELOPER INSTRUCTIONS]\n");
         sb_append(&sb, dev_inst);
         sb_append(&sb, "\n");
+    }
+    if (coding_context_get_plan_mode()) {
+        sb_append(&sb, coding_context_plan_mode_prompt());
     }
 
     /* Volatile per-turn environment snapshot placed at the end to preserve prefix caching */

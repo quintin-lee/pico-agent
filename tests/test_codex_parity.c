@@ -16,6 +16,7 @@
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/tools/dispatcher.h"
 #include "services/ai/tools/registry.h"
+#include "services/ai/tools/web_search_tool.h"
 #include "services/ai_tools.h"
 
 #include <assert.h>
@@ -1193,6 +1194,8 @@ test_commit4_git_ghost_undo_and_checkpoints(void)
     pico_undo_begin_turn_git(&undo, 2, "shell edits", ws);
     assert(undo.pending.is_git_snapshot == true);
     assert(strlen(undo.pending.ghost_tree) == 40);
+    /* Tool-level file snapshot may also exist; ghost restore must not duplicate it in summary */
+    pico_undo_snapshot_file(&undo, ws, "a.txt");
 
     /* Simulate shell_exec mutations (modify tracked, delete tracked, create untracked) */
     write_text(path_a, "modified-by-shell\n");
@@ -1211,6 +1214,9 @@ test_commit4_git_ghost_undo_and_checkpoints(void)
     int    restored = pico_undo_pop_and_restore(&undo, sum, sizeof(sum), &hlen);
     assert(restored >= 1);
     assert(hlen == 2);
+    /* a.txt must appear only once even though both ghost tree and file snapshot cover it */
+    const char* first_a = strstr(sum, "a.txt");
+    assert(first_a != NULL && strstr(first_a + 5, "a.txt") == NULL);
 
     FILE* fp = fopen(path_a, "rb");
     assert(fp != NULL);
@@ -1233,6 +1239,79 @@ test_commit4_git_ghost_undo_and_checkpoints(void)
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", ws);
     assert(system(cmd) == 0);
     printf("  [PASS] Commit 4 Git ghost-tree undo/rewind & checkpoint persistence\n");
+}
+
+static void
+test_commit6_plan_search_worktree(void)
+{
+    /* 1. True Plan collaboration mode prompt injection */
+    coding_context_set_plan_mode(true);
+    assert(coding_context_get_plan_mode() == true);
+    const char* pp = coding_context_plan_mode_prompt();
+    assert(pp != NULL && strstr(pp, "[COLLABORATION MODE: PLAN]") != NULL);
+    assert(strstr(pp, "<proposed_plan>") != NULL);
+    char* wp = coding_build_workspace_prompt(".", AI_SANDBOX_READ_ONLY, AI_APPROVAL_ON_REQUEST);
+    assert(wp != NULL && strstr(wp, "[COLLABORATION MODE: PLAN]") != NULL);
+    free(wp);
+    coding_context_set_plan_mode(false);
+    assert(coding_context_get_plan_mode() == false);
+
+    /* 2. Cached / disabled web search mode & TTL LRU cache */
+    ai_web_search_clear_cache();
+    ai_web_search_set_mode("disabled");
+    assert(strcmp(ai_web_search_get_mode(), "disabled") == 0);
+    const ai_tool_t* ws_tool = ai_tool_find("web_search");
+    if (ws_tool && ws_tool->execute) {
+        ai_tool_context_t tctx = {0};
+        csilk_json_t*     args = csilk_json_object();
+        csilk_json_add_string(args, "query", "codex parity test");
+        char* out = ws_tool->execute(ws_tool, &tctx, args);
+        assert(out != NULL && strstr(out, "disabled") != NULL);
+        free(out);
+        csilk_json_free(args);
+    }
+
+    ai_web_search_set_mode("cached");
+    assert(strcmp(ai_web_search_get_mode(), "cached") == 0);
+    assert(ai_web_search_cache_put_for_test("codex parity test", 5,
+                                            "{\"ok\":true,\"cached_marker\":1}") == 0);
+    char* hit = ai_web_search_cache_get_for_test("codex parity test", 5);
+    assert(hit != NULL && strstr(hit, "cached_marker") != NULL);
+    free(hit);
+    if (ws_tool && ws_tool->execute) {
+        ai_tool_context_t tctx = {0};
+        csilk_json_t*     args = csilk_json_object();
+        csilk_json_add_string(args, "query", "codex parity test");
+        csilk_json_add_number(args, "num_results", 5);
+        char* out = ws_tool->execute(ws_tool, &tctx, args);
+        assert(out != NULL && strstr(out, "cached_marker") != NULL);
+        free(out);
+        csilk_json_free(args);
+    }
+    ai_web_search_clear_cache();
+    assert(ai_web_search_cache_get_for_test("codex parity test", 5) == NULL);
+    ai_web_search_set_mode("live");
+
+    /* 3. Subagent worktree isolation schema exposure & struct fields */
+    coding_subagent_info_t info;
+    memset(&info, 0, sizeof(info));
+    assert(sizeof(info.worktree_path) > 0 && sizeof(info.worktree_diff_stat) > 0);
+    const ai_tool_t* dt = ai_tool_find("delegate_task");
+    const ai_tool_t* sa = ai_tool_find("spawn_agent");
+    if (dt && dt->parameters_schema) {
+        size_t sl = 0;
+        char*  ss = csilk_json_serialize(dt->parameters_schema, &sl);
+        assert(ss != NULL && strstr(ss, "isolation") != NULL && strstr(ss, "worktree") != NULL);
+        free(ss);
+    }
+    if (sa && sa->parameters_schema) {
+        size_t sl = 0;
+        char*  ss = csilk_json_serialize(sa->parameters_schema, &sl);
+        assert(ss != NULL && strstr(ss, "isolation") != NULL && strstr(ss, "worktree") != NULL);
+        free(ss);
+    }
+
+    printf("  [PASS] Commit 6 Plan mode, cached web search, and subagent worktree schema\n");
 }
 
 int
@@ -1258,6 +1337,7 @@ main(void)
     test_commit2_coding_fixes();
     test_commit3_toml_and_subagents();
     test_commit4_git_ghost_undo_and_checkpoints();
+    test_commit6_plan_search_worktree();
     printf("ALL CODEX PARITY PHASE 1, 2 & 3 TESTS PASSED.\n");
     return 0;
 }

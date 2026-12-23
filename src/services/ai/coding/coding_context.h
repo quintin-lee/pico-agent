@@ -38,6 +38,13 @@ void coding_context_set_doc_config(size_t max_bytes,
 void coding_context_set_verbosity(const char* verbosity);
 
 /**
+ * @brief Set or query true Plan collaboration mode (read-only + <proposed_plan> prompt).
+ */
+void coding_context_set_plan_mode(bool enabled);
+bool coding_context_get_plan_mode(void);
+const char* coding_context_plan_mode_prompt(void);
+
+/**
  * @brief Copy active personality label into out.
  */
 void coding_context_get_personality(char* out, size_t cap);

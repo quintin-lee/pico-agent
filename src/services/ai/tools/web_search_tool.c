@@ -306,6 +306,190 @@ wikipedia_opensearch(const char* query, size_t max_results, const volatile bool*
 /* 工具执行入口：web_search                                                    */
 /* -------------------------------------------------------------------------- */
 
+static pthread_mutex_t s_ws_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static char            s_ws_mode[16] = "live";
+
+#define WS_CACHE_MAX_ENTRIES 32
+#define WS_CACHE_TTL_SEC     900 /* 15 minutes */
+
+typedef struct {
+    bool    used;
+    char    key[512];
+    int64_t stored_at;
+    char*   json_result;
+} ws_cache_entry_t;
+
+static ws_cache_entry_t s_ws_cache[WS_CACHE_MAX_ENTRIES];
+
+void
+ai_web_search_set_mode(const char* mode)
+{
+    pthread_mutex_lock(&s_ws_cache_lock);
+    if (!mode || !mode[0] || strcasecmp(mode, "live") == 0) {
+        snprintf(s_ws_mode, sizeof(s_ws_mode), "live");
+    } else if (strcasecmp(mode, "cached") == 0) {
+        snprintf(s_ws_mode, sizeof(s_ws_mode), "cached");
+    } else if (strcasecmp(mode, "disabled") == 0) {
+        snprintf(s_ws_mode, sizeof(s_ws_mode), "disabled");
+    }
+    pthread_mutex_unlock(&s_ws_cache_lock);
+}
+
+const char*
+ai_web_search_get_mode(void)
+{
+    pthread_mutex_lock(&s_ws_cache_lock);
+    const char* m = s_ws_mode;
+    pthread_mutex_unlock(&s_ws_cache_lock);
+    return m;
+}
+
+void
+ai_web_search_clear_cache(void)
+{
+    pthread_mutex_lock(&s_ws_cache_lock);
+    for (int i = 0; i < WS_CACHE_MAX_ENTRIES; i++) {
+        free(s_ws_cache[i].json_result);
+        memset(&s_ws_cache[i], 0, sizeof(s_ws_cache[i]));
+    }
+    pthread_mutex_unlock(&s_ws_cache_lock);
+}
+
+static void
+ws_cache_make_key(const char* query, size_t num_results, char* out, size_t cap)
+{
+    snprintf(out, cap, "%zu:%s", num_results, query ? query : "");
+}
+
+static char*
+ws_cache_lookup(const char* query, size_t num_results)
+{
+    char    key[512];
+    ws_cache_make_key(query, num_results, key, sizeof(key));
+    int64_t now = (int64_t)time(NULL);
+    char*   hit = NULL;
+    pthread_mutex_lock(&s_ws_cache_lock);
+    for (int i = 0; i < WS_CACHE_MAX_ENTRIES; i++) {
+        if (!s_ws_cache[i].used) {
+            continue;
+        }
+        if (now - s_ws_cache[i].stored_at > WS_CACHE_TTL_SEC) {
+            free(s_ws_cache[i].json_result);
+            memset(&s_ws_cache[i], 0, sizeof(s_ws_cache[i]));
+            continue;
+        }
+        if (strcmp(s_ws_cache[i].key, key) == 0 && s_ws_cache[i].json_result) {
+            hit = strdup(s_ws_cache[i].json_result);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&s_ws_cache_lock);
+    return hit;
+}
+
+static void
+ws_cache_store(const char* query, size_t num_results, const char* json_result)
+{
+    if (!query || !query[0] || !json_result || !json_result[0]) {
+        return;
+    }
+    char key[512];
+    ws_cache_make_key(query, num_results, key, sizeof(key));
+    int64_t now = (int64_t)time(NULL);
+    pthread_mutex_lock(&s_ws_cache_lock);
+    int slot = -1;
+    int oldest = 0;
+    for (int i = 0; i < WS_CACHE_MAX_ENTRIES; i++) {
+        if (s_ws_cache[i].used && strcmp(s_ws_cache[i].key, key) == 0) {
+            slot = i;
+            break;
+        }
+        if (!s_ws_cache[i].used && slot < 0) {
+            slot = i;
+        }
+        if (s_ws_cache[i].stored_at < s_ws_cache[oldest].stored_at) {
+            oldest = i;
+        }
+    }
+    if (slot < 0) {
+        slot = oldest;
+    }
+    free(s_ws_cache[slot].json_result);
+    s_ws_cache[slot].used = true;
+    snprintf(s_ws_cache[slot].key, sizeof(s_ws_cache[slot].key), "%s", key);
+    s_ws_cache[slot].stored_at = now;
+    s_ws_cache[slot].json_result = strdup(json_result);
+    pthread_mutex_unlock(&s_ws_cache_lock);
+}
+
+int
+ai_web_search_cache_put_for_test(const char* query, size_t num_results, const char* json_result)
+{
+    ws_cache_store(query, num_results, json_result);
+    return 0;
+}
+
+char*
+ai_web_search_cache_get_for_test(const char* query, size_t num_results)
+{
+    return ws_cache_lookup(query, num_results);
+}
+
+static csilk_json_t*
+search_via_searxng(const char* base_url,
+                   const char* encoded_q,
+                   size_t      num_results,
+                   const volatile bool* cancel_token)
+{
+    if (!base_url || !base_url[0] || !encoded_q) {
+        return NULL;
+    }
+    char url[2048];
+    const char* sep = strchr(base_url, '?') ? "&" : "?";
+    if (snprintf(url, sizeof(url), "%s%sq=%s&format=json", base_url, sep, encoded_q) >=
+        (int)sizeof(url)) {
+        return NULL;
+    }
+    char*  body = NULL;
+    size_t body_len = 0;
+    long   http_code = 0;
+    if (mf_web_curl_http_get(url,
+                             DEFAULT_SEARCH_TIMEOUT_MS,
+                             "application/json",
+                             &body,
+                             &body_len,
+                             &http_code,
+                             cancel_token) != 0 ||
+        !body || http_code != 200) {
+        free(body);
+        return NULL;
+    }
+    csilk_json_t* doc = csilk_json_parse(body);
+    free(body);
+    const csilk_json_t* arr = doc ? csilk_json_get_array(doc, "results") : NULL;
+    if (!arr || !csilk_json_is_array(arr)) {
+        csilk_json_free(doc);
+        return NULL;
+    }
+    csilk_json_t* out = csilk_json_array();
+    size_t        n = csilk_json_array_size(arr);
+    for (size_t i = 0; i < n && csilk_json_array_size(out) < num_results; i++) {
+        const csilk_json_t* it = csilk_json_array_get(arr, i);
+        const char* title = it ? csilk_json_get_string(it, "title") : NULL;
+        const char* u = it ? csilk_json_get_string(it, "url") : NULL;
+        const char* sn = it ? csilk_json_get_string(it, "content") : NULL;
+        if (title && u && u[0]) {
+            csilk_json_t* r = csilk_json_object();
+            csilk_json_add_string(r, "title", title);
+            csilk_json_add_string(r, "url", u);
+            csilk_json_add_string(r, "snippet", sn ? sn : "");
+            csilk_json_array_append(out, r);
+        }
+    }
+    csilk_json_free(doc);
+    return out;
+}
+
 static char*
 exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
 {
@@ -325,6 +509,21 @@ exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
         num_results = (size_t)nr;
     }
 
+    char cur_mode[16];
+    pthread_mutex_lock(&s_ws_cache_lock);
+    snprintf(cur_mode, sizeof(cur_mode), "%s", s_ws_mode);
+    pthread_mutex_unlock(&s_ws_cache_lock);
+    if (strcmp(cur_mode, "disabled") == 0) {
+        return strdup("{\"error\":\"web_search_disabled\",\"message\":\"web_search is disabled by configuration\"}");
+    }
+    bool use_cache = (strcmp(cur_mode, "cached") == 0);
+    if (use_cache) {
+        char* hit = ws_cache_lookup(query, num_results);
+        if (hit) {
+            return hit;
+        }
+    }
+
     CURL* curl = curl_easy_init();
     if (!curl) {
         return strdup("{\"error\":\"internal_error\",\"message\":\"curl init failed\"}");
@@ -341,35 +540,47 @@ exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
         return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
     }
 
-    char search_url[2048];
-    int  slen = snprintf(search_url, sizeof(search_url), "https://www.bing.com/search?q=%s", encoded_q);
-    curl_free(encoded_q);
-    if (slen <= 0 || (size_t)slen >= sizeof(search_url)) {
-        return strdup("{\"error\":\"invalid_parameters\",\"message\":\"query is too long\"}");
-    }
-
-    char*  body = NULL;
-    size_t body_len = 0;
-    long   http_code = 0;
-    int    rc = mf_web_curl_http_get(search_url,
-                                  DEFAULT_SEARCH_TIMEOUT_MS,
-                                  "text/html,application/xhtml+xml",
-                                  &body,
-                                  &body_len,
-                                  &http_code,
-                                  cancel_token);
-
-    if (rc == -4 || (cancel_token && *cancel_token)) {
-        free(body);
-        return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
-    }
     csilk_json_t* results_arr = NULL;
-    if (rc == 0 && body && http_code == 200) {
-        results_arr = mf_bing_html_parse(body, num_results);
+    const char*   searx_url = getenv("PICO_AGENT_SEARCH_URL");
+    if (searx_url && searx_url[0]) {
+        results_arr = search_via_searxng(searx_url, encoded_q, num_results, cancel_token);
     }
-    free(body);
 
-    /* 若 Bing 未获取到结果，执行 Wikipedia OpenSearch 兜底 */
+    if (!results_arr || csilk_json_array_size(results_arr) == 0) {
+        if (results_arr) {
+            csilk_json_free(results_arr);
+            results_arr = NULL;
+        }
+        char search_url[2048];
+        int  slen =
+            snprintf(search_url, sizeof(search_url), "https://www.bing.com/search?q=%s", encoded_q);
+        if (slen <= 0 || (size_t)slen >= sizeof(search_url)) {
+            curl_free(encoded_q);
+            return strdup("{\"error\":\"invalid_parameters\",\"message\":\"query is too long\"}");
+        }
+        char*  body = NULL;
+        size_t body_len = 0;
+        long   http_code = 0;
+        int    rc = mf_web_curl_http_get(search_url,
+                                      DEFAULT_SEARCH_TIMEOUT_MS,
+                                      "text/html,application/xhtml+xml",
+                                      &body,
+                                      &body_len,
+                                      &http_code,
+                                      cancel_token);
+        if (rc == -4 || (cancel_token && *cancel_token)) {
+            free(body);
+            curl_free(encoded_q);
+            return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+        }
+        if (rc == 0 && body && http_code == 200) {
+            results_arr = mf_bing_html_parse(body, num_results);
+        }
+        free(body);
+    }
+    curl_free(encoded_q);
+
+    /* 若未获取到结果，执行 Wikipedia OpenSearch 兜底 */
     if (!results_arr || csilk_json_array_size(results_arr) == 0) {
         if (results_arr) {
             csilk_json_free(results_arr);
@@ -387,6 +598,7 @@ exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
     csilk_json_add_string(res, "query", query);
     size_t count = results_arr ? csilk_json_array_size(results_arr) : 0;
     csilk_json_add_number(res, "count", (double)count);
+    csilk_json_add_bool(res, "cached", false);
     if (results_arr) {
         csilk_json_add_array(res, "results", results_arr);
     } else {
@@ -395,6 +607,14 @@ exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
 
     size_t out_len = 0;
     char*  serialized = csilk_json_serialize(res, &out_len);
+    if (use_cache && count > 0) {
+        csilk_json_replace_object(res, "cached", csilk_json_bool(true));
+        char* cached_ser = csilk_json_serialize(res, NULL);
+        if (cached_ser) {
+            ws_cache_store(query, num_results, cached_ser);
+            free(cached_ser);
+        }
+    }
     csilk_json_free(res);
     return serialized;
 }

@@ -14,6 +14,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -51,6 +52,9 @@ typedef struct {
     bool                     enable_web_search;
     bool                     downgraded;
     bool                     auto_routed_role;
+    bool                     is_worktree;
+    char                     worktree_path[PATH_MAX];
+    char                     worktree_diff_stat[512];
     int64_t                  user_id;
     int                      depth;
     int                      max_depth;
@@ -422,6 +426,8 @@ slot_snapshot_info_locked(const subagent_slot_t* s, coding_subagent_info_t* out)
     snprintf(out->error, sizeof(out->error), "%s", s->error);
     out->downgraded = s->downgraded;
     out->auto_routed_role = s->auto_routed_role;
+    snprintf(out->worktree_path, sizeof(out->worktree_path), "%s", s->worktree_path);
+    snprintf(out->worktree_diff_stat, sizeof(out->worktree_diff_stat), "%s", s->worktree_diff_stat);
     out->started_at = s->started_at;
     out->updated_at = s->updated_at;
     out->finished_at = s->finished_at;
@@ -471,9 +477,121 @@ slot_append_log_locked(subagent_slot_t* s, const char* line)
     s->log_buf[s->log_len] = '\0';
 }
 
+static int
+sa_git_exec(const char* ws, char* const argv[], char* out_buf, size_t out_cap)
+{
+    if (out_buf && out_cap > 0) {
+        out_buf[0] = '\0';
+    }
+    int pfd[2] = {-1, -1};
+    if (out_buf && out_cap > 0 && pipe(pfd) != 0) {
+        return -1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        if (pfd[0] >= 0) {
+            close(pfd[0]);
+            close(pfd[1]);
+        }
+        return -1;
+    }
+    if (pid == 0) {
+        if (pfd[0] >= 0) {
+            close(pfd[0]);
+            dup2(pfd[1], STDOUT_FILENO);
+            close(pfd[1]);
+        } else {
+            int dn = open("/dev/null", O_WRONLY);
+            if (dn >= 0) {
+                dup2(dn, STDOUT_FILENO);
+                if (dn > STDERR_FILENO) {
+                    close(dn);
+                }
+            }
+        }
+        int de = open("/dev/null", O_WRONLY);
+        if (de >= 0) {
+            dup2(de, STDERR_FILENO);
+            if (de > STDERR_FILENO) {
+                close(de);
+            }
+        }
+        setenv("GIT_TERMINAL_PROMPT", "0", 1);
+        if (ws && ws[0] && chdir(ws) != 0) {
+            _exit(126);
+        }
+        execvp("git", argv);
+        _exit(127);
+    }
+    if (pfd[1] >= 0) {
+        close(pfd[1]);
+    }
+    if (pfd[0] >= 0 && out_buf && out_cap > 1) {
+        size_t pos = 0;
+        while (pos + 1 < out_cap) {
+            ssize_t n = read(pfd[0], out_buf + pos, out_cap - 1 - pos);
+            if (n > 0) {
+                pos += (size_t)n;
+            } else if (n < 0 && errno == EINTR) {
+                continue;
+            } else {
+                break;
+            }
+        }
+        out_buf[pos] = '\0';
+        close(pfd[0]);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) != pid) {
+        return -1;
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+static bool
+sa_create_worktree(const char* base_ws, char* out_wt_path, size_t cap)
+{
+    if (!base_ws || !base_ws[0] || !out_wt_path || cap == 0) {
+        return false;
+    }
+    char chk[32] = {0};
+    char* const chk_argv[] = {(char*)"git", (char*)"rev-parse", (char*)"--is-inside-work-tree", NULL};
+    if (sa_git_exec(base_ws, chk_argv, chk, sizeof(chk)) != 0 || strncmp(chk, "true", 4) != 0) {
+        return false;
+    }
+    char tmpl[] = "/tmp/pico-agent-wt-XXXXXX";
+    char* dir = mkdtemp(tmpl);
+    if (!dir) {
+        return false;
+    }
+    /* Remove empty placeholder dir so git worktree add can create it cleanly */
+    rmdir(dir);
+    char* const add_argv[] = {
+        (char*)"git", (char*)"worktree", (char*)"add", (char*)"--detach", dir, (char*)"HEAD", NULL};
+    if (sa_git_exec(base_ws, add_argv, NULL, 0) != 0) {
+        return false;
+    }
+    snprintf(out_wt_path, cap, "%s", dir);
+    return true;
+}
+
+static void
+sa_remove_worktree(const char* base_ws, const char* wt_path)
+{
+    if (!base_ws || !base_ws[0] || !wt_path || !wt_path[0]) {
+        return;
+    }
+    char* const rm_argv[] = {
+        (char*)"git", (char*)"worktree", (char*)"remove", (char*)"--force", (char*)wt_path, NULL};
+    (void)sa_git_exec(base_ws, rm_argv, NULL, 0);
+}
+
 static void
 slot_free_contents_locked(subagent_slot_t* s)
 {
+    if (s->is_worktree && s->worktree_path[0] && s->base_workspace_root[0]) {
+        sa_remove_worktree(s->base_workspace_root, s->worktree_path);
+    }
     for (size_t i = 0; i < AI_MAX_EXTRA_WRITABLE_DIRS; i++) {
         free(s->extra_writable_dirs[i]);
         s->extra_writable_dirs[i] = NULL;
@@ -2142,6 +2260,22 @@ run_subagent_turn(int                  slot_idx,
     pthread_mutex_lock(&s_sub_lock);
     s = &s_slots[slot_idx];
     if (s->used && s->generation == gen) {
+        if (s->is_worktree && s->worktree_path[0]) {
+            char st_buf[256] = {0};
+            char df_buf[256] = {0};
+            char* const st_argv[] = {(char*)"git", (char*)"status", (char*)"--short", NULL};
+            char* const df_argv[] = {(char*)"git", (char*)"diff", (char*)"--stat", NULL};
+            (void)sa_git_exec(s->worktree_path, st_argv, st_buf, sizeof(st_buf));
+            (void)sa_git_exec(s->worktree_path, df_argv, df_buf, sizeof(df_buf));
+            if (df_buf[0] || st_buf[0]) {
+                snprintf(s->worktree_diff_stat,
+                         sizeof(s->worktree_diff_stat),
+                         "%s",
+                         df_buf[0] ? df_buf : st_buf);
+            } else {
+                s->worktree_diff_stat[0] = '\0';
+            }
+        }
         bool was_cancelled =
             atomic_load(&s->cancel_flag) ||
             (is_sync && sync_cancel_token && *sync_cancel_token) ||
@@ -2511,6 +2645,15 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
              sizeof(s->base_workspace_root),
              "%s",
              opts->workspace_root ? opts->workspace_root : "");
+    if (opts->use_worktree && sub_sb != AI_SANDBOX_READ_ONLY && opts->workspace_root &&
+        opts->workspace_root[0]) {
+        char wt_dir[PATH_MAX] = {0};
+        if (sa_create_worktree(opts->workspace_root, wt_dir, sizeof(wt_dir))) {
+            s->is_worktree = true;
+            snprintf(s->worktree_path, sizeof(s->worktree_path), "%s", wt_dir);
+            snprintf(s->workspace_root, sizeof(s->workspace_root), "%s", wt_dir);
+        }
+    }
     for (size_t i = 0;
          i < opts->extra_writable_dir_count && i < AI_MAX_EXTRA_WRITABLE_DIRS;
          i++) {

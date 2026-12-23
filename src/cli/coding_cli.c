@@ -19,6 +19,7 @@
 #include "services/ai/policy/permission.h"
 #include "services/ai/runtime/loop.h"
 #include "services/ai/tools/registry.h"
+#include "services/ai/tools/web_search_tool.h"
 #include "services/ai_tools.h"
 
 #include <curl/curl.h>
@@ -470,6 +471,9 @@ apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_coding_config_t
                                   out_cfg->project_doc_fallback_filenames,
                                   out_cfg->project_doc_fallback_count);
     coding_context_set_verbosity(out_cfg->model_verbosity);
+    if (out_cfg->web_search_mode[0]) {
+        ai_web_search_set_mode(out_cfg->web_search_mode);
+    }
 
     if (!opts->provider && out_cfg->provider[0]) {
         opts->provider = out_cfg->provider;
@@ -511,9 +515,13 @@ typedef struct {
     const char*        workspace_root;
     pico_undo_stack_t* undo_stack;
     ai_runtime_stats_t last_stats;
+    int                item_seq;
     char*              accumulated;
     size_t             acc_len;
     size_t             acc_cap;
+    char*              thinking_acc;
+    size_t             think_len;
+    size_t             think_cap;
 } cli_stream_state_t;
 
 static bool g_cli_codex_events = false;
@@ -588,10 +596,42 @@ cli_on_text_chunk(const char* chunk, void* udata)
 }
 
 static void
+cli_next_item_id(cli_stream_state_t* st, char* out, size_t cap)
+{
+    int seq = st ? st->item_seq++ : 0;
+    snprintf(out, cap, "item_%d", seq);
+}
+
+static void
+cli_think_append(cli_stream_state_t* st, const char* chunk)
+{
+    if (!st || !chunk) {
+        return;
+    }
+    size_t clen = strlen(chunk);
+    if (st->think_len + clen + 1 > st->think_cap) {
+        size_t ncap = st->think_cap == 0 ? (clen + 1024) : (st->think_cap * 2 + clen);
+        char*  nb = (char*)realloc(st->thinking_acc, ncap);
+        if (!nb) {
+            return;
+        }
+        st->thinking_acc = nb;
+        st->think_cap = ncap;
+    }
+    memcpy(st->thinking_acc + st->think_len, chunk, clen);
+    st->think_len += clen;
+    st->thinking_acc[st->think_len] = '\0';
+}
+
+static void
 cli_on_thinking_chunk(const char* chunk, void* udata)
 {
     cli_stream_state_t* st = (cli_stream_state_t*)udata;
     if (st->json_output) {
+        if (st->codex_events) {
+            cli_think_append(st, chunk);
+            return;
+        }
         csilk_json_t* o = csilk_json_object();
         csilk_json_add_string(o, "content", chunk ? chunk : "");
         emit_ndjson_event("thinking", o);
@@ -599,6 +639,37 @@ cli_on_thinking_chunk(const char* chunk, void* udata)
         fprintf(stderr, "%s", chunk ? chunk : "");
         fflush(stderr);
     }
+}
+
+static void
+cli_add_codex_tool_started_fields(csilk_json_t* item, const char* name, const char* args_json)
+{
+    const char* itype = codex_item_type_for_tool(name);
+    csilk_json_t* parsed = (args_json && args_json[0]) ? csilk_json_parse(args_json) : NULL;
+    if (strcmp(itype, "command_execution") == 0) {
+        const char* cmd = (parsed && csilk_json_is_object(parsed))
+                              ? csilk_json_get_string(parsed, "command")
+                              : NULL;
+        csilk_json_add_string(item, "command", cmd ? cmd : "");
+        csilk_json_add_string(item, "aggregated_output", "");
+    } else if (strcmp(itype, "file_change") == 0) {
+        csilk_json_t* changes = csilk_json_array();
+        if (parsed && csilk_json_is_object(parsed)) {
+            const char* path = csilk_json_get_string(parsed, "path");
+            if (path && path[0]) {
+                csilk_json_t* ch = csilk_json_object();
+                csilk_json_add_string(ch, "path", path);
+                const bool del = csilk_json_get_bool(parsed, "delete");
+                csilk_json_add_string(ch, "kind", del ? "delete" : "update");
+                csilk_json_array_append(changes, ch);
+            }
+        }
+        csilk_json_add_object(item, "changes", changes);
+    } else {
+        csilk_json_add_string(item, "name", name ? name : "");
+        csilk_json_add_string(item, "arguments", args_json ? args_json : "");
+    }
+    csilk_json_free(parsed);
 }
 
 static void
@@ -614,10 +685,15 @@ cli_on_tool_call(const char* id, const char* name, const char* args_json, void* 
         if (st->codex_events) {
             csilk_json_t* o = csilk_json_object();
             csilk_json_t* item = csilk_json_object();
-            csilk_json_add_string(item, "id", id ? id : "");
+            char          item_id[64];
+            if (id && id[0]) {
+                snprintf(item_id, sizeof(item_id), "%s", id);
+            } else {
+                cli_next_item_id(st, item_id, sizeof(item_id));
+            }
+            csilk_json_add_string(item, "id", item_id);
             csilk_json_add_string(item, "type", codex_item_type_for_tool(name));
-            csilk_json_add_string(item, "name", name ? name : "");
-            csilk_json_add_string(item, "arguments", args_json ? args_json : "");
+            cli_add_codex_tool_started_fields(item, name, args_json);
             csilk_json_add_string(item, "status", "in_progress");
             csilk_json_add_object(o, "item", item);
             emit_ndjson_event("item.started", o);
@@ -641,6 +717,9 @@ cli_on_tool_output_chunk(const char* call_id, const char* stream, const char* ch
 {
     cli_stream_state_t* st = (cli_stream_state_t*)udata;
     if (st->json_output) {
+        if (st->codex_events) {
+            return;
+        }
         csilk_json_t* o = csilk_json_object();
         csilk_json_add_string(o, "call_id", call_id ? call_id : "");
         csilk_json_add_string(o, "stream", stream ? stream : "stdout");
@@ -657,6 +736,9 @@ cli_on_file_diff(const char* call_id, const char* path, const char* diff_text, v
 {
     cli_stream_state_t* st = (cli_stream_state_t*)udata;
     if (st->json_output) {
+        if (st->codex_events) {
+            return;
+        }
         csilk_json_t* o = csilk_json_object();
         csilk_json_add_string(o, "call_id", call_id ? call_id : "");
         csilk_json_add_string(o, "path", path ? path : "");
@@ -676,6 +758,41 @@ cli_on_plan_update(const char* call_id, const char* plan_json, void* udata)
         return;
     }
     if (st->json_output) {
+        if (st->codex_events) {
+            csilk_json_t* parsed = csilk_json_parse(plan_json);
+            csilk_json_t* items = csilk_json_array();
+            if (parsed && csilk_json_is_object(parsed)) {
+                const csilk_json_t* arr = csilk_json_get_array(parsed, "plan");
+                if (arr) {
+                    size_t n = csilk_json_array_size(arr);
+                    for (size_t i = 0; i < n; i++) {
+                        const csilk_json_t* it = csilk_json_array_get(arr, i);
+                        const char* step = it ? csilk_json_get_string(it, "step") : "";
+                        const char* status = it ? csilk_json_get_string(it, "status") : "";
+                        csilk_json_t* ti = csilk_json_object();
+                        csilk_json_add_string(ti, "text", step ? step : "");
+                        csilk_json_add_bool(ti, "completed",
+                                            status && strcmp(status, "completed") == 0);
+                        csilk_json_array_append(items, ti);
+                    }
+                }
+            }
+            csilk_json_free(parsed);
+            csilk_json_t* o = csilk_json_object();
+            csilk_json_t* item = csilk_json_object();
+            char item_id[64];
+            if (call_id && call_id[0]) {
+                snprintf(item_id, sizeof(item_id), "%s", call_id);
+            } else {
+                cli_next_item_id(st, item_id, sizeof(item_id));
+            }
+            csilk_json_add_string(item, "id", item_id);
+            csilk_json_add_string(item, "type", "todo_list");
+            csilk_json_add_object(item, "items", items);
+            csilk_json_add_object(o, "item", item);
+            emit_ndjson_event("item.completed", o);
+            return;
+        }
         csilk_json_t* o = csilk_json_object();
         csilk_json_add_string(o, "call_id", call_id ? call_id : "");
         csilk_json_t* parsed = csilk_json_parse(plan_json);
@@ -723,15 +840,82 @@ cli_on_tool_result(const char* id, const char* name, const char* result_json, vo
     }
     if (st->json_output) {
         if (st->codex_events) {
+            const char*   itype = codex_item_type_for_tool(name);
+            csilk_json_t* parsed = (result_json && result_json[0]) ? csilk_json_parse(result_json) : NULL;
             csilk_json_t* o = csilk_json_object();
             csilk_json_t* item = csilk_json_object();
-            csilk_json_add_string(item, "id", id ? id : "");
-            csilk_json_add_string(item, "type", codex_item_type_for_tool(name));
-            csilk_json_add_string(item, "name", name ? name : "");
+            char          item_id[64];
+            if (id && id[0]) {
+                snprintf(item_id, sizeof(item_id), "%s", id);
+            } else {
+                cli_next_item_id(st, item_id, sizeof(item_id));
+            }
+            csilk_json_add_string(item, "id", item_id);
+            csilk_json_add_string(item, "type", itype);
+            if (strcmp(itype, "command_execution") == 0) {
+                const char* cmd = (parsed && csilk_json_is_object(parsed))
+                                      ? csilk_json_get_string(parsed, "command")
+                                      : NULL;
+                const char* out_s = NULL;
+                if (parsed && csilk_json_is_object(parsed)) {
+                    out_s = csilk_json_get_string(parsed, "stdout");
+                    if (!out_s || !out_s[0]) {
+                        out_s = csilk_json_get_string(parsed, "output");
+                    }
+                    if (!out_s || !out_s[0]) {
+                        out_s = csilk_json_get_string(parsed, "stderr");
+                    }
+                }
+                int exit_code = is_err ? 1 : 0;
+                if (parsed && csilk_json_is_object(parsed) &&
+                    csilk_json_get(parsed, "exit_code") != NULL) {
+                    exit_code = (int)csilk_json_get_number(parsed, "exit_code");
+                }
+                csilk_json_add_string(item, "command", cmd ? cmd : "");
+                csilk_json_add_string(item, "aggregated_output", out_s ? out_s : summary);
+                csilk_json_add_number(item, "exit_code", (double)exit_code);
+            } else if (strcmp(itype, "file_change") == 0) {
+                csilk_json_t* changes = csilk_json_array();
+                if (parsed && csilk_json_is_object(parsed)) {
+                    const csilk_json_t* files = csilk_json_get_array(parsed, "files");
+                    if (files) {
+                        size_t nf = csilk_json_array_size(files);
+                        for (size_t i = 0; i < nf; i++) {
+                            const csilk_json_t* f = csilk_json_array_get(files, i);
+                            if (!f) {
+                                continue;
+                            }
+                            csilk_json_t* ch = csilk_json_object();
+                            const char* fp = csilk_json_get_string(f, "path");
+                            const char* fk = csilk_json_get_string(f, "action");
+                            if (!fk || !fk[0]) {
+                                fk = csilk_json_get_string(f, "kind");
+                            }
+                            csilk_json_add_string(ch, "path", fp ? fp : "");
+                            csilk_json_add_string(ch, "kind", fk && fk[0] ? fk : "update");
+                            csilk_json_array_append(changes, ch);
+                        }
+                    } else {
+                        const char* fp = csilk_json_get_string(parsed, "path");
+                        if (fp && fp[0]) {
+                            csilk_json_t* ch = csilk_json_object();
+                            csilk_json_add_string(ch, "path", fp);
+                            bool del = csilk_json_get_bool(parsed, "deleted");
+                            bool cre = csilk_json_get_bool(parsed, "created");
+                            csilk_json_add_string(ch, "kind", del ? "delete" : (cre ? "add" : "update"));
+                            csilk_json_array_append(changes, ch);
+                        }
+                    }
+                }
+                csilk_json_add_object(item, "changes", changes);
+            } else {
+                csilk_json_add_string(item, "name", name ? name : "");
+                csilk_json_add_string(item, "output", summary);
+            }
             csilk_json_add_string(item, "status", is_err ? "failed" : "completed");
-            csilk_json_add_string(item, "output", summary);
             csilk_json_add_object(o, "item", item);
             emit_ndjson_event("item.completed", o);
+            csilk_json_free(parsed);
         } else {
             csilk_json_t* o = csilk_json_object();
             csilk_json_add_string(o, "id", id ? id : "");
@@ -831,6 +1015,9 @@ cli_on_compact(const char* trigger,
 {
     cli_stream_state_t* st = (cli_stream_state_t*)udata;
     if (st->json_output) {
+        if (st->codex_events) {
+            return;
+        }
         csilk_json_t* o = csilk_json_object();
         csilk_json_add_string(o, "trigger", trigger ? trigger : "mid_turn");
         csilk_json_add_string(o, "strategy", strategy ? strategy : "heuristic");
@@ -859,6 +1046,9 @@ cli_on_retry(int attempt, int max_retries, int delay_ms, const char* reason, voi
 {
     cli_stream_state_t* st = (cli_stream_state_t*)udata;
     if (st->json_output) {
+        if (st->codex_events) {
+            return;
+        }
         csilk_json_t* o = csilk_json_object();
         csilk_json_add_number(o, "attempt", (double)attempt);
         csilk_json_add_number(o, "max_retries", (double)max_retries);
@@ -911,10 +1101,23 @@ cli_on_done(const ai_runtime_stats_t* stats, void* udata)
     }
     if (st->json_output) {
         if (st->codex_events) {
+            if (st->thinking_acc && st->thinking_acc[0]) {
+                csilk_json_t* ro = csilk_json_object();
+                csilk_json_t* ritem = csilk_json_object();
+                char          rid[64];
+                cli_next_item_id(st, rid, sizeof(rid));
+                csilk_json_add_string(ritem, "id", rid);
+                csilk_json_add_string(ritem, "type", "reasoning");
+                csilk_json_add_string(ritem, "text", st->thinking_acc);
+                csilk_json_add_object(ro, "item", ritem);
+                emit_ndjson_event("item.completed", ro);
+            }
             if (st->accumulated && st->accumulated[0]) {
                 csilk_json_t* mo = csilk_json_object();
                 csilk_json_t* item = csilk_json_object();
-                csilk_json_add_string(item, "id", "msg_final");
+                char          mid[64];
+                cli_next_item_id(st, mid, sizeof(mid));
+                csilk_json_add_string(item, "id", mid);
                 csilk_json_add_string(item, "type", "agent_message");
                 csilk_json_add_string(item, "text", st->accumulated);
                 csilk_json_add_object(mo, "item", item);
@@ -923,6 +1126,7 @@ cli_on_done(const ai_runtime_stats_t* stats, void* udata)
             csilk_json_t* o = csilk_json_object();
             csilk_json_t* usage = csilk_json_object();
             csilk_json_add_number(usage, "input_tokens", stats ? (double)stats->prompt_tokens : 0);
+            csilk_json_add_number(usage, "cached_input_tokens", 0);
             csilk_json_add_number(usage, "output_tokens", stats ? (double)stats->completion_tokens : 0);
             csilk_json_add_number(usage, "total_tokens", stats ? (double)stats->total_tokens : 0);
             csilk_json_add_object(o, "usage", usage);
@@ -1265,6 +1469,7 @@ run_single_turn(const char*                  workspace_root,
     }
 
     free(st.accumulated);
+    free(st.thinking_acc);
     ai_runtime_context_free(&rctx);
     return (status.code == AI_RUNTIME_ERR_OK) ? 0 : 1;
 }

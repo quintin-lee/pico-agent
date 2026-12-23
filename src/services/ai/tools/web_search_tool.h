@@ -6,6 +6,15 @@ extern "C" {
 #endif
 
 /**
+ * @brief Configure web search mode ("live" | "cached" | "disabled") and cache helpers.
+ */
+void ai_web_search_set_mode(const char* mode);
+const char* ai_web_search_get_mode(void);
+void ai_web_search_clear_cache(void);
+int  ai_web_search_cache_put_for_test(const char* query, size_t num_results, const char* json_result);
+char* ai_web_search_cache_get_for_test(const char* query, size_t num_results);
+
+/**
  * @brief 注册网络搜索 (web_search) 与网页深度阅读 (fetch_webpage) 工具
  */
 void ai_tool_web_search_register_all(void);

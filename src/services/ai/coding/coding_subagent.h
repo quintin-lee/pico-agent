@@ -113,6 +113,8 @@ typedef struct {
     char                     error[256];
     bool                     downgraded;
     bool                     auto_routed_role;
+    char                     worktree_path[PATH_MAX];
+    char                     worktree_diff_stat[512];
     int64_t                  started_at;
     int64_t                  updated_at;
     int64_t                  finished_at;
@@ -141,6 +143,7 @@ typedef struct {
     bool                 enable_web_search;
     bool                 background;
     bool                 fork_context;
+    bool                 use_worktree;
     const csilk_json_t*  parent_messages;
     /* Sync-only fields: NEVER used when background == true */
     const volatile bool* sync_cancel_token;

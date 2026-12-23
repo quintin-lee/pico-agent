@@ -2880,6 +2880,12 @@ subagent_info_to_json(const coding_subagent_info_t* info, const char* summary)
     if (info->downgraded) {
         csilk_json_add_bool(o, "downgraded", true);
     }
+    if (info->worktree_path[0]) {
+        csilk_json_add_string(o, "worktree_path", info->worktree_path);
+    }
+    if (info->worktree_diff_stat[0]) {
+        csilk_json_add_string(o, "worktree_diff_stat", info->worktree_diff_stat);
+    }
     csilk_json_add_bool(o, "auto_routed_role", info->auto_routed_role);
     if (info->error[0]) {
         csilk_json_add_string(o, "error", info->error);
@@ -2917,6 +2923,8 @@ exec_subagent_spawn_common(const ai_tool_context_t* ctx,
         max_turns = 30;
     }
 
+    const char* isolation = csilk_json_get_string(args, "isolation");
+    bool        use_worktree = (isolation && strcasecmp(isolation, "worktree") == 0);
     coding_subagent_spawn_opts_t sopts = {
         .user_id = (int)ctx->user_id,
         .task = task,
@@ -2940,6 +2948,7 @@ exec_subagent_spawn_common(const ai_tool_context_t* ctx,
         .enable_web_search = ctx->enable_web_search,
         .background = background,
         .fork_context = fork_context,
+        .use_worktree = use_worktree,
         .parent_messages = fork_context ? ctx->parent_messages : NULL,
         .sync_cancel_token = background ? NULL : ctx->cancel_token,
         .sync_tool_call_id = background ? NULL : ctx->tool_call_id,
@@ -3632,6 +3641,8 @@ ai_tool_coding_register_all(void)
         ai_schema_add_prop(s, "background", "boolean", "Run asynchronously in background (default false)");
         ai_schema_add_prop(s, "fork_context", "boolean", "Inherit recent parent conversation context (default false)");
         ai_schema_add_prop(s, "cwd", "string", "Optional workspace-relative subdirectory for the subagent");
+        static const char* const k_iso_d[] = {"none", "worktree"};
+        ai_schema_add_prop_enum(s, "isolation", "Optional isolation mode ('worktree' creates an isolated detached git worktree)", k_iso_d, 2);
         ai_schema_add_required(s, "task");
         ai_tool_t t = {
             .name = "delegate_task",
@@ -3660,6 +3671,8 @@ ai_tool_coding_register_all(void)
         ai_schema_add_prop(s, "fork_context", "boolean", "Inherit recent parent conversation context (default false)");
         ai_schema_add_prop(s, "cwd", "string", "Optional workspace-relative subdirectory");
         ai_schema_add_prop(s, "tools", "string", "Optional comma-separated tool allowlist override");
+        static const char* const k_iso_s[] = {"none", "worktree"};
+        ai_schema_add_prop_enum(s, "isolation", "Optional isolation mode ('worktree' creates an isolated detached git worktree)", k_iso_s, 2);
         ai_schema_add_required(s, "task");
         ai_tool_t t = {
             .name = "spawn_agent",

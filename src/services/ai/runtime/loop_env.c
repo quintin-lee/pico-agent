@@ -654,7 +654,20 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
                 ctx->runner_context[0] ? ctx->runner_context : NULL);
         } else if (ctx->workspace_root[0]) {
             ws_prompt = coding_build_workspace_prompt(
-                ctx->workspace_root, ctx->sandbox_mode, ctx->approval_policy);
+                ctx->workspace_root,
+                ctx->plan_mode ? AI_SANDBOX_READ_ONLY : ctx->sandbox_mode,
+                ctx->approval_policy);
+        }
+        if (ctx->plan_mode && ws_prompt &&
+            strstr(ws_prompt, "[COLLABORATION MODE: PLAN]") == NULL) {
+            const char* pp = coding_context_plan_mode_prompt();
+            size_t      wl = strlen(ws_prompt);
+            size_t      pl = strlen(pp);
+            char*       nb = (char*)realloc(ws_prompt, wl + pl + 1);
+            if (nb) {
+                memcpy(nb + wl, pp, pl + 1);
+                ws_prompt = nb;
+            }
         }
         if (!ctx->disable_tools && ctx->subagent_depth == 0 && loop_has_subagent_tools(env)) {
             coding_subagent_auto_mode_t eff_auto =

@@ -16,6 +16,7 @@
 #include "services/ai/coding/coding_types.h"
 #include "services/ai/model/provider.h"
 #include "services/ai/runtime/loop.h"
+#include "services/ai/tools/web_search_tool.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -839,6 +840,7 @@ typedef struct {
     time_t        turn_start_sec;
     int64_t       turn_started_ms;
     bool          enable_web_search;
+    bool          plan_mode;
     bool          enable_subagents;
     char          subagent_auto_mode[16];
     int           auto_compact_pct;
@@ -1352,12 +1354,15 @@ tui_cycle_mode(tui_app_t* app)
     if (app->sandbox == AI_SANDBOX_READ_ONLY) {
         app->sandbox = AI_SANDBOX_WORKSPACE_WRITE;
         app->approval = AI_APPROVAL_ON_REQUEST;
+        app->plan_mode = false;
     } else if (app->approval != AI_APPROVAL_NEVER) {
         app->sandbox = AI_SANDBOX_WORKSPACE_WRITE;
         app->approval = AI_APPROVAL_NEVER;
+        app->plan_mode = false;
     } else {
         app->sandbox = AI_SANDBOX_READ_ONLY;
         app->approval = AI_APPROVAL_ON_REQUEST;
+        app->plan_mode = true;
     }
     const char* label = (app->sandbox == AI_SANDBOX_READ_ONLY)
                             ? "Mode switched to PLAN (read-only + on-request)"
@@ -2249,6 +2254,7 @@ tui_turn_worker(void* arg)
     rctx.extra_writable_dir_count = app->extra_writable_dir_count;
     rctx.sandbox_mode = app->sandbox;
     rctx.approval_policy = app->approval;
+    rctx.plan_mode = app->plan_mode;
     rctx.approval_cache = &app->approval_cache;
     rctx.limits.max_iterations = app->max_turns > 0 ? app->max_turns : AI_CODING_DEFAULT_MAX_TURNS;
     rctx.limits.token_budget = 0;
@@ -2341,6 +2347,11 @@ tui_turn_worker(void* arg)
                      rctx.stats.iterations_done,
                      rctx.limits.max_iterations);
             tui_add_entry_locked(app, ENTRY_SYSTEM, "", bmsg);
+        } else if (app->plan_mode) {
+            tui_add_entry_locked(app,
+                                 ENTRY_SYSTEM,
+                                 "",
+                                 "Plan ready — press Shift+Tab or /mode edit to execute.");
         }
     } else if (!was_cancelled) {
         app->last_turn_failed = true;
@@ -3900,14 +3911,17 @@ tui_handle_slash(tui_app_t* app, const char* line)
         if (strcmp(m, "plan") == 0) {
             app->sandbox = AI_SANDBOX_READ_ONLY;
             app->approval = AI_APPROVAL_ON_REQUEST;
+            app->plan_mode = true;
             tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Mode set to PLAN (read-only + on-request)");
         } else if (strcmp(m, "edit") == 0) {
             app->sandbox = AI_SANDBOX_WORKSPACE_WRITE;
             app->approval = AI_APPROVAL_ON_REQUEST;
+            app->plan_mode = false;
             tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Mode set to EDIT (workspace-write + on-request)");
         } else if (strcmp(m, "auto") == 0 || strcmp(m, "yolo") == 0) {
             app->sandbox = AI_SANDBOX_WORKSPACE_WRITE;
             app->approval = AI_APPROVAL_NEVER;
+            app->plan_mode = false;
             tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Mode set to AUTO (workspace-write + never)");
         } else {
             tui_add_entry_locked(app, ENTRY_ERROR, "Error", "Unknown mode (expected: plan | edit | auto)");
@@ -4904,6 +4918,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
         pthread_mutex_lock(&app->state_lock);
         app->sandbox = AI_SANDBOX_READ_ONLY;
         app->approval = AI_APPROVAL_ON_REQUEST;
+        app->plan_mode = true;
         tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Mode set to PLAN (read-only + on-request)");
         pthread_mutex_unlock(&app->state_lock);
         app->dirty = true;
@@ -9138,6 +9153,9 @@ pico_tui_run(const pico_tui_options_t* opts)
                                    scfg.subagent_default_max_turns);
         coding_subagent_set_auto_mode(
             coding_subagent_auto_mode_from_string(app.subagent_auto_mode));
+        if (scfg.web_search_mode[0]) {
+            ai_web_search_set_mode(scfg.web_search_mode);
+        }
         if (scfg.tui_theme[0]) {
             const char* nc = getenv("NO_COLOR");
             if (!(nc && nc[0])) {
