@@ -28,6 +28,14 @@ Single-binary C23 backend (`serve` / `cli` / `exec` / `app-server` / `runner` / 
 ## 3. Coding and change conventions
 
 - **Strict C23 warnings**: the backend uses `-std=c23` and must keep zero new warnings under `-Wall -Wextra -Wpedantic -Wformat -Wformat-security -D_FORTIFY_SOURCE=2`.
+- **File size thresholds**: avoid oversized translation units and components.
+  - C files: **soft warning at 300 lines**, **mandatory split at 500 lines**.
+    - 300–500 lines: reviewer must justify why not split (e.g., single FSM, protocol codec table).
+    - > 500 lines: split into `*_internal.c` + `*_priv.h` + public header; isolate internal symbols.
+  - TypeScript/TSX files: **soft warning at 250 lines**, **mandatory split at 400 lines**.
+    - 250–400 lines: reviewer must justify (e.g., single page component, no reusable logic).
+    - > 400 lines: extract hooks, stores, sub-components, or utility modules.
+  - Rationale: C compilation-unit / symbol-visibility costs and TS hot-reload / type-inference performance both grow super-linearly with file size.
 - **Memory and cancellation safety**: when dealing with heap allocation, string parsing, file/process handles, multithreading or streaming callbacks, ensure all error paths release resources without leaks, avoid dangling raw pointers, and propagate cancellation correctly.
 - **Decoupled dependency paths**: `CMakeLists.txt` collects `src/*.c` via `file(GLOB_RECURSE ... CONFIGURE_DEPENDS)` and locates `csilk` / `csilk-ai` / `cmodel` via `cmake/Find*.cmake`; never hardcode absolute local dependency paths.
 - **Cross-platform protocol sync**: when changing HTTP APIs, SSE events or the `app-server` JSON-RPC protocol, check and update `web/src/api/types.ts`, `web/src/coding/localAgent.ts` and `desktop/src-tauri/src/` accordingly.
