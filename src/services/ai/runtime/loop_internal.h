@@ -232,3 +232,39 @@ bool loop_execute_budget_wrap(csilk_db_pool_t*              pool,
 void loop_stream_on_text_chunk(const char* chunk, void* user_data);
 
 void loop_stream_on_thinking_chunk(const char* chunk, void* user_data);
+
+/* -------------------------------------------------------------------------- */
+/* loop_retry.c 导出                                                          */
+/* -------------------------------------------------------------------------- */
+
+bool loop_is_cancelled(volatile bool* cancel_token);
+bool loop_is_timeout_error_msg(const char* emsg);
+int  loop_effective_max_retries(const ai_runtime_context_t* ctx);
+int  loop_chat_with_retry(csilk_ai_t*                   ai_inst,
+                          csilk_ai_chat_request_t*      req,
+                          csilk_ai_chat_response_t*     out_res,
+                          ai_runtime_context_t*         ctx,
+                          const loop_exec_env_t*        env,
+                          loop_stream_bridge_t*         bridge,
+                          const ai_runtime_callbacks_t* cbs,
+                          void*                         user_data,
+                          csilk_ai_message_t**          msgs_pptr,
+                          size_t*                       mc_ptr,
+                          bool                          allow_overflow_compact,
+                          int                           max_retries);
+
+/* -------------------------------------------------------------------------- */
+/* loop_dispatch.c 共享去重/缓存失效辅助（供 loop_dispatch_seq.c 使用）        */
+/* -------------------------------------------------------------------------- */
+
+uint64_t loop_dispatch_call_hash(const char* name, const char* args);
+bool     loop_dispatch_is_stateful_orchestration_tool(const char* name);
+bool     loop_dispatch_is_mutating_cache_invalidator(const char* name);
+int      loop_dispatch_call_seen(const uint64_t* hashes, size_t count, uint64_t h);
+
+/* -------------------------------------------------------------------------- */
+/* loop_env_setup.c 导出（供 loop_prepare_env 调用）                           */
+/* -------------------------------------------------------------------------- */
+
+void loop_env_resolve_tools(const ai_runtime_context_t* ctx, loop_exec_env_t* env);
+int  loop_env_build_messages(const ai_runtime_context_t* ctx, loop_exec_env_t* env);
