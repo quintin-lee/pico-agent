@@ -429,7 +429,9 @@ mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const c
         }
     }
 
+    mf_mcp_client_set_cancel_token(c, ctx->cancel_token);
     char* result = mf_mcp_client_call_tool(c, bare_tool, args_str, err, sizeof(err));
+    mf_mcp_client_set_cancel_token(c, NULL);
     free(args_str);
     int call_failed = (result == NULL) || (err[0] != '\0');
     /* stdio 池条目：成功归还复用，失败/超时直接销毁子进程防止响应错位；HTTP short-lived 直接 free */

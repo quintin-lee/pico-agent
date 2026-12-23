@@ -1371,6 +1371,7 @@ handle_turn_cancel(app_server_t* srv, const csilk_json_t* id_node)
     srv->turn_cancel = true;
     pthread_cond_broadcast(&srv->approval_cond);
     pthread_mutex_unlock(&srv->state_lock);
+    (void)coding_subagent_cancel("all", NULL, 0);
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_bool(res, "cancelled", true);
     send_result_with_id(srv, id_node, res);

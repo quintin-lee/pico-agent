@@ -171,7 +171,8 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
         if (!ctx->workspace_root[0]) {
             return strdup("{\"error\":\"local_mcp_disabled: no workspace configured\"}");
         }
-        char* mcp_res = coding_local_mcp_dispatch(ctx->workspace_root, tool_name, args);
+        char* mcp_res = coding_local_mcp_dispatch_cancel(
+            ctx->workspace_root, tool_name, args, ctx->cancel_token);
         return mcp_res ? mcp_res : strdup("{\"error\":\"empty local MCP tool result\"}");
     }
 

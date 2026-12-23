@@ -1,4 +1,5 @@
 #include "services/ai/tools/web_search_internal.h"
+#include "common/sse_async.h"
 #include <curl/curl.h>
 #include <ctype.h>
 #include <stdbool.h>
@@ -161,7 +162,8 @@ curl_cancel_progress_cb(
     (void)ultotal;
     (void)ulnow;
     curl_cancel_probe_t* probe = (curl_cancel_probe_t*)clientp;
-    if (probe && probe->cancel_token && *(probe->cancel_token)) {
+    if ((probe && probe->cancel_token && *(probe->cancel_token)) ||
+        mf_sse_async_current_is_closed()) {
         return 1; /* 非零中止传输（CURLE_ABORTED_BY_CALLBACK） */
     }
     return 0;

@@ -51,12 +51,27 @@ bool coding_hooks_matcher_matches(const char* matcher, const char* target);
  *        If out_updated_args_json is non-NULL and a hook returns {"updatedInput":{...}},
  *        *out_updated_args_json receives a heap-allocated JSON string (caller frees).
  */
+bool coding_hooks_run_pre_tool_ex_cancel(const char*          workspace_root,
+                                         const char*          tool_name,
+                                         const char*          args_json,
+                                         const volatile bool* cancel_token,
+                                         char**               out_updated_args_json,
+                                         char*                out_block_reason,
+                                         size_t               reason_cap);
+
 bool coding_hooks_run_pre_tool_ex(const char* workspace_root,
                                   const char* tool_name,
                                   const char* args_json,
                                   char**      out_updated_args_json,
                                   char*       out_block_reason,
                                   size_t      reason_cap);
+
+bool coding_hooks_run_pre_tool_cancel(const char*          workspace_root,
+                                      const char*          tool_name,
+                                      const char*          args_json,
+                                      const volatile bool* cancel_token,
+                                      char*                out_block_reason,
+                                      size_t               reason_cap);
 
 /**
  * @brief Run all PreToolUse hooks before executing a tool.

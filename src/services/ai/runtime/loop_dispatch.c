@@ -373,6 +373,9 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
 
         /* 1. 主线程保序预评估 (Pre-evaluation & Policy Check) */
         for (size_t t = 0; t < chunk_calls; t++) {
+            if (ctx->cancel_token && *ctx->cancel_token) {
+                break;
+            }
             csilk_ai_tool_call_t* tc = &tool_calls[offset + t];
             tasks[t].call_idx = offset + t;
             tasks[t].user_id = ctx->user_id;
@@ -501,11 +504,12 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
             }
             if (!tasks[t].result_str && ctx->enable_coding_tools) {
                 char block_reason[512] = {0};
-                if (!coding_hooks_run_pre_tool(ctx->workspace_root,
-                                               tasks[t].tool_name,
-                                               tasks[t].raw_arguments,
-                                               block_reason,
-                                               sizeof(block_reason))) {
+                if (!coding_hooks_run_pre_tool_cancel(ctx->workspace_root,
+                                                      tasks[t].tool_name,
+                                                      tasks[t].raw_arguments,
+                                                      ctx->cancel_token,
+                                                      block_reason,
+                                                      sizeof(block_reason))) {
                     csilk_json_t* err_obj = csilk_json_object();
                     csilk_json_add_string(err_obj, "error", "blocked_by_hook");
                     csilk_json_add_string(err_obj,
@@ -561,7 +565,7 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
                     batch_mutated = true;
                 }
                 ai_runtime_limits_record_tool_call(&ctx->stats, 1);
-                if (ctx->enable_coding_tools) {
+                if (ctx->enable_coding_tools && !(ctx->cancel_token && *ctx->cancel_token)) {
                     coding_hooks_run_post_tool(ctx->workspace_root,
                                                tasks[t].tool_name,
                                                tasks[t].raw_arguments,
@@ -780,12 +784,13 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                     } else {
                     char  hook_block[512] = {0};
                     char* hook_updated_args = NULL;
-                    if (!coding_hooks_run_pre_tool_ex(ctx->workspace_root,
-                                                      tc->name,
-                                                      tc->arguments,
-                                                      &hook_updated_args,
-                                                      hook_block,
-                                                      sizeof(hook_block))) {
+                    if (!coding_hooks_run_pre_tool_ex_cancel(ctx->workspace_root,
+                                                             tc->name,
+                                                             tc->arguments,
+                                                             ctx->cancel_token,
+                                                             &hook_updated_args,
+                                                             hook_block,
+                                                             sizeof(hook_block))) {
                         free(hook_updated_args);
                         csilk_json_t* err_obj = csilk_json_object();
                         csilk_json_add_string(err_obj, "error", "blocked_by_hook");
@@ -1161,7 +1166,7 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                 }
                 csilk_json_free(sres);
             }
-            if (ctx->enable_coding_tools) {
+            if (ctx->enable_coding_tools && !(ctx->cancel_token && *ctx->cancel_token)) {
                 coding_hooks_run_post_tool(ctx->workspace_root,
                                            tc->name,
                                            tc->arguments,

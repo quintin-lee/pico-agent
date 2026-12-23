@@ -486,6 +486,10 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
     }
     const char* key = has_resolved_key ? resolved_key : "dummy";
     env->ai_inst = csilk_ai_new(dname, key, env->prov->base_url[0] ? env->prov->base_url : NULL);
+    if (ai_cmodel_driver_supported(dname)) {
+        env->cmodel_client = ai_cmodel_client_create(
+            dname, key, env->prov->base_url[0] ? env->prov->base_url : NULL);
+    }
     explicit_bzero(resolved_key, sizeof(resolved_key));
     if (!env->ai_inst) {
         ai_runtime_status_set(&status,
@@ -956,6 +960,10 @@ loop_cleanup_env(loop_exec_env_t* env)
 {
     if (!env) {
         return;
+    }
+    if (env->cmodel_client) {
+        ai_cmodel_client_destroy(env->cmodel_client);
+        env->cmodel_client = NULL;
     }
     if (env->ai_inst) {
         csilk_ai_free(env->ai_inst);

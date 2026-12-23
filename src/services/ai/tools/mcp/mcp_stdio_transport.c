@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "services/ai/tools/mcp/mcp_client_internal.h"
+#include "common/sse_async.h"
 #include <openssl/crypto.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -329,12 +330,29 @@ mf_mcp_monotonic_ms(void)
     return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
 }
 
-int
-mf_mcp_stdio_write_all(
-    int fd, const char* data, size_t len, int64_t deadline_ms, char* out_err, size_t err_sz)
+static bool
+mcp_stdio_is_cancelled(const mf_mcp_client_t* c)
+{
+    return (c && c->cancel_token && *(c->cancel_token)) || mf_sse_async_current_is_closed();
+}
+
+static int
+mcp_stdio_write_all_cancel(int                    fd,
+                           const char*            data,
+                           size_t                 len,
+                           int64_t                deadline_ms,
+                           const mf_mcp_client_t* c,
+                           char*                  out_err,
+                           size_t                 err_sz)
 {
     size_t off = 0;
     while (off < len) {
+        if (mcp_stdio_is_cancelled(c)) {
+            if (out_err && err_sz) {
+                snprintf(out_err, err_sz, "mcp_cancelled: MCP stdio call cancelled");
+            }
+            return -1;
+        }
         int64_t rem = deadline_ms - mf_mcp_monotonic_ms();
         if (rem <= 0) {
             if (out_err && err_sz) {
@@ -342,7 +360,7 @@ mf_mcp_stdio_write_all(
             }
             return -1;
         }
-        int           poll_ms = (rem > INT_MAX) ? INT_MAX : (int)rem;
+        int           poll_ms = (rem > 50) ? 50 : (int)rem;
         struct pollfd pfd = {.fd = fd, .events = POLLOUT, .revents = 0};
         int           prc = poll(&pfd, 1, poll_ms);
         if (prc < 0) {
@@ -355,10 +373,13 @@ mf_mcp_stdio_write_all(
             return -1;
         }
         if (prc == 0) {
-            if (out_err && err_sz) {
-                snprintf(out_err, err_sz, "stdio write timed out");
+            if (mf_mcp_monotonic_ms() >= deadline_ms) {
+                if (out_err && err_sz) {
+                    snprintf(out_err, err_sz, "stdio write timed out");
+                }
+                return -1;
             }
-            return -1;
+            continue;
         }
         if (pfd.revents & (POLLERR | POLLNVAL)) {
             if (out_err && err_sz) {
@@ -390,6 +411,13 @@ mf_mcp_stdio_write_all(
         off += (size_t)w;
     }
     return 0;
+}
+
+int
+mf_mcp_stdio_write_all(
+    int fd, const char* data, size_t len, int64_t deadline_ms, char* out_err, size_t err_sz)
+{
+    return mcp_stdio_write_all_cancel(fd, data, len, deadline_ms, NULL, out_err, err_sz);
 }
 
 static bool
@@ -712,7 +740,7 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
     memcpy(frame, request_json, req_len);
     frame[req_len] = '\n';
     frame[frame_len] = '\0';
-    if (mf_mcp_stdio_write_all(c->write_fd, frame, frame_len, deadline_ms, out_err, err_sz) != 0) {
+    if (mcp_stdio_write_all_cancel(c->write_fd, frame, frame_len, deadline_ms, c, out_err, err_sz) != 0) {
         free(frame);
         return NULL;
     }
@@ -759,12 +787,18 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
 
         /* 2. 缓冲区已空，执行双路 poll 并块读取 */
         if (c->framer.head == c->framer.tail) {
+            if (mcp_stdio_is_cancelled(c)) {
+                set_stdio_err(out_err, err_sz, "mcp_cancelled: MCP stdio call cancelled");
+                c->framer.head = c->framer.tail = 0;
+                free(resp);
+                return NULL;
+            }
             c->framer.head = c->framer.tail = 0;
             int64_t rem = deadline_ms - mf_mcp_monotonic_ms();
             if (rem <= 0) {
                 goto read_timeout;
             }
-            int           remaining_ms = (rem > INT_MAX) ? INT_MAX : (int)rem;
+            int           remaining_ms = (rem > 50) ? 50 : (int)rem;
             struct pollfd pfds[2] = {
                 {.fd = c->read_fd, .events = POLLIN, .revents = 0},
                 {.fd = c->err_fd,  .events = POLLIN, .revents = 0}
@@ -781,6 +815,9 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
                 return NULL;
             }
             if (prc == 0) {
+                if (mf_mcp_monotonic_ms() < deadline_ms) {
+                    continue;
+                }
             read_timeout:
                 drain_stderr_nonblocking(c);
                 if (c->last_error[0] != '\0') {

@@ -17,6 +17,7 @@
 #include "services/ai/runtime/error.h"
 #include "services/ai/runtime/limits.h"
 #include "services/ai/trace/trace.h"
+#include "services/ai/model/cmodel_chat.h"
 #include "services/ai/tools/mcp/mcp_bridge.h"
 #include "services/ai/ai_service.h"
 #include "common/db.h"
@@ -60,6 +61,7 @@ typedef struct {
     double                 eff_price_in;
     double                 eff_price_out;
     csilk_ai_t*            ai_inst;
+    ai_cmodel_client_t*    cmodel_client;
     const csilk_ai_tool_t* tools;
     size_t                 tool_count;
     const csilk_ai_tool_t* merged_tools;

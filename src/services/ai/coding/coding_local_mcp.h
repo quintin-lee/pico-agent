@@ -108,6 +108,11 @@ size_t coding_local_mcp_list_server_tools(const char* workspace_root,
  * @brief Route a `mcp_local__<server>__<tool>` (or legacy `mcp_local:<server>:<tool>`) call
  *        to the corresponding local MCP server.
  */
+char* coding_local_mcp_dispatch_cancel(const char*          workspace_root,
+                                        const char*          qualified_name,
+                                        const csilk_json_t*  args,
+                                        const volatile bool* cancel_token);
+
 char* coding_local_mcp_dispatch(const char*         workspace_root,
                                 const char*         qualified_name,
                                 const csilk_json_t* args);

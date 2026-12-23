@@ -3861,14 +3861,25 @@ is_exact_slash_cmd(const char* line)
 }
 
 static void
+tui_request_cancel_active(tui_app_t* app, bool add_notice)
+{
+    pthread_mutex_lock(&app->state_lock);
+    app->turn_cancel = true;
+    pthread_cond_broadcast(&app->approval_cond);
+    pthread_cond_broadcast(&app->user_input_cond);
+    if (add_notice) {
+        tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Cancelling active task...");
+    }
+    pthread_mutex_unlock(&app->state_lock);
+    (void)coding_subagent_cancel("all", NULL, 0);
+}
+
+static void
 tui_handle_slash(tui_app_t* app, const char* line)
 {
     if (strcmp(line, "/exit") == 0 || strcmp(line, "/quit") == 0) {
         app->quit_requested = true;
-        pthread_mutex_lock(&app->state_lock);
-        app->turn_cancel = true;
-        pthread_cond_broadcast(&app->approval_cond);
-        pthread_mutex_unlock(&app->state_lock);
+        tui_request_cancel_active(app, false);
         return;
     }
     if (strcmp(line, "/help") == 0) {
@@ -8363,10 +8374,7 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
             return;
         }
         if (ev->kind == EV_CTRL_C) {
-            pthread_mutex_lock(&app->state_lock);
-            app->turn_cancel = true;
-            pthread_cond_broadcast(&app->approval_cond);
-            pthread_mutex_unlock(&app->state_lock);
+            tui_request_cancel_active(app, false);
             return;
         }
         if (ev->kind == EV_CTRL_L) {
@@ -8732,11 +8740,7 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
         } else if (app->queued_prompt.len > 0) {
             sb_clear(&app->queued_prompt);
         } else if (tui_is_running(app)) {
-            pthread_mutex_lock(&app->state_lock);
-            app->turn_cancel = true;
-            pthread_cond_broadcast(&app->approval_cond);
-            tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Cancelling active task...");
-            pthread_mutex_unlock(&app->state_lock);
+            tui_request_cancel_active(app, true);
             app->last_idle_esc_ms = 0;
         } else {
             int64_t now_ms = tui_monotonic_ms();
@@ -8908,12 +8912,10 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
     case EV_CTRL_C: {
         pthread_mutex_lock(&app->state_lock);
         bool running = app->turn_running;
-        if (running) {
-            app->turn_cancel = true;
-            pthread_cond_broadcast(&app->approval_cond);
-            tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Cancelling active task...");
-        }
         pthread_mutex_unlock(&app->state_lock);
+        if (running) {
+            tui_request_cancel_active(app, true);
+        }
         if (!running) {
             if (app->input.len > 0) {
                 sb_clear(&app->input);
@@ -8931,10 +8933,7 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
     case EV_CTRL_D:
         if (app->input.len == 0) {
             app->quit_requested = true;
-            pthread_mutex_lock(&app->state_lock);
-            app->turn_cancel = true;
-            pthread_cond_broadcast(&app->approval_cond);
-            pthread_mutex_unlock(&app->state_lock);
+            tui_request_cancel_active(app, false);
         } else {
             tui_delete_curr_char(app);
         }

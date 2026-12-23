@@ -76,6 +76,16 @@ int coding_bg_proc_start(const char*        workspace_root,
                          char*              err_buf,
                          size_t             err_cap);
 
+int coding_bg_proc_poll_cancel(const char*          proc_id,
+                               const char*          stdin_data,
+                               int                  wait_ms,
+                               const volatile bool* cancel_token,
+                               char**               out_chunk,
+                               bool*                out_running,
+                               int*                 out_exit_code,
+                               char*                err_buf,
+                               size_t               err_cap);
+
 int coding_bg_proc_poll(const char* proc_id,
                         const char* stdin_data,
                         int         wait_ms,

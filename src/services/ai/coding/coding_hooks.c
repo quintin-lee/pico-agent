@@ -166,13 +166,14 @@ trim_ws_inplace(char* s)
 }
 
 static int
-run_single_hook_ex(const char* workspace_root,
-                   const char* cmd,
-                   const char* stdin_json,
-                   char*       out_stdout,
-                   size_t      stdout_cap,
-                   char*       out_stderr,
-                   size_t      stderr_cap)
+run_single_hook_ex_cancel(const char*          workspace_root,
+                          const char*          cmd,
+                          const char*          stdin_json,
+                          const volatile bool* cancel_token,
+                          char*                out_stdout,
+                          size_t               stdout_cap,
+                          char*                out_stderr,
+                          size_t               stderr_cap)
 {
     if (out_stdout && stdout_cap > 0) {
         out_stdout[0] = '\0';
@@ -270,9 +271,16 @@ run_single_hook_ex(const char* workspace_root,
     bool    timed_out = false;
 
     while (in_open || out_open || err_open) {
+        if (cancel_token && *cancel_token) {
+            timed_out = true;
+            (void)kill(-pid, SIGKILL);
+            (void)kill(pid, SIGKILL);
+            break;
+        }
         if (hook_monotonic_ms() >= deadline) {
             timed_out = true;
             (void)kill(-pid, SIGKILL);
+            (void)kill(pid, SIGKILL);
             break;
         }
         struct pollfd pfds[3];
@@ -391,6 +399,19 @@ run_single_hook_ex(const char* workspace_root,
 }
 
 static int
+run_single_hook_ex(const char* workspace_root,
+                   const char* cmd,
+                   const char* stdin_json,
+                   char*       out_stdout,
+                   size_t      stdout_cap,
+                   char*       out_stderr,
+                   size_t      stderr_cap)
+{
+    return run_single_hook_ex_cancel(
+        workspace_root, cmd, stdin_json, NULL, out_stdout, stdout_cap, out_stderr, stderr_cap);
+}
+
+static int
 run_single_hook(const char* workspace_root,
                 const char* cmd,
                 const char* stdin_json,
@@ -497,12 +518,13 @@ parse_hook_json_stdout(const char* stdout_text,
 }
 
 bool
-coding_hooks_run_pre_tool_ex(const char* workspace_root,
-                             const char* tool_name,
-                             const char* args_json,
-                             char**      out_updated_args_json,
-                             char*       out_block_reason,
-                             size_t      reason_cap)
+coding_hooks_run_pre_tool_ex_cancel(const char*          workspace_root,
+                                    const char*          tool_name,
+                                    const char*          args_json,
+                                    const volatile bool* cancel_token,
+                                    char**               out_updated_args_json,
+                                    char*                out_block_reason,
+                                    size_t               reason_cap)
 {
     if (out_updated_args_json) {
         *out_updated_args_json = NULL;
@@ -529,6 +551,13 @@ coding_hooks_run_pre_tool_ex(const char* workspace_root,
     bool  was_updated = false;
 
     for (size_t i = 0; i < snap.pre_tool_use_count; i++) {
+        if (cancel_token && *cancel_token) {
+            allowed = false;
+            if (out_block_reason && reason_cap > 0) {
+                snprintf(out_block_reason, reason_cap, "Cancelled");
+            }
+            break;
+        }
         if (!coding_hooks_matcher_matches(snap.pre_tool_matchers[i], tool_name)) {
             continue;
         }
@@ -547,8 +576,14 @@ coding_hooks_run_pre_tool_ex(const char* workspace_root,
 
         char so[HOOK_MAX_OUTPUT_BYTES] = {0};
         char se[HOOK_MAX_OUTPUT_BYTES] = {0};
-        int  rc = run_single_hook_ex(
-            workspace_root, snap.pre_tool_use[i], json_str, so, sizeof(so), se, sizeof(se));
+        int  rc = run_single_hook_ex_cancel(workspace_root,
+                                            snap.pre_tool_use[i],
+                                            json_str,
+                                            cancel_token,
+                                            so,
+                                            sizeof(so),
+                                            se,
+                                            sizeof(se));
         free(json_str);
 
         if (rc == 2) {
@@ -594,6 +629,30 @@ coding_hooks_run_pre_tool_ex(const char* workspace_root,
         free(cur_args);
     }
     return allowed;
+}
+
+bool
+coding_hooks_run_pre_tool_ex(const char* workspace_root,
+                             const char* tool_name,
+                             const char* args_json,
+                             char**      out_updated_args_json,
+                             char*       out_block_reason,
+                             size_t      reason_cap)
+{
+    return coding_hooks_run_pre_tool_ex_cancel(
+        workspace_root, tool_name, args_json, NULL, out_updated_args_json, out_block_reason, reason_cap);
+}
+
+bool
+coding_hooks_run_pre_tool_cancel(const char*          workspace_root,
+                                 const char*          tool_name,
+                                 const char*          args_json,
+                                 const volatile bool* cancel_token,
+                                 char*                out_block_reason,
+                                 size_t               reason_cap)
+{
+    return coding_hooks_run_pre_tool_ex_cancel(
+        workspace_root, tool_name, args_json, cancel_token, NULL, out_block_reason, reason_cap);
 }
 
 bool

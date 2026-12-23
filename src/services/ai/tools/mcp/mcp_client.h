@@ -45,8 +45,11 @@ typedef struct {
     int                    err_fd;         /* stdio：子进程 stderr 读端；-1 表示无 */
     pid_t                  child_pid;      /* stdio 子进程；0 = http */
     mcp_io_reader_t        framer;         /* 块缓冲读取器 */
+    const volatile bool*   cancel_token;   /* 可选协作式取消标志（归还池前必须置 NULL） */
     char                   last_error[1024];
 } mf_mcp_client_t;
+
+void mf_mcp_client_set_cancel_token(mf_mcp_client_t* c, const volatile bool* cancel_token);
 
 /**
  * @brief 向远端 MCP 服务器发送 initialize 握手。

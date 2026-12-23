@@ -819,14 +819,15 @@ coding_bg_proc_start(const char*        workspace_root,
 }
 
 int
-coding_bg_proc_poll(const char* proc_id,
-                    const char* stdin_data,
-                    int         wait_ms,
-                    char**      out_chunk,
-                    bool*       out_running,
-                    int*        out_exit_code,
-                    char*       err_buf,
-                    size_t      err_cap)
+coding_bg_proc_poll_cancel(const char*          proc_id,
+                           const char*          stdin_data,
+                           int                  wait_ms,
+                           const volatile bool* cancel_token,
+                           char**               out_chunk,
+                           bool*                out_running,
+                           int*                 out_exit_code,
+                           char*                err_buf,
+                           size_t               err_cap)
 {
     if (out_chunk) {
         *out_chunk = NULL;
@@ -880,6 +881,9 @@ coding_bg_proc_poll(const char* proc_id,
 
     int64_t deadline = mono_ms() + (int64_t)wait_ms;
     for (;;) {
+        if (cancel_token && *cancel_token) {
+            break;
+        }
         slot_drain_locked(s);
         slot_reap_locked(s);
         if (s->read_cursor < s->buf_len && wait_ms > 0) {
@@ -908,8 +912,8 @@ coding_bg_proc_poll(const char* proc_id,
             continue;
         }
         int remain = (int)(deadline - now);
-        if (remain > 50) {
-            remain = 50;
+        if (remain > 25) {
+            remain = 25;
         }
         pthread_mutex_unlock(&s_bg_lock);
         struct pollfd pfd = {.fd = pfd_fd, .events = POLLIN | POLLHUP, .revents = 0};
@@ -936,6 +940,20 @@ coding_bg_proc_poll(const char* proc_id,
     }
     pthread_mutex_unlock(&s_bg_lock);
     return 0;
+}
+
+int
+coding_bg_proc_poll(const char* proc_id,
+                    const char* stdin_data,
+                    int         wait_ms,
+                    char**      out_chunk,
+                    bool*       out_running,
+                    int*        out_exit_code,
+                    char*       err_buf,
+                    size_t      err_cap)
+{
+    return coding_bg_proc_poll_cancel(
+        proc_id, stdin_data, wait_ms, NULL, out_chunk, out_running, out_exit_code, err_buf, err_cap);
 }
 
 int

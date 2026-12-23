@@ -1,4 +1,5 @@
 #include "services/ai/runner/runner_broker.h"
+#include "common/sse_async.h"
 
 #include <openssl/rand.h>
 #include <pthread.h>
@@ -328,7 +329,7 @@ runner_broker_dispatch_tool(
             rc = j->failed ? -1 : 0;
             break;
         }
-        if (s_shutdown || (cancel_token && *cancel_token)) {
+        if (s_shutdown || (cancel_token && *cancel_token) || mf_sse_async_current_is_closed()) {
             *out_result_json = strdup("{\"error\":\"cancelled\"}");
             rc = -1;
             break;
@@ -342,7 +343,7 @@ runner_broker_dispatch_tool(
             break;
         }
         struct timespec wait_ts = now_ts;
-        add_ms_to_timespec(&wait_ts, 200);
+        add_ms_to_timespec(&wait_ts, 50);
         pthread_cond_timedwait(&s_cond, &s_lock, &wait_ts);
     }
 
@@ -533,7 +534,7 @@ runner_approval_wait(int64_t                      user_id,
             }
             break;
         }
-        if (s_shutdown || (cancel_token && *cancel_token)) {
+        if (s_shutdown || (cancel_token && *cancel_token) || mf_sse_async_current_is_closed()) {
             *out_decision = AI_APPROVAL_DENY;
             if (out_feedback && feedback_cap > 0) {
                 snprintf(out_feedback, feedback_cap, "Cancelled");
@@ -551,7 +552,7 @@ runner_approval_wait(int64_t                      user_id,
             break;
         }
         struct timespec wait_ts = now_ts;
-        add_ms_to_timespec(&wait_ts, 200);
+        add_ms_to_timespec(&wait_ts, 50);
         pthread_cond_timedwait(&s_cond, &s_lock, &wait_ts);
     }
 

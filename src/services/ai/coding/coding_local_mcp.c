@@ -1499,9 +1499,10 @@ coding_local_mcp_build_tools(const char* workspace_root, size_t* out_count)
 }
 
 char*
-coding_local_mcp_dispatch(const char*         workspace_root,
-                          const char*         qualified_name,
-                          const csilk_json_t* args)
+coding_local_mcp_dispatch_cancel(const char*          workspace_root,
+                                 const char*          qualified_name,
+                                 const csilk_json_t*  args,
+                                 const volatile bool* cancel_token)
 {
     if (!qualified_name) {
         return strdup("{\"error\":\"malformed local MCP tool name\"}");
@@ -1635,8 +1636,10 @@ coding_local_mcp_dispatch(const char*         workspace_root,
             if (!client) {
                 break;
             }
+            mf_mcp_client_set_cancel_token(client, cancel_token);
             res = mf_mcp_client_call_tool(
                 client, tool_name, args_json ? args_json : "{}", err_buf, sizeof(err_buf));
+            mf_mcp_client_set_cancel_token(client, NULL);
             if (res) {
                 mf_mcp_stdio_pool_release(client);
             } else {
@@ -1651,8 +1654,10 @@ coding_local_mcp_dispatch(const char*         workspace_root,
             if (!client) {
                 break;
             }
+            mf_mcp_client_set_cancel_token(client, cancel_token);
             res = mf_mcp_client_call_tool(
                 client, tool_name, args_json ? args_json : "{}", err_buf, sizeof(err_buf));
+            mf_mcp_client_set_cancel_token(client, NULL);
             http_pool_release(client, res == NULL);
         }
         free(args_json);
@@ -1662,6 +1667,7 @@ coding_local_mcp_dispatch(const char*         workspace_root,
             free(args_json);
             return strdup("{\"error\":\"failed to allocate local MCP client\"}");
         }
+        mf_mcp_client_set_cancel_token(client, cancel_token);
         if (mf_mcp_client_initialize(client, err_buf, sizeof(err_buf)) != 0) {
             csilk_json_t* eo = csilk_json_object();
             csilk_json_add_string(eo, "error", err_buf[0] ? err_buf : "MCP initialize failed");
@@ -1673,6 +1679,7 @@ coding_local_mcp_dispatch(const char*         workspace_root,
         }
         res = mf_mcp_client_call_tool(
             client, tool_name, args_json ? args_json : "{}", err_buf, sizeof(err_buf));
+        mf_mcp_client_set_cancel_token(client, NULL);
         free(args_json);
         mf_mcp_client_free(client);
     }
@@ -1684,6 +1691,14 @@ coding_local_mcp_dispatch(const char*         workspace_root,
         return out ? out : strdup("{\"error\":\"MCP tool call failed\"}");
     }
     return res;
+}
+
+char*
+coding_local_mcp_dispatch(const char*         workspace_root,
+                          const char*         qualified_name,
+                          const csilk_json_t* args)
+{
+    return coding_local_mcp_dispatch_cancel(workspace_root, qualified_name, args, NULL);
 }
 
 static char*

@@ -11,18 +11,75 @@
 #include "services/ai/coding/coding_tools.h"
 #include "services/ai/coding/coding_types.h"
 #include "services/ai/policy/permission.h"
+#include "services/ai/model/cmodel_chat.h"
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/tools/context.h"
 #include "services/ai/tools/dispatcher.h"
 #include "services/ai/tools/mcp/mcp_client.h"
 #include "services/ai/tools/registry.h"
 
+#include <arpa/inet.h>
 #include <assert.h>
+#include <netinet/in.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
+
+static int64_t
+test_mono_ms(void)
+{
+    struct timespec ts = {0};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+typedef struct {
+    volatile bool* flag;
+    int            delay_ms;
+} cancel_trigger_arg_t;
+
+static void*
+cancel_trigger_thread(void* raw)
+{
+    cancel_trigger_arg_t* arg = (cancel_trigger_arg_t*)raw;
+    struct timespec ts = {
+        .tv_sec = arg->delay_ms / 1000,
+        .tv_nsec = (arg->delay_ms % 1000) * 1000000L,
+    };
+    nanosleep(&ts, NULL);
+    *(arg->flag) = true;
+    return NULL;
+}
+
+typedef struct {
+    int           listen_fd;
+    volatile bool stop;
+} stall_srv_t;
+
+static void*
+stall_srv_thread(void* raw)
+{
+    stall_srv_t* srv = (stall_srv_t*)raw;
+    while (!srv->stop) {
+        int cfd = accept(srv->listen_fd, NULL, NULL);
+        if (cfd < 0) {
+            break;
+        }
+        char buf[1024];
+        (void)recv(cfd, buf, sizeof(buf), 0);
+        for (int i = 0; i < 100 && !srv->stop; i++) {
+            struct timespec ts = {.tv_sec = 0, .tv_nsec = 100000000L};
+            nanosleep(&ts, NULL);
+        }
+        close(cfd);
+    }
+    return NULL;
+}
 
 static void
 write_text(const char* path, const char* content)
@@ -1749,6 +1806,110 @@ main(void)
         const char* pz = strstr(ldr, "z_file.txt");
         assert(pa && pm && pz && pa < pm && pm < pz);
         free(ldr);
+    }
+
+    /* Phase 5: Immediate cancellation latency tests (bg_proc_poll + cmodel stream/sync) */
+    {
+        char  pid_buf[64] = {0};
+        char* init_out = NULL;
+        bool  running = false;
+        int   ecode = -1;
+        char  perr[256] = {0};
+        assert(coding_bg_proc_start(ws,
+                                    NULL,
+                                    0,
+                                    ws,
+                                    "sleep 10",
+                                    AI_SANDBOX_DANGER_FULL_ACCESS,
+                                    false,
+                                    50,
+                                    pid_buf,
+                                    sizeof(pid_buf),
+                                    &init_out,
+                                    &running,
+                                    &ecode,
+                                    perr,
+                                    sizeof(perr)) == 0);
+        free(init_out);
+        assert(running);
+
+        volatile bool        cancel_bg = false;
+        cancel_trigger_arg_t bg_trig = {.flag = &cancel_bg, .delay_ms = 100};
+        pthread_t            bg_thr;
+        assert(pthread_create(&bg_thr, NULL, cancel_trigger_thread, &bg_trig) == 0);
+        char*   poll_chunk = NULL;
+        int64_t t0 = test_mono_ms();
+        assert(coding_bg_proc_poll_cancel(pid_buf,
+                                          NULL,
+                                          10000,
+                                          &cancel_bg,
+                                          &poll_chunk,
+                                          &running,
+                                          &ecode,
+                                          perr,
+                                          sizeof(perr)) == 0);
+        int64_t dt_bg = test_mono_ms() - t0;
+        pthread_join(bg_thr, NULL);
+        free(poll_chunk);
+        (void)coding_bg_proc_stop(pid_buf, &ecode, perr, sizeof(perr));
+        assert(dt_bg < 1000);
+
+        /* Local TCP server that accepts and stalls for 10s */
+        int lfd = socket(AF_INET, SOCK_STREAM, 0);
+        assert(lfd >= 0);
+        int opt = 1;
+        (void)setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        assert(bind(lfd, (struct sockaddr*)&addr, sizeof(addr)) == 0);
+        socklen_t alen = sizeof(addr);
+        assert(getsockname(lfd, (struct sockaddr*)&addr, &alen) == 0);
+        assert(listen(lfd, 4) == 0);
+        int port = (int)ntohs(addr.sin_port);
+
+        stall_srv_t srv = {.listen_fd = lfd, .stop = false};
+        pthread_t   srv_thr;
+        assert(pthread_create(&srv_thr, NULL, stall_srv_thread, &srv) == 0);
+
+        char base_url[128];
+        snprintf(base_url, sizeof(base_url), "http://127.0.0.1:%d/v1", port);
+        ai_cmodel_client_t* cc = ai_cmodel_client_create("openai", "sk-test", base_url);
+        assert(cc != NULL);
+
+        csilk_ai_message_t msg = {.role = "user", .content = "stall test"};
+        for (int mode = 0; mode < 2; mode++) {
+            volatile bool        cancel_llm = false;
+            cancel_trigger_arg_t ltrig = {.flag = &cancel_llm, .delay_ms = 100};
+            pthread_t            lthr;
+            assert(pthread_create(&lthr, NULL, cancel_trigger_thread, &ltrig) == 0);
+
+            csilk_ai_chat_request_t req = {
+                .model = "mock-m",
+                .messages = &msg,
+                .message_count = 1,
+                .stream = (mode == 0),
+                .timeout_ms = 10000,
+            };
+            csilk_ai_chat_response_t resp = {0};
+            int64_t                  lt0 = test_mono_ms();
+            int                      rc = ai_cmodel_client_chat(cc, &req, &resp, &cancel_llm);
+            int64_t                  dt_llm = test_mono_ms() - lt0;
+            pthread_join(lthr, NULL);
+            assert(rc != 0);
+            assert(resp.error_message && strcasestr(resp.error_message, "cancel") != NULL);
+            assert(dt_llm < 1000);
+            csilk_ai_chat_response_free(&resp);
+        }
+
+        ai_cmodel_client_destroy(cc);
+        srv.stop = true;
+        shutdown(lfd, SHUT_RDWR);
+        close(lfd);
+        pthread_join(srv_thr, NULL);
+        printf("[PASS] immediate cancel latency (bg_proc + cmodel stream/sync)\n");
     }
 
     unsetenv("PICO_AGENT_HOME");

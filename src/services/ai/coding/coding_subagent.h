@@ -227,6 +227,17 @@ int coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
                           char*                               err_buf,
                           size_t                              err_cap);
 
+int coding_subagent_send_cancel(const char*             agent_id,
+                                const char*             message,
+                                bool                    wait,
+                                int                     timeout_ms,
+                                coding_subagent_info_t* out_info,
+                                char**                  out_summary,
+                                bool*                   out_steered,
+                                const volatile bool*    cancel_token,
+                                char*                   err_buf,
+                                size_t                  err_cap);
+
 int coding_subagent_send(const char*             agent_id,
                          const char*             message,
                          bool                    wait,
@@ -236,6 +247,19 @@ int coding_subagent_send(const char*             agent_id,
                          bool*                   out_steered,
                          char*                   err_buf,
                          size_t                  err_cap);
+
+int coding_subagent_wait_cancel(const char* const*      agent_ids,
+                                size_t                  id_count,
+                                bool                    wait_all,
+                                int                     timeout_ms,
+                                coding_subagent_info_t* out_infos,
+                                char**                  out_summaries,
+                                size_t                  max_items,
+                                size_t*                 out_count,
+                                bool*                   out_timed_out,
+                                const volatile bool*    cancel_token,
+                                char*                   err_buf,
+                                size_t                  err_cap);
 
 int coding_subagent_wait(const char* const*      agent_ids,
                          size_t                  id_count,

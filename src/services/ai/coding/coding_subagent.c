@@ -2146,6 +2146,27 @@ sa_on_file_diff(const char* call_id, const char* path, const char* diff_text, vo
 /* Core Turn Execution (shared by sync and async workers)                     */
 /* -------------------------------------------------------------------------- */
 
+static bool
+timespec_is_reached(const struct timespec* now, const struct timespec* deadline)
+{
+    return (now->tv_sec > deadline->tv_sec) ||
+           (now->tv_sec == deadline->tv_sec && now->tv_nsec >= deadline->tv_nsec);
+}
+
+static void
+make_wait_slice(struct timespec* slice, const struct timespec* deadline, long slice_ms)
+{
+    clock_gettime(CLOCK_REALTIME, slice);
+    slice->tv_nsec += slice_ms * 1000000L;
+    while (slice->tv_nsec >= 1000000000L) {
+        slice->tv_sec += 1;
+        slice->tv_nsec -= 1000000000L;
+    }
+    if (deadline && timespec_is_reached(slice, deadline)) {
+        *slice = *deadline;
+    }
+}
+
 static void
 run_subagent_turn(int                  slot_idx,
                   unsigned             gen,
@@ -2452,6 +2473,36 @@ alloc_slot_locked(int* out_evict_idx, unsigned* out_evict_gen)
     return -1;
 }
 
+typedef struct {
+    int                  slot_idx;
+    unsigned             gen;
+    const volatile bool* sync_cancel_token;
+    const char*          sync_tool_call_id;
+    void (*sync_on_output_chunk)(const char*, const char*, const char*, void*);
+    void (*sync_on_file_diff)(const char*, const char*, const char*, void*);
+    void* sync_cb_udata;
+    bool  done;
+} subagent_sync_thread_arg_t;
+
+static void*
+subagent_sync_worker_thread(void* raw)
+{
+    subagent_sync_thread_arg_t* arg = (subagent_sync_thread_arg_t*)raw;
+    run_subagent_turn(arg->slot_idx,
+                      arg->gen,
+                      true,
+                      arg->sync_cancel_token,
+                      arg->sync_tool_call_id,
+                      arg->sync_on_output_chunk,
+                      arg->sync_on_file_diff,
+                      arg->sync_cb_udata);
+    pthread_mutex_lock(&s_sub_lock);
+    arg->done = true;
+    pthread_cond_broadcast(&s_sub_cond);
+    pthread_mutex_unlock(&s_sub_lock);
+    return NULL;
+}
+
 int
 coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
                       coding_subagent_info_t*             out_info,
@@ -2742,14 +2793,56 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
     emit_event("spawned", &spawned_info, spawned_info.task_preview);
 
     if (!opts->background) {
-        run_subagent_turn(slot_idx,
-                          gen,
-                          true,
-                          opts->sync_cancel_token,
-                          opts->sync_tool_call_id,
-                          opts->sync_on_output_chunk,
-                          opts->sync_on_file_diff,
-                          opts->sync_cb_udata);
+        if (opts->sync_cancel_token) {
+            subagent_sync_thread_arg_t sarg = {
+                .slot_idx = slot_idx,
+                .gen = gen,
+                .sync_cancel_token = opts->sync_cancel_token,
+                .sync_tool_call_id = opts->sync_tool_call_id,
+                .sync_on_output_chunk = opts->sync_on_output_chunk,
+                .sync_on_file_diff = opts->sync_on_file_diff,
+                .sync_cb_udata = opts->sync_cb_udata,
+                .done = false,
+            };
+            pthread_t sync_thr;
+            if (pthread_create(&sync_thr, NULL, subagent_sync_worker_thread, &sarg) == 0) {
+                bool cancel_propagated = false;
+                pthread_mutex_lock(&s_sub_lock);
+                while (!sarg.done) {
+                    if (!cancel_propagated && *opts->sync_cancel_token) {
+                        cancel_propagated = true;
+                        if (s_slots[slot_idx].used && s_slots[slot_idx].generation == gen) {
+                            atomic_store(&s_slots[slot_idx].cancel_flag, true);
+                            s_slots[slot_idx].cancel_requested = true;
+                        }
+                        pthread_cond_broadcast(&s_sub_cond);
+                    }
+                    struct timespec slice;
+                    make_wait_slice(&slice, NULL, 25L);
+                    (void)pthread_cond_timedwait(&s_sub_cond, &s_sub_lock, &slice);
+                }
+                pthread_mutex_unlock(&s_sub_lock);
+                pthread_join(sync_thr, NULL);
+            } else {
+                run_subagent_turn(slot_idx,
+                                  gen,
+                                  true,
+                                  opts->sync_cancel_token,
+                                  opts->sync_tool_call_id,
+                                  opts->sync_on_output_chunk,
+                                  opts->sync_on_file_diff,
+                                  opts->sync_cb_udata);
+            }
+        } else {
+            run_subagent_turn(slot_idx,
+                              gen,
+                              true,
+                              opts->sync_cancel_token,
+                              opts->sync_tool_call_id,
+                              opts->sync_on_output_chunk,
+                              opts->sync_on_file_diff,
+                              opts->sync_cb_udata);
+        }
         pthread_mutex_lock(&s_sub_lock);
         s = &s_slots[slot_idx];
         if (s->used && s->generation == gen) {
@@ -2810,15 +2903,16 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
 }
 
 int
-coding_subagent_send(const char*             agent_id,
-                     const char*             message,
-                     bool                    wait,
-                     int                     timeout_ms,
-                     coding_subagent_info_t* out_info,
-                     char**                  out_summary,
-                     bool*                   out_steered,
-                     char*                   err_buf,
-                     size_t                  err_cap)
+coding_subagent_send_cancel(const char*             agent_id,
+                            const char*             message,
+                            bool                    wait,
+                            int                     timeout_ms,
+                            coding_subagent_info_t* out_info,
+                            char**                  out_summary,
+                            bool*                   out_steered,
+                            const volatile bool*    cancel_token,
+                            char*                   err_buf,
+                            size_t                  err_cap)
 {
     if (out_summary) {
         *out_summary = NULL;
@@ -2868,8 +2962,18 @@ coding_subagent_send(const char*             agent_id,
             const char* ids[1] = {agent_id};
             size_t      cnt = 0;
             bool        timed_out = false;
-            return coding_subagent_wait(
-                ids, 1, true, timeout_ms, out_info, out_summary, 1, &cnt, &timed_out, err_buf, err_cap);
+            return coding_subagent_wait_cancel(ids,
+                                               1,
+                                               true,
+                                               timeout_ms,
+                                               out_info,
+                                               out_summary,
+                                               1,
+                                               &cnt,
+                                               &timed_out,
+                                               cancel_token,
+                                               err_buf,
+                                               err_cap);
         }
         if (out_info) {
             *out_info = ev_info;
@@ -2957,24 +3061,50 @@ coding_subagent_send(const char*             agent_id,
         const char* ids[1] = {agent_id};
         size_t      cnt = 0;
         bool        timed_out = false;
-        return coding_subagent_wait(
-            ids, 1, true, timeout_ms, out_info, out_summary, 1, &cnt, &timed_out, err_buf, err_cap);
+        return coding_subagent_wait_cancel(ids,
+                                           1,
+                                           true,
+                                           timeout_ms,
+                                           out_info,
+                                           out_summary,
+                                           1,
+                                           &cnt,
+                                           &timed_out,
+                                           cancel_token,
+                                           err_buf,
+                                           err_cap);
     }
     return 0;
 }
 
 int
-coding_subagent_wait(const char* const*      agent_ids,
-                     size_t                  id_count,
-                     bool                    wait_all,
+coding_subagent_send(const char*             agent_id,
+                     const char*             message,
+                     bool                    wait,
                      int                     timeout_ms,
-                     coding_subagent_info_t* out_infos,
-                     char**                  out_summaries,
-                     size_t                  max_items,
-                     size_t*                 out_count,
-                     bool*                   out_timed_out,
+                     coding_subagent_info_t* out_info,
+                     char**                  out_summary,
+                     bool*                   out_steered,
                      char*                   err_buf,
                      size_t                  err_cap)
+{
+    return coding_subagent_send_cancel(
+        agent_id, message, wait, timeout_ms, out_info, out_summary, out_steered, NULL, err_buf, err_cap);
+}
+
+int
+coding_subagent_wait_cancel(const char* const*      agent_ids,
+                            size_t                  id_count,
+                            bool                    wait_all,
+                            int                     timeout_ms,
+                            coding_subagent_info_t* out_infos,
+                            char**                  out_summaries,
+                            size_t                  max_items,
+                            size_t*                 out_count,
+                            bool*                   out_timed_out,
+                            const volatile bool*    cancel_token,
+                            char*                   err_buf,
+                            size_t                  err_cap)
 {
     if (out_count) {
         *out_count = 0;
@@ -3032,7 +3162,21 @@ coding_subagent_wait(const char* const*      agent_ids,
     }
 
     bool timed_out = false;
+    bool cancelled = false;
     while (tracked_n > 0) {
+        if (cancel_token && *cancel_token) {
+            cancelled = true;
+            for (size_t k = 0; k < tracked_n; k++) {
+                int idx = tracked_idx[k];
+                if (s_slots[idx].used && s_slots[idx].generation == tracked_gen[k] &&
+                    s_slots[idx].status == CODING_SUBAGENT_RUNNING) {
+                    atomic_store(&s_slots[idx].cancel_flag, true);
+                    s_slots[idx].cancel_requested = true;
+                }
+            }
+            pthread_cond_broadcast(&s_sub_cond);
+            break;
+        }
         size_t done_n = 0;
         for (size_t k = 0; k < tracked_n; k++) {
             int idx = tracked_idx[k];
@@ -3044,8 +3188,16 @@ coding_subagent_wait(const char* const*      agent_ids,
         if ((wait_all && done_n == tracked_n) || (!wait_all && done_n > 0)) {
             break;
         }
-        int rc = pthread_cond_timedwait(&s_sub_cond, &s_sub_lock, &deadline);
-        if (rc == ETIMEDOUT) {
+        struct timespec now_ts;
+        clock_gettime(CLOCK_REALTIME, &now_ts);
+        if (timespec_is_reached(&now_ts, &deadline)) {
+            timed_out = true;
+            break;
+        }
+        struct timespec slice;
+        make_wait_slice(&slice, &deadline, 25L);
+        int rc = pthread_cond_timedwait(&s_sub_cond, &s_sub_lock, &slice);
+        if (rc == ETIMEDOUT && timespec_is_reached(&slice, &deadline)) {
             timed_out = true;
             break;
         }
@@ -3074,7 +3226,38 @@ coding_subagent_wait(const char* const*      agent_ids,
     if (out_timed_out) {
         *out_timed_out = timed_out;
     }
+    if (cancelled) {
+        set_err(err_buf, err_cap, "cancelled");
+        return -1;
+    }
     return 0;
+}
+
+int
+coding_subagent_wait(const char* const*      agent_ids,
+                     size_t                  id_count,
+                     bool                    wait_all,
+                     int                     timeout_ms,
+                     coding_subagent_info_t* out_infos,
+                     char**                  out_summaries,
+                     size_t                  max_items,
+                     size_t*                 out_count,
+                     bool*                   out_timed_out,
+                     char*                   err_buf,
+                     size_t                  err_cap)
+{
+    return coding_subagent_wait_cancel(agent_ids,
+                                       id_count,
+                                       wait_all,
+                                       timeout_ms,
+                                       out_infos,
+                                       out_summaries,
+                                       max_items,
+                                       out_count,
+                                       out_timed_out,
+                                       NULL,
+                                       err_buf,
+                                       err_cap);
 }
 
 size_t

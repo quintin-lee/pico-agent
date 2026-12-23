@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "services/ai/tools/mcp/mcp_client_internal.h"
+#include "common/sse_async.h"
 #include <openssl/crypto.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -29,6 +30,24 @@ set_http_err(char* out_err, size_t err_sz, const char* fmt, ...)
     va_start(ap, fmt);
     vsnprintf(out_err, err_sz, fmt, ap);
     va_end(ap);
+}
+
+static int
+mcp_http_cancel_xfer_cb(void*      clientp,
+                        curl_off_t dltotal,
+                        curl_off_t dlnow,
+                        curl_off_t ultotal,
+                        curl_off_t ulnow)
+{
+    (void)dltotal;
+    (void)dlnow;
+    (void)ultotal;
+    (void)ulnow;
+    const mf_mcp_client_t* c = (const mf_mcp_client_t*)clientp;
+    if ((c && c->cancel_token && *(c->cancel_token)) || mf_sse_async_current_is_closed()) {
+        return 1;
+    }
+    return 0;
 }
 
 static bool
@@ -258,6 +277,9 @@ mf_mcp_http_call(mf_mcp_client_t*    c,
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, (void*)c);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 4000L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, mcp_http_cancel_xfer_cb);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, c);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
 
     CURLcode res = curl_easy_perform(curl);
     if (resolve_list) {
@@ -274,7 +296,13 @@ mf_mcp_http_call(mf_mcp_client_t*    c,
         if (out_headers) {
             *out_headers = NULL;
         }
-        set_http_err(out_err, err_sz, "http transport error: %s", curl_easy_strerror(res));
+        if (res == CURLE_ABORTED_BY_CALLBACK ||
+            (c->cancel_token && *(c->cancel_token)) ||
+            mf_sse_async_current_is_closed()) {
+            set_http_err(out_err, err_sz, "mcp_cancelled: MCP HTTP call cancelled");
+        } else {
+            set_http_err(out_err, err_sz, "http transport error: %s", curl_easy_strerror(res));
+        }
         curl_easy_cleanup(curl);
         free(chunk.data);
         return NULL;

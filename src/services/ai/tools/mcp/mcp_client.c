@@ -169,6 +169,14 @@ mf_mcp_client_new(const mf_mcp_server_t* server)
 }
 
 void
+mf_mcp_client_set_cancel_token(mf_mcp_client_t* c, const volatile bool* cancel_token)
+{
+    if (c) {
+        c->cancel_token = cancel_token;
+    }
+}
+
+void
 mf_mcp_client_free(mf_mcp_client_t* c)
 {
     if (!c) {

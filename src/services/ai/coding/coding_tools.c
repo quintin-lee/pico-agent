@@ -2731,7 +2731,6 @@ static char*
 exec_shell_poll(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
 {
     (void)tool;
-    (void)ctx;
     const char* proc_id = csilk_json_get_string(args, "proc_id");
     const char* stdin_data = csilk_json_get_string(args, "stdin_data");
     if (!stdin_data) {
@@ -2748,14 +2747,15 @@ exec_shell_poll(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
     bool  running = false;
     int   exit_code = -1;
     char  err_buf[256] = {0};
-    if (coding_bg_proc_poll(proc_id,
-                            stdin_data,
-                            wait_ms > 0 ? wait_ms : 500,
-                            &chunk,
-                            &running,
-                            &exit_code,
-                            err_buf,
-                            sizeof(err_buf)) != 0) {
+    if (coding_bg_proc_poll_cancel(proc_id,
+                                   stdin_data,
+                                   wait_ms > 0 ? wait_ms : 500,
+                                   ctx ? ctx->cancel_token : NULL,
+                                   &chunk,
+                                   &running,
+                                   &exit_code,
+                                   err_buf,
+                                   sizeof(err_buf)) != 0) {
         free(chunk);
         return ai_tool_json_error(err_buf[0] ? err_buf : "poll failed", 0);
     }
@@ -2999,7 +2999,6 @@ static char*
 exec_send_to_agent(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
 {
     (void)tool;
-    (void)ctx;
     const char* agent_id = csilk_json_get_string(args, "agent_id");
     const char* message = csilk_json_get_string(args, "message");
     if (!agent_id || !agent_id[0] || !message || !message[0]) {
@@ -3020,15 +3019,16 @@ exec_send_to_agent(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
     char* summary = NULL;
     bool  steered = false;
     char  err_buf[256] = {0};
-    if (coding_subagent_send(agent_id,
-                             message,
-                             wait,
-                             timeout_ms,
-                             &info,
-                             wait ? &summary : NULL,
-                             &steered,
-                             err_buf,
-                             sizeof(err_buf)) != 0) {
+    if (coding_subagent_send_cancel(agent_id,
+                                    message,
+                                    wait,
+                                    timeout_ms,
+                                    &info,
+                                    wait ? &summary : NULL,
+                                    &steered,
+                                    ctx ? ctx->cancel_token : NULL,
+                                    err_buf,
+                                    sizeof(err_buf)) != 0) {
         free(summary);
         return ai_tool_json_error(err_buf[0] ? err_buf : "send_to_agent failed", 0);
     }
@@ -3044,7 +3044,6 @@ static char*
 exec_wait_agent(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
 {
     (void)tool;
-    (void)ctx;
     const char* id_ptrs[CODING_SUBAGENT_MAX_SLOTS];
     size_t      id_cnt = 0;
 
@@ -3080,17 +3079,18 @@ exec_wait_agent(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
     bool   timed_out = false;
     char   err_buf[256] = {0};
 
-    if (coding_subagent_wait(id_cnt > 0 ? id_ptrs : NULL,
-                             id_cnt,
-                             wait_all,
-                             timeout_ms,
-                             infos,
-                             summaries,
-                             CODING_SUBAGENT_MAX_SLOTS,
-                             &out_cnt,
-                             &timed_out,
-                             err_buf,
-                             sizeof(err_buf)) != 0) {
+    if (coding_subagent_wait_cancel(id_cnt > 0 ? id_ptrs : NULL,
+                                    id_cnt,
+                                    wait_all,
+                                    timeout_ms,
+                                    infos,
+                                    summaries,
+                                    CODING_SUBAGENT_MAX_SLOTS,
+                                    &out_cnt,
+                                    &timed_out,
+                                    ctx ? ctx->cancel_token : NULL,
+                                    err_buf,
+                                    sizeof(err_buf)) != 0) {
         return ai_tool_json_error(err_buf[0] ? err_buf : "wait_agent failed", 0);
     }
 

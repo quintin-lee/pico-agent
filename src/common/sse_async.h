@@ -73,6 +73,9 @@ int mf_sse_async_submit(csilk_ctx_t*               c,
 /** 判断当前调用线程是否已绑定指向 c 的异步 SSE 通道 */
 bool mf_sse_async_is_bound(csilk_ctx_t* c);
 
+/** 查询当前线程绑定的异步 SSE 通道是否已断开或停机（未绑定时返回 false） */
+bool mf_sse_async_current_is_closed(void);
+
 /** 从工作线程通过背压 + csilk_dispatch 发送一条 SSE 事件（NULL/NULL 为 keepalive） */
 int mf_sse_async_send(csilk_ctx_t* c, const char* event, const char* data);
 

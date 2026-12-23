@@ -30,12 +30,15 @@ with tempfile.TemporaryDirectory(prefix="pico-app-srv-") as td:
         payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
         proc.stdin.write(json.dumps(payload) + "\n")
         proc.stdin.flush()
-        line = proc.stdout.readline()
-        assert line, f"EOF waiting for response to {method}"
-        msg = json.loads(line)
-        assert msg.get("id") == req_id, f"unexpected id: {msg}"
-        assert "result" in msg, f"RPC error for {method}: {msg}"
-        return msg["result"]
+        while True:
+            line = proc.stdout.readline()
+            assert line, f"EOF waiting for response to {method}"
+            msg = json.loads(line)
+            if "id" not in msg:
+                continue
+            assert msg.get("id") == req_id, f"unexpected id: {msg}"
+            assert "result" in msg, f"RPC error for {method}: {msg}"
+            return msg["result"]
 
     init_res = rpc(1, "initialize")
     assert init_res["server"] == "pico-agent-app-server"
@@ -221,6 +224,107 @@ with tempfile.TemporaryDirectory(prefix="pico-app-srv-") as td:
     rc = proc.wait(timeout=5)
     assert rc == 0, f"app-server exited with {rc}"
     print("app-server JSON-RPC check PASSED:", init_res["git_branch"])
+
+# Immediate cancellation latency test against a 10s-stalled local mock LLM
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+stall_stop = threading.Event()
+
+class StallLLMHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+    def do_POST(self):
+        ln = int(self.headers.get("Content-Length", "0"))
+        if ln > 0:
+            self.rfile.read(ln)
+        stall_stop.wait(10.0)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            body = json.dumps({"id":"c1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"too late"},"finish_reason":"stop"}]}).encode()
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except OSError:
+            pass
+
+stall_srv = ThreadingHTTPServer(("127.0.0.1", 0), StallLLMHandler)
+stall_port = stall_srv.server_address[1]
+stall_thr = threading.Thread(target=stall_srv.serve_forever, daemon=True)
+stall_thr.start()
+
+try:
+    with tempfile.TemporaryDirectory(prefix="pico-app-cancel-") as td2:
+        home2 = os.path.join(td2, "home")
+        os.makedirs(home2, exist_ok=True)
+        ai_cfg2 = os.path.join(td2, "ai.json")
+        with open(ai_cfg2, "w", encoding="utf-8") as cf:
+            json.dump({
+                "default_provider": "mock",
+                "default_model": "mock-m",
+                "providers": [{
+                    "id": "mock",
+                    "driver": "openai",
+                    "api_key": "sk-mock",
+                    "base_url": f"http://127.0.0.1:{stall_port}/v1",
+                    "models": ["mock-m"],
+                }],
+            }, cf)
+        env2 = os.environ.copy()
+        env2["PICO_AGENT_HOME"] = home2
+        env2["PICO_AGENT_SESSION_DIR"] = os.path.join(td2, "sessions")
+        env2["MINEFOLIO_AI_ALLOW_LOCAL"] = "1"
+        env2["AI_CONFIG"] = ai_cfg2
+        p2 = subprocess.Popen(
+            [f"{root}/build/pico-agent", "app-server", "--cwd", root, "--sandbox", "read-only"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env2,
+        )
+        def rpc2(req_id, method, params=None):
+            p2.stdin.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}) + "\n")
+            p2.stdin.flush()
+            while True:
+                line = p2.stdout.readline()
+                assert line, f"EOF waiting for {method}"
+                m = json.loads(line)
+                if m.get("id") == req_id:
+                    return m
+        r_init = rpc2(1, "initialize")
+        assert "result" in r_init, r_init
+        r_start = rpc2(2, "turn/start", {"prompt": "please stall"})
+        assert r_start.get("result", {}).get("accepted") is True, r_start
+        time.sleep(0.25)
+        t_cancel = time.monotonic()
+        r_cancel = rpc2(3, "turn/cancel")
+        assert r_cancel.get("result", {}).get("cancelled") is True, r_cancel
+        err_msg = None
+        while time.monotonic() - t_cancel < 3.0:
+            line = p2.stdout.readline()
+            assert line, "EOF waiting for turn/error"
+            m = json.loads(line)
+            if m.get("method") == "turn/error":
+                err_msg = m
+                break
+        dt_cancel = time.monotonic() - t_cancel
+        assert err_msg is not None, f"turn/error did not arrive promptly after cancel (dt={dt_cancel:.3f}s)"
+        code = int(err_msg.get("params", {}).get("code", 0))
+        msg_text = str(err_msg.get("params", {}).get("message", "")).lower()
+        assert code == 1007, f"expected AI_RUNTIME_ERR_CANCELLED (1007), got {err_msg}"
+        assert "cancel" in msg_text, f"expected cancel message, got {err_msg}"
+        assert dt_cancel < 2.0, f"cancel took too long: {dt_cancel:.3f}s"
+        r_shut = rpc2(4, "shutdown")
+        assert r_shut.get("result", {}).get("ok") is True
+        p2.wait(timeout=5)
+        print(f"app-server immediate cancel check PASSED ({dt_cancel*1000:.0f} ms)")
+finally:
+    stall_stop.set()
+    stall_srv.shutdown()
+    stall_srv.server_close()
 PY
 
 echo "[2/3] Running Tauri Rust unit tests (offline)..."

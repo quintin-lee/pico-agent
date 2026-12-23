@@ -330,6 +330,15 @@ channel_should_abort(mf_sse_async_channel_t* ch)
     return !csilk_async_token_validate(&ch->token);
 }
 
+bool
+mf_sse_async_current_is_closed(void)
+{
+    if (!tl_sse_channel) {
+        return false;
+    }
+    return channel_should_abort(tl_sse_channel);
+}
+
 int
 mf_sse_async_send(csilk_ctx_t* c, const char* event, const char* data)
 {

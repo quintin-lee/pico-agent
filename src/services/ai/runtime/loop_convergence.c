@@ -23,6 +23,7 @@
 #include "infrastructure/repositories/ai_session_repo_impl.h"
 #include "infrastructure/repositories/skill_repo_impl.h"
 #include "common/db.h"
+#include "common/sse_async.h"
 #include <ctype.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -519,12 +520,27 @@ is_non_retryable_runtime_error(const char* emsg)
     return false;
 }
 
+static bool
+loop_is_cancelled(volatile bool* cancel_token)
+{
+    if (cancel_token && *cancel_token) {
+        return true;
+    }
+    if (mf_sse_async_current_is_closed()) {
+        if (cancel_token) {
+            *cancel_token = true;
+        }
+        return true;
+    }
+    return false;
+}
+
 static void
-loop_sleep_cancelable_ms(long delay_ms, const volatile bool* cancel_token)
+loop_sleep_cancelable_ms(long delay_ms, volatile bool* cancel_token)
 {
     long remaining = delay_ms;
     while (remaining > 0) {
-        if (cancel_token && *cancel_token) {
+        if (loop_is_cancelled(cancel_token)) {
             break;
         }
         long chunk = remaining > 50L ? 50L : remaining;
@@ -654,7 +670,7 @@ loop_llm_max_concurrency(void)
 }
 
 static bool
-loop_llm_gate_acquire(const volatile bool* cancel_token)
+loop_llm_gate_acquire(volatile bool* cancel_token)
 {
     pthread_mutex_lock(&s_llm_gate_lock);
     int cfg_lim = loop_llm_max_concurrency();
@@ -665,7 +681,7 @@ loop_llm_gate_acquire(const volatile bool* cancel_token)
         }
     }
     for (;;) {
-        if (cancel_token && *cancel_token) {
+        if (loop_is_cancelled(cancel_token)) {
             pthread_mutex_unlock(&s_llm_gate_lock);
             return false;
         }
@@ -732,20 +748,23 @@ loop_llm_gate_note_success(void)
 }
 
 static int
-loop_invoke_chat_gated(csilk_ai_t*               ai_inst,
+loop_invoke_chat_gated(const loop_exec_env_t*    env,
+                       csilk_ai_t*               ai_inst,
                        csilk_ai_chat_request_t*  req,
                        csilk_ai_chat_response_t* out_res,
-                       const volatile bool*      cancel_token)
+                       volatile bool*            cancel_token)
 {
     if (!loop_llm_gate_acquire(cancel_token)) {
         out_res->error_message = strdup("Execution cancelled while waiting for LLM concurrency slot");
         return -1;
     }
-    int rc = csilk_ai_chat(ai_inst, req, out_res);
+    int rc = (env && env->cmodel_client)
+                 ? ai_cmodel_client_chat(env->cmodel_client, req, out_res, cancel_token)
+                 : csilk_ai_chat(ai_inst, req, out_res);
     loop_llm_gate_release();
     if (rc == 0) {
         loop_llm_gate_note_success();
-    } else {
+    } else if (!loop_is_cancelled(cancel_token)) {
         const char* emsg =
             (out_res->error_message && out_res->error_message[0]) ? out_res->error_message : "";
         if (is_rate_limit_or_overload_msg(emsg)) {
@@ -773,13 +792,13 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
                      bool                          allow_overflow_compact,
                      int                           max_retries)
 {
-    int rc = loop_invoke_chat_gated(ai_inst, req, out_res, ctx ? ctx->cancel_token : NULL);
+    volatile bool* cancel_tok = ctx ? ctx->cancel_token : NULL;
+    int rc = loop_invoke_chat_gated(env, ai_inst, req, out_res, cancel_tok);
     int overflow_attempts = 0;
     for (int attempt = 0; rc != 0 && attempt < max_retries; attempt++) {
         const char* emsg =
             (out_res->error_message && out_res->error_message[0]) ? out_res->error_message : "";
-        if ((bridge && bridge->accumulated_len > 0) ||
-            (ctx && ctx->cancel_token && *(ctx->cancel_token))) {
+        if ((bridge && bridge->accumulated_len > 0) || loop_is_cancelled(cancel_tok)) {
             break;
         }
         if (allow_overflow_compact && overflow_attempts < 2 && msgs_pptr && *msgs_pptr && mc_ptr &&
@@ -838,7 +857,7 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
             req->message_count = *mc_ptr;
             csilk_ai_chat_response_free(out_res);
             memset(out_res, 0, sizeof(*out_res));
-            rc = loop_invoke_chat_gated(ai_inst, req, out_res, ctx ? ctx->cancel_token : NULL);
+            rc = loop_invoke_chat_gated(env, ai_inst, req, out_res, cancel_tok);
             continue;
         }
         if (is_non_retryable_runtime_error(emsg)) {
@@ -854,11 +873,11 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
         }
         csilk_ai_chat_response_free(out_res);
         memset(out_res, 0, sizeof(*out_res));
-        loop_sleep_cancelable_ms(delay_ms, ctx ? ctx->cancel_token : NULL);
-        if (ctx && ctx->cancel_token && *(ctx->cancel_token)) {
+        loop_sleep_cancelable_ms(delay_ms, cancel_tok);
+        if (loop_is_cancelled(cancel_tok)) {
             break;
         }
-        rc = loop_invoke_chat_gated(ai_inst, req, out_res, ctx ? ctx->cancel_token : NULL);
+        rc = loop_invoke_chat_gated(env, ai_inst, req, out_res, cancel_tok);
     }
     return rc;
 }
@@ -1005,12 +1024,12 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
         ai_runtime_limits_record_tokens(
             &ctx->stats, est_prompt, est_completion, step_cost);
 
-        /* 客户端断开 → 协作取消 */
-        if (ctx->cancel_token && *(ctx->cancel_token)) {
+        /* 客户端断开或用户主动取消 → 协作取消 */
+        if (loop_is_cancelled(ctx->cancel_token)) {
             ai_runtime_status_set(&status,
                                   AI_RUNTIME_ERR_CANCELLED,
-                                  "Cancelled by client disconnect",
-                                  "SSE write failed; client closed the stream");
+                                  "Execution cancelled",
+                                  "Cancellation requested");
             csilk_ai_chat_response_free(&ai_res);
             break;
         }

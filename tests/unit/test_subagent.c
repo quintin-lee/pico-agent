@@ -64,6 +64,32 @@ typedef struct {
 
 static ev_tracker_t g_ev;
 
+typedef struct {
+    volatile bool* flag;
+    int            delay_ms;
+} sa_cancel_trigger_t;
+
+static void*
+sa_cancel_trigger_thread(void* raw)
+{
+    sa_cancel_trigger_t* arg = (sa_cancel_trigger_t*)raw;
+    struct timespec      ts = {
+        .tv_sec = arg->delay_ms / 1000,
+        .tv_nsec = (arg->delay_ms % 1000) * 1000000L,
+    };
+    nanosleep(&ts, NULL);
+    *(arg->flag) = true;
+    return NULL;
+}
+
+static int64_t
+sa_test_mono_ms(void)
+{
+    struct timespec ts = {0};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
 static void
 test_ev_cb(const char*                   event_type,
            const coding_subagent_info_t* info,
@@ -460,6 +486,12 @@ handle_client_conn(void* arg)
             snprintf(args, sizeof(args), "{\"path\":\".\",\"offset\":%d}", tool_msg_cnt + 1);
             send_tool_call_completion(cfd, cid, "list_dir", args);
         }
+    } else if (strstr(all_users, "STALL_CANCEL_TEST") != NULL) {
+        for (int si = 0; si < 100; si++) {
+            struct timespec ts = {.tv_sec = 0, .tv_nsec = 100000000L};
+            nanosleep(&ts, NULL);
+        }
+        send_text_completion(cfd, "STALL_FINISHED_TOO_LATE");
     } else if (strstr(all_users, "BUDGET_WRAP_TEST") != NULL) {
         bool has_wrap_notice = (strstr(all_users, "[Runtime notice] Execution limit reached") != NULL);
         if (has_wrap_notice) {
@@ -1398,6 +1430,67 @@ main(void)
         free(rres.final_content);
         ai_runtime_context_free(&rctx);
         printf("[PASS] 17. Budget wrap-up convergence & thinking-only fallback E2E\n");
+    }
+
+    /* 18. Immediate cancellation propagation for sync delegate_task & wait_agent */
+    {
+        /* 18a: sync delegate_task propagates sync_cancel_token immediately */
+        volatile bool        sync_cancel = false;
+        sa_cancel_trigger_t  trig_s = {.flag = &sync_cancel, .delay_ms = 120};
+        pthread_t            thr_s;
+        assert(pthread_create(&thr_s, NULL, sa_cancel_trigger_thread, &trig_s) == 0);
+
+        coding_subagent_spawn_opts_t sopts = {
+            .user_id = 1,
+            .task = "STALL_CANCEL_TEST",
+            .role = "explorer",
+            .workspace_root = ws,
+            .parent_sandbox = AI_SANDBOX_READ_ONLY,
+            .parent_approval = AI_APPROVAL_NEVER,
+            .provider_id = "mock",
+            .model_name = "parent-model",
+            .background = false,
+            .sync_cancel_token = &sync_cancel,
+        };
+        coding_subagent_info_t sinfo;
+        char*                  ssum = NULL;
+        char                   serr[256] = {0};
+        int64_t                t0 = sa_test_mono_ms();
+        assert(coding_subagent_spawn(&sopts, &sinfo, &ssum, serr, sizeof(serr)) == 0);
+        int64_t dt_sync = sa_test_mono_ms() - t0;
+        pthread_join(thr_s, NULL);
+        free(ssum);
+        assert(sinfo.status == CODING_SUBAGENT_CANCELLED);
+        assert(dt_sync < 1000);
+
+        /* 18b: wait_cancel aborts promptly and signals background subagent */
+        coding_subagent_spawn_opts_t bopts = sopts;
+        bopts.background = true;
+        bopts.sync_cancel_token = NULL;
+        coding_subagent_info_t binfo;
+        char                   berr[256] = {0};
+        assert(coding_subagent_spawn(&bopts, &binfo, NULL, berr, sizeof(berr)) == 0);
+
+        volatile bool       wait_cancel = false;
+        sa_cancel_trigger_t trig_w = {.flag = &wait_cancel, .delay_ms = 120};
+        pthread_t           thr_w;
+        assert(pthread_create(&thr_w, NULL, sa_cancel_trigger_thread, &trig_w) == 0);
+        const char*            ids[1] = {binfo.agent_id};
+        coding_subagent_info_t winfos[1];
+        size_t                 wcnt = 0;
+        bool                   wtmo = false;
+        char                   werr[256] = {0};
+        int64_t                wt0 = sa_test_mono_ms();
+        int wrc = coding_subagent_wait_cancel(
+            ids, 1, true, 10000, winfos, NULL, 1, &wcnt, &wtmo, &wait_cancel, werr, sizeof(werr));
+        int64_t dt_wait = sa_test_mono_ms() - wt0;
+        pthread_join(thr_w, NULL);
+        assert(wrc != 0 && strstr(werr, "cancel") != NULL);
+        assert(dt_wait < 1000);
+        (void)coding_subagent_close("all", NULL, 0);
+        printf("[PASS] 18. Immediate cancellation propagation (sync delegate %lldms, wait %lldms)\n",
+               (long long)dt_sync,
+               (long long)dt_wait);
     }
 
     ai_tool_context_free(ctx);

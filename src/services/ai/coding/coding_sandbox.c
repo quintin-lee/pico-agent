@@ -1558,6 +1558,7 @@ coding_shell_run_ex(const char*            workspace_root,
             out_res->cancelled = true;
             if (!killed) {
                 (void)kill(-pid, SIGKILL);
+                (void)kill(pid, SIGKILL);
                 killed = true;
             }
             break;
@@ -1566,6 +1567,7 @@ coding_shell_run_ex(const char*            workspace_root,
             out_res->timed_out = true;
             if (!killed) {
                 (void)kill(-pid, SIGKILL);
+                (void)kill(pid, SIGKILL);
                 killed = true;
             }
             break;

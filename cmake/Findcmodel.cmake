@@ -34,6 +34,13 @@ find_package_handle_standard_args(cmodel
 
 if(cmodel_FOUND)
     set(cmodel_INCLUDE_DIRS "${CMODEL_INCLUDE_DIR}")
+    get_filename_component(_cmodel_build_parent "${CMODEL_BUILD_DIR}/.." ABSOLUTE)
+    foreach(_cmod_gen_inc "${_cmodel_build_parent}/include" "${CMODEL_ROOT}/build/include")
+        if(EXISTS "${_cmod_gen_inc}/cmodel/cm_config.h")
+            list(APPEND cmodel_INCLUDE_DIRS "${_cmod_gen_inc}" "${_cmod_gen_inc}/cmodel")
+        endif()
+    endforeach()
+    list(REMOVE_DUPLICATES cmodel_INCLUDE_DIRS)
     set(cmodel_LIBRARIES "${CMODEL_LIBRARY}")
 
     if(NOT TARGET cmodel::cmodel)
