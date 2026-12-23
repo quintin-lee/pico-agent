@@ -2523,6 +2523,10 @@ pico_cli_format_tool_call(const char* name,
     } else if (strcmp(nm, "shell_exec") == 0) {
         const char* cmd = csilk_json_get_string(args, "command");
         snprintf(out, cap, "$ %s", cmd ? cmd : "");
+    } else if (strcmp(nm, "run_checks") == 0) {
+        const csilk_json_t* cmds = csilk_json_get_array(args, "commands");
+        size_t              cn = cmds ? csilk_json_array_size(cmds) : 0;
+        snprintf(out, cap, "%zu check(s)", cn);
     } else if (strcmp(nm, "shell_start") == 0) {
         const char* cmd = csilk_json_get_string(args, "command");
         snprintf(out, cap, "bg$ %s", cmd ? cmd : "");
@@ -2666,6 +2670,21 @@ pico_cli_format_tool_result(const char* name,
                  (long long)add,
                  (long long)rem,
                  cr ? " (created)" : "");
+    } else if (strcmp(nm, "run_checks") == 0) {
+        int64_t p = db_get_int(obj, "passed");
+        int64_t f = db_get_int(obj, "failed");
+        int64_t sk = db_get_int(obj, "skipped");
+        bool    cn = (csilk_json_get_bool(obj, "cancelled") != 0);
+        if ((f > 0 || cn) && out_is_err) {
+            *out_is_err = true;
+        }
+        snprintf(out,
+                 cap,
+                 "%lld passed, %lld failed%s%s",
+                 (long long)p,
+                 (long long)f,
+                 sk > 0 ? ", skipped" : "",
+                 cn ? " (cancelled)" : "");
     } else if (strcmp(nm, "shell_exec") == 0) {
         int64_t ec = db_get_int(obj, "exit_code");
         bool    to = (csilk_json_get_bool(obj, "timed_out") != 0);

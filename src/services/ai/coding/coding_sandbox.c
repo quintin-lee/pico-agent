@@ -3533,6 +3533,80 @@ coding_exec_policy_evaluate(const char*                  tool_name,
         return;
     }
 
+    if (strcmp(tool_name, "run_checks") == 0) {
+        const csilk_json_t* cmds = args ? csilk_json_get_array(args, "commands") : NULL;
+        const csilk_json_t* batch_an = args ? csilk_json_get(args, "allow_network") : NULL;
+        const char*         batch_just = args ? csilk_json_get_string(args, "justification") : NULL;
+        if (!cmds || !csilk_json_is_array(cmds) || csilk_json_array_size(cmds) == 0) {
+            out->is_safe_readonly = false;
+            out->needs_approval = (policy != AI_APPROVAL_NEVER);
+            snprintf(out->reason, sizeof(out->reason), "Execute batch checks via run_checks");
+            return;
+        }
+        size_t n = csilk_json_array_size(cmds);
+        bool   all_safe = true;
+        bool   any_danger = false;
+        bool   any_approval = false;
+        char   first_reason[256] = {0};
+        for (size_t i = 0; i < n; i++) {
+            const csilk_json_t* entry = csilk_json_array_get(cmds, i);
+            const char*         cmd = (entry && csilk_json_is_object(entry))
+                                          ? csilk_json_get_string(entry, "command")
+                                          : NULL;
+            if (!cmd || !cmd[0]) {
+                continue;
+            }
+            csilk_json_t* sub_args = csilk_json_object();
+            csilk_json_add_string(sub_args, "command", cmd);
+            if (batch_an) {
+                csilk_json_add_bool(sub_args, "allow_network", csilk_json_as_bool(batch_an, false));
+            }
+            if (batch_just && batch_just[0]) {
+                csilk_json_add_string(sub_args, "justification", batch_just);
+            }
+            coding_exec_policy_eval_t sub_ev;
+            coding_exec_policy_evaluate(
+                "shell_exec", sub_args, sandbox_mode, policy, cache, &sub_ev);
+            csilk_json_free(sub_args);
+            if (sub_ev.matched_rule == AI_EXEC_RULE_FORBID) {
+                out->matched_rule = AI_EXEC_RULE_FORBID;
+                out->needs_approval = true;
+                out->is_dangerous = sub_ev.is_dangerous;
+                out->is_safe_readonly = false;
+                out->prefix_key[0] = '\0';
+                snprintf(out->reason,
+                         sizeof(out->reason),
+                         "%s",
+                         sub_ev.reason[0] ? sub_ev.reason
+                                          : "Command in run_checks forbidden by exec_policy");
+                return;
+            }
+            if (!sub_ev.is_safe_readonly) {
+                all_safe = false;
+            }
+            if (sub_ev.is_dangerous) {
+                any_danger = true;
+            }
+            if (sub_ev.needs_approval) {
+                any_approval = true;
+                if (!first_reason[0] && sub_ev.reason[0]) {
+                    snprintf(first_reason, sizeof(first_reason), "%s", sub_ev.reason);
+                }
+            }
+        }
+        out->prefix_key[0] = '\0';
+        out->is_safe_readonly = all_safe;
+        out->is_dangerous = any_danger;
+        out->needs_approval = any_approval;
+        if (any_approval) {
+            snprintf(out->reason,
+                     sizeof(out->reason),
+                     "%s",
+                     first_reason[0] ? first_reason : "Execute batch checks via run_checks");
+        }
+        return;
+    }
+
     if (strcmp(tool_name, "shell_exec") == 0 || strcmp(tool_name, "shell_start") == 0) {
         const char* cmd = args ? csilk_json_get_string(args, "command") : NULL;
         const char* sp = args ? csilk_json_get_string(args, "sandbox_permissions") : NULL;

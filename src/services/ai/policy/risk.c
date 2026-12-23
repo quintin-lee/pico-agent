@@ -195,7 +195,8 @@ ai_risk_assess(const char* tool_name, const csilk_json_t* args)
         strcmp(tool_name, "shell_stop") == 0) {
         return AI_RISK_MEDIUM;
     }
-    if (strcmp(tool_name, "shell_exec") == 0 || strcmp(tool_name, "shell_start") == 0) {
+    if (strcmp(tool_name, "shell_exec") == 0 || strcmp(tool_name, "shell_start") == 0 ||
+        strcmp(tool_name, "run_checks") == 0) {
         return AI_RISK_HIGH;
     }
     if (strcmp(tool_name, "delete_asset") == 0 || strcmp(tool_name, "delete_transaction") == 0 ||

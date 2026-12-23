@@ -535,7 +535,8 @@ codex_item_type_for_tool(const char* tool_name)
     if (!tool_name) {
         return "tool_call";
     }
-    if (strcmp(tool_name, "shell_exec") == 0 || strcmp(tool_name, "shell_start") == 0) {
+    if (strcmp(tool_name, "shell_exec") == 0 || strcmp(tool_name, "shell_start") == 0 ||
+        strcmp(tool_name, "run_checks") == 0) {
         return "command_execution";
     }
     if (strcmp(tool_name, "apply_patch") == 0) {

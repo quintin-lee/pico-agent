@@ -2649,6 +2649,273 @@ exec_shell_exec(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
 }
 
 /* -------------------------------------------------------------------------- */
+/* Tool 5b: run_checks                                                        */
+/* -------------------------------------------------------------------------- */
+
+#define RUN_CHECKS_MAX_CMDS 12
+#define RUN_CHECKS_DEFAULT_TIMEOUT_MS 60000
+#define RUN_CHECKS_MAX_TIMEOUT_MS 180000
+
+typedef struct {
+    char                  name[128];
+    const char*           command;
+    const char*           cwd;
+    int                   timeout_ms;
+    bool                  executed;
+    bool                  skipped;
+    bool                  passed;
+    bool                  timed_out;
+    bool                  cancelled;
+    int                   exit_code;
+    int64_t               duration_ms;
+    coding_shell_result_t sres;
+} run_check_item_t;
+
+typedef struct {
+    const ai_tool_context_t* ctx;
+    bool                     allow_net;
+    run_check_item_t*        items;
+    size_t                   count;
+    size_t                   next_idx;
+    pthread_mutex_t          lock;
+} run_check_pool_t;
+
+static int64_t
+rc_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
+static void*
+run_check_worker(void* arg)
+{
+    run_check_pool_t* p = (run_check_pool_t*)arg;
+    for (;;) {
+        pthread_mutex_lock(&p->lock);
+        if (p->next_idx >= p->count) {
+            pthread_mutex_unlock(&p->lock);
+            break;
+        }
+        size_t idx = p->next_idx++;
+        pthread_mutex_unlock(&p->lock);
+
+        run_check_item_t* it = &p->items[idx];
+        if (p->ctx->cancel_token && *p->ctx->cancel_token) {
+            it->skipped = true;
+            it->cancelled = true;
+            it->exit_code = -1;
+            continue;
+        }
+
+        int64_t t0 = rc_now_ms();
+        coding_shell_run_ex(p->ctx->workspace_root,
+                            (const char* const*)p->ctx->extra_writable_dirs,
+                            p->ctx->extra_writable_dir_count,
+                            it->cwd,
+                            it->command,
+                            p->ctx->sandbox_mode,
+                            p->allow_net,
+                            it->timeout_ms,
+                            p->ctx->cancel_token,
+                            NULL,
+                            NULL,
+                            &it->sres);
+        it->duration_ms = rc_now_ms() - t0;
+        it->executed = true;
+        it->exit_code = it->sres.exit_code;
+        it->timed_out = it->sres.timed_out;
+        it->cancelled = it->sres.cancelled;
+        it->passed = (!it->timed_out && !it->cancelled && it->exit_code == 0);
+    }
+    return NULL;
+}
+
+static char*
+exec_run_checks(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
+{
+    (void)tool;
+    const csilk_json_t* cmds = csilk_json_get_array(args, "commands");
+    if (!cmds || !csilk_json_is_array(cmds) || csilk_json_array_size(cmds) == 0) {
+        return ai_tool_json_error("commands must be a non-empty array (1..12 items)", 0);
+    }
+    size_t n = csilk_json_array_size(cmds);
+    if (n > RUN_CHECKS_MAX_CMDS) {
+        n = RUN_CHECKS_MAX_CMDS;
+    }
+
+    int concurrency = (int)db_get_int(args, "concurrency");
+    if (concurrency <= 0) {
+        concurrency = 4;
+    }
+    if (concurrency > 8) {
+        concurrency = 8;
+    }
+    int default_timeout = (int)db_get_int(args, "timeout_ms");
+    if (default_timeout <= 0) {
+        default_timeout = RUN_CHECKS_DEFAULT_TIMEOUT_MS;
+    }
+    if (default_timeout > RUN_CHECKS_MAX_TIMEOUT_MS) {
+        default_timeout = RUN_CHECKS_MAX_TIMEOUT_MS;
+    }
+    const char* out_mode_raw = csilk_json_get_string(args, "output_mode");
+    bool        compact = true;
+    const char* out_mode_label = "compact";
+    if (out_mode_raw && strcasecmp(out_mode_raw, "full") == 0) {
+        compact = false;
+        out_mode_label = "full";
+    }
+    const csilk_json_t* an_node = csilk_json_get(args, "allow_network");
+    bool allow_net = an_node ? csilk_json_as_bool(an_node, false)
+                             : coding_sandbox_get_default_network_access();
+
+    run_check_item_t items[RUN_CHECKS_MAX_CMDS];
+    memset(items, 0, sizeof(items));
+    size_t valid_n = 0;
+    for (size_t i = 0; i < n; i++) {
+        const csilk_json_t* entry = csilk_json_array_get(cmds, i);
+        if (!entry || !csilk_json_is_object(entry)) {
+            continue;
+        }
+        const char* cmd = csilk_json_get_string(entry, "command");
+        if (!cmd || !cmd[0]) {
+            continue;
+        }
+        run_check_item_t* it = &items[valid_n];
+        const char*       nm = csilk_json_get_string(entry, "name");
+        if (nm && nm[0]) {
+            snprintf(it->name, sizeof(it->name), "%s", nm);
+        } else {
+            snprintf(it->name, sizeof(it->name), "check_%zu", valid_n + 1);
+        }
+        it->command = cmd;
+        const char* cwd = csilk_json_get_string(entry, "cwd");
+        it->cwd = (cwd && cwd[0]) ? cwd : NULL;
+        int tmo = (int)db_get_int(entry, "timeout_ms");
+        if (tmo <= 0) {
+            tmo = default_timeout;
+        }
+        if (tmo > RUN_CHECKS_MAX_TIMEOUT_MS) {
+            tmo = RUN_CHECKS_MAX_TIMEOUT_MS;
+        }
+        it->timeout_ms = tmo;
+        it->exit_code = -1;
+        valid_n++;
+    }
+    if (valid_n == 0) {
+        return ai_tool_json_error("no valid commands found in commands array", 0);
+    }
+
+    int64_t          t_all_start = rc_now_ms();
+    run_check_pool_t pool = {
+        .ctx = ctx,
+        .allow_net = allow_net,
+        .items = items,
+        .count = valid_n,
+        .next_idx = 0,
+        .lock = PTHREAD_MUTEX_INITIALIZER,
+    };
+
+    size_t    worker_n = (size_t)concurrency < valid_n ? (size_t)concurrency : valid_n;
+    pthread_t threads[8];
+    bool      started[8] = {false};
+    if (worker_n <= 1) {
+        run_check_worker(&pool);
+    } else {
+        for (size_t w = 0; w < worker_n; w++) {
+            if (pthread_create(&threads[w], NULL, run_check_worker, &pool) == 0) {
+                started[w] = true;
+            }
+        }
+        bool any_started = false;
+        for (size_t w = 0; w < worker_n; w++) {
+            if (started[w]) {
+                any_started = true;
+                pthread_join(threads[w], NULL);
+            }
+        }
+        if (!any_started) {
+            run_check_worker(&pool);
+        }
+    }
+    pthread_mutex_destroy(&pool.lock);
+    int64_t total_ms = rc_now_ms() - t_all_start;
+
+    int           passed = 0;
+    int           failed = 0;
+    int           skipped = 0;
+    bool          any_cancelled = false;
+    csilk_json_t* results = csilk_json_array();
+
+    for (size_t i = 0; i < valid_n; i++) {
+        run_check_item_t* it = &items[i];
+        if (it->cancelled) {
+            any_cancelled = true;
+        }
+        if (it->skipped) {
+            skipped++;
+        } else if (it->passed) {
+            passed++;
+        } else {
+            failed++;
+        }
+
+        char summary[256];
+        if (it->skipped) {
+            snprintf(summary, sizeof(summary), "SKIP %.120s (cancelled)", it->name);
+        } else if (it->cancelled) {
+            snprintf(summary, sizeof(summary), "CANCEL %.120s (%lldms)", it->name, (long long)it->duration_ms);
+        } else if (it->timed_out) {
+            snprintf(summary, sizeof(summary), "TIMEOUT %.120s (%lldms)", it->name, (long long)it->duration_ms);
+        } else if (it->passed) {
+            snprintf(summary, sizeof(summary), "PASS %.120s (%lldms)", it->name, (long long)it->duration_ms);
+        } else {
+            snprintf(summary,
+                     sizeof(summary),
+                     "FAIL %.120s (exit %d, %lldms)",
+                     it->name,
+                     it->exit_code,
+                     (long long)it->duration_ms);
+        }
+
+        csilk_json_t* ro = csilk_json_object();
+        csilk_json_add_string(ro, "name", it->name);
+        csilk_json_add_string(ro, "command", it->command);
+        csilk_json_add_number(ro, "exit_code", (double)it->exit_code);
+        csilk_json_add_bool(ro, "passed", it->passed);
+        csilk_json_add_bool(ro, "timed_out", it->timed_out);
+        csilk_json_add_bool(ro, "cancelled", it->cancelled);
+        csilk_json_add_bool(ro, "skipped", it->skipped);
+        csilk_json_add_number(ro, "duration_ms", (double)it->duration_ms);
+        csilk_json_add_string(ro, "summary", summary);
+        if (it->sres.log_path[0]) {
+            csilk_json_add_string(ro, "log_path", it->sres.log_path);
+        }
+        bool include_output = !it->skipped && (!compact || !it->passed || it->timed_out || it->cancelled);
+        if (include_output) {
+            csilk_json_add_string(ro, "stdout", it->sres.stdout_buf ? it->sres.stdout_buf : "");
+            csilk_json_add_string(ro, "stderr", it->sres.stderr_buf ? it->sres.stderr_buf : "");
+        }
+        csilk_json_array_append(results, ro);
+        if (it->executed) {
+            coding_shell_result_free(&it->sres);
+        }
+    }
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_bool(res, "ok", (failed == 0 && !any_cancelled));
+    csilk_json_add_number(res, "passed", (double)passed);
+    csilk_json_add_number(res, "failed", (double)failed);
+    csilk_json_add_number(res, "skipped", (double)skipped);
+    csilk_json_add_bool(res, "cancelled", any_cancelled);
+    csilk_json_add_number(res, "duration_ms", (double)total_ms);
+    csilk_json_add_string(res, "output_mode", out_mode_label);
+    csilk_json_add_array(res, "results", results);
+    return ai_tool_json_serialize_free(res);
+}
+
+/* -------------------------------------------------------------------------- */
 /* Tool 6: find_files                                                         */
 /* -------------------------------------------------------------------------- */
 
@@ -3810,6 +4077,7 @@ ai_tool_coding_is_coding_tool(const char* tool_name)
            strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "find_files") == 0 ||
            strcmp(tool_name, "file_outline") == 0 ||
            strcmp(tool_name, "apply_patch") == 0 || strcmp(tool_name, "shell_exec") == 0 ||
+           strcmp(tool_name, "run_checks") == 0 ||
            strcmp(tool_name, "shell_start") == 0 || strcmp(tool_name, "shell_poll") == 0 ||
            strcmp(tool_name, "shell_stop") == 0 || strcmp(tool_name, "view_image") == 0 ||
            strcmp(tool_name, "delegate_task") == 0 || strcmp(tool_name, "spawn_agent") == 0 ||
@@ -4009,6 +4277,40 @@ ai_tool_coding_register_all(void)
             .is_coding_tool = true,
             .parallel_safe = false,
             .execute = exec_shell_exec,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        csilk_json_t* props = csilk_json_get(s, "properties");
+        csilk_json_t* cmds_prop = csilk_json_object();
+        csilk_json_add_string(cmds_prop, "type", "array");
+        csilk_json_add_string(cmds_prop, "description", "1..12 independent shell commands to execute concurrently inside the sandbox");
+        csilk_json_t* item_s = ai_schema_create_object();
+        ai_schema_add_prop(item_s, "name", "string", "Short label for this check");
+        ai_schema_add_prop(item_s, "command", "string", "Shell command to run");
+        ai_schema_add_prop(item_s, "cwd", "string", "Optional workspace-relative working directory");
+        ai_schema_add_prop(item_s, "timeout_ms", "integer", "Per-command timeout in ms (max 180000)");
+        ai_schema_add_required(item_s, "command");
+        csilk_json_add_object(cmds_prop, "items", item_s);
+        csilk_json_add_object(props, "commands", cmds_prop);
+        ai_schema_add_prop(s, "concurrency", "integer", "Max concurrent commands (1..8, default 4)");
+        ai_schema_add_prop(s, "timeout_ms", "integer", "Default per-command timeout in ms (default 60000, max 180000)");
+        static const char* const k_rc_modes[] = {"compact", "full"};
+        ai_schema_add_prop_enum(s, "output_mode", "Output verbosity: 'compact' (default, 1-line summary for passing checks) or 'full'", k_rc_modes, 2);
+        ai_schema_add_prop(s, "allow_network", "boolean", "Allow network access inside sandbox");
+        ai_schema_add_prop(s, "justification", "string", "Optional short explanation shown during approval prompt");
+        ai_schema_add_required(s, "commands");
+        ai_tool_t t = {
+            .name = "run_checks",
+            .description = "Run 1..12 independent shell checks concurrently in the sandbox with compact output (1-line PASS summaries, full details only for failures).",
+            .parameters_schema = s,
+            .permission = AI_PERM_WRITE,
+            .risk = AI_RISK_HIGH,
+            .is_mutation = true,
+            .is_coding_tool = true,
+            .parallel_safe = false,
+            .execute = exec_run_checks,
         };
         ai_tool_register(&t);
     }

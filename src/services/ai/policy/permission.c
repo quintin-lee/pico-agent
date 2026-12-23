@@ -36,6 +36,7 @@ ai_permission_get_level(const char* tool_name)
         return AI_PERM_READ;
     }
     if (strcmp(tool_name, "apply_patch") == 0 || strcmp(tool_name, "shell_exec") == 0 ||
+        strcmp(tool_name, "run_checks") == 0 ||
         strcmp(tool_name, "shell_start") == 0 || strcmp(tool_name, "delegate_task") == 0 ||
         strcmp(tool_name, "spawn_agent") == 0 || strcmp(tool_name, "send_to_agent") == 0 ||
         strcmp(tool_name, "close_agent") == 0) {

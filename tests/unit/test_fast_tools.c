@@ -8,10 +8,12 @@
 #include "common/db.h"
 
 #include <assert.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static void
@@ -276,6 +278,150 @@ test_p1a_file_outline_and_ranges(const char* ws)
     printf("[PASS] test_p1a_file_outline_and_ranges\n");
 }
 
+static int64_t
+now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
+typedef struct {
+    volatile bool* flag;
+    int            delay_ms;
+} cancel_trigger_arg_t;
+
+static void*
+cancel_trigger_thread(void* arg)
+{
+    cancel_trigger_arg_t* a = (cancel_trigger_arg_t*)arg;
+    struct timespec ts = {
+        .tv_sec = a->delay_ms / 1000,
+        .tv_nsec = (long)(a->delay_ms % 1000) * 1000000L,
+    };
+    nanosleep(&ts, NULL);
+    *a->flag = true;
+    return NULL;
+}
+
+static void
+test_p1b_run_checks(const char* ws)
+{
+    ai_tool_context_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    snprintf(ctx.workspace_root, sizeof(ctx.workspace_root), "%s", ws);
+    ctx.sandbox_mode = AI_SANDBOX_DANGER_FULL_ACCESS;
+
+    assert(ai_tool_coding_is_coding_tool("run_checks"));
+    assert(ai_permission_get_level("run_checks") == AI_PERM_WRITE);
+    assert(ai_risk_assess("run_checks", NULL) == AI_RISK_HIGH);
+
+    /* Concurrency check: 3 x sleep 0.25 with concurrency 3 should finish well under 650ms */
+    int64_t t0 = now_ms();
+    char* r_conc = call_tool(
+        &ctx,
+        "run_checks",
+        "{\"concurrency\":3,\"commands\":["
+        "{\"name\":\"s1\",\"command\":\"sleep 0.25 && echo OK1\"},"
+        "{\"name\":\"s2\",\"command\":\"sleep 0.25 && echo OK2\"},"
+        "{\"name\":\"s3\",\"command\":\"sleep 0.25 && echo OK3\"}"
+        "]}");
+    int64_t dt_conc = now_ms() - t0;
+    csilk_json_t* j_conc = csilk_json_parse(r_conc);
+    assert(j_conc != NULL);
+    assert(csilk_json_as_bool(csilk_json_get(j_conc, "ok"), false) == true);
+    assert((int)db_get_int(j_conc, "passed") == 3);
+    assert((int)db_get_int(j_conc, "failed") == 0);
+    assert(dt_conc < 700);
+    /* Compact mode omits stdout for passing checks */
+    const csilk_json_t* first_r = csilk_json_array_get(csilk_json_get_array(j_conc, "results"), 0);
+    assert(csilk_json_get(first_r, "stdout") == NULL);
+    csilk_json_free(j_conc);
+    free(r_conc);
+
+    /* Compact keeps failure details; full keeps passing stdout */
+    char* r_cf = call_tool(
+        &ctx,
+        "run_checks",
+        "{\"output_mode\":\"compact\",\"commands\":["
+        "{\"name\":\"ok\",\"command\":\"echo PASS_OUT\"},"
+        "{\"name\":\"bad\",\"command\":\"echo FAIL_ERR >&2; exit 2\"}"
+        "]}");
+    csilk_json_t* j_cf = csilk_json_parse(r_cf);
+    assert(csilk_json_as_bool(csilk_json_get(j_cf, "ok"), true) == false);
+    const csilk_json_t* res_arr = csilk_json_get_array(j_cf, "results");
+    assert(csilk_json_get(csilk_json_array_get(res_arr, 0), "stdout") == NULL);
+    const char* bad_err = csilk_json_get_string(csilk_json_array_get(res_arr, 1), "stderr");
+    assert(bad_err != NULL && strstr(bad_err, "FAIL_ERR") != NULL);
+    csilk_json_free(j_cf);
+    free(r_cf);
+
+    char* r_full = call_tool(
+        &ctx,
+        "run_checks",
+        "{\"output_mode\":\"full\",\"commands\":[{\"name\":\"ok\",\"command\":\"echo FULL_OUT\"}]}");
+    csilk_json_t* j_full = csilk_json_parse(r_full);
+    const char* full_out =
+        csilk_json_get_string(csilk_json_array_get(csilk_json_get_array(j_full, "results"), 0), "stdout");
+    assert(full_out != NULL && strstr(full_out, "FULL_OUT") != NULL);
+    csilk_json_free(j_full);
+    free(r_full);
+
+    /* Immediate cancellation */
+    volatile bool cancel = false;
+    ctx.cancel_token = &cancel;
+    cancel_trigger_arg_t carg = {.flag = &cancel, .delay_ms = 120};
+    pthread_t cth;
+    assert(pthread_create(&cth, NULL, cancel_trigger_thread, &carg) == 0);
+    int64_t tc0 = now_ms();
+    char* r_can = call_tool(
+        &ctx,
+        "run_checks",
+        "{\"commands\":[{\"name\":\"slow\",\"command\":\"sleep 10\"}]}");
+    int64_t dt_can = now_ms() - tc0;
+    pthread_join(cth, NULL);
+    ctx.cancel_token = NULL;
+    csilk_json_t* j_can = csilk_json_parse(r_can);
+    assert(csilk_json_as_bool(csilk_json_get(j_can, "cancelled"), false) == true);
+    assert(csilk_json_as_bool(csilk_json_get(j_can, "ok"), true) == false);
+    assert(dt_can < 1000);
+    csilk_json_free(j_can);
+    free(r_can);
+
+    /* ExecPolicy aggregation */
+    coding_exec_policy_eval_t ev;
+    csilk_json_t* a_ro = csilk_json_parse(
+        "{\"commands\":[{\"command\":\"ls\"},{\"command\":\"pwd\"}]}");
+    coding_exec_policy_evaluate(
+        "run_checks", a_ro, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, NULL, &ev);
+    assert(ev.is_safe_readonly && !ev.needs_approval);
+    csilk_json_free(a_ro);
+
+    csilk_json_t* a_mut = csilk_json_parse(
+        "{\"commands\":[{\"command\":\"ls\"},{\"command\":\"touch foo\"}]}");
+    coding_exec_policy_evaluate(
+        "run_checks", a_mut, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, NULL, &ev);
+    assert(!ev.is_safe_readonly && ev.needs_approval);
+    csilk_json_free(a_mut);
+
+    ai_exec_policy_rule_t rule = {0};
+    snprintf(rule.prefix, sizeof(rule.prefix), "forbidden_cmd");
+    rule.action = AI_EXEC_RULE_FORBID;
+    snprintf(rule.justification, sizeof(rule.justification), "blocked by test");
+    coding_exec_policy_set_rules(&rule, 1);
+    csilk_json_t* a_forb = csilk_json_parse(
+        "{\"commands\":[{\"command\":\"ls\"},{\"command\":\"forbidden_cmd arg\"}]}");
+    coding_exec_policy_evaluate(
+        "run_checks", a_forb, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_NEVER, NULL, &ev);
+    assert(ev.matched_rule == AI_EXEC_RULE_FORBID && ev.needs_approval);
+    csilk_json_free(a_forb);
+    coding_exec_policy_set_rules(NULL, 0);
+
+    printf("[PASS] test_p1b_run_checks (concurrency %lldms, cancel %lldms)\n",
+           (long long)dt_conc,
+           (long long)dt_can);
+}
+
 int
 main(void)
 {
@@ -290,6 +436,7 @@ main(void)
     test_p0_search_modes_and_spill(ws);
     test_p0_prompt_hygiene(ws);
     test_p1a_file_outline_and_ranges(ws);
+    test_p1b_run_checks(ws);
 
     char rm_cmd[512];
     snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf '%s'", ws);
