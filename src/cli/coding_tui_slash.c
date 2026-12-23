@@ -76,7 +76,7 @@ is_exact_slash_cmd(const char* line)
         "/help",     "/mode",      "/approvals", "/permissions", "/effort",
         "/plan",     "/personality", "/features", "/experimental", "/hooks",
         "/review",   "/cwd",       "/sandbox",   "/approval",    "/model",
-        "/provider", "/thinking",  "/mouse",     "/retry",       "/search",    "/image",       "/ps",       "/agents",
+        "/provider", "/thinking",  "/mouse",     "/retry",       "/search",    "/fetch",      "/tools",     "/image",       "/ps",       "/agents",
         "/add-dir",  "/config",    "/debug-config", "/diff",      "/worktree",  "/memories",  "/undo",        "/compact",
         "/status",   "/stats",     "/cost",      "/sessions",    "/resume",
         "/fork",     "/skills",    "/mcp",       "/export",      "/copy",
@@ -468,18 +468,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
         tui_retry_last_failed_turn(app);
         return;
     }
-    if (strcmp(line, "/search") == 0 || strncmp(line, "/search ", 8) == 0) {
-        pthread_mutex_lock(&app->state_lock);
-        if (strcmp(line, "/search on") == 0) {
-            app->enable_web_search = true;
-        } else if (strcmp(line, "/search off") == 0) {
-            app->enable_web_search = false;
-        } else {
-            app->enable_web_search = !app->enable_web_search;
-        }
-        bool on = app->enable_web_search;
-        pthread_mutex_unlock(&app->state_lock);
-        tui_add_system_msg(app, on ? "Web search: ON (web_search + fetch_webpage enabled)" : "Web search: OFF");
+    if (tui_handle_slash_web_and_tools(app, line)) {
         return;
     }
     if (strcmp(line, "/image") == 0 || strncmp(line, "/image ", 7) == 0) {

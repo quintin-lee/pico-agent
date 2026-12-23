@@ -89,8 +89,14 @@ pico_tui_run(const pico_tui_options_t* opts)
                                    scfg.subagent_default_max_turns);
         coding_subagent_set_auto_mode(
             coding_subagent_auto_mode_from_string(app.subagent_auto_mode));
-        if (scfg.web_search_mode[0]) {
-            ai_web_search_set_mode(scfg.web_search_mode);
+        if (app.enable_web_search) {
+            if (strcmp(scfg.web_search_mode, "cached") == 0) {
+                ai_web_search_set_mode("cached");
+            } else {
+                ai_web_search_set_mode("live");
+            }
+        } else {
+            ai_web_search_set_mode("disabled");
         }
         if (scfg.tui_theme[0]) {
             const char* nc = getenv("NO_COLOR");
@@ -398,6 +404,7 @@ pico_tui_run(const pico_tui_options_t* opts)
     sb_free(&app.last_failed_prompt);
     sb_free(&app.last_failed_display_prompt);
     sb_free(&app.active_shell_cmd);
+    sb_free(&app.active_web_arg);
     sb_free(&app.queued_prompt);
     sb_free(&app.steer_prompt);
     sb_free(&app.ui_custom_input);

@@ -412,7 +412,7 @@ tui_modal_fill_features(tui_app_t* app, int keep_sel)
 
     tui_modal_push(app,
                    f_ws ? "[x] web_search" : "[ ] web_search",
-                   "Enable web_search & fetch_webpage tools",
+                   f_ws ? "web_search & fetch_webpage enabled" : "Enable web_search & fetch_webpage tools",
                    "web_search",
                    "",
                    f_ws);
@@ -551,6 +551,13 @@ tui_toggle_feature_item(tui_app_t* app, const char* feat, int keep_sel)
         app->enable_web_search = !app->enable_web_search;
         next_val = app->enable_web_search;
         pthread_mutex_unlock(&app->state_lock);
+        if (next_val) {
+            if (strcmp(ai_web_search_get_mode(), "disabled") == 0) {
+                ai_web_search_set_mode("live");
+            }
+        } else {
+            ai_web_search_set_mode("disabled");
+        }
     } else if (strcmp(feat, "hooks") == 0) {
         next_val = !coding_hooks_is_enabled();
         coding_hooks_set_enabled(next_val);

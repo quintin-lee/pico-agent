@@ -147,6 +147,8 @@ tui_render_frame(tui_app_t* app)
     int                   cols = app->cols > 0 ? (app->cols < 16 ? 16 : app->cols) : 80;
     bool                  running = app->turn_running;
     bool                  shell_run = app->shell_mode;
+    bool                  web_run = app->web_mode;
+    bool                  ws_on = app->enable_web_search;
     bool                  ap_pending = app->approval_pending;
     bool                  ap_fb_mode = app->approval_feedback_mode;
     bool                  ui_pending = app->user_input_pending && !ap_pending;
@@ -173,16 +175,25 @@ tui_render_frame(tui_app_t* app)
     if (show_effort && app->reasoning_effort[0] && strcmp(app->reasoning_effort, "auto") != 0) {
         snprintf(effort_hdr, sizeof(effort_hdr), "(%.10s)", app->reasoning_effort);
     }
+    char web_badge[24] = {0};
+    if (ws_on) {
+        const char* wmode = ai_web_search_get_mode();
+        snprintf(web_badge,
+                 sizeof(web_badge),
+                 "%s",
+                 (wmode && strcmp(wmode, "cached") == 0) ? "[web:cached]" : "[web]");
+    }
     char header_left[512];
     snprintf(header_left,
              sizeof(header_left),
-             " pico-agent TUI %.24s%s%.14s%s [%s][%s]%s%.20s%s",
+             " pico-agent TUI %.24s%s%.14s%s [%s][%s]%s%s%.20s%s",
              ws_disp,
              (show_git && app->git_branch[0]) ? " git:" : "",
              (show_git && app->git_branch[0]) ? app->git_branch : "",
              dirty_buf,
              ai_sandbox_mode_to_string(app->sandbox),
              ai_approval_policy_to_string(app->approval),
+             web_badge,
              app->model[0] ? " " : "",
              app->model[0] ? app->model : "",
              effort_hdr);
@@ -201,7 +212,7 @@ tui_render_frame(tui_app_t* app)
                  sizeof(status_right),
                  " %s %s %lds ",
                  k_spin[spin % 10],
-                 shell_run ? "sh" : "run",
+                 shell_run ? "sh" : (web_run ? "web" : "run"),
                  elapsed);
     } else {
         snprintf(status_right, sizeof(status_right), " ● %s ", mode_name);

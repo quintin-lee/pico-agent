@@ -262,7 +262,15 @@ app_srv_handle_config_update(app_server_t* srv, const csilk_json_t* id_node, con
     }
     const csilk_json_t* ws_n = csilk_json_get(params, "web_search");
     if (ws_n && csilk_json_is_bool(ws_n)) {
-        srv->enable_web_search = csilk_json_bool_value(ws_n);
+        bool bv = csilk_json_bool_value(ws_n);
+        srv->enable_web_search = bv;
+        if (bv) {
+            if (strcmp(ai_web_search_get_mode(), "disabled") == 0) {
+                ai_web_search_set_mode("live");
+            }
+        } else {
+            ai_web_search_set_mode("disabled");
+        }
     }
     const csilk_json_t* sna_n = csilk_json_get(params, "sandbox_network_access");
     if (sna_n && csilk_json_is_bool(sna_n)) {
@@ -497,6 +505,22 @@ app_srv_handle_features_update(app_server_t* srv, const csilk_json_t* id_node, c
         srv->enable_web_search = enabled;
         srv->coding_cfg.has_web_search = true;
         srv->coding_cfg.web_search = enabled;
+        if (enabled) {
+            if (!srv->coding_cfg.web_search_mode[0] ||
+                strcmp(srv->coding_cfg.web_search_mode, "disabled") == 0) {
+                snprintf(srv->coding_cfg.web_search_mode,
+                         sizeof(srv->coding_cfg.web_search_mode),
+                         "live");
+            }
+            if (strcmp(ai_web_search_get_mode(), "disabled") == 0) {
+                ai_web_search_set_mode("live");
+            }
+        } else {
+            snprintf(srv->coding_cfg.web_search_mode,
+                     sizeof(srv->coding_cfg.web_search_mode),
+                     "disabled");
+            ai_web_search_set_mode("disabled");
+        }
     } else if (strcmp(name, "hooks") == 0) {
         coding_hooks_set_enabled(enabled);
         srv->coding_cfg.has_hooks_enabled = true;

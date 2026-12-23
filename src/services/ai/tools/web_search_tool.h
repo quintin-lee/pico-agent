@@ -30,6 +30,16 @@ char* mf_bing_unpack_url(const char* href);
 csilk_json_t* mf_bing_html_parse(const char* html, size_t max_results);
 
 /**
+ * @brief 解码 DuckDuckGo 重定向跟踪 URL（//duckduckgo.com/l/?uddg=<url-encoded>）
+ */
+char* mf_ddg_unpack_url(const char* href);
+
+/**
+ * @brief 解析 DuckDuckGo HTML 搜索结果返回条目列表
+ */
+csilk_json_t* mf_ddg_html_parse(const char* html, size_t max_results);
+
+/**
  * @brief 规范化 Bing 重定向 URL，修复丢失的 /search 路由与查询参数
  */
 void mf_bing_normalize_redirect_url(char* target_url, size_t cap);

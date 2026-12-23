@@ -410,7 +410,10 @@ pico_cli_format_tool_call(const char* name,
         snprintf(out, cap, "\"%s\"", q_buf);
     } else if (strcmp(nm, "fetch_webpage") == 0) {
         const char* url = csilk_json_get_string(args, "url");
-        snprintf(out, cap, "%s", url ? url : "");
+        bool        raw = csilk_json_as_bool(csilk_json_get(args, "raw"), false);
+        char        url_buf[320];
+        pico_fmt_single_line_ellipsis(url ? url : "", url_buf, sizeof(url_buf), 120);
+        snprintf(out, cap, "%s%s", url_buf, raw ? " (raw)" : "");
     } else {
         pico_fmt_single_line_ellipsis(args_json ? args_json : "", out, cap, 120);
     }
@@ -596,10 +599,43 @@ pico_cli_format_tool_result(const char* name,
     } else if (strcmp(nm, "web_search") == 0) {
         csilk_json_t* items = csilk_json_get(obj, "results");
         size_t        cnt = (items && csilk_json_is_array(items)) ? csilk_json_array_size(items) : 0;
-        snprintf(out, cap, "%zu result(s)", cnt);
+        bool          cached = csilk_json_as_bool(csilk_json_get(obj, "cached"), false);
+        const char*   src = csilk_json_get_string(obj, "source");
+        if (cached) {
+            snprintf(out, cap, "%zu result(s) [cached]", cnt);
+        } else if (src && src[0] && strcmp(src, "none") != 0) {
+            snprintf(out, cap, "%zu result(s) [%s]", cnt, src);
+        } else {
+            snprintf(out, cap, "%zu result(s)", cnt);
+        }
     } else if (strcmp(nm, "fetch_webpage") == 0) {
         const char* c = csilk_json_get_string(obj, "content");
-        snprintf(out, cap, "%zu chars fetched", c ? strlen(c) : 0);
+        const char* title = csilk_json_get_string(obj, "title");
+        const char* src = csilk_json_get_string(obj, "source");
+        bool        trunc = csilk_json_as_bool(csilk_json_get(obj, "truncated"), false);
+        size_t      clen = c ? strlen(c) : 0;
+        char        src_tag[40] = {0};
+        if (src && src[0]) {
+            snprintf(src_tag, sizeof(src_tag), " [%s]", src);
+        }
+        if (title && title[0]) {
+            char tbuf[192];
+            pico_fmt_single_line_ellipsis(title, tbuf, sizeof(tbuf), 64);
+            snprintf(out,
+                     cap,
+                     "%s · %zu chars%s%s",
+                     tbuf,
+                     clen,
+                     trunc ? " (truncated)" : "",
+                     src_tag);
+        } else {
+            snprintf(out,
+                     cap,
+                     "%zu chars fetched%s%s",
+                     clen,
+                     trunc ? " (truncated)" : "",
+                     src_tag);
+        }
     } else {
         snprintf(out, cap, "%zu bytes", strlen(result_json));
     }

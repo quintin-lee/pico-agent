@@ -217,14 +217,257 @@ mf_bing_html_parse(const char* html, size_t max_results)
 }
 
 /* -------------------------------------------------------------------------- */
+/* DuckDuckGo HTML 搜索结果解析器                                              */
+/* -------------------------------------------------------------------------- */
+
+static int
+hex_val(char c)
+{
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+static char*
+percent_decode_slice(const char* src, size_t len)
+{
+    char* out = (char*)malloc(len + 1);
+    if (!out) {
+        return NULL;
+    }
+    size_t di = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (src[i] == '%' && i + 2 < len) {
+            int hi = hex_val(src[i + 1]);
+            int lo = hex_val(src[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out[di++] = (char)((hi << 4) | lo);
+                i += 2;
+                continue;
+            }
+        } else if (src[i] == '+') {
+            out[di++] = ' ';
+            continue;
+        }
+        out[di++] = src[i];
+    }
+    out[di] = '\0';
+    return out;
+}
+
+char*
+mf_ddg_unpack_url(const char* href)
+{
+    if (!href || !href[0]) {
+        return strdup("");
+    }
+    const char* uddg = strstr(href, "uddg=");
+    if (uddg) {
+        uddg += 5;
+        const char* end = uddg;
+        while (*end && *end != '&' && *end != '#') {
+            end++;
+        }
+        size_t slen = (size_t)(end - uddg);
+        if (slen > 0 && slen <= 4096) {
+            char* decoded = percent_decode_slice(uddg, slen);
+            if (decoded && (strncmp(decoded, "http://", 7) == 0 ||
+                            strncmp(decoded, "https://", 8) == 0)) {
+                return decoded;
+            }
+            free(decoded);
+        }
+    }
+    if (strncmp(href, "http://", 7) == 0 || strncmp(href, "https://", 8) == 0) {
+        return strdup(href);
+    }
+    if (strncmp(href, "//", 2) == 0) {
+        size_t hlen = strlen(href);
+        char*  full = (char*)malloc(hlen + 7);
+        if (full) {
+            snprintf(full, hlen + 7, "https:%s", href);
+            return full;
+        }
+    }
+    return strdup(href);
+}
+
+static bool
+ddg_extract_attr_href(const char* tag_start, const char* tag_end, char* out, size_t cap)
+{
+    out[0] = '\0';
+    const char* h = strstr(tag_start, "href=\"");
+    char        q = '"';
+    if (!h || h >= tag_end) {
+        h = strstr(tag_start, "href='");
+        q = '\'';
+    }
+    if (!h || h >= tag_end) {
+        return false;
+    }
+    h += 6;
+    const char* he = memchr(h, q, (size_t)(tag_end - h));
+    if (!he) {
+        return false;
+    }
+    size_t len = (size_t)(he - h);
+    if (len >= cap) {
+        len = cap - 1;
+    }
+    memcpy(out, h, len);
+    out[len] = '\0';
+    return len > 0;
+}
+
+csilk_json_t*
+mf_ddg_html_parse(const char* html, size_t max_results)
+{
+    csilk_json_t* list = csilk_json_array();
+    if (!html || !html[0] || max_results == 0) {
+        return list;
+    }
+
+    const char* cur = html;
+    size_t      count = 0;
+
+    while (count < max_results) {
+        const char* cls = strstr(cur, "result__a");
+        if (!cls) {
+            break;
+        }
+        /* Walk back to the enclosing <a tag */
+        const char* a = cls;
+        while (a > html && *a != '<') {
+            a--;
+        }
+        if (strncasecmp(a, "<a", 2) != 0 ||
+            (a[2] != ' ' && a[2] != '\t' && a[2] != '\r' && a[2] != '\n')) {
+            cur = cls + 9;
+            continue;
+        }
+        const char* a_end_tag = strchr(a, '>');
+        if (!a_end_tag) {
+            break;
+        }
+        const char* next_cls = strstr(cls + 9, "result__a");
+        const char* next_a = next_cls;
+        if (next_a) {
+            while (next_a > a_end_tag && *next_a != '<') {
+                next_a--;
+            }
+        }
+        const char* seg_end = (next_a && next_a > a_end_tag) ? next_a : (a + strlen(a));
+        cur = next_cls ? next_cls : seg_end;
+
+        char raw_href[2048];
+        if (!ddg_extract_attr_href(a, a_end_tag + 1, raw_href, sizeof(raw_href))) {
+            continue;
+        }
+        char* unescaped_href = mf_web_html_unescape_entities(raw_href);
+        char* canonical_url = mf_ddg_unpack_url(unescaped_href);
+        free(unescaped_href);
+
+        const char* t_start = a_end_tag + 1;
+        const char* t_end = strstr(t_start, "</a>");
+        if (!t_end || t_end > seg_end) {
+            free(canonical_url);
+            continue;
+        }
+        char   raw_title[1024];
+        size_t tlen = (size_t)(t_end - t_start);
+        if (tlen >= sizeof(raw_title)) {
+            tlen = sizeof(raw_title) - 1;
+        }
+        memcpy(raw_title, t_start, tlen);
+        raw_title[tlen] = '\0';
+        char* clean_title = mf_web_html_strip_tags(raw_title);
+
+        char        raw_snippet[2048];
+        raw_snippet[0] = '\0';
+        const char* sn = strstr(t_end + 4, "result__snippet");
+        if (sn && sn < seg_end) {
+            const char* sn_start = strchr(sn, '>');
+            if (sn_start && sn_start < seg_end) {
+                sn_start++;
+                const char* sn_end_a = strstr(sn_start, "</a>");
+                const char* sn_end_d = strstr(sn_start, "</div>");
+                const char* sn_end_s = strstr(sn_start, "</span>");
+                const char* sn_end = NULL;
+                if (sn_end_a && sn_end_a < seg_end) {
+                    sn_end = sn_end_a;
+                }
+                if (sn_end_d && sn_end_d < seg_end && (!sn_end || sn_end_d < sn_end)) {
+                    sn_end = sn_end_d;
+                }
+                if (sn_end_s && sn_end_s < seg_end && (!sn_end || sn_end_s < sn_end)) {
+                    sn_end = sn_end_s;
+                }
+                if (sn_end && sn_end > sn_start) {
+                    size_t slen = (size_t)(sn_end - sn_start);
+                    if (slen >= sizeof(raw_snippet)) {
+                        slen = sizeof(raw_snippet) - 1;
+                    }
+                    memcpy(raw_snippet, sn_start, slen);
+                    raw_snippet[slen] = '\0';
+                }
+            }
+        }
+        char* clean_snippet = mf_web_html_strip_tags(raw_snippet);
+
+        if (clean_title[0] && canonical_url && canonical_url[0] &&
+            (strncmp(canonical_url, "http://", 7) == 0 ||
+             strncmp(canonical_url, "https://", 8) == 0)) {
+            csilk_json_t* item = csilk_json_object();
+            csilk_json_add_string(item, "title", clean_title);
+            csilk_json_add_string(item, "url", canonical_url);
+            csilk_json_add_string(item, "snippet", clean_snippet);
+            csilk_json_array_append(list, item);
+            count++;
+        }
+
+        free(canonical_url);
+        free(clean_title);
+        free(clean_snippet);
+    }
+
+    return list;
+}
+
+/* -------------------------------------------------------------------------- */
 /* Wikipedia OpenSearch 兜底                                                 */
 /* -------------------------------------------------------------------------- */
 
+static bool
+query_has_cjk(const char* s)
+{
+    if (!s) {
+        return false;
+    }
+    const unsigned char* p = (const unsigned char*)s;
+    while (*p) {
+        if (*p >= 0xE3 && *p <= 0xE9 && p[1] && p[2]) {
+            return true;
+        }
+        p++;
+    }
+    return false;
+}
+
 static csilk_json_t*
-wikipedia_opensearch(const char* query, size_t max_results, const volatile bool* cancel_token)
+wikipedia_opensearch_lang(const char*          lang,
+                          const char*          query,
+                          size_t               max_results,
+                          const volatile bool* cancel_token)
 {
     csilk_json_t* list = csilk_json_array();
-    if (!query || !query[0]) {
+    if (!lang || !lang[0] || !query || !query[0]) {
         return list;
     }
     if (cancel_token && *cancel_token) {
@@ -244,8 +487,9 @@ wikipedia_opensearch(const char* query, size_t max_results, const volatile bool*
     char url[1024];
     int  ulen = snprintf(url,
                          sizeof(url),
-                         "https://zh.wikipedia.org/w/api.php?action=opensearch&search=%s&limit=%zu&"
+                         "https://%s.wikipedia.org/w/api.php?action=opensearch&search=%s&limit=%zu&"
                          "namespace=0&format=json",
+                         lang,
                          encoded_q,
                          max_results);
     curl_free(encoded_q);
@@ -299,6 +543,19 @@ wikipedia_opensearch(const char* query, size_t max_results, const volatile bool*
     }
 
     csilk_json_free(root);
+    return list;
+}
+
+static csilk_json_t*
+wikipedia_opensearch(const char* query, size_t max_results, const volatile bool* cancel_token)
+{
+    const char* primary = query_has_cjk(query) ? "zh" : "en";
+    const char* secondary = query_has_cjk(query) ? "en" : "zh";
+    csilk_json_t* list = wikipedia_opensearch_lang(primary, query, max_results, cancel_token);
+    if ((!list || csilk_json_array_size(list) == 0) && !(cancel_token && *cancel_token)) {
+        csilk_json_free(list);
+        list = wikipedia_opensearch_lang(secondary, query, max_results, cancel_token);
+    }
     return list;
 }
 
@@ -490,6 +747,71 @@ search_via_searxng(const char* base_url,
     return out;
 }
 
+static csilk_json_t*
+search_via_brave(const char*          api_key,
+                 const char*          encoded_q,
+                 size_t               num_results,
+                 const volatile bool* cancel_token)
+{
+    if (!api_key || !api_key[0] || !encoded_q) {
+        return NULL;
+    }
+    char url[2048];
+    if (snprintf(url,
+                 sizeof(url),
+                 "https://api.search.brave.com/res/v1/web/search?q=%s&count=%zu",
+                 encoded_q,
+                 num_results) >= (int)sizeof(url)) {
+        return NULL;
+    }
+    char hdr[512];
+    if (snprintf(hdr, sizeof(hdr), "X-Subscription-Token: %s", api_key) >= (int)sizeof(hdr)) {
+        return NULL;
+    }
+    char*  body = NULL;
+    size_t body_len = 0;
+    long   http_code = 0;
+    if (mf_web_curl_http_get_ex(url,
+                                DEFAULT_SEARCH_TIMEOUT_MS,
+                                "application/json",
+                                hdr,
+                                &body,
+                                &body_len,
+                                &http_code,
+                                NULL,
+                                0,
+                                cancel_token) != 0 ||
+        !body || http_code != 200) {
+        free(body);
+        return NULL;
+    }
+    csilk_json_t*       doc = csilk_json_parse(body);
+    free(body);
+    const csilk_json_t* web = doc ? csilk_json_get_object(doc, "web") : NULL;
+    const csilk_json_t* arr = web ? csilk_json_get_array(web, "results") : NULL;
+    if (!arr || !csilk_json_is_array(arr)) {
+        csilk_json_free(doc);
+        return NULL;
+    }
+    csilk_json_t* out = csilk_json_array();
+    size_t        n = csilk_json_array_size(arr);
+    for (size_t i = 0; i < n && csilk_json_array_size(out) < num_results; i++) {
+        const csilk_json_t* it = csilk_json_array_get(arr, i);
+        const char*         title = it ? csilk_json_get_string(it, "title") : NULL;
+        const char*         u = it ? csilk_json_get_string(it, "url") : NULL;
+        const char*         sn = it ? csilk_json_get_string(it, "description") : NULL;
+        if (title && u && u[0]) {
+            csilk_json_t* r = csilk_json_object();
+            csilk_json_add_string(r, "title", title);
+            csilk_json_add_string(r, "url", u);
+            csilk_json_add_string(r, "snippet", sn ? sn : "");
+            csilk_json_array_append(out, r);
+        }
+    }
+    csilk_json_free(doc);
+    return out;
+}
+
 static char*
 exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
 {
@@ -541,16 +863,76 @@ exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
     }
 
     csilk_json_t* results_arr = NULL;
-    const char*   searx_url = getenv("PICO_AGENT_SEARCH_URL");
+    const char*   source = "none";
+
+    /* 1. Optional SearXNG endpoint */
+    const char* searx_url = getenv("PICO_AGENT_SEARCH_URL");
     if (searx_url && searx_url[0]) {
         results_arr = search_via_searxng(searx_url, encoded_q, num_results, cancel_token);
+        if (cancel_token && *cancel_token) {
+            csilk_json_free(results_arr);
+            curl_free(encoded_q);
+            return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+        }
+        if (results_arr && csilk_json_array_size(results_arr) > 0) {
+            source = "searxng";
+        }
     }
 
+    /* 2. Optional Brave Search API */
     if (!results_arr || csilk_json_array_size(results_arr) == 0) {
-        if (results_arr) {
+        const char* brave_key = getenv("BRAVE_API_KEY");
+        if (brave_key && brave_key[0]) {
             csilk_json_free(results_arr);
-            results_arr = NULL;
+            results_arr = search_via_brave(brave_key, encoded_q, num_results, cancel_token);
+            if (cancel_token && *cancel_token) {
+                csilk_json_free(results_arr);
+                curl_free(encoded_q);
+                return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+            }
+            if (results_arr && csilk_json_array_size(results_arr) > 0) {
+                source = "brave";
+            }
         }
+    }
+
+    /* 3. DuckDuckGo HTML */
+    if (!results_arr || csilk_json_array_size(results_arr) == 0) {
+        csilk_json_free(results_arr);
+        results_arr = NULL;
+        char ddg_url[2048];
+        int  dlen = snprintf(
+            ddg_url, sizeof(ddg_url), "https://html.duckduckgo.com/html/?q=%s", encoded_q);
+        if (dlen > 0 && (size_t)dlen < sizeof(ddg_url)) {
+            char*  body = NULL;
+            size_t body_len = 0;
+            long   http_code = 0;
+            int    rc = mf_web_curl_http_get(ddg_url,
+                                          DEFAULT_SEARCH_TIMEOUT_MS,
+                                          "text/html,application/xhtml+xml",
+                                          &body,
+                                          &body_len,
+                                          &http_code,
+                                          cancel_token);
+            if (rc == -4 || (cancel_token && *cancel_token)) {
+                free(body);
+                curl_free(encoded_q);
+                return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+            }
+            if (rc == 0 && body && http_code == 200) {
+                results_arr = mf_ddg_html_parse(body, num_results);
+                if (results_arr && csilk_json_array_size(results_arr) > 0) {
+                    source = "duckduckgo";
+                }
+            }
+            free(body);
+        }
+    }
+
+    /* 4. Bing HTML */
+    if (!results_arr || csilk_json_array_size(results_arr) == 0) {
+        csilk_json_free(results_arr);
+        results_arr = NULL;
         char search_url[2048];
         int  slen =
             snprintf(search_url, sizeof(search_url), "https://www.bing.com/search?q=%s", encoded_q);
@@ -575,22 +957,24 @@ exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
         }
         if (rc == 0 && body && http_code == 200) {
             results_arr = mf_bing_html_parse(body, num_results);
+            if (results_arr && csilk_json_array_size(results_arr) > 0) {
+                source = "bing";
+            }
         }
         free(body);
     }
     curl_free(encoded_q);
 
-    /* 若未获取到结果，执行 Wikipedia OpenSearch 兜底 */
+    /* 5. CJK-aware Wikipedia OpenSearch fallback */
     if (!results_arr || csilk_json_array_size(results_arr) == 0) {
-        if (results_arr) {
-            csilk_json_free(results_arr);
-        }
+        csilk_json_free(results_arr);
         results_arr = wikipedia_opensearch(query, num_results, cancel_token);
         if (cancel_token && *cancel_token) {
-            if (results_arr) {
-                csilk_json_free(results_arr);
-            }
+            csilk_json_free(results_arr);
             return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+        }
+        if (results_arr && csilk_json_array_size(results_arr) > 0) {
+            source = "wikipedia";
         }
     }
 
@@ -598,6 +982,7 @@ exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
     csilk_json_add_string(res, "query", query);
     size_t count = results_arr ? csilk_json_array_size(results_arr) : 0;
     csilk_json_add_number(res, "count", (double)count);
+    csilk_json_add_string(res, "source", source);
     csilk_json_add_bool(res, "cached", false);
     if (results_arr) {
         csilk_json_add_array(res, "results", results_arr);
@@ -623,6 +1008,52 @@ exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
 /* 工具执行入口：fetch_webpage                                                 */
 /* -------------------------------------------------------------------------- */
 
+static bool
+url_prefers_direct_fetch(const char* url)
+{
+    if (!url || !url[0]) {
+        return false;
+    }
+    const char* host = strstr(url, "://");
+    host = host ? (host + 3) : url;
+    if (strncasecmp(host, "raw.githubusercontent.com/", 26) == 0 ||
+        strncasecmp(host, "api.github.com/", 15) == 0) {
+        return true;
+    }
+    const char* path = strchr(host, '/');
+    if (!path) {
+        return false;
+    }
+    const char* end = path;
+    while (*end && *end != '?' && *end != '#') {
+        end++;
+    }
+    size_t plen = (size_t)(end - path);
+    static const char* const k_exts[] = {
+        ".json", ".txt", ".md", ".markdown", ".yaml", ".yml", ".toml", ".xml", ".csv",
+        ".c",    ".h",   ".py", ".rs",       ".go",   ".ts",  ".js",
+    };
+    for (size_t i = 0; i < sizeof(k_exts) / sizeof(k_exts[0]); i++) {
+        size_t elen = strlen(k_exts[i]);
+        if (plen >= elen && strncasecmp(end - elen, k_exts[i], elen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool
+content_type_is_html(const char* ct)
+{
+    if (!ct || !ct[0]) {
+        return true;
+    }
+    if (strcasestr(ct, "html") != NULL || strcasestr(ct, "xhtml") != NULL) {
+        return true;
+    }
+    return false;
+}
+
 static char*
 exec_fetch_webpage(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
 {
@@ -642,69 +1073,94 @@ exec_fetch_webpage(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
                       "network addresses is prohibited for security.\"}");
     }
 
-    size_t max_chars = 4000;
+    size_t max_chars = 8000;
     double mc = db_get_num(args, "max_chars");
-    if (mc >= 500.0 && mc <= 10000.0) {
+    if (mc >= 500.0 && mc <= 32000.0) {
         max_chars = (size_t)mc;
+    } else if (mc > 32000.0) {
+        max_chars = 32000;
     }
+    bool raw = csilk_json_as_bool(csilk_json_get(args, "raw"), false);
 
     const volatile bool* cancel_token = ctx ? ctx->cancel_token : NULL;
     if (cancel_token && *cancel_token) {
         return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
     }
 
-    char* content_text = NULL;
-    char  extracted_title[512];
+    char*       content_text = NULL;
+    char        extracted_title[512];
+    char        content_type[128];
+    const char* source = "direct";
+    bool        preserve_raw = raw;
     extracted_title[0] = '\0';
+    content_type[0] = '\0';
 
-    /* 2. 主通道：通过 Jina Reader Proxy (https://r.jina.ai/<url>) 提取结构化 Markdown */
-    char jina_url[4096 + 32];
-    int  jlen = snprintf(jina_url, sizeof(jina_url), "https://r.jina.ai/%s", url);
+    const char* force_direct_env = getenv("PICO_AGENT_FETCH_DIRECT");
+    bool        skip_jina = raw || url_prefers_direct_fetch(url) ||
+                     (force_direct_env && strcmp(force_direct_env, "1") == 0);
 
-    char*  jina_body = NULL;
-    size_t jina_len = 0;
-    long   jina_code = 0;
-    int    rc = (jlen > 0 && (size_t)jlen < sizeof(jina_url))
-                    ? mf_web_curl_http_get(jina_url,
-                                           DEFAULT_FETCH_TIMEOUT_MS,
-                                           "text/plain",
-                                           &jina_body,
-                                           &jina_len,
-                                           &jina_code,
-                                           cancel_token)
-                    : -1;
+    /* 2. 主通道（仅 HTML 网页且非 raw/直连模式）：通过 Jina Reader 提取结构化 Markdown */
+    if (!skip_jina) {
+        char   jina_url[4096 + 32];
+        int    jlen = snprintf(jina_url, sizeof(jina_url), "https://r.jina.ai/%s", url);
+        char*  jina_body = NULL;
+        size_t jina_len = 0;
+        long   jina_code = 0;
+        char   jina_ct[128] = {0};
+        int    rc = (jlen > 0 && (size_t)jlen < sizeof(jina_url))
+                        ? mf_web_curl_http_get_ex(jina_url,
+                                                  DEFAULT_FETCH_TIMEOUT_MS,
+                                                  "text/plain",
+                                                  NULL,
+                                                  &jina_body,
+                                                  &jina_len,
+                                                  &jina_code,
+                                                  jina_ct,
+                                                  sizeof(jina_ct),
+                                                  cancel_token)
+                        : -1;
 
-    if (rc == -4 || (cancel_token && *cancel_token)) {
-        free(jina_body);
-        return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
-    }
-    if (rc == 0 && jina_body && jina_code == 200 && jina_len > 0) {
-        /* 解析 Jina 返回的前置 Title 标头（形如 "Title: ...\n"） */
-        if (strncmp(jina_body, "Title: ", 7) == 0) {
-            const char* nl = strchr(jina_body, '\n');
-            if (nl) {
-                size_t tlen = (size_t)(nl - (jina_body + 7));
-                if (tlen >= sizeof(extracted_title)) {
-                    tlen = sizeof(extracted_title) - 1;
-                }
-                memcpy(extracted_title, jina_body + 7, tlen);
-                extracted_title[tlen] = '\0';
-            }
+        if (rc == -4 || (cancel_token && *cancel_token)) {
+            free(jina_body);
+            return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
         }
-        content_text = jina_body; /* 移交所有权 */
-    } else {
-        free(jina_body);
-        /* 3. 兜底通道：直接 HTTP GET 抓取目标 URL + 本地 HTML 清洗流水线 */
+        if (rc == 0 && jina_body && jina_code == 200 && jina_len > 0) {
+            source = "jina";
+            if (jina_ct[0]) {
+                snprintf(content_type, sizeof(content_type), "%s", jina_ct);
+            }
+            if (strncmp(jina_body, "Title: ", 7) == 0) {
+                const char* nl = strchr(jina_body, '\n');
+                if (nl) {
+                    size_t tlen = (size_t)(nl - (jina_body + 7));
+                    if (tlen >= sizeof(extracted_title)) {
+                        tlen = sizeof(extracted_title) - 1;
+                    }
+                    memcpy(extracted_title, jina_body + 7, tlen);
+                    extracted_title[tlen] = '\0';
+                }
+            }
+            content_text = jina_body; /* 移交所有权 */
+        } else {
+            free(jina_body);
+        }
+    }
+
+    /* 3. 直连 / 兜底通道：直接 HTTP GET，按 Content-Type 区分纯文本/JSON/Markdown 与 HTML */
+    if (!content_text) {
         char*  direct_body = NULL;
         size_t direct_len = 0;
         long   direct_code = 0;
-        int    direct_rc = mf_web_curl_http_get(url,
-                                             DEFAULT_FETCH_TIMEOUT_MS,
-                                             "text/html,*/*",
-                                             &direct_body,
-                                             &direct_len,
-                                             &direct_code,
-                                             cancel_token);
+        int    direct_rc = mf_web_curl_http_get_ex(url,
+                                                DEFAULT_FETCH_TIMEOUT_MS,
+                                                "text/markdown,text/plain,application/json,text/html;q=0.9,*/*;q=0.8",
+                                                NULL,
+                                                &direct_body,
+                                                &direct_len,
+                                                &direct_code,
+                                                content_type,
+                                                sizeof(content_type),
+                                                cancel_token);
 
         if (direct_rc == -4 || (cancel_token && *cancel_token)) {
             free(direct_body);
@@ -730,35 +1186,39 @@ exec_fetch_webpage(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
             return estr;
         }
 
-        /* 提取 <title>...</title> */
-        const char* t_start = strstr(direct_body, "<title");
-        if (t_start) {
-            const char* inner = strchr(t_start, '>');
-            if (inner) {
-                inner++;
-                const char* t_end = strstr(inner, "</title>");
-                if (t_end) {
-                    size_t tlen = (size_t)(t_end - inner);
-                    if (tlen >= sizeof(extracted_title)) {
-                        tlen = sizeof(extracted_title) - 1;
+        source = "direct";
+        if (!raw && content_type_is_html(content_type)) {
+            const char* t_start = strstr(direct_body, "<title");
+            if (t_start) {
+                const char* inner = strchr(t_start, '>');
+                if (inner) {
+                    inner++;
+                    const char* t_end = strstr(inner, "</title>");
+                    if (t_end) {
+                        size_t tlen = (size_t)(t_end - inner);
+                        if (tlen >= sizeof(extracted_title)) {
+                            tlen = sizeof(extracted_title) - 1;
+                        }
+                        memcpy(extracted_title, inner, tlen);
+                        extracted_title[tlen] = '\0';
+                        char* utitle = mf_web_html_unescape_entities(extracted_title);
+                        strncpy(extracted_title, utitle, sizeof(extracted_title) - 1);
+                        extracted_title[sizeof(extracted_title) - 1] = '\0';
+                        free(utitle);
                     }
-                    memcpy(extracted_title, inner, tlen);
-                    extracted_title[tlen] = '\0';
-                    char* utitle = mf_web_html_unescape_entities(extracted_title);
-                    strncpy(extracted_title, utitle, sizeof(extracted_title) - 1);
-                    extracted_title[sizeof(extracted_title) - 1] = '\0';
-                    free(utitle);
                 }
             }
+            content_text = mf_web_html_strip_tags(direct_body);
+            free(direct_body);
+        } else {
+            preserve_raw = true;
+            content_text = direct_body; /* Preserve JSON/Markdown/plain-text intact */
         }
-
-        content_text = mf_web_html_strip_tags(direct_body);
-        free(direct_body);
     }
 
     if (!content_text) {
         content_text = strdup("");
-    } else {
+    } else if (!preserve_raw) {
         char* cleaned = ai_strip_markdown_images(content_text);
         if (cleaned) {
             free(content_text);
@@ -784,6 +1244,10 @@ exec_fetch_webpage(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_string(res, "url", url);
     csilk_json_add_string(res, "title", extracted_title);
+    csilk_json_add_string(res, "source", source);
+    if (content_type[0]) {
+        csilk_json_add_string(res, "content_type", content_type);
+    }
     csilk_json_add_string(res, "content", content_text);
     csilk_json_add_bool(res, "truncated", truncated);
 
@@ -816,21 +1280,23 @@ static const ai_tool_spec_t s_web_search_tool_specs[] = {
             }, },
     {
      .name = "fetch_webpage",
-     .description = "抓取并深入阅读指定网页的正文详情，提取清洗后的纯文本/"
-                       "Markdown内容。当搜索结果摘要不足以回答用户问题时使用。",
+     .description = "Fetch and read the main content of a webpage or raw text/JSON/Markdown URL (SSRF-protected). Use after web_search when snippets are insufficient, or to inspect documentation URLs directly.",
      .permission = AI_PERM_READ,
      .risk = AI_RISK_LOW,
      .execute = exec_fetch_webpage,
-     .param_count = 2,
+     .param_count = 3,
      .params =
             {
                 AI_TOOL_PARAM_REQ(
                     "url",
                     "string",
-                    "要深入阅读的目标网页完整 URL（必须以 http:// 或 https:// 开头）"),
+                    "Target HTTP or HTTPS URL to fetch"),
                 AI_TOOL_PARAM("max_chars",
                               "integer",
-                              "提取的最大正文字符数，默认 4000，上限 10000，防止上下文溢出"),
+                              "Maximum content characters to return (default 8000, range 500-32000)"),
+                AI_TOOL_PARAM("raw",
+                              "boolean",
+                              "If true, fetch directly without reader proxy and preserve raw plain-text/JSON/Markdown content"),
             }, },
 };
 

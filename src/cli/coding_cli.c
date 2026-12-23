@@ -234,6 +234,7 @@ coding_cli_print_exec_usage(void)
            "  --output-schema <file> Validate final response against JSON output requirement\n"
            "  --thinking             Enable reasoning/thinking output\n"
            "  --search               Enable web_search / fetch_webpage tools\n"
+           "  --no-search            Disable web_search / fetch_webpage tools\n"
            "  -i, --image <path>     Attach image file for Vision analysis (repeatable, max 3)\n"
            "  --color <mode>         auto | always | never\n"
            "  --skip-git-repo-check  Allow running outside a git repository\n"
@@ -268,6 +269,7 @@ coding_cli_print_cli_usage(void)
            "  --config <path>        Path to ai.json config file\n"
            "  --thinking             Enable reasoning/thinking output\n"
            "  --search               Enable web_search / fetch_webpage tools\n"
+           "  --no-search            Disable web_search / fetch_webpage tools\n"
            "  -i, --image <path>     Attach image file for Vision analysis (repeatable, max 3)\n"
            "  --color <mode>         auto | always | never\n"
            "  --skip-git-repo-check  Allow running outside a git repository\n"
@@ -280,7 +282,7 @@ coding_cli_print_cli_usage(void)
            "Commands:\n"
            "  /help /mode /cwd /sandbox /approval /model /provider /effort /thinking\n"
            "  /diff /undo /compact /status /sessions /resume /fork /skills /mcp /retry\n"
-           "  /export /copy /init /clear /exit\n"
+           "  /search /fetch /tools /export /copy /init /clear /exit\n"
            "  !<cmd>                 Run shell command directly in workspace\n"
            "  @path / $skill         Attach file or local skill into prompt context\n",
            AI_CODING_DEFAULT_MAX_TURNS);
@@ -395,6 +397,9 @@ coding_cli_parse_opts(int argc, char** argv, cli_opts_t* opts, bool allow_positi
         } else if (strcmp(a, "--search") == 0 || strcmp(a, "--web-search") == 0) {
             opts->enable_web_search = true;
             opts->has_web_search = true;
+        } else if (strcmp(a, "--no-search") == 0 || strcmp(a, "--no-web-search") == 0) {
+            opts->enable_web_search = false;
+            opts->has_web_search = true;
         } else if ((strcmp(a, "-i") == 0 || strcmp(a, "--image") == 0) && i + 1 < argc) {
             if (opts->image_count < AI_VISION_MAX_IMAGES) {
                 opts->image_paths[opts->image_count++] = argv[++i];
@@ -485,6 +490,17 @@ coding_cli_apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_codi
     }
     if (!opts->has_web_search && out_cfg->has_web_search) {
         opts->enable_web_search = out_cfg->web_search;
+    }
+    if (opts->has_web_search) {
+        if (opts->enable_web_search) {
+            if (strcmp(out_cfg->web_search_mode, "cached") == 0) {
+                ai_web_search_set_mode("cached");
+            } else {
+                ai_web_search_set_mode("live");
+            }
+        } else {
+            ai_web_search_set_mode("disabled");
+        }
     }
     for (size_t i = 0;
          i < out_cfg->extra_writable_dir_count &&

@@ -71,6 +71,10 @@ run_interactive_with_opts(cli_opts_t* opts)
 
     pico_coding_config_t cfg;
     coding_cli_apply_layered_config(ws_real, opts, &cfg);
+    if (!opts->has_web_search && !cfg.has_web_search) {
+        opts->enable_web_search = true;
+        ai_web_search_set_mode("live");
+    }
 
     if (!opts->plain && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
         pico_tui_options_t tui_opts = {

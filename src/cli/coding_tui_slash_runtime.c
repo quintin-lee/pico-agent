@@ -325,8 +325,10 @@ tui_handle_slash_runtime(tui_app_t* app, const char* line)
         coding_shell_env_policy_get(&ep);
         ai_exec_policy_rule_t rules[AI_MAX_EXEC_POLICY_RULES];
         size_t                rcnt = coding_exec_policy_get_rules(rules, AI_MAX_EXEC_POLICY_RULES);
+        char                  ws_buf[32];
         char                  msg[1280];
         pthread_mutex_lock(&app->state_lock);
+        tui_web_status_label(app, ws_buf, sizeof(ws_buf));
         snprintf(msg,
                  sizeof(msg),
                  "Provider/Model:   %s / %s (effort: %s)\n"
@@ -344,7 +346,7 @@ tui_handle_slash_runtime(tui_app_t* app, const char* line)
                  ai_approval_policy_to_string(app->approval),
                  tui_sandbox_backend_label(app),
                  (cfg.has_sandbox_network && cfg.sandbox_network_access) ? "allow" : "blocked",
-                 app->enable_web_search ? "on" : "off",
+                 ws_buf,
                  app->auto_compact_pct > 0 ? app->auto_compact_pct : 0,
                  app->enable_bell ? "on" : "off",
                  app->mouse_scroll_enabled ? "on" : "off",

@@ -521,7 +521,7 @@ tui_shell_worker(void* arg)
     return NULL;
 }
 
-static void
+void
 tui_join_previous_worker(tui_app_t* app)
 {
     pthread_mutex_lock(&app->state_lock);
@@ -672,6 +672,7 @@ tui_start_turn(tui_app_t* app, const char* prompt)
     app->turn_cancel = false;
     app->turn_running = true;
     app->shell_mode = false;
+    app->web_mode = false;
     app->compact_mode = false;
     app->turn_start_sec = time(NULL);
     app->turn_started_ms = tui_monotonic_ms();
@@ -750,6 +751,7 @@ tui_start_shell(tui_app_t* app, const char* cmd)
     app->turn_cancel = false;
     app->turn_running = true;
     app->shell_mode = true;
+    app->web_mode = false;
     app->turn_start_sec = time(NULL);
     snprintf(app->active_status_text, sizeof(app->active_status_text), "Running shell: %.60s", cmd);
     if (pthread_create(&app->turn_thread, NULL, tui_shell_worker, app) == 0) {
@@ -784,6 +786,7 @@ tui_start_compact(tui_app_t* app, const char* focus)
     app->turn_cancel = false;
     app->turn_running = true;
     app->shell_mode = false;
+    app->web_mode = false;
     app->compact_mode = true;
     app->turn_start_sec = time(NULL);
     app->turn_started_ms = tui_monotonic_ms();

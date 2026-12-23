@@ -462,7 +462,9 @@ tui_handle_slash_ops(tui_app_t* app, const char* line)
 
         size_t hook_cnt = coding_hooks_total_count();
         char msg[PATH_MAX + 1344];
+        char ws_buf[32];
         pthread_mutex_lock(&app->state_lock);
+        tui_web_status_label(app, ws_buf, sizeof(ws_buf));
         snprintf(msg,
                  sizeof(msg),
                  "Session:   %s%s%s%s\n"
@@ -493,7 +495,7 @@ tui_handle_slash_ops(tui_app_t* app, const char* line)
                  mcp_cnt,
                  rule_cnt,
                  app->extra_writable_dir_count,
-                 app->enable_web_search ? "on" : "off",
+                 ws_buf,
                  hook_cnt,
                  coding_hooks_is_enabled() ? "on" : "off",
                  coding_local_mcp_is_pool_enabled() ? "on" : "off",

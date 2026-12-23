@@ -5,6 +5,7 @@
 #include "services/ai/model/provider.h"
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/tools/registry.h"
+#include "services/ai/tools/web_search_tool.h"
 #include "services/ai/policy/permission.h"
 
 #include <assert.h>
@@ -451,6 +452,13 @@ main(void)
     assert(ecfg.env_policy.exclude_count == 1 && strcmp(ecfg.env_policy.exclude[0], "BAR") == 0);
     assert(ecfg.env_policy.set_count == 1 && strcmp(ecfg.env_policy.set_keys[0], "BAZ") == 0);
     assert(pico_coding_config_apply_override(&ecfg, "web_search=false") == 0 && !ecfg.web_search);
+    assert(strcmp(ecfg.web_search_mode, "disabled") == 0);
+    assert(pico_coding_config_apply_override(&ecfg, "web_search=cached") == 0 && ecfg.web_search);
+    assert(strcmp(ecfg.web_search_mode, "cached") == 0);
+    assert(pico_coding_config_apply_override(&ecfg, "features.web_search=false") == 0 && !ecfg.web_search);
+    assert(strcmp(ecfg.web_search_mode, "disabled") == 0);
+    assert(pico_coding_config_apply_override(&ecfg, "features.web_search=true") == 0 && ecfg.web_search);
+    assert(strcmp(ecfg.web_search_mode, "live") == 0);
     assert(pico_coding_config_apply_override(&ecfg, "auto_compact_pct=0") == 0 && ecfg.auto_compact_pct == -1);
     assert(pico_coding_config_apply_override(&ecfg, "bell=off") == 0 && !ecfg.bell);
     assert(pico_coding_config_apply_override(&ecfg, "tui_mouse_scroll=false") == 0 && !ecfg.tui_mouse_scroll);
@@ -688,6 +696,132 @@ main(void)
         assert(dl.count == 0 && !shows_plan && !has_run);
         vl_free(&dl);
         free(dapp);
+    }
+
+    /* 14. Web search/fetch helpers, formatting, previews & transcript head preview */
+    {
+        char* u1 = mf_ddg_unpack_url(
+            "//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fdocs%3Fv%3D1&rut=abc");
+        assert(u1 && strcmp(u1, "https://example.com/docs?v=1") == 0);
+        free(u1);
+        char* u2 = mf_ddg_unpack_url("https://example.com/direct");
+        assert(u2 && strcmp(u2, "https://example.com/direct") == 0);
+        free(u2);
+        char* u3 = mf_ddg_unpack_url("//example.com/proto");
+        assert(u3 && strcmp(u3, "https://example.com/proto") == 0);
+        free(u3);
+
+        const char* ddg_html =
+            "<div class=\"result\"><a class=\"result__a\" "
+            "href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fone&amp;rut=1\">"
+            "Example <b>One</b></a>"
+            "<a class=\"result__snippet\">First result snippet here.</a></div>"
+            "<div class=\"result\"><a class=\"result__a\" "
+            "href=\"https://example.org/two\">Second Title</a>"
+            "<div class=\"result__snippet\">Second snippet text.</div></div>";
+        csilk_json_t* ddg_res = mf_ddg_html_parse(ddg_html, 5);
+        assert(ddg_res && csilk_json_is_array(ddg_res) && csilk_json_array_size(ddg_res) == 2);
+        const csilk_json_t* r0 = csilk_json_array_get(ddg_res, 0);
+        const csilk_json_t* r1 = csilk_json_array_get(ddg_res, 1);
+        assert(strstr(csilk_json_get_string(r0, "title"), "Example") != NULL);
+        assert(strstr(csilk_json_get_string(r0, "title"), "One") != NULL);
+        assert(strcmp(csilk_json_get_string(r0, "url"), "https://example.com/one") == 0);
+        assert(strstr(csilk_json_get_string(r0, "snippet"), "First result") != NULL);
+        assert(strcmp(csilk_json_get_string(r1, "title"), "Second Title") == 0);
+        assert(strcmp(csilk_json_get_string(r1, "url"), "https://example.org/two") == 0);
+        assert(strstr(csilk_json_get_string(r1, "snippet"), "Second snippet") != NULL);
+        csilk_json_free(ddg_res);
+
+        char fbuf[384];
+        bool ferr = false;
+        pico_cli_format_tool_call(
+            "fetch_webpage",
+            "{\"url\":\"https://example.com/very/long/path/with/many/segments/abcdefghijklmnopqrstuvwxyz/0123456789/abcdefghijklmnopqrstuvwxyz/0123456789/file.md\",\"raw\":true}",
+            fbuf,
+            sizeof(fbuf));
+        assert(strstr(fbuf, "(raw)") != NULL && strlen(fbuf) < 160);
+
+        pico_cli_format_tool_result(
+            "web_search",
+            "{\"results\":[{\"title\":\"A\",\"url\":\"https://a.test\"},{\"title\":\"B\",\"url\":\"https://b.test\"}],\"source\":\"duckduckgo\",\"cached\":false}",
+            fbuf,
+            sizeof(fbuf),
+            &ferr);
+        assert(!ferr && strcmp(fbuf, "2 result(s) [duckduckgo]") == 0);
+
+        pico_cli_format_tool_result(
+            "web_search",
+            "{\"results\":[{\"title\":\"A\",\"url\":\"https://a.test\"},{\"title\":\"B\",\"url\":\"https://b.test\"}],\"source\":\"duckduckgo\",\"cached\":true}",
+            fbuf,
+            sizeof(fbuf),
+            &ferr);
+        assert(!ferr && strcmp(fbuf, "2 result(s) [cached]") == 0);
+
+        pico_cli_format_tool_result(
+            "fetch_webpage",
+            "{\"title\":\"Landlock Guide\",\"content\":\"hello world\",\"truncated\":true,\"source\":\"direct\"}",
+            fbuf,
+            sizeof(fbuf),
+            &ferr);
+        assert(!ferr && strstr(fbuf, "Landlock Guide") != NULL &&
+               strstr(fbuf, "11 chars") != NULL &&
+               strstr(fbuf, "(truncated)") != NULL &&
+               strstr(fbuf, "[direct]") != NULL);
+
+        sbuf_t wout = {0};
+        tui_format_web_tool_output(
+            "web_search",
+            "{\"results\":[{\"title\":\"Alpha\",\"url\":\"https://alpha.test\",\"snippet\":\"Alpha desc\"}]}",
+            &wout);
+        assert(wout.data && strstr(wout.data, "1. Alpha") != NULL &&
+               strstr(wout.data, "https://alpha.test") != NULL &&
+               strstr(wout.data, "Alpha desc") != NULL);
+        sb_free(&wout);
+
+        tui_format_web_tool_output(
+            "fetch_webpage",
+            "{\"title\":\"Spec Doc\",\"url\":\"https://spec.test\",\"content_type\":\"text/markdown\",\"content\":\"# Heading\"}",
+            &wout);
+        assert(wout.data && strstr(wout.data, "Title: Spec Doc") != NULL &&
+               strstr(wout.data, "URL: https://spec.test") != NULL &&
+               strstr(wout.data, "Type: text/markdown") != NULL &&
+               strstr(wout.data, "# Heading") != NULL);
+        sb_free(&wout);
+
+        tui_app_t* wapp = (tui_app_t*)calloc(1, sizeof(tui_app_t));
+        assert(wapp != NULL);
+        size_t idx = tui_add_entry_locked(wapp, ENTRY_TOOL, "web_search", "15 result(s) [duckduckgo]");
+        wapp->entries[idx].done = true;
+        wapp->entries[idx].always_preview = true;
+        for (int li = 1; li <= 15; li++) {
+            if (li > 1) {
+                sb_append(&wapp->entries[idx].output, "\n");
+            }
+            sb_printf(&wapp->entries[idx].output, "line %d preview", li);
+        }
+        vlines_t wvl = {0};
+        tui_render_build_transcript_lines_locked(wapp, &wvl, 80, false, false);
+        bool saw_top = false;
+        bool saw_more = false;
+        bool saw_sum = false;
+        for (size_t i = 0; i < wvl.count; i++) {
+            if (strstr(wvl.items[i].text, "line 1 preview") != NULL) {
+                saw_top = true;
+            }
+            if (strstr(wvl.items[i].text, "more hidden") != NULL) {
+                saw_more = true;
+            }
+            if (strstr(wvl.items[i].text, "15 result(s) [duckduckgo]") != NULL &&
+                strstr(wvl.items[i].text, "→") != NULL) {
+                saw_sum = true;
+            }
+        }
+        assert(saw_top && saw_more && saw_sum);
+        vl_free(&wvl);
+        sb_free(&wapp->entries[idx].text);
+        sb_free(&wapp->entries[idx].output);
+        free(wapp->entries);
+        free(wapp);
     }
 
     /* Cleanup */

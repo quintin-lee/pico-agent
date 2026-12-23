@@ -93,14 +93,27 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
         return 0;
     }
     if (strcmp(key, "web_search") == 0) {
-        if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0) {
+        if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0 ||
+            strcasecmp(val, "live") == 0) {
             cfg->has_web_search = true;
             cfg->web_search = true;
+            if (strcasecmp(val, "live") == 0 || !cfg->web_search_mode[0] ||
+                strcmp(cfg->web_search_mode, "disabled") == 0) {
+                snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "live");
+            }
             return 0;
         }
-        if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0) {
+        if (strcasecmp(val, "cached") == 0) {
+            cfg->has_web_search = true;
+            cfg->web_search = true;
+            snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "cached");
+            return 0;
+        }
+        if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0 ||
+            strcasecmp(val, "disabled") == 0) {
             cfg->has_web_search = true;
             cfg->web_search = false;
+            snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "disabled");
             return 0;
         }
         return -1;
@@ -347,6 +360,12 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
         if (strcmp(fn, "web_search") == 0) {
             cfg->has_web_search = true;
             cfg->web_search = on;
+            if (!on) {
+                snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "disabled");
+            } else if (!cfg->web_search_mode[0] ||
+                       strcmp(cfg->web_search_mode, "disabled") == 0) {
+                snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "live");
+            }
             return 0;
         }
         if (strcmp(fn, "hooks") == 0) {

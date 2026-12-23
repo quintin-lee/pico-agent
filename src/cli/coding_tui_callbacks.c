@@ -151,6 +151,11 @@ tui_on_tool_result(const char* id, const char* name, const char* result_json, vo
         }
         sb_clear(&e->text);
         sb_append(&e->text, summary);
+        if (name && (strcmp(name, "web_search") == 0 || strcmp(name, "fetch_webpage") == 0) &&
+            result_json && result_json[0]) {
+            sb_clear(&e->output);
+            tui_format_web_tool_output(name, result_json, &e->output);
+        }
         snprintf(app->active_status_text, sizeof(app->active_status_text), "Working");
         app->dirty = true;
     }

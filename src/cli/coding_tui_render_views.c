@@ -582,28 +582,59 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
                 vl_ensure_blank_sep(vl);
             }
             tui_render_tool_entry_header(vl, e, cols, expand);
-            if (e->output.data && e->output.len > 0 && (expand || e->is_err || !e->done)) {
+            if (e->output.data && e->output.len > 0 &&
+                (expand || e->is_err || !e->done || e->always_preview)) {
                 const char* op = e->output.data;
                 size_t      olen = e->output.len;
-                int         max_tail = expand ? 100000 : (e->is_err ? 8 : 4);
-                int         nl_seen = 0;
-                size_t      tail_start = olen;
-                while (tail_start > 0) {
-                    tail_start--;
-                    if (op[tail_start] == '\n') {
-                        nl_seen++;
-                        if (nl_seen >= max_tail + 1) {
-                            tail_start++;
-                            break;
+                if (e->always_preview && !expand && !e->is_err && e->done) {
+                    int    max_head = 12;
+                    int    nl_seen = 0;
+                    size_t head_end = 0;
+                    while (head_end < olen) {
+                        if (op[head_end] == '\n') {
+                            nl_seen++;
+                            if (nl_seen >= max_head) {
+                                break;
+                            }
+                        }
+                        head_end++;
+                    }
+                    if (head_end < olen) {
+                        char* htmp = (char*)malloc(head_end + 1);
+                        if (htmp) {
+                            memcpy(htmp, op, head_end);
+                            htmp[head_end] = '\0';
+                            vl_push_wrapped(vl, "    │ ", ANSI_DIM, htmp, cols);
+                            free(htmp);
+                        }
+                        vl_push_wrapped(vl, "    │ ", ANSI_DIM, "... (more hidden — Ctrl+O expand)", cols);
+                    } else {
+                        vl_push_wrapped(vl, "    │ ", ANSI_DIM, op, cols);
+                    }
+                } else {
+                    int    max_tail = expand ? 100000 : (e->is_err ? 8 : 4);
+                    int    nl_seen = 0;
+                    size_t tail_start = olen;
+                    while (tail_start > 0) {
+                        tail_start--;
+                        if (op[tail_start] == '\n') {
+                            nl_seen++;
+                            if (nl_seen >= max_tail + 1) {
+                                tail_start++;
+                                break;
+                            }
                         }
                     }
+                    if (tail_start > 0) {
+                        vl_push_wrapped(vl, "    │ ", ANSI_DIM, "... (earlier output hidden — Ctrl+O expand)", cols);
+                    }
+                    vl_push_wrapped(vl, "    │ ", ANSI_DIM, op + tail_start, cols);
                 }
-                if (tail_start > 0) {
-                    vl_push_wrapped(vl, "    │ ", ANSI_DIM, "... (earlier output hidden — Ctrl+O expand)", cols);
-                }
-                vl_push_wrapped(vl, "    │ ", ANSI_DIM, op + tail_start, cols);
             }
-            if (e->done && e->text.data && e->text.len > 0 && (expand || e->is_err)) {
+            if (e->done && e->text.data && e->text.len > 0 &&
+                (expand || e->is_err ||
+                 strcmp(e->title, "web_search") == 0 ||
+                 strcmp(e->title, "fetch_webpage") == 0)) {
                 vl_push_wrapped_cont(vl, "    → ", "      ", e->is_err ? ANSI_RED : ANSI_DIM, e->text.data, cols);
             }
             prev_block = 3;

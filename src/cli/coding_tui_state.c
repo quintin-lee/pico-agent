@@ -40,6 +40,9 @@ tui_add_entry_locked(tui_app_t* app, entry_kind_t kind, const char* title, const
         if (app->active_shell_entry_idx > 0) {
             app->active_shell_entry_idx--;
         }
+        if (app->active_web_entry_idx > 0) {
+            app->active_web_entry_idx--;
+        }
     }
     if (app->entry_count >= app->entry_cap) {
         size_t       ncap = (app->entry_cap == 0) ? 32 : app->entry_cap * 2;

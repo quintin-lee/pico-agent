@@ -100,6 +100,7 @@ typedef struct {
     char         args[512];
     bool         done;
     bool         is_err;
+    bool         always_preview;
     int64_t      started_ms;
     int64_t      elapsed_ms;
     int          render_line_start;
@@ -216,7 +217,12 @@ typedef struct {
 
     bool          turn_running;
     bool          shell_mode;
+    bool          web_mode;
     bool          compact_mode;
+    char          active_web_tool[32];
+    sbuf_t        active_web_arg;
+    bool          active_web_raw;
+    size_t        active_web_entry_idx;
     char          compact_focus[512];
     bool          turn_plan_active;
     bool          has_running_subagents;
@@ -413,12 +419,20 @@ extern void tui_on_done(const ai_runtime_stats_t* stats, void* udata);
 
 /* ── Workers ──────────────────────────────────────────────────────────── */
 
+extern void tui_join_previous_worker(tui_app_t* app);
 extern void* tui_turn_worker(void* arg);
 extern void* tui_shell_worker(void* arg);
 extern void tui_start_turn(tui_app_t* app, const char* prompt);
 extern void tui_retry_last_failed_turn(tui_app_t* app);
 extern void tui_start_shell(tui_app_t* app, const char* cmd);
 extern void tui_start_compact(tui_app_t* app, const char* focus);
+
+/* ── Web tools (coding_tui_web.c) ─────────────────────────────────────── */
+
+extern const char* tui_web_status_label(const tui_app_t* app, char* buf, size_t cap);
+extern void tui_format_web_tool_output(const char* name, const char* result_json, sbuf_t* out);
+extern void tui_start_web_tool(tui_app_t* app, const char* tool_name, const char* arg_text, bool raw_mode);
+extern bool tui_handle_slash_web_and_tools(tui_app_t* app, const char* line);
 
 /* ── Modals ───────────────────────────────────────────────────────────── */
 

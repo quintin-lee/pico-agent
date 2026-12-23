@@ -697,6 +697,12 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
         if (fv && csilk_json_is_bool(fv)) {
             cfg->has_web_search = true;
             cfg->web_search = csilk_json_bool_value(fv);
+            if (!cfg->web_search) {
+                snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "disabled");
+            } else if (!cfg->web_search_mode[0] ||
+                       strcmp(cfg->web_search_mode, "disabled") == 0) {
+                snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "live");
+            }
         }
         fv = csilk_json_get(feats, "hooks");
         if (fv && csilk_json_is_bool(fv)) {

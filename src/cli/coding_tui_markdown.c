@@ -69,19 +69,21 @@ tui_render_banner_card(vlines_t* vl, const tui_app_t* app, int max_cols)
     }
 
     char mode_buf[256];
+    const char* wmode = app->enable_web_search ? ai_web_search_get_mode() : "off";
     snprintf(mode_buf,
              sizeof(mode_buf),
-             "mode:  %s/%s · approval: %s · session: %s",
+             "mode:  %s/%s · approval: %s · web: %s · session: %s",
              ai_sandbox_mode_to_string(app->sandbox),
              tui_sandbox_backend_label(app),
              ai_approval_policy_to_string(app->approval),
+             (wmode && wmode[0]) ? wmode : "live",
              app->session_id);
 
     const char* rows_txt[4] = {
         model_buf,
         dir_buf,
         mode_buf,
-        "tips:  Shift+Tab mode · @file · !cmd · /model · /review · Ctrl+G editor",
+        "tips:  Shift+Tab mode · @file · !cmd · /search · /fetch · /tools",
     };
     for (int r = 0; r < 4; r++) {
         sbuf_t ln = {0};

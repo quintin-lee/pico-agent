@@ -58,6 +58,7 @@ curl_write_mem_cb(void* ptr, size_t size, size_t nmemb, void* userdata)
 
 typedef struct {
     char location[4096];
+    char content_type[128];
 } curl_header_state_t;
 
 static size_t
@@ -83,6 +84,26 @@ curl_header_location_cb(char* buffer, size_t size, size_t nitems, void* userdata
         if (len > 0 && len < sizeof(state->location)) {
             memcpy(state->location, p, len);
             state->location[len] = '\0';
+        }
+    } else if (total >= 13 && strncasecmp(buffer, "Content-Type:", 13) == 0) {
+        const char* end = buffer + total;
+        const char* p = buffer + 13;
+        while (p < end && (*p == ' ' || *p == '\t')) {
+            p++;
+        }
+        const char* stop = p;
+        while (stop < end && *stop != ';' && *stop != '\r' && *stop != '\n') {
+            stop++;
+        }
+        while (stop > p && (stop[-1] == ' ' || stop[-1] == '\t')) {
+            stop--;
+        }
+        size_t len = (size_t)(stop - p);
+        if (len > 0 && len < sizeof(state->content_type)) {
+            for (size_t i = 0; i < len; i++) {
+                state->content_type[i] = (char)tolower((unsigned char)p[i]);
+            }
+            state->content_type[len] = '\0';
         }
     }
     return total;
@@ -170,13 +191,16 @@ curl_cancel_progress_cb(
 }
 
 int
-mf_web_curl_http_get(const char*          initial_url,
-                     long                 timeout_ms,
-                     const char*          accept_header,
-                     char**               out_body,
-                     size_t*              out_len,
-                     long*                out_http_code,
-                     const volatile bool* cancel_token)
+mf_web_curl_http_get_ex(const char*          initial_url,
+                        long                 timeout_ms,
+                        const char*          accept_header,
+                        const char*          extra_header,
+                        char**               out_body,
+                        size_t*              out_len,
+                        long*                out_http_code,
+                        char*                out_content_type,
+                        size_t               content_type_cap,
+                        const volatile bool* cancel_token)
 {
     if (out_body) {
         *out_body = NULL;
@@ -186,6 +210,9 @@ mf_web_curl_http_get(const char*          initial_url,
     }
     if (out_http_code) {
         *out_http_code = 0;
+    }
+    if (out_content_type && content_type_cap > 0) {
+        out_content_type[0] = '\0';
     }
 
     if (!initial_url || !mf_ai_rule_validate_url(initial_url, 4200)) {
@@ -221,6 +248,15 @@ mf_web_curl_http_get(const char*          initial_url,
         {
             struct curl_slist* next =
                 curl_slist_append(headers, "Accept-Language: zh-CN,zh;q=0.9,en;q=0.8");
+            if (!next) {
+                curl_slist_free_all(headers);
+                curl_easy_cleanup(curl);
+                return -3;
+            }
+            headers = next;
+        }
+        if (extra_header && extra_header[0]) {
+            struct curl_slist* next = curl_slist_append(headers, extra_header);
             if (!next) {
                 curl_slist_free_all(headers);
                 curl_easy_cleanup(curl);
@@ -366,6 +402,9 @@ mf_web_curl_http_get(const char*          initial_url,
         if (out_http_code) {
             *out_http_code = http_code;
         }
+        if (out_content_type && content_type_cap > 0 && hdr_state.content_type[0]) {
+            snprintf(out_content_type, content_type_cap, "%s", hdr_state.content_type);
+        }
         if (out_body) {
             *out_body = body_buf.data;
         } else {
@@ -378,6 +417,27 @@ mf_web_curl_http_get(const char*          initial_url,
     }
 
     return -1; /* 超出重定向跳数 */
+}
+
+int
+mf_web_curl_http_get(const char*          initial_url,
+                     long                 timeout_ms,
+                     const char*          accept_header,
+                     char**               out_body,
+                     size_t*              out_len,
+                     long*                out_http_code,
+                     const volatile bool* cancel_token)
+{
+    return mf_web_curl_http_get_ex(initial_url,
+                                   timeout_ms,
+                                   accept_header,
+                                   NULL,
+                                   out_body,
+                                   out_len,
+                                   out_http_code,
+                                   NULL,
+                                   0,
+                                   cancel_token);
 }
 
 /* -------------------------------------------------------------------------- */

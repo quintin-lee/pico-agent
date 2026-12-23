@@ -831,6 +831,12 @@ def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
                 emit(b"data: [DONE]\n\n")
                 return
 
+            if scenario == "web_tools_check":
+                emit(make_sse_chunk({"content": "WEB_TOOLS_CHECK_DONE"}))
+                emit(make_sse_chunk({}, finish="stop", usage={"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10}))
+                emit(b"data: [DONE]\n\n")
+                return
+
             if scenario == "pinned_plan_subagent_dock":
                 all_user = " ".join(
                     (m.get("content") or "")
@@ -1813,6 +1819,81 @@ def main() -> int:
             rc25, _ = s.close_wait()
             assert rc25 == 0
             print("[PASS] 25. Pinned Plan + Subagent dock shown while active and hidden when done")
+
+            # ----------------------------------------------------------------
+            # 26. Web tools default-ON, [WEB TOOLS] prompt, /tools, /search modes, /fetch, --no-search
+            # ----------------------------------------------------------------
+            state.set_scenario("web_tools_check")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env, rows=24, cols=100)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            init26 = strip_ansi(s.raw.decode("utf-8", errors="replace"))
+            assert "web: live" in init26, f"Expected 'web: live' in banner: {init26[:600]!r}"
+            assert "[web]" in init26, f"Expected '[web]' in header: {init26[:600]!r}"
+            p26 = s.mark()
+            s.write(b"check web tools\r")
+            s.wait_for("WEB_TOOLS_CHECK_DONE", timeout=10, start_pos=p26)
+            reqs26 = state.get_requests()
+            assert reqs26, "Expected mock LLM request in scenario 26"
+            tnames26 = {
+                t.get("function", {}).get("name")
+                for t in (reqs26[0].get("tools") or [])
+                if isinstance(t, dict)
+            }
+            assert "web_search" in tnames26 and "fetch_webpage" in tnames26, (
+                f"Expected web_search/fetch_webpage in default TUI tools, got: {tnames26}"
+            )
+            sys_txt26 = " ".join(
+                (m.get("content") or "")
+                for m in (reqs26[0].get("messages") or [])
+                if m.get("role") == "system"
+            )
+            assert "[WEB TOOLS]" in sys_txt26, "Expected [WEB TOOLS] guidance in system prompt"
+
+            p26c = s.mark()
+            s.write(b"/tools\r")
+            s.wait_for("web_search, fetch_webpage", timeout=4, start_pos=p26c)
+            p26c = s.mark()
+            s.write(b"/search off\r")
+            s.wait_for("Web search: OFF", timeout=4, start_pos=p26c)
+            p26c = s.mark()
+            s.write(b"/search on\r")
+            s.wait_for("Web search: ON", timeout=4, start_pos=p26c)
+            p26c = s.mark()
+            s.write(b"/search cached\r")
+            s.wait_for("Web search: ON (cached", timeout=4, start_pos=p26c)
+            p26c = s.mark()
+            s.write(b"/search status\r")
+            s.wait_for("DuckDuckGo", timeout=4, start_pos=p26c)
+            p26c = s.mark()
+            s.write(b"/search clear\r")
+            s.wait_for("Web search cache cleared.", timeout=4, start_pos=p26c)
+            p26f = s.mark()
+            s.write(b"/fetch http://127.0.0.1:9/blocked\r")
+            s.wait_for("forbidden_url", timeout=6, start_pos=p26f)
+            s.write(b"/exit\r")
+            rc26, _ = s.close_wait()
+            assert rc26 == 0
+
+            state.set_scenario("web_tools_check")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto", "--no-search"], env, rows=24, cols=100)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            p26n = s.mark()
+            s.write(b"check web tools disabled\r")
+            s.wait_for("WEB_TOOLS_CHECK_DONE", timeout=10, start_pos=p26n)
+            reqs26n = state.get_requests()
+            assert reqs26n, "Expected mock LLM request with --no-search"
+            tnames26n = {
+                t.get("function", {}).get("name")
+                for t in (reqs26n[0].get("tools") or [])
+                if isinstance(t, dict)
+            }
+            assert "web_search" not in tnames26n and "fetch_webpage" not in tnames26n, (
+                f"Expected web tools omitted with --no-search, got: {tnames26n}"
+            )
+            s.write(b"/exit\r")
+            rc26n, _ = s.close_wait()
+            assert rc26n == 0
+            print("[PASS] 26. Web tools default-ON, [WEB TOOLS] prompt, /tools, /search modes, /fetch SSRF, --no-search")
 
         print("ALL E2E PTY + MOCK-LLM TUI TESTS PASSED.")
         return 0
