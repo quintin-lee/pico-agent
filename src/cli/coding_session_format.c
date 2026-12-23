@@ -309,8 +309,11 @@ pico_cli_format_tool_call(const char* name,
     } else if (strcmp(nm, "apply_patch") == 0) {
         const char* path = csilk_json_get_string(args, "path");
         snprintf(out, cap, "%s", path ? path : "");
-    } else if (strcmp(nm, "shell_exec") == 0) {
+    } else if (strcmp(nm, "shell_exec") == 0 || strcmp(nm, "shell_command") == 0) {
         const char* cmd = csilk_json_get_string(args, "command");
+        if (!cmd || !cmd[0]) {
+            cmd = csilk_json_get_string(args, "cmd");
+        }
         char        cmd_buf[512];
         pico_fmt_single_line_ellipsis(cmd ? cmd : "", cmd_buf, sizeof(cmd_buf), 160);
         snprintf(out, cap, "$ %s", cmd_buf);
@@ -318,14 +321,30 @@ pico_cli_format_tool_call(const char* name,
         const csilk_json_t* cmds = csilk_json_get_array(args, "commands");
         size_t              cn = cmds ? csilk_json_array_size(cmds) : 0;
         snprintf(out, cap, "%zu check(s)", cn);
-    } else if (strcmp(nm, "shell_start") == 0) {
+    } else if (strcmp(nm, "shell_start") == 0 || strcmp(nm, "exec_command") == 0) {
         const char* cmd = csilk_json_get_string(args, "command");
+        if (!cmd || !cmd[0]) {
+            cmd = csilk_json_get_string(args, "cmd");
+        }
         char        cmd_buf[512];
         pico_fmt_single_line_ellipsis(cmd ? cmd : "", cmd_buf, sizeof(cmd_buf), 160);
         snprintf(out, cap, "bg$ %s", cmd_buf);
-    } else if (strcmp(nm, "shell_poll") == 0) {
+    } else if (strcmp(nm, "shell_poll") == 0 || strcmp(nm, "write_stdin") == 0) {
         const char* pid = csilk_json_get_string(args, "proc_id");
+        char        sid_buf[32] = {0};
+        if (!pid || !pid[0]) {
+            int64_t sid = db_get_int(args, "session_id");
+            if (sid > 0) {
+                snprintf(sid_buf, sizeof(sid_buf), "%lld", (long long)sid);
+                pid = sid_buf;
+            } else {
+                pid = csilk_json_get_string(args, "session_id");
+            }
+        }
         const char* sin = csilk_json_get_string(args, "stdin_data");
+        if (!sin) {
+            sin = csilk_json_get_string(args, "chars");
+        }
         if (sin && sin[0]) {
             snprintf(out, cap, "%s (stdin)", pid ? pid : "");
         } else {
@@ -518,7 +537,7 @@ pico_cli_format_tool_result(const char* name,
                  (long long)f,
                  sk > 0 ? ", skipped" : "",
                  cn ? " (cancelled)" : "");
-    } else if (strcmp(nm, "shell_exec") == 0) {
+    } else if (strcmp(nm, "shell_exec") == 0 || strcmp(nm, "shell_command") == 0) {
         int64_t ec = db_get_int(obj, "exit_code");
         bool    to = (csilk_json_get_bool(obj, "timed_out") != 0);
         bool    cn = (csilk_json_get_bool(obj, "cancelled") != 0);
@@ -535,7 +554,8 @@ pico_cli_format_tool_result(const char* name,
                  to ? " (timed out)" : "",
                  cn ? " (cancelled)" : "",
                  tr ? " (truncated)" : "");
-    } else if (strcmp(nm, "shell_start") == 0 || strcmp(nm, "shell_poll") == 0) {
+    } else if (strcmp(nm, "shell_start") == 0 || strcmp(nm, "shell_poll") == 0 ||
+               strcmp(nm, "exec_command") == 0 || strcmp(nm, "write_stdin") == 0) {
         const char* pid = csilk_json_get_string(obj, "proc_id");
         bool        run = csilk_json_as_bool(csilk_json_get(obj, "running"), false);
         int64_t     ec = db_get_int(obj, "exit_code");

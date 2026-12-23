@@ -1,3 +1,4 @@
+#include "services/ai/coding/coding_tools.h"
 #include "cli/coding_cli_priv.h"
 #include "cli/coding_config.h"
 #include "cli/coding_session.h"
@@ -58,7 +59,7 @@ codex_item_type_for_tool(const char* tool_name)
     if (!tool_name) {
         return "tool_call";
     }
-    if (strcmp(tool_name, "shell_exec") == 0 || strcmp(tool_name, "shell_start") == 0 ||
+    if (coding_tool_is_shell_exec_family(tool_name) ||
         strcmp(tool_name, "run_checks") == 0) {
         return "command_execution";
     }

@@ -11,16 +11,18 @@
 #include <time.h>
 #include <unistd.h>
 
-#define BG_MAX_PROCS     8
+#define BG_MAX_PROCS     32
 #define BG_BUF_CAP       (128 * 1024)
 #define BG_WAIT_DEFAULT  500
-#define BG_WAIT_MAX      10000
+#define BG_WAIT_MAX      60000
+#define BG_IDLE_YIELD_MS 50
 
 typedef struct {
     bool    used;
     bool    running;
     bool    is_pty;
     char    proc_id[32];
+    int     session_id;
     pid_t   pid;
     int     in_fd;
     int     out_fd;
@@ -165,12 +167,31 @@ find_slot_locked(const char* proc_id)
     if (!proc_id || !proc_id[0]) {
         return NULL;
     }
+    char* endp = NULL;
+    long  num_id = strtol(proc_id, &endp, 10);
+    bool  is_numeric = (endp && endp != proc_id && *endp == '\0' && num_id > 0);
     for (size_t i = 0; i < BG_MAX_PROCS; i++) {
-        if (s_slots[i].used && strcmp(s_slots[i].proc_id, proc_id) == 0) {
+        if (!s_slots[i].used) {
+            continue;
+        }
+        if (strcmp(s_slots[i].proc_id, proc_id) == 0) {
+            return &s_slots[i];
+        }
+        if (is_numeric && s_slots[i].session_id == (int)num_id) {
             return &s_slots[i];
         }
     }
     return NULL;
+}
+
+int
+coding_bg_proc_get_session_id(const char* proc_id)
+{
+    pthread_mutex_lock(&s_bg_lock);
+    bg_slot_t* s = find_slot_locked(proc_id);
+    int        sid = s ? s->session_id : -1;
+    pthread_mutex_unlock(&s_bg_lock);
+    return sid;
 }
 
 static void
@@ -190,25 +211,39 @@ slot_free_locked(bg_slot_t* s)
     s->out_fd = -1;
 }
 
+static bool
+is_allowed_shell_path(const char* shell)
+{
+    if (!shell || !shell[0]) {
+        return false;
+    }
+    if (strcmp(shell, "/bin/sh") == 0 || strcmp(shell, "/bin/bash") == 0 ||
+        strcmp(shell, "/usr/bin/bash") == 0 || strcmp(shell, "/bin/zsh") == 0 ||
+        strcmp(shell, "/usr/bin/zsh") == 0 || strcmp(shell, "/bin/dash") == 0 ||
+        strcmp(shell, "/usr/bin/sh") == 0) {
+        return access(shell, X_OK) == 0;
+    }
+    return false;
+}
+
 int
-coding_bg_proc_start_pty(const char*        workspace_root,
-                         const char* const* extra_dirs,
-                         size_t             extra_cnt,
-                         const char*        cwd,
-                         const char*        command,
-                         ai_sandbox_mode_t  sandbox_mode,
-                         bool               allow_network,
-                         bool               use_pty,
-                         int                pty_cols,
-                         int                pty_rows,
-                         int                wait_ms,
-                         char*              out_proc_id,
-                         size_t             id_cap,
-                         char**             out_initial_output,
-                         bool*              out_running,
-                         int*               out_exit_code,
-                         char*              err_buf,
-                         size_t             err_cap)
+coding_bg_proc_start_unified(const char*                   workspace_root,
+                             const char* const*            extra_dirs,
+                             size_t                        extra_cnt,
+                             const char*                   cwd,
+                             const char*                   command,
+                             ai_sandbox_mode_t             sandbox_mode,
+                             bool                          allow_network,
+                             const coding_bg_start_opts_t* opts,
+                             char*                         out_proc_id,
+                             size_t                        id_cap,
+                             int*                          out_session_id,
+                             char**                        out_initial_output,
+                             bool*                         out_running,
+                             int*                          out_exit_code,
+                             bool*                         out_truncated,
+                             char*                         err_buf,
+                             size_t                        err_cap)
 {
     if (out_initial_output) {
         *out_initial_output = NULL;
@@ -219,11 +254,24 @@ coding_bg_proc_start_pty(const char*        workspace_root,
     if (out_exit_code) {
         *out_exit_code = -1;
     }
+    if (out_session_id) {
+        *out_session_id = -1;
+    }
+    if (out_truncated) {
+        *out_truncated = false;
+    }
     if (!command || !command[0]) {
         coding_bg_proc_set_err(err_buf, err_cap, "command is required");
         return -1;
     }
 
+    bool   use_pty = opts ? opts->use_pty : false;
+    int    pty_cols = (opts && opts->pty_cols > 0) ? opts->pty_cols : 120;
+    int    pty_rows = (opts && opts->pty_rows > 0) ? opts->pty_rows : 24;
+    int    wait_ms = opts ? opts->wait_ms : BG_WAIT_DEFAULT;
+    bool   auto_reap = opts ? opts->auto_reap_on_exit : false;
+    bool   yield_idle = opts ? opts->yield_until_idle : false;
+    size_t max_out = opts ? opts->max_output_bytes : 0;
 
     coding_bg_spawn_plan_t* plan = (coding_bg_spawn_plan_t*)calloc(1, sizeof(*plan));
     if (!plan) {
@@ -245,6 +293,10 @@ coding_bg_proc_start_pty(const char*        workspace_root,
         free(plan);
         return -1;
     }
+    if (opts && opts->shell && opts->shell[0] && is_allowed_shell_path(opts->shell)) {
+        snprintf(plan->shell_path, sizeof(plan->shell_path), "%s", opts->shell);
+    }
+    plan->login_shell = opts ? opts->login : false;
 
     pthread_mutex_lock(&s_bg_lock);
     int slot_idx = -1;
@@ -270,7 +322,7 @@ coding_bg_proc_start_pty(const char*        workspace_root,
     if (slot_idx < 0) {
         pthread_mutex_unlock(&s_bg_lock);
         free(plan);
-        coding_bg_proc_set_err(err_buf, err_cap, "max background processes reached (8)");
+        coding_bg_proc_set_err(err_buf, err_cap, "max background processes reached (32)");
         return -1;
     }
 
@@ -302,6 +354,7 @@ coding_bg_proc_start_pty(const char*        workspace_root,
     s->exit_code = -1;
     s->started_at = (int64_t)time(NULL);
     s_seq++;
+    s->session_id = (int)s_seq;
     snprintf(s->proc_id, sizeof(s->proc_id), "bg_%u", s_seq);
     snprintf(s->command, sizeof(s->command), "%s", command);
     snprintf(s->cwd, sizeof(s->cwd), "%s", plan->eff_cwd);
@@ -309,6 +362,9 @@ coding_bg_proc_start_pty(const char*        workspace_root,
 
     if (out_proc_id && id_cap > 0) {
         snprintf(out_proc_id, id_cap, "%s", s->proc_id);
+    }
+    if (out_session_id) {
+        *out_session_id = s->session_id;
     }
 
     char proc_id_copy[32];
@@ -321,14 +377,72 @@ coding_bg_proc_start_pty(const char*        workspace_root,
     if (wait_ms > BG_WAIT_MAX) {
         wait_ms = BG_WAIT_MAX;
     }
-    return coding_bg_proc_poll(proc_id_copy,
-                               NULL,
-                               wait_ms,
-                               out_initial_output,
-                               out_running,
-                               out_exit_code,
-                               err_buf,
-                               err_cap);
+    return coding_bg_proc_poll_unified(proc_id_copy,
+                                       NULL,
+                                       wait_ms,
+                                       yield_idle,
+                                       auto_reap,
+                                       max_out,
+                                       NULL,
+                                       out_session_id,
+                                       out_proc_id,
+                                       id_cap,
+                                       out_initial_output,
+                                       out_running,
+                                       out_exit_code,
+                                       out_truncated,
+                                       err_buf,
+                                       err_cap);
+}
+
+int
+coding_bg_proc_start_pty(const char*        workspace_root,
+                         const char* const* extra_dirs,
+                         size_t             extra_cnt,
+                         const char*        cwd,
+                         const char*        command,
+                         ai_sandbox_mode_t  sandbox_mode,
+                         bool               allow_network,
+                         bool               use_pty,
+                         int                pty_cols,
+                         int                pty_rows,
+                         int                wait_ms,
+                         char*              out_proc_id,
+                         size_t             id_cap,
+                         char**             out_initial_output,
+                         bool*              out_running,
+                         int*               out_exit_code,
+                         char*              err_buf,
+                         size_t             err_cap)
+{
+    coding_bg_start_opts_t opts = {
+        .shell = NULL,
+        .login = false,
+        .use_pty = use_pty,
+        .pty_cols = pty_cols,
+        .pty_rows = pty_rows,
+        .wait_ms = wait_ms,
+        .auto_reap_on_exit = false,
+        .yield_until_idle = false,
+        .max_output_bytes = 0,
+    };
+    return coding_bg_proc_start_unified(workspace_root,
+                                        extra_dirs,
+                                        extra_cnt,
+                                        cwd,
+                                        command,
+                                        sandbox_mode,
+                                        allow_network,
+                                        &opts,
+                                        out_proc_id,
+                                        id_cap,
+                                        NULL,
+                                        out_initial_output,
+                                        out_running,
+                                        out_exit_code,
+                                        NULL,
+                                        err_buf,
+                                        err_cap);
 }
 
 int
@@ -405,15 +519,22 @@ coding_bg_proc_start(const char*        workspace_root,
 }
 
 int
-coding_bg_proc_poll_cancel(const char*          proc_id,
-                           const char*          stdin_data,
-                           int                  wait_ms,
-                           const volatile bool* cancel_token,
-                           char**               out_chunk,
-                           bool*                out_running,
-                           int*                 out_exit_code,
-                           char*                err_buf,
-                           size_t               err_cap)
+coding_bg_proc_poll_unified(const char*          proc_id,
+                            const char*          stdin_data,
+                            int                  wait_ms,
+                            bool                 yield_until_idle,
+                            bool                 auto_reap_on_exit,
+                            size_t               max_output_bytes,
+                            const volatile bool* cancel_token,
+                            int*                 out_session_id,
+                            char*                out_proc_id,
+                            size_t               id_cap,
+                            char**               out_chunk,
+                            bool*                out_running,
+                            int*                 out_exit_code,
+                            bool*                out_truncated,
+                            char*                err_buf,
+                            size_t               err_cap)
 {
     if (out_chunk) {
         *out_chunk = NULL;
@@ -423,6 +544,9 @@ coding_bg_proc_poll_cancel(const char*          proc_id,
     }
     if (out_exit_code) {
         *out_exit_code = -1;
+    }
+    if (out_truncated) {
+        *out_truncated = false;
     }
     if (wait_ms < 0) {
         wait_ms = BG_WAIT_DEFAULT;
@@ -466,20 +590,31 @@ coding_bg_proc_poll_cancel(const char*          proc_id,
     }
 
     int64_t deadline = mono_ms() + (int64_t)wait_ms;
+    size_t  last_buf_len = s->buf_len;
+    int64_t last_output_ts = 0;
     for (;;) {
         if (cancel_token && *cancel_token) {
             break;
         }
         slot_drain_locked(s);
         slot_reap_locked(s);
-        if (s->read_cursor < s->buf_len && wait_ms > 0) {
-            /* Brief drain then return available output promptly */
-            break;
+        int64_t now = mono_ms();
+        if (s->buf_len > last_buf_len) {
+            last_buf_len = s->buf_len;
+            last_output_ts = now;
         }
         if (!s->running && s->out_fd < 0) {
             break;
         }
-        int64_t now = mono_ms();
+        if (yield_until_idle) {
+            if (s->read_cursor < s->buf_len && last_output_ts > 0 &&
+                (now - last_output_ts) >= BG_IDLE_YIELD_MS) {
+                break;
+            }
+        } else if (s->read_cursor < s->buf_len && wait_ms > 0) {
+            /* Brief drain then return available output promptly */
+            break;
+        }
         if (now >= deadline) {
             break;
         }
@@ -515,17 +650,71 @@ coding_bg_proc_poll_cancel(const char*          proc_id,
 
     slot_drain_locked(s);
     slot_reap_locked(s);
+    if (out_session_id) {
+        *out_session_id = s->session_id;
+    }
+    if (out_proc_id && id_cap > 0) {
+        snprintf(out_proc_id, id_cap, "%s", s->proc_id);
+    }
+    char* chunk = slot_consume_locked(s);
+    bool  truncated = false;
+    if (max_output_bytes > 0 && chunk) {
+        size_t clen = strlen(chunk);
+        if (clen > max_output_bytes) {
+            chunk[max_output_bytes] = '\0';
+            truncated = true;
+        }
+    }
     if (out_chunk) {
-        *out_chunk = slot_consume_locked(s);
+        *out_chunk = chunk;
+    } else {
+        free(chunk);
+    }
+    if (out_truncated) {
+        *out_truncated = truncated;
+    }
+    bool running = s->running;
+    int  exit_code = s->exit_code;
+    if (auto_reap_on_exit && !running && s->out_fd < 0) {
+        slot_free_locked(s);
     }
     if (out_running) {
-        *out_running = s->running;
+        *out_running = running;
     }
     if (out_exit_code) {
-        *out_exit_code = s->exit_code;
+        *out_exit_code = exit_code;
     }
     pthread_mutex_unlock(&s_bg_lock);
     return 0;
+}
+
+int
+coding_bg_proc_poll_cancel(const char*          proc_id,
+                           const char*          stdin_data,
+                           int                  wait_ms,
+                           const volatile bool* cancel_token,
+                           char**               out_chunk,
+                           bool*                out_running,
+                           int*                 out_exit_code,
+                           char*                err_buf,
+                           size_t               err_cap)
+{
+    return coding_bg_proc_poll_unified(proc_id,
+                                       stdin_data,
+                                       wait_ms,
+                                       false,
+                                       false,
+                                       0,
+                                       cancel_token,
+                                       NULL,
+                                       NULL,
+                                       0,
+                                       out_chunk,
+                                       out_running,
+                                       out_exit_code,
+                                       NULL,
+                                       err_buf,
+                                       err_cap);
 }
 
 int
@@ -652,6 +841,7 @@ coding_bg_proc_list(coding_bg_proc_info_t* out, size_t max_items)
         }
         memset(&out[count], 0, sizeof(out[count]));
         snprintf(out[count].proc_id, sizeof(out[count].proc_id), "%s", s_slots[i].proc_id);
+        out[count].session_id = s_slots[i].session_id;
         out[count].pid = s_slots[i].pid;
         snprintf(out[count].command, sizeof(out[count].command), "%s", s_slots[i].command);
         snprintf(out[count].cwd, sizeof(out[count].cwd), "%s", s_slots[i].cwd);

@@ -14,6 +14,7 @@ extern "C" {
 
 typedef struct {
     char    proc_id[32];
+    int     session_id;
     pid_t   pid;
     char    command[256];
     char    cwd[PATH_MAX];
@@ -23,6 +24,55 @@ typedef struct {
     int64_t started_at;
     size_t  total_output_bytes;
 } coding_bg_proc_info_t;
+
+typedef struct {
+    const char* shell;
+    bool        login;
+    bool        use_pty;
+    int         pty_cols;
+    int         pty_rows;
+    int         wait_ms;
+    bool        auto_reap_on_exit;
+    bool        yield_until_idle;
+    size_t      max_output_bytes;
+} coding_bg_start_opts_t;
+
+int coding_bg_proc_start_unified(const char*                   workspace_root,
+                                 const char* const*            extra_dirs,
+                                 size_t                        extra_cnt,
+                                 const char*                   cwd,
+                                 const char*                   command,
+                                 ai_sandbox_mode_t             sandbox_mode,
+                                 bool                          allow_network,
+                                 const coding_bg_start_opts_t* opts,
+                                 char*                         out_proc_id,
+                                 size_t                        id_cap,
+                                 int*                          out_session_id,
+                                 char**                        out_initial_output,
+                                 bool*                         out_running,
+                                 int*                          out_exit_code,
+                                 bool*                         out_truncated,
+                                 char*                         err_buf,
+                                 size_t                        err_cap);
+
+int coding_bg_proc_poll_unified(const char*          proc_id,
+                                const char*          stdin_data,
+                                int                  wait_ms,
+                                bool                 yield_until_idle,
+                                bool                 auto_reap_on_exit,
+                                size_t               max_output_bytes,
+                                const volatile bool* cancel_token,
+                                int*                 out_session_id,
+                                char*                out_proc_id,
+                                size_t               id_cap,
+                                char**               out_chunk,
+                                bool*                out_running,
+                                int*                 out_exit_code,
+                                bool*                out_truncated,
+                                char*                err_buf,
+                                size_t               err_cap);
+
+int coding_bg_proc_get_session_id(const char* proc_id);
 
 int coding_bg_proc_start_pty(const char*        workspace_root,
                              const char* const* extra_dirs,

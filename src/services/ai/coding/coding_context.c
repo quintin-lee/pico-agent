@@ -498,8 +498,8 @@ static const char* k_coding_instructions =
     "- Use `update_plan` to track multi-step work and keep step statuses current; never spend a turn calling `update_plan` alone — emit it in the same turn alongside real tool calls.\n"
     "- Honor any `[REFERENCED FILES]` section attached from user `@path` mentions.\n"
     "- Prefer `apply_patch` for targeted, atomic edits (supports exact replacement, unified diff, single-file delete, or Codex multi-file `*** Begin Patch` format) instead of rewriting files via shell.\n"
-    "- Use `shell_exec` to run builds, tests, git commands, and verification (or `run_checks` to batch independent checks in parallel with compact output); after edits, run the relevant build/test checks and iterate if they fail.\n"
-    "- Use `shell_start` / `shell_poll` / `shell_stop` for long-running or interactive processes, `view_image` to inspect screenshots/diagrams (delegate multi-image or large-context image audits to a subagent returning text-only findings), and when subagent tools are available proactively use `delegate_task` (or parallel `spawn_agent` / `wait_agent` / `send_to_agent` / `close_agent`) following the available subagent roles and any auto-routing hint attached below.\n"
+    "- Use `shell_exec` (or `shell_command`) to run builds, tests, git commands, and verification (or `run_checks` to batch independent checks in parallel with compact output); after edits, run the relevant build/test checks and iterate if they fail.\n"
+    "- Use `exec_command` / `write_stdin` (or `shell_start` / `shell_poll` / `shell_stop`) for unified or interactive shell sessions, `view_image` to inspect screenshots/diagrams (delegate multi-image or large-context image audits to a subagent returning text-only findings), and when subagent tools are available proactively use `delegate_task` (or parallel `spawn_agent` / `wait_agent` / `send_to_agent` / `close_agent`) following the available subagent roles and any auto-routing hint attached below.\n"
     "- If sandbox_mode is `read-only`, stay in analysis/planning mode and do not attempt file mutations.\n"
     "- Respect the configured sandbox mode and approval policy.\n"
     "- Never fabricate tool outputs, file contents, or test results; report exact outcomes.\n"
@@ -573,6 +573,10 @@ coding_build_workspace_prompt(const char*          workspace_root,
              os_str,
              arch_str);
     sb_append(&sb, line);
+    if (!net_enabled) {
+        sb_append(&sb,
+                  "- sandbox_constraints: Outbound network is disabled and $HOME/system directories are read-only. Do NOT attempt pip/npm/apt/pacman installs or curl/wget/git-fetch; work with existing local tooling and apply minimal source edits directly.\n");
+    }
 
     char   inst_paths[CODING_MAX_INSTRUCTION_FILES][PATH_MAX];
     size_t inst_count =

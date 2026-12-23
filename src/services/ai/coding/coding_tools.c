@@ -8,6 +8,38 @@
 /* -------------------------------------------------------------------------- */
 
 bool
+coding_tool_is_shell_oneshot_family(const char* tool_name)
+{
+    if (!tool_name || !tool_name[0]) {
+        return false;
+    }
+    return strcmp(tool_name, "shell_exec") == 0 ||
+           strcmp(tool_name, "shell_command") == 0;
+}
+
+bool
+coding_tool_is_shell_exec_family(const char* tool_name)
+{
+    if (!tool_name || !tool_name[0]) {
+        return false;
+    }
+    return strcmp(tool_name, "shell_exec") == 0 ||
+           strcmp(tool_name, "shell_command") == 0 ||
+           strcmp(tool_name, "exec_command") == 0 ||
+           strcmp(tool_name, "shell_start") == 0;
+}
+
+bool
+coding_tool_is_shell_poll_family(const char* tool_name)
+{
+    if (!tool_name || !tool_name[0]) {
+        return false;
+    }
+    return strcmp(tool_name, "shell_poll") == 0 ||
+           strcmp(tool_name, "write_stdin") == 0;
+}
+
+bool
 ai_tool_coding_is_coding_tool(const char* tool_name)
 {
     if (!tool_name || !tool_name[0]) {
@@ -17,6 +49,8 @@ ai_tool_coding_is_coding_tool(const char* tool_name)
            strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "find_files") == 0 ||
            strcmp(tool_name, "file_outline") == 0 ||
            strcmp(tool_name, "apply_patch") == 0 || strcmp(tool_name, "shell_exec") == 0 ||
+           strcmp(tool_name, "shell_command") == 0 || strcmp(tool_name, "exec_command") == 0 ||
+           strcmp(tool_name, "write_stdin") == 0 ||
            strcmp(tool_name, "run_checks") == 0 ||
            strcmp(tool_name, "shell_start") == 0 || strcmp(tool_name, "shell_poll") == 0 ||
            strcmp(tool_name, "shell_stop") == 0 || strcmp(tool_name, "view_image") == 0 ||
@@ -223,6 +257,83 @@ ai_tool_coding_register_all(void)
             .is_coding_tool = true,
             .parallel_safe = false,
             .execute = coding_tool_exec_shell_exec,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "command", "string", "Shell command to run");
+        ai_schema_add_prop(s, "cmd", "string", "Alias for command");
+        ai_schema_add_prop(s, "workdir", "string", "Working directory relative to workspace root");
+        ai_schema_add_prop(s, "cwd", "string", "Alias for workdir");
+        ai_schema_add_prop(s, "login", "boolean", "Run shell as a login shell (-lc)");
+        ai_schema_add_prop(s, "timeout_ms", "integer", "Command timeout in ms (default 30000, max 300000)");
+        ai_schema_add_prop(s, "allow_network", "boolean", "Allow network access inside sandbox (default false)");
+        ai_schema_add_prop(s, "justification", "string", "Optional short explanation shown during approval prompt");
+        static const char* const k_sc_modes[] = {"use_default", "require_escalated"};
+        ai_schema_add_prop_enum(s, "sandbox_permissions", "Request escalated unsandboxed execution with approval", k_sc_modes, 2);
+        ai_tool_t t = {
+            .name = "shell_command",
+            .description = "Codex-compatible alias for shell_exec. Executes a shell command inside the sandbox and returns stdout/stderr/exit_code.",
+            .parameters_schema = s,
+            .permission = AI_PERM_WRITE,
+            .risk = AI_RISK_HIGH,
+            .is_mutation = true,
+            .is_coding_tool = true,
+            .parallel_safe = false,
+            .execute = coding_tool_exec_shell_command,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "cmd", "string", "Shell command to execute in a unified session");
+        ai_schema_add_prop(s, "command", "string", "Alias for cmd");
+        ai_schema_add_prop(s, "workdir", "string", "Working directory relative to workspace root");
+        ai_schema_add_prop(s, "cwd", "string", "Alias for workdir");
+        ai_schema_add_prop(s, "shell", "string", "Optional shell binary (e.g. /bin/bash, /bin/sh)");
+        ai_schema_add_prop(s, "login", "boolean", "Run shell with -lc (default false)");
+        ai_schema_add_prop(s, "tty", "boolean", "Allocate a PTY for interactive commands (default false)");
+        ai_schema_add_prop(s, "cols", "integer", "PTY column width (20..500, default 120)");
+        ai_schema_add_prop(s, "rows", "integer", "PTY row height (5..200, default 24)");
+        ai_schema_add_prop(s, "yield_time_ms", "integer", "Wait up to this many ms for exit or idle output (default 10000, max 60000)");
+        ai_schema_add_prop(s, "max_output_tokens", "integer", "Optional approximate max output tokens (~4 bytes/token)");
+        ai_schema_add_prop(s, "allow_network", "boolean", "Allow network access inside sandbox (default false)");
+        ai_schema_add_prop(s, "justification", "string", "Optional short explanation shown during approval prompt");
+        static const char* const k_ec_modes[] = {"use_default", "require_escalated"};
+        ai_schema_add_prop_enum(s, "sandbox_permissions", "Request escalated unsandboxed execution with approval", k_ec_modes, 2);
+        ai_tool_t t = {
+            .name = "exec_command",
+            .description = "Unified exec session tool: runs a command inside the sandbox, returns output immediately if it finishes within yield_time_ms, or returns a live session_id for write_stdin.",
+            .parameters_schema = s,
+            .permission = AI_PERM_WRITE,
+            .risk = AI_RISK_HIGH,
+            .is_mutation = true,
+            .is_coding_tool = true,
+            .parallel_safe = false,
+            .execute = coding_tool_exec_exec_command,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "session_id", "integer", "Unified exec session_id returned by exec_command");
+        ai_schema_add_prop(s, "proc_id", "string", "Optional proc_id alias (e.g. bg_1)");
+        ai_schema_add_prop(s, "chars", "string", "Characters to write to stdin (omit/empty to poll output)");
+        ai_schema_add_prop(s, "stdin_data", "string", "Alias for chars");
+        ai_schema_add_prop(s, "yield_time_ms", "integer", "Wait time in ms for output (default 1000, max 60000)");
+        ai_schema_add_prop(s, "wait_ms", "integer", "Alias for yield_time_ms");
+        ai_schema_add_prop(s, "max_output_tokens", "integer", "Optional approximate max output tokens (~4 bytes/token)");
+        ai_tool_t t = {
+            .name = "write_stdin",
+            .description = "Write characters to stdin of an active unified exec session (or poll output when chars is empty).",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_READ_ONLY,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = false,
+            .execute = coding_tool_exec_write_stdin,
         };
         ai_tool_register(&t);
     }

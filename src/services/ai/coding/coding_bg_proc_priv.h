@@ -44,6 +44,8 @@ typedef struct {
     bool              use_pty;
     int               pty_cols;
     int               pty_rows;
+    char              shell_path[PATH_MAX];
+    bool              login_shell;
     bool              use_bwrap;
     bool              use_landlock;
     bool              use_unshare_pid;

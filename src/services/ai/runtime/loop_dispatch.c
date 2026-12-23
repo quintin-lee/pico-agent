@@ -3,6 +3,7 @@
  * @brief AI Runtime tool dispatch layer: parallel/serial dispatch, policy evaluation, same-argument deduplication,
  *        assistant message appending, stateless network tool detection.
  */
+#include "services/ai/coding/coding_tools.h"
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/runtime/loop.h"
 #include "services/ai/policy/policy.h"
@@ -59,8 +60,7 @@ loop_dispatch_is_mutating_cache_invalidator(const char* name)
     if (!name) {
         return false;
     }
-    return (strcmp(name, "shell_exec") == 0 ||
-            strcmp(name, "shell_start") == 0 ||
+    return (coding_tool_is_shell_exec_family(name) ||
             strcmp(name, "shell_stop") == 0 ||
             strcmp(name, "apply_patch") == 0 ||
             strcmp(name, "delegate_task") == 0 ||

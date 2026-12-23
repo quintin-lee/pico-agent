@@ -51,6 +51,8 @@ coding_bg_proc_spawn_prepare(const char*             workspace_root,
     out_plan->use_pty = use_pty;
     out_plan->pty_cols = pty_cols;
     out_plan->pty_rows = pty_rows;
+    snprintf(out_plan->shell_path, sizeof(out_plan->shell_path), "/bin/sh");
+    out_plan->login_shell = false;
 
     const char* raw_root = (workspace_root && workspace_root[0]) ? workspace_root : ".";
     if (!realpath(raw_root, out_plan->root_real)) {
@@ -414,8 +416,8 @@ coding_bg_proc_spawn_launch(const coding_bg_spawn_plan_t* plan,
             argv[idx++] = "--chdir";
             argv[idx++] = plan->eff_cwd;
             argv[idx++] = "--";
-            argv[idx++] = "/bin/sh";
-            argv[idx++] = "-c";
+            argv[idx++] = plan->shell_path[0] ? plan->shell_path : "/bin/sh";
+            argv[idx++] = plan->login_shell ? "-lc" : "-c";
             argv[idx++] = command;
             argv[idx] = NULL;
             execvpe("bwrap", (char* const*)argv, child_env);
@@ -436,8 +438,10 @@ coding_bg_proc_spawn_launch(const coding_bg_spawn_plan_t* plan,
             _exit(126);
         }
         {
-            char* const sh_argv[] = {(char*)"sh", (char*)"-c", (char*)command, NULL};
-            execve("/bin/sh", sh_argv, child_env);
+            const char* sh_bin = plan->shell_path[0] ? plan->shell_path : "/bin/sh";
+            const char* sh_flag = plan->login_shell ? "-lc" : "-c";
+            char* const sh_argv[] = {(char*)sh_bin, (char*)sh_flag, (char*)command, NULL};
+            execve(sh_bin, sh_argv, child_env);
         }
         _exit(127);
     }

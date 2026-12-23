@@ -1,5 +1,6 @@
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai/coding/coding_sandbox_exec_policy.h"
+#include "services/ai/coding/coding_tools.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -88,7 +89,8 @@ coding_exec_policy_evaluate(const char*                  tool_name,
     if (strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "list_dir") == 0 ||
         strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "find_files") == 0 ||
         strcmp(tool_name, "file_outline") == 0 ||
-        strcmp(tool_name, "update_plan") == 0 || strcmp(tool_name, "shell_poll") == 0 ||
+        strcmp(tool_name, "update_plan") == 0 ||
+        coding_tool_is_shell_poll_family(tool_name) ||
         strcmp(tool_name, "shell_stop") == 0 || strcmp(tool_name, "view_image") == 0 ||
         strcmp(tool_name, "delegate_task") == 0 ||
         strcmp(tool_name, "spawn_agent") == 0 ||
@@ -224,8 +226,11 @@ coding_exec_policy_evaluate(const char*                  tool_name,
         return;
     }
 
-    if (strcmp(tool_name, "shell_exec") == 0 || strcmp(tool_name, "shell_start") == 0) {
+    if (coding_tool_is_shell_exec_family(tool_name)) {
         const char* cmd = args ? csilk_json_get_string(args, "command") : NULL;
+        if ((!cmd || !cmd[0]) && args) {
+            cmd = csilk_json_get_string(args, "cmd");
+        }
         const char* sp = args ? csilk_json_get_string(args, "sandbox_permissions") : NULL;
         const char* arg_just = args ? csilk_json_get_string(args, "justification") : NULL;
         bool        req_escalated = (sp && strcmp(sp, "require_escalated") == 0);

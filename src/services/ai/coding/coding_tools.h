@@ -19,6 +19,24 @@ void ai_tool_coding_register_all(void);
  */
 bool ai_tool_coding_is_coding_tool(const char* tool_name);
 
+/**
+ * @brief Returns true if tool_name belongs to the shell execution family
+ *        (shell_exec, shell_command, exec_command, shell_start).
+ */
+bool coding_tool_is_shell_exec_family(const char* tool_name);
+
+/**
+ * @brief Returns true if tool_name belongs to the shell stdin/poll family
+ *        (shell_poll, write_stdin).
+ */
+bool coding_tool_is_shell_poll_family(const char* tool_name);
+
+/**
+ * @brief Returns true if tool_name is a one-shot shell execution command
+ *        (shell_exec, shell_command).
+ */
+bool coding_tool_is_shell_oneshot_family(const char* tool_name);
+
 #ifdef __cplusplus
 }
 #endif
