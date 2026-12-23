@@ -392,7 +392,7 @@ tui_modal_open_personality(tui_app_t* app)
 static void
 tui_modal_fill_features(tui_app_t* app, int keep_sel)
 {
-    bool f_ws = false, f_ac = false, f_bl = false, f_th = false, f_ms = false, f_sa = true;
+    bool f_ws = false, f_ac = false, f_bl = false, f_th = false, f_ms = false, f_sa = true, f_mem = true;
     pthread_mutex_lock(&app->state_lock);
     f_ws = app->enable_web_search;
     f_ac = (app->auto_compact_pct >= 0);
@@ -400,6 +400,7 @@ tui_modal_fill_features(tui_app_t* app, int keep_sel)
     f_th = app->enable_thinking;
     f_ms = app->mouse_scroll_enabled;
     f_sa = app->enable_subagents;
+    f_mem = app->enable_memories;
     pthread_mutex_unlock(&app->state_lock);
     bool f_hk = coding_hooks_is_enabled();
     bool f_mp = coding_local_mcp_is_pool_enabled();
@@ -451,6 +452,12 @@ tui_modal_fill_features(tui_app_t* app, int keep_sel)
                    "subagents",
                    "",
                    f_sa);
+    tui_modal_push(app,
+                   f_mem ? "[x] memories" : "[ ] memories",
+                   "Enable local cross-session /memories and memory tools",
+                   "memories",
+                   "",
+                   f_mem);
     tui_modal_push(app,
                    f_ms ? "[x] mouse_scroll" : "[ ] mouse_scroll",
                    "Mouse wheel scrolling (Alt+M to toggle for drag select)",
@@ -571,6 +578,12 @@ tui_toggle_feature_item(tui_app_t* app, const char* feat, int keep_sel)
         app->enable_subagents = !app->enable_subagents;
         next_val = app->enable_subagents;
         pthread_mutex_unlock(&app->state_lock);
+    } else if (strcmp(feat, "memories") == 0) {
+        pthread_mutex_lock(&app->state_lock);
+        app->enable_memories = !app->enable_memories;
+        next_val = app->enable_memories;
+        pthread_mutex_unlock(&app->state_lock);
+        coding_context_set_memories_config(next_val, 0);
     } else if (strcmp(feat, "mouse_scroll") == 0) {
         pthread_mutex_lock(&app->state_lock);
         app->mouse_scroll_enabled = !app->mouse_scroll_enabled;

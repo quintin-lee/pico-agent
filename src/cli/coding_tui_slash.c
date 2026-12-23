@@ -77,7 +77,7 @@ is_exact_slash_cmd(const char* line)
         "/plan",     "/personality", "/features", "/experimental", "/hooks",
         "/review",   "/cwd",       "/sandbox",   "/approval",    "/model",
         "/provider", "/thinking",  "/mouse",     "/retry",       "/search",    "/image",       "/ps",       "/agents",
-        "/add-dir",  "/config",    "/debug-config", "/diff",      "/undo",        "/compact",
+        "/add-dir",  "/config",    "/debug-config", "/diff",      "/worktree",  "/memories",  "/undo",        "/compact",
         "/status",   "/stats",     "/cost",      "/sessions",    "/resume",
         "/fork",     "/skills",    "/mcp",       "/export",      "/copy",
         "/steer",    "/find",      "/theme",     "/statusline",
@@ -197,6 +197,9 @@ tui_handle_slash(tui_app_t* app, const char* line)
         pico_cli_session_generate_id(app->session_id, sizeof(app->session_id));
         app->session_prompt_tokens = 0;
         app->last_prompt_tokens = 0;
+        app->session_cached_tokens = 0;
+        app->last_cached_tokens = 0;
+        app->session_reasoning_tokens = 0;
         app->compact_count = 0;
         app->active_plan_json[0] = '\0';
         app->session_completion_tokens = 0;
@@ -524,7 +527,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
         tui_add_system_msg(app, msg);
         return;
     }
-    if (tui_handle_slash_runtime(app, line) || tui_handle_slash_ops(app, line)) {
+    if (tui_handle_slash_extra(app, line) || tui_handle_slash_runtime(app, line) || tui_handle_slash_ops(app, line)) {
         return;
     }
     char msg[256];

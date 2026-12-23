@@ -240,6 +240,13 @@ tui_turn_worker(void* arg)
                  sizeof(rctx.disallowed_tools),
                  "delegate_task,spawn_agent,send_to_agent,wait_agent,list_agents,close_agent");
     }
+    if (!app->enable_memories || app->ephemeral) {
+        size_t dl = strlen(rctx.disallowed_tools);
+        snprintf(rctx.disallowed_tools + dl,
+                 sizeof(rctx.disallowed_tools) - dl,
+                 "%ssave_memory,list_memories,forget_memory",
+                 dl > 0 ? "," : "");
+    }
     if (app->subagent_auto_mode[0]) {
         snprintf(rctx.subagent_auto_mode,
                  sizeof(rctx.subagent_auto_mode),

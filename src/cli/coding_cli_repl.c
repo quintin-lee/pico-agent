@@ -15,6 +15,7 @@
 #include "services/ai/coding/coding_skills.h"
 #include "services/ai/coding/coding_subagent.h"
 #include "services/ai/coding/coding_types.h"
+#include "services/ai/coding/coding_worktree.h"
 #include "services/ai/model/vision.h"
 #include "services/ai/policy/permission.h"
 #include "services/ai/runtime/loop.h"
@@ -39,6 +40,27 @@ run_interactive_with_opts(cli_opts_t* opts)
     if (!realpath(opts->cwd, ws_real)) {
         fprintf(stderr, "Error: workspace directory does not exist: %s\n", opts->cwd);
         return 1;
+    }
+
+    bool is_worktree = false;
+    char wt_base_repo[PATH_MAX] = {0};
+    char wt_name[128] = {0};
+    if (opts->use_worktree) {
+        coding_worktree_info_t wti;
+        char                   wterr[256] = {0};
+        if (coding_worktree_create(ws_real, opts->worktree_name, opts->worktree_base, &wti, wterr, sizeof(wterr)) != 0) {
+            fprintf(stderr, "Error: failed to create worktree: %s\n", wterr[0] ? wterr : "unknown");
+            return 1;
+        }
+        is_worktree = true;
+        snprintf(wt_base_repo, sizeof(wt_base_repo), "%s", wti.base_repo);
+        snprintf(wt_name, sizeof(wt_name), "%s", wti.name);
+        snprintf(ws_real, sizeof(ws_real), "%s", wti.path);
+        fprintf(stderr, "[worktree] %s (%s) -> %s\n", wti.name, wti.branch, wti.path);
+    } else if (coding_worktree_resolve_verified_main_repo(ws_real, wt_base_repo, sizeof(wt_base_repo))) {
+        is_worktree = true;
+        const char* bn = strrchr(ws_real, '/');
+        snprintf(wt_name, sizeof(wt_name), "%.127s", bn ? bn + 1 : ws_real);
     }
 
     char err_buf[256] = {0};
@@ -73,6 +95,9 @@ run_interactive_with_opts(cli_opts_t* opts)
             .fork_session = opts->fork_session,
             .ephemeral = opts->ephemeral,
             .context_window = cfg.context_window,
+            .is_worktree = is_worktree,
+            .worktree_base_repo = is_worktree ? wt_base_repo : NULL,
+            .worktree_name = is_worktree ? wt_name : NULL,
             .initial_prompt = opts->prompt,
         };
         for (size_t ei = 0;

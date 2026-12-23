@@ -15,6 +15,7 @@
 #include "services/ai/coding/coding_skills.h"
 #include "services/ai/coding/coding_subagent.h"
 #include "services/ai/coding/coding_types.h"
+#include "services/ai/coding/coding_worktree.h"
 #include "services/ai/model/vision.h"
 #include "services/ai/policy/permission.h"
 #include "services/ai/runtime/loop.h"
@@ -441,6 +442,24 @@ pico_cli_run_exec(int argc, char** argv)
         return 1;
     }
 
+    char wt_base_repo[PATH_MAX] = {0};
+    char wt_name[128] = {0};
+    if (opts.use_worktree) {
+        coding_worktree_info_t wti;
+        char                   wterr[256] = {0};
+        if (coding_worktree_create(ws_real, opts.worktree_name, opts.worktree_base, &wti, wterr, sizeof(wterr)) != 0) {
+            fprintf(stderr, "Error: failed to create worktree: %s\n", wterr[0] ? wterr : "unknown");
+            free(stdin_prompt);
+            return 1;
+        }
+        snprintf(wt_base_repo, sizeof(wt_base_repo), "%s", wti.base_repo);
+        snprintf(wt_name, sizeof(wt_name), "%s", wti.name);
+        snprintf(ws_real, sizeof(ws_real), "%s", wti.path);
+        if (!opts.json_output) {
+            fprintf(stderr, "[worktree] %s (%s) -> %s\n", wti.name, wti.branch, wti.path);
+        }
+    }
+
     char*         schema_wrapped_prompt = NULL;
     csilk_json_t* parsed_output_schema = NULL;
     if (opts.output_schema_path && opts.output_schema_path[0]) {
@@ -646,6 +665,15 @@ pico_cli_run_exec(int argc, char** argv)
     (void)opts.color_mode;
     if (!is_git_repo && !opts.skip_git_repo_check && !opts.json_output) {
         fprintf(stderr, "[note] workspace is not a git repository (use --skip-git-repo-check to silence)\n");
+        fflush(stderr);
+    }
+    if (wt_name[0] && wt_base_repo[0] && !opts.json_output) {
+        fprintf(stderr,
+                "[worktree] %s (%s) — manage via: pico-agent worktree diff/apply/merge/clean -C %s %s\n",
+                wt_name,
+                ws_real,
+                wt_base_repo,
+                wt_name);
         fflush(stderr);
     }
 

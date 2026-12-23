@@ -233,6 +233,7 @@ typedef struct {
     bool          enable_web_search;
     bool          plan_mode;
     bool          enable_subagents;
+    bool          enable_memories;
     char          subagent_auto_mode[16];
     int           auto_compact_pct;
     bool          enable_bell;
@@ -266,12 +267,18 @@ typedef struct {
     int64_t last_elapsed_ms;
     int     session_prompt_tokens;
     int     last_prompt_tokens;
+    int     session_cached_tokens;
+    int     last_cached_tokens;
+    int     session_reasoning_tokens;
     int     compact_count;
     int     session_completion_tokens;
     int     session_total_tokens;
     int     session_tool_calls;
     double  session_cost;
     int     turn_count;
+    bool    is_worktree;
+    char    worktree_base_repo[PATH_MAX];
+    char    worktree_name[128];
 
     bool                   approval_pending;
     bool                   approval_resolved;
@@ -434,6 +441,7 @@ extern bool is_exact_slash_cmd(const char* line);
 extern void tui_request_cancel_active(tui_app_t* app, bool add_notice);
 extern void tui_handle_slash(tui_app_t* app, const char* line);
 extern bool tui_handle_slash_ops(tui_app_t* app, const char* line);
+extern bool tui_handle_slash_extra(tui_app_t* app, const char* line);
 extern bool tui_handle_slash_runtime(tui_app_t* app, const char* line);
 extern void tui_submit_input(tui_app_t* app);
 

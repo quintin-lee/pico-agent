@@ -612,13 +612,20 @@ tui_render_frame(tui_app_t* app)
                      ctx_pct,
                      img_badge);
         } else if (show_tokens && (app->session_total_tokens > 0 || app->session_tool_calls > 0)) {
+            char cache_badge[32] = "";
+            if (app->session_cached_tokens > 0 && app->session_prompt_tokens > 0) {
+                int cpct = (int)(((long long)app->session_cached_tokens * 100LL) /
+                                 (long long)app->session_prompt_tokens);
+                snprintf(cache_badge, sizeof(cache_badge), " · cache %d%%", cpct);
+            }
             snprintf(footer,
                      sizeof(footer),
-                     " Shift+Tab mode  Ctrl+O %s  Ctrl+C %s  | %d tools · %d tok · ctx %d%% · $%.4f%s",
+                     " Shift+Tab mode  Ctrl+O %s  Ctrl+C %s  | %d tools · %d tok%s · ctx %d%% · $%.4f%s",
                      expand ? "collapse" : "expand",
                      running ? "cancel" : "quit",
                      app->session_tool_calls,
                      app->session_total_tokens,
+                     cache_badge,
                      ctx_pct,
                      app->session_cost,
                      img_badge);

@@ -103,6 +103,16 @@ int pico_cli_run_doctor(int argc, char** argv);
 int pico_cli_run_agents(int argc, char** argv);
 
 /**
+ * @brief Manage persistent git worktrees (list/create/diff/apply/merge/remove/clean).
+ */
+int pico_cli_run_worktree(int argc, char** argv);
+
+/**
+ * @brief Manage local cross-session coding memories (list/add/forget/clear).
+ */
+int pico_cli_run_memories(int argc, char** argv);
+
+/**
  * @brief Validate text (optionally wrapped in markdown code fences) against a JSON Schema subset.
  */
 bool pico_cli_validate_json_schema(const char*         text,

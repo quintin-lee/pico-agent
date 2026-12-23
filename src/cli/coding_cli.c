@@ -15,6 +15,8 @@
 #include "services/ai/coding/coding_skills.h"
 #include "services/ai/coding/coding_subagent.h"
 #include "services/ai/coding/coding_types.h"
+#include "services/ai/trace/otel.h"
+#include "cli/coding_config_priv.h"
 #include "services/ai/model/vision.h"
 #include "services/ai/policy/permission.h"
 #include "services/ai/runtime/loop.h"
@@ -194,6 +196,7 @@ pico_local_runtime_init(const char* explicit_config_path, char* err_buf, size_t 
 void
 pico_local_runtime_shutdown(void)
 {
+    ai_otel_flush_and_shutdown(2000);
     coding_subagent_shutdown_all();
     coding_bg_proc_stop_all();
     coding_local_mcp_invalidate_cache();
@@ -354,6 +357,20 @@ coding_cli_parse_opts(int argc, char** argv, cli_opts_t* opts, bool allow_positi
             opts->continue_latest = true;
         } else if (strcmp(a, "--resume") == 0 && i + 1 < argc) {
             opts->resume_id = argv[++i];
+        } else if (strcmp(a, "--worktree") == 0 || strcmp(a, "-w") == 0) {
+            opts->use_worktree = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-' &&
+                strcmp(a, "--worktree") == 0 && opts->prompt == NULL && i + 2 < argc) {
+                opts->worktree_name = argv[++i];
+            }
+        } else if (strncmp(a, "--worktree=", 11) == 0) {
+            opts->use_worktree = true;
+            if (a[11]) {
+                opts->worktree_name = a + 11;
+            }
+        } else if (strcmp(a, "--worktree-base") == 0 && i + 1 < argc) {
+            opts->use_worktree = true;
+            opts->worktree_base = argv[++i];
         } else if (strcmp(a, "--ephemeral") == 0) {
             opts->ephemeral = true;
         } else if ((strcmp(a, "--output-last-message") == 0 || strcmp(a, "-o") == 0) &&
@@ -438,6 +455,9 @@ coding_cli_apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_codi
                                   out_cfg->project_doc_fallback_filenames,
                                   out_cfg->project_doc_fallback_count);
     coding_context_set_verbosity(out_cfg->model_verbosity);
+    coding_context_set_memories_config(out_cfg->has_memories_enabled ? out_cfg->memories_enabled : true,
+                                       out_cfg->memories_max_bytes);
+    pico_coding_config_apply_otel(out_cfg);
     if (out_cfg->web_search_mode[0]) {
         ai_web_search_set_mode(out_cfg->web_search_mode);
     }

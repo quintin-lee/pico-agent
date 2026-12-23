@@ -53,6 +53,9 @@ typedef struct {
     bool                 help;
     const char*          output_last_message;
     const char*          output_schema_path;
+    bool                 use_worktree;
+    const char*          worktree_name;
+    const char*          worktree_base;
     const char*          prompt;
 } cli_opts_t;
 

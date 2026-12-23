@@ -79,6 +79,7 @@ pico_tui_run(const pico_tui_options_t* opts)
         pico_coding_config_t scfg;
         pico_coding_config_load(app.workspace_root, NULL, &scfg);
         app.enable_subagents = scfg.has_subagents_enabled ? scfg.subagents_enabled : true;
+        app.enable_memories = scfg.has_memories_enabled ? scfg.memories_enabled : true;
         snprintf(app.subagent_auto_mode,
                  sizeof(app.subagent_auto_mode),
                  "%s",
@@ -99,6 +100,13 @@ pico_tui_run(const pico_tui_options_t* opts)
         }
     }
     app.auto_compact_pct = (opts->auto_compact_pct == 0) ? 80 : opts->auto_compact_pct;
+    app.is_worktree = opts->is_worktree;
+    if (opts->worktree_base_repo && opts->worktree_base_repo[0]) {
+        snprintf(app.worktree_base_repo, sizeof(app.worktree_base_repo), "%s", opts->worktree_base_repo);
+    }
+    if (opts->worktree_name && opts->worktree_name[0]) {
+        snprintf(app.worktree_name, sizeof(app.worktree_name), "%s", opts->worktree_name);
+    }
     app.enable_bell = opts->enable_bell;
     app.mouse_scroll_enabled = opts->enable_mouse_scroll;
     app.history_disabled = opts->history_disabled;

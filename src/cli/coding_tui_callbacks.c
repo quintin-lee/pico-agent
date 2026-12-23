@@ -505,7 +505,10 @@ tui_on_done(const ai_runtime_stats_t* stats, void* udata)
         app->session_prompt_tokens += stats->prompt_tokens;
         if (stats->last_prompt_tokens > 0) {
             app->last_prompt_tokens = stats->last_prompt_tokens;
+            app->last_cached_tokens = stats->last_cached_tokens;
         }
+        app->session_cached_tokens += stats->cached_tokens;
+        app->session_reasoning_tokens += stats->reasoning_tokens;
         app->session_completion_tokens += stats->completion_tokens;
         app->session_total_tokens += stats->total_tokens;
         app->session_tool_calls += stats->tool_calls_count;

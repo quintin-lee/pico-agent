@@ -169,7 +169,7 @@ pico_cli_run_completion(int argc, char** argv)
                "  local cur=\"${COMP_WORDS[COMP_CWORD]}\"\n"
                "  local sub=\"${COMP_WORDS[1]}\"\n"
                "  if [[ ${COMP_CWORD} -eq 1 ]]; then\n"
-               "    COMPREPLY=( $(compgen -W \"serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor agents app-server runner\" -- \"${cur}\") )\n"
+               "    COMPREPLY=( $(compgen -W \"serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor agents worktree memories app-server runner\" -- \"${cur}\") )\n"
                "  elif [[ ${COMP_CWORD} -eq 2 ]]; then\n"
                "    case \"${sub}\" in\n"
                "      sessions) COMPREPLY=( $(compgen -W \"list search show rename delete export prune\" -- \"${cur}\") ) ;;\n"
@@ -178,6 +178,8 @@ pico_cli_run_completion(int argc, char** argv)
                "      execpolicy) COMPREPLY=( $(compgen -W \"check validate test\" -- \"${cur}\") ) ;;\n"
                "      features) COMPREPLY=( $(compgen -W \"list enable disable\" -- \"${cur}\") ) ;;\n"
                "      agents) COMPREPLY=( $(compgen -W \"list show create\" -- \"${cur}\") ) ;;\n"
+               "      worktree) COMPREPLY=( $(compgen -W \"list create diff apply merge remove clean\" -- \"${cur}\") ) ;;\n"
+               "      memories) COMPREPLY=( $(compgen -W \"list add forget clear\" -- \"${cur}\") ) ;;\n"
                "      auth) COMPREPLY=( $(compgen -W \"status\" -- \"${cur}\") ) ;;\n"
                "      exec) COMPREPLY=( $(compgen -W \"resume --full-auto --auto --search --experimental-json --output-schema -o -C -m\" -- \"${cur}\") ) ;;\n"
                "      completion) COMPREPLY=( $(compgen -W \"bash zsh fish\" -- \"${cur}\") ) ;;\n"
@@ -193,7 +195,7 @@ pico_cli_run_completion(int argc, char** argv)
     if (strcmp(sh, "zsh") == 0) {
         printf("#compdef pico-agent\n"
                "_pico_agent() {\n"
-               "  local -a cmds=(serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor agents app-server runner)\n"
+               "  local -a cmds=(serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor agents worktree memories app-server runner)\n"
                "  local -a flags=(-C --cwd --add-dir -s --sandbox -a --approval --full-auto --auto --yolo --plan -m --model --provider --effort -p --profile -c --config --search --image --output-last-message --output-schema --color --skip-git-repo-check --title --check --dry-run --stat --days --keep --all --env --header --bearer-env --with-api-key --base-url --rule --rules --rules-file --allow-network --ephemeral --json --experimental-json --codex-events --thinking --plain --version --help)\n"
                "  if (( CURRENT == 2 )); then\n"
                "    _describe 'command' cmds\n"
@@ -205,6 +207,8 @@ pico_cli_run_completion(int argc, char** argv)
                "      execpolicy) local -a sub=(check validate test); _describe 'subcommand' sub ;;\n"
                "      features) local -a sub=(list enable disable); _describe 'subcommand' sub ;;\n"
                "      agents) local -a sub=(list show create); _describe 'subcommand' sub ;;\n"
+               "      worktree) local -a sub=(list create diff apply merge remove clean); _describe 'subcommand' sub ;;\n"
+               "      memories) local -a sub=(list add forget clear); _describe 'subcommand' sub ;;\n"
                "      auth) local -a sub=(status); _describe 'subcommand' sub ;;\n"
                "      completion) local -a sub=(bash zsh fish); _describe 'shell' sub ;;\n"
                "      exec) local -a sub=(resume); _describe 'subcommand' sub; _describe 'option' flags ;;\n"
@@ -218,7 +222,7 @@ pico_cli_run_completion(int argc, char** argv)
         return 0;
     }
     if (strcmp(sh, "fish") == 0) {
-        printf("set -l cmds serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor agents app-server runner\n"
+        printf("set -l cmds serve exec cli resume fork sessions review mcp sandbox config completion apply mcp-server execpolicy login logout auth features doctor agents worktree memories app-server runner\n"
                "complete -c pico-agent -n \"not __fish_seen_subcommand_from $cmds\" -a \"$cmds\"\n"
                "complete -c pico-agent -n \"__fish_seen_subcommand_from sessions\" -a \"list search show rename delete export prune\"\n"
                "complete -c pico-agent -n \"__fish_seen_subcommand_from mcp\" -a \"list add get enable disable remove test tools resources read-resource\"\n"
@@ -226,6 +230,8 @@ pico_cli_run_completion(int argc, char** argv)
                "complete -c pico-agent -n \"__fish_seen_subcommand_from execpolicy\" -a \"check validate test\"\n"
                "complete -c pico-agent -n \"__fish_seen_subcommand_from features\" -a \"list enable disable\"\n"
                "complete -c pico-agent -n \"__fish_seen_subcommand_from agents\" -a \"list show create\"\n"
+               "complete -c pico-agent -n \"__fish_seen_subcommand_from worktree\" -a \"list create diff apply merge remove clean\"\n"
+               "complete -c pico-agent -n \"__fish_seen_subcommand_from memories\" -a \"list add forget clear\"\n"
                "complete -c pico-agent -n \"__fish_seen_subcommand_from auth\" -a \"status\"\n"
                "complete -c pico-agent -n \"__fish_seen_subcommand_from exec\" -a \"resume\"\n"
                "complete -c pico-agent -l cwd -s C -d 'Workspace directory'\n"

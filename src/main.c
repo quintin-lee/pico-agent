@@ -202,6 +202,12 @@ main(int argc, char** argv)
         if (strcmp(argv[1], "agents") == 0) {
             return pico_cli_run_agents(argc - 2, argv + 2);
         }
+        if (strcmp(argv[1], "worktree") == 0) {
+            return pico_cli_run_worktree(argc - 2, argv + 2);
+        }
+        if (strcmp(argv[1], "memories") == 0) {
+            return pico_cli_run_memories(argc - 2, argv + 2);
+        }
         if (strcmp(argv[1], "app-server") == 0) {
             return pico_app_server_run(argc - 2, argv + 2);
         }
@@ -253,6 +259,8 @@ main(int argc, char** argv)
                    "  pico-agent config [show|get|set|unset|trust|untrust|rules|profiles] [options]\n"
                    "  pico-agent completion <bash|zsh|fish>\n"
                    "  pico-agent apply [-C <dir>] [--check] [--stat] [--path <file>] [<patch-file>|-]\n"
+                   "  pico-agent worktree [list|create|diff|apply|merge|remove|clean] [options]\n"
+                   "  pico-agent memories [list|add|forget|clear] [options]\n"
                    "  pico-agent mcp-server [options]\n"
                    "  pico-agent execpolicy check [-C <dir>] [-s <mode>] [-a <policy>] [--json] -- <cmd...>\n"
                    "  pico-agent login [--with-api-key] [--provider <id>] [--base-url <url>] [--model <m>]\n"

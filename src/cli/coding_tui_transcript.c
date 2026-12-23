@@ -22,6 +22,8 @@ const slash_cmd_t k_slash_cmds[] = {
     {"/config", "Show effective runtime configuration"},
     {"/debug-config", "Inspect config layers, rules, docs & trust"},
     {"/diff", "Show git status and diff (/diff <file>)"},
+    {"/worktree", "Manage git worktrees (list|create|diff|apply|merge|clean|switch)"},
+    {"/memories", "Browse/manage local cross-session memories (add|forget|clear|distill)"},
     {"/undo", "Revert file edits from the last N turns"},
     {"/rewind", "Interactive checkpoint rollback (or Esc Esc)"},
     {"/compact", "Compact older conversation history"},

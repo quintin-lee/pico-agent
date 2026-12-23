@@ -33,6 +33,9 @@ typedef struct {
     const char*          extra_writable_dirs[AI_MAX_EXTRA_WRITABLE_DIRS];
     size_t               extra_writable_dir_count;
     int                  context_window;
+    bool                 is_worktree;
+    const char*          worktree_base_repo;
+    const char*          worktree_name;
     const char*          initial_prompt;
 } pico_tui_options_t;
 

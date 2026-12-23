@@ -472,7 +472,7 @@ tui_handle_slash_ops(tui_app_t* app, const char* line)
                  "Context:   %zu AGENTS.md | Skills: %zu | Prompts: %zu | MCP: %zu | Rules: %zu | Add-dirs: %zu\n"
                  "Runtime:   Web search: %s | Hooks: %zu (%s) | MCP pool: %s | Bg: %zu | Subagents: %zu/%zu (%zu defs) | Undo: %zu | Compact: %d%%\n"
                  "Messages:  %zu (~%zu eff. ctx tokens / %d win, compacted %d×)\n"
-                 "Usage:     %d turns, %d tools, %d tok (%d in / %d out), $%.4f",
+                 "Usage:     %d turns, %d tools, %d tok (%d in / %d cached / %d out / %d reasoning), $%.4f",
                  app->session_id,
                  app->session_title[0] ? " — " : "",
                  app->session_title,
@@ -513,7 +513,9 @@ tui_handle_slash_ops(tui_app_t* app, const char* line)
                  app->session_tool_calls,
                  app->session_total_tokens,
                  app->session_prompt_tokens,
+                 app->session_cached_tokens,
                  app->session_completion_tokens,
+                 app->session_reasoning_tokens,
                  app->session_cost);
         pthread_mutex_unlock(&app->state_lock);
         tui_add_system_msg(app, msg);

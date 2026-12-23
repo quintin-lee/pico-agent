@@ -652,8 +652,9 @@ cli_on_done(const ai_runtime_stats_t* stats, void* udata)
             csilk_json_t* o = csilk_json_object();
             csilk_json_t* usage = csilk_json_object();
             csilk_json_add_number(usage, "input_tokens", stats ? (double)stats->prompt_tokens : 0);
-            csilk_json_add_number(usage, "cached_input_tokens", 0);
+            csilk_json_add_number(usage, "cached_input_tokens", stats ? (double)stats->cached_tokens : 0);
             csilk_json_add_number(usage, "output_tokens", stats ? (double)stats->completion_tokens : 0);
+            csilk_json_add_number(usage, "reasoning_output_tokens", stats ? (double)stats->reasoning_tokens : 0);
             csilk_json_add_number(usage, "total_tokens", stats ? (double)stats->total_tokens : 0);
             csilk_json_add_object(o, "usage", usage);
             emit_ndjson_event("turn.completed", o);
@@ -664,7 +665,13 @@ cli_on_done(const ai_runtime_stats_t* stats, void* udata)
             csilk_json_add_number(o, "tool_calls", stats ? (double)stats->tool_calls_count : 0);
             csilk_json_add_number(o, "total_tokens", stats ? (double)stats->total_tokens : 0);
             csilk_json_add_number(o, "prompt_tokens", stats ? (double)stats->prompt_tokens : 0);
+            csilk_json_add_number(o, "cached_tokens", stats ? (double)stats->cached_tokens : 0);
             csilk_json_add_number(o, "completion_tokens", stats ? (double)stats->completion_tokens : 0);
+            csilk_json_add_number(o, "reasoning_tokens", stats ? (double)stats->reasoning_tokens : 0);
+            csilk_json_add_number(o, "last_prompt_tokens", stats ? (double)stats->last_prompt_tokens : 0);
+            if (stats && stats->last_response_id[0]) {
+                csilk_json_add_string(o, "response_id", stats->last_response_id);
+            }
             csilk_json_add_number(o, "cost_usd", stats ? stats->total_cost : 0.0);
             csilk_json_add_number(o, "elapsed_ms", stats ? (double)stats->elapsed_ms : 0);
             emit_ndjson_event("done", o);
@@ -811,6 +818,13 @@ coding_cli_run_single_turn(const char*                  workspace_root,
             snprintf(rctx.disallowed_tools,
                      sizeof(rctx.disallowed_tools),
                      "delegate_task,spawn_agent,send_to_agent,wait_agent,list_agents,close_agent");
+        }
+        if (scfg.has_memories_enabled && !scfg.memories_enabled) {
+            size_t dl = strlen(rctx.disallowed_tools);
+            snprintf(rctx.disallowed_tools + dl,
+                     sizeof(rctx.disallowed_tools) - dl,
+                     "%ssave_memory,list_memories,forget_memory",
+                     dl > 0 ? "," : "");
         }
         if (scfg.has_subagent_auto_mode) {
             snprintf(rctx.subagent_auto_mode,

@@ -120,9 +120,17 @@ tui_save_session_locked(tui_app_t* app)
     meta.approval = app->approval;
     meta.updated_at = (int64_t)time(NULL);
     meta.total_tokens = app->session_total_tokens;
+    meta.prompt_tokens = app->session_prompt_tokens;
+    meta.completion_tokens = app->session_completion_tokens;
+    meta.cached_tokens = app->session_cached_tokens;
+    meta.reasoning_tokens = app->session_reasoning_tokens;
     meta.compact_count = app->compact_count;
     meta.last_prompt_tokens = app->last_prompt_tokens;
     meta.total_cost = app->session_cost;
+    if (app->is_worktree) {
+        snprintf(meta.worktree_base_repo, sizeof(meta.worktree_base_repo), "%s", app->worktree_base_repo);
+        snprintf(meta.worktree_name, sizeof(meta.worktree_name), "%s", app->worktree_name);
+    }
     pico_cli_session_save(&meta, app->history);
 }
 
