@@ -1,0 +1,1 @@
+{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"cwd":{"type":["string","null"]},"tty":{"type":"boolean"},"cols":{"type":"integer"},"rows":{"type":"integer"},"timeout_ms":{"type":"integer"}}}

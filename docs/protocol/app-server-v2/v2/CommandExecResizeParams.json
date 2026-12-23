@@ -1,0 +1,1 @@
+{"type":"object","required":["processId"],"properties":{"processId":{"type":"string"},"cols":{"type":"integer"},"rows":{"type":"integer"},"size":{"type":"object"}}}

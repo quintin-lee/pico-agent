@@ -156,6 +156,12 @@ int coding_bg_proc_stop(const char* proc_id,
                         char*       err_buf,
                         size_t      err_cap);
 
+int coding_bg_proc_resize(const char* proc_id,
+                          int         cols,
+                          int         rows,
+                          char*       err_buf,
+                          size_t      err_cap);
+
 size_t coding_bg_proc_list(coding_bg_proc_info_t* out, size_t max_items);
 
 void coding_bg_proc_stop_all(void);

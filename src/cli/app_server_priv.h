@@ -81,8 +81,9 @@ struct app_server_s {
         char path[PATH_MAX];
     } fs_watches[32];
 
-    /* Output fd for stdio or unix socket transport */
+    /* Output fd for stdio, unix socket, or WebSocket transport */
     int                  transport_write_fd;
+    bool                 transport_is_ws;
     bool                 strict_config;
     bool                 ignore_user_config;
     bool                 ignore_rules;
@@ -149,6 +150,11 @@ void app_srv_handle_hooks_list(app_server_t* srv, const csilk_json_t* id_node);
 void app_srv_handle_sandbox_status(app_server_t* srv, const csilk_json_t* id_node);
 void app_srv_handle_model_list(app_server_t* srv, const csilk_json_t* id_node);
 void app_srv_handle_command_exec(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_command_exec_write(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_command_exec_resize(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_command_exec_terminate(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_thread_read(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_account_read(app_server_t* srv, const csilk_json_t* id_node);
 void app_srv_handle_session_compact(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
 void app_srv_handle_session_undo(app_server_t* srv, const csilk_json_t* id_node);
 void app_srv_handle_process_list(app_server_t* srv, const csilk_json_t* id_node);
@@ -234,5 +240,9 @@ int app_srv_run_generate_ts(int argc, char** argv);
 /* app_server_transport.c */
 void app_srv_send_server_request(app_server_t* srv, const char* req_id, const char* method, csilk_json_t* params);
 int  app_srv_listen_unix(const char* sock_path);
+int  app_srv_listen_ws(const char* host_port, int* out_port);
+int  app_srv_ws_accept_handshake(int listen_fd);
+int  app_srv_ws_send_text(int fd, const char* data, size_t len);
+int  app_srv_ws_read_text(int fd, char** out_buf, size_t* out_len);
 int  pico_remote_run_exec(const char* remote_url, const char* token_env, const char* model, const char* prompt, bool json_out, const char* output_last_msg);
 int  pico_remote_run_repl(const char* remote_url, const char* token_env, const char* model, const char* initial_prompt);

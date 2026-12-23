@@ -1205,3 +1205,47 @@ app_srv_handle_exec_policy_remove(app_server_t* srv, const csilk_json_t* id_node
     coding_exec_policy_set_rules(cfg.exec_rules, cfg.exec_rule_count);
     app_srv_handle_exec_policy_list(srv, id_node);
 }
+
+void
+app_srv_handle_account_read(app_server_t* srv, const csilk_json_t* id_node)
+{
+    char prov[64] = {0};
+    char model[128] = {0};
+    pthread_mutex_lock(&srv->state_lock);
+    snprintf(prov, sizeof(prov), "%s", srv->coding_cfg.provider);
+    snprintf(model, sizeof(model), "%s", srv->coding_cfg.model);
+    pthread_mutex_unlock(&srv->state_lock);
+
+    const char* env_ai = getenv("AI_API_KEY");
+    const char* env_oa = getenv("OPENAI_API_KEY");
+    bool        env_auth = (env_ai && env_ai[0]) || (env_oa && env_oa[0]);
+
+    char*         status_raw = pico_coding_auth_status_json();
+    csilk_json_t* status_doc = status_raw ? csilk_json_parse(status_raw) : NULL;
+    free(status_raw);
+
+    bool has_stored = false;
+    if (status_doc && csilk_json_is_object(status_doc)) {
+        const csilk_json_t* cnt = csilk_json_get(status_doc, "count");
+        if (cnt && csilk_json_as_int64(cnt, 0) > 0) {
+            has_stored = true;
+        }
+    }
+
+    csilk_json_t* acct = csilk_json_object();
+    bool          authed = env_auth || has_stored;
+    csilk_json_add_bool(acct, "authenticated", authed);
+    csilk_json_add_string(acct, "authMode", has_stored ? "auth_json" : (env_auth ? "env" : "none"));
+    csilk_json_add_string(acct, "provider", prov);
+    csilk_json_add_string(acct, "model", model);
+    if (status_doc && csilk_json_is_object(status_doc)) {
+        csilk_json_add_object(acct, "storedAuth", status_doc);
+    } else {
+        csilk_json_free(status_doc);
+    }
+
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_object(res, "account", acct);
+    csilk_json_add_bool(res, "requiresOpenaiAuth", false);
+    app_srv_send_result_with_id(srv, id_node, res);
+}

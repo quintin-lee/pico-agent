@@ -325,6 +325,8 @@ ai_tool_coding_register_all(void)
         ai_schema_add_prop(s, "stdin_data", "string", "Alias for chars");
         ai_schema_add_prop(s, "yield_time_ms", "integer", "Wait time in ms for output (default 1000, max 60000)");
         ai_schema_add_prop(s, "wait_ms", "integer", "Alias for yield_time_ms");
+        ai_schema_add_prop(s, "cols", "integer", "Optional PTY column width resize before polling");
+        ai_schema_add_prop(s, "rows", "integer", "Optional PTY row height resize before polling");
         ai_schema_add_prop(s, "max_output_tokens", "integer", "Optional approximate max output tokens (~4 bytes/token)");
         ai_tool_t t = {
             .name = "write_stdin",

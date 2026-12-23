@@ -35,7 +35,9 @@
 static void
 write_raw_line_locked(app_server_t* srv, const char* s, size_t len)
 {
-    if (srv->transport_write_fd > 0) {
+    if (srv->transport_is_ws && srv->transport_write_fd > 0) {
+        (void)app_srv_ws_send_text(srv->transport_write_fd, s, len);
+    } else if (srv->transport_write_fd > 0) {
         size_t off = 0;
         while (off < len) {
             ssize_t w = write(srv->transport_write_fd, s + off, len - off);
@@ -340,7 +342,7 @@ pico_app_server_run(int argc, char** argv)
                    "  --strict-config                    Fail on invalid or unknown config fields\n"
                    "  --ignore-user-config               Do not load user config files\n"
                    "  --ignore-rules                     Do not load execpolicy .rules files\n"
-                   "  --listen <url>                     stdio:// (default) or unix://PATH\n"
+                   "  --listen <url>                     stdio:// (default), unix://PATH, or ws://127.0.0.1:PORT\n"
                    "  --stdio                            Use stdio transport\n"
                    "  --config <path>                    Explicit ai.json path\n");
             return 0;
@@ -555,12 +557,41 @@ pico_app_server_run(int argc, char** argv)
             pico_local_runtime_shutdown();
             return 1;
         }
+    } else if (listen_url && strncmp(listen_url, "ws://", 5) == 0) {
+        int ws_port = 0;
+        listen_fd = app_srv_listen_ws(listen_url + 5, &ws_port);
+        if (listen_fd < 0) {
+            fprintf(stderr, "app-server: failed to listen on %s\n", listen_url);
+            pico_local_runtime_shutdown();
+            return 1;
+        }
+        client_fd = app_srv_ws_accept_handshake(listen_fd);
+        if (client_fd < 0) {
+            close(listen_fd);
+            pico_local_runtime_shutdown();
+            return 1;
+        }
+        srv.transport_write_fd = client_fd;
+        srv.transport_is_ws = true;
     }
 
     char*  line = NULL;
     size_t cap = 0;
-    while (getline(&line, &cap, in_fp) >= 0) {
-        size_t len = strlen(line);
+    for (;;) {
+        size_t len = 0;
+        if (srv.transport_is_ws) {
+            free(line);
+            line = NULL;
+            int wr = app_srv_ws_read_text(client_fd, &line, &len);
+            if (wr <= 0) {
+                break;
+            }
+        } else {
+            if (getline(&line, &cap, in_fp) < 0) {
+                break;
+            }
+            len = strlen(line);
+        }
         while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
             line[--len] = '\0';
         }
@@ -690,6 +721,18 @@ pico_app_server_run(int argc, char** argv)
             app_srv_handle_model_list(&srv, id_node);
         } else if (strcmp(method, "command/exec") == 0) {
             spawn_async_rpc(&srv, id_node, params, RPC_ASYNC_COMMAND_EXEC);
+        } else if (strcmp(method, "command/exec/write") == 0) {
+            app_srv_handle_command_exec_write(&srv, id_node, params);
+        } else if (strcmp(method, "command/exec/resize") == 0) {
+            app_srv_handle_command_exec_resize(&srv, id_node, params);
+        } else if (strcmp(method, "command/exec/terminate") == 0) {
+            app_srv_handle_command_exec_terminate(&srv, id_node, params);
+        } else if (strcmp(method, "thread/read") == 0) {
+            app_srv_handle_thread_read(&srv, id_node, params);
+        } else if (strcmp(method, "thread/name/set") == 0) {
+            app_srv_handle_session_rename(&srv, id_node, params);
+        } else if (strcmp(method, "account/read") == 0) {
+            app_srv_handle_account_read(&srv, id_node);
         } else if (strcmp(method, "process/list") == 0) {
             app_srv_handle_process_list(&srv, id_node);
         } else if (strcmp(method, "process/stop") == 0) {

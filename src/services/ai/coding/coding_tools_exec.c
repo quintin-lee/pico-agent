@@ -516,6 +516,11 @@ coding_tool_exec_write_stdin(const ai_tool_t* tool, const ai_tool_context_t* ctx
     }
     int    max_tok = (int)db_get_int(args, "max_output_tokens");
     size_t max_bytes = max_tok > 0 ? (size_t)max_tok * 4U : 0;
+    int    cols = (int)db_get_int(args, "cols");
+    int    rows = (int)db_get_int(args, "rows");
+    if (cols > 0 && rows > 0) {
+        (void)coding_bg_proc_resize(id_buf, cols, rows, NULL, 0);
+    }
 
     int   session_id = -1;
     char  proc_id[32] = {0};

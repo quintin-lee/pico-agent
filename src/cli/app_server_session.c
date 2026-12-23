@@ -525,11 +525,17 @@ void
 app_srv_handle_session_rename(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
 {
     const char* title = params ? csilk_json_get_string(params, "title") : NULL;
+    if ((!title || !title[0]) && params) {
+        title = csilk_json_get_string(params, "name");
+    }
     if (!title || !title[0]) {
-        app_srv_send_error_with_id(srv, id_node, -32602, "title is required");
+        app_srv_send_error_with_id(srv, id_node, -32602, "title (or name) is required");
         return;
     }
     const char* sid = params ? csilk_json_get_string(params, "session_id") : NULL;
+    if ((!sid || !sid[0]) && params) {
+        sid = csilk_json_get_string(params, "threadId");
+    }
     pthread_mutex_lock(&srv->state_lock);
     char target_id[64];
     snprintf(target_id, sizeof(target_id), "%s", (sid && sid[0]) ? sid : srv->session_id);
@@ -546,7 +552,78 @@ app_srv_handle_session_rename(app_server_t* srv, const csilk_json_t* id_node, co
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_bool(res, "ok", true);
     csilk_json_add_string(res, "id", target_id);
+    csilk_json_add_string(res, "threadId", target_id);
     csilk_json_add_string(res, "title", title);
+    csilk_json_add_string(res, "name", title);
+    app_srv_send_result_with_id(srv, id_node, res);
+}
+
+void
+app_srv_handle_thread_read(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
+{
+    const char* req_id = params ? csilk_json_get_string(params, "threadId") : NULL;
+    if ((!req_id || !req_id[0]) && params) {
+        req_id = csilk_json_get_string(params, "session_id");
+    }
+    bool include_turns = params ? csilk_json_as_bool(csilk_json_get(params, "includeTurns"), true) : true;
+
+    pico_cli_session_meta_t meta;
+    memset(&meta, 0, sizeof(meta));
+    csilk_json_t* hist = NULL;
+    bool          is_current = false;
+
+    pthread_mutex_lock(&srv->state_lock);
+    const char* target = (req_id && req_id[0]) ? req_id : srv->session_id;
+    if (strcmp(target, srv->session_id) == 0) {
+        is_current = true;
+        snprintf(meta.id, sizeof(meta.id), "%s", srv->session_id);
+        snprintf(meta.title, sizeof(meta.title), "%s", srv->session_title);
+        snprintf(meta.workspace_root, sizeof(meta.workspace_root), "%s", srv->workspace_root);
+        snprintf(meta.provider, sizeof(meta.provider), "%s", srv->coding_cfg.provider);
+        snprintf(meta.model, sizeof(meta.model), "%s", srv->coding_cfg.model);
+        meta.sandbox = srv->sandbox;
+        meta.approval = srv->approval;
+        meta.message_count = srv->history ? (int)csilk_json_array_size(srv->history) : 0;
+        meta.total_tokens = srv->last_prompt_tokens;
+        meta.total_cost = 0.0;
+        meta.updated_at = (int64_t)time(NULL);
+        if (include_turns && srv->history) {
+            hist = csilk_json_copy(srv->history);
+        }
+    }
+    pthread_mutex_unlock(&srv->state_lock);
+
+    if (!is_current) {
+        if (pico_cli_session_load(target, &meta, &hist) != 0) {
+            csilk_json_free(hist);
+            app_srv_send_error_with_id(srv, id_node, -32004, "thread not found");
+            return;
+        }
+        if (!include_turns) {
+            csilk_json_free(hist);
+            hist = NULL;
+        }
+    }
+
+    csilk_json_t* th = csilk_json_object();
+    csilk_json_add_string(th, "id", meta.id);
+    csilk_json_add_string(th, "title", meta.title);
+    csilk_json_add_string(th, "workspace_root", meta.workspace_root);
+    csilk_json_add_string(th, "provider", meta.provider);
+    csilk_json_add_string(th, "model", meta.model);
+    csilk_json_add_string(th, "sandbox_mode", ai_sandbox_mode_to_string(meta.sandbox));
+    csilk_json_add_string(th, "approval_policy", ai_approval_policy_to_string(meta.approval));
+    csilk_json_add_int(th, "message_count", meta.message_count);
+    csilk_json_add_int(th, "total_tokens", meta.total_tokens);
+    csilk_json_add_number(th, "total_cost", meta.total_cost);
+    csilk_json_add_number(th, "updated_at", (double)meta.updated_at);
+    if (include_turns) {
+        csilk_json_add_array(th, "turns", hist ? hist : csilk_json_array());
+    } else {
+        csilk_json_free(hist);
+    }
+    csilk_json_t* res = csilk_json_object();
+    csilk_json_add_object(res, "thread", th);
     app_srv_send_result_with_id(srv, id_node, res);
 }
 

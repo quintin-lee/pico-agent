@@ -426,8 +426,8 @@ fn local_agent_rpc(
         params.unwrap_or_else(|| serde_json::json!({})),
         Duration::from_secs(30),
     )?;
-    if (method == "workspace/set"
-        || (method == "worktree/create" && res.get("switched").and_then(|v| v.as_bool()).unwrap_or(false)))
+    if method == "workspace/set"
+        || (method == "worktree/create" && res.get("switched").and_then(|v| v.as_bool()).unwrap_or(false))
     {
         if let Ok(mut inner) = state.0.lock() {
             if let Some(ws) = res.get("workspace_root").and_then(|v| v.as_str()) {

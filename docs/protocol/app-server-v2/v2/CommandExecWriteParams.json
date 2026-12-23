@@ -1,0 +1,1 @@
+{"type":"object","required":["processId"],"properties":{"processId":{"type":"string"},"chars":{"type":["string","null"]},"deltaBase64":{"type":["string","null"]},"yield_time_ms":{"type":"integer"}}}

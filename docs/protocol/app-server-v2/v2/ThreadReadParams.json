@@ -1,0 +1,1 @@
+{"type":"object","properties":{"threadId":{"type":["string","null"]},"includeTurns":{"type":"boolean"}}}

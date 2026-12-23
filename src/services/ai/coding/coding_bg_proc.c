@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -821,6 +822,48 @@ int
 coding_bg_proc_stop(const char* proc_id, int* out_exit_code, char* err_buf, size_t err_cap)
 {
     return coding_bg_proc_stop_signal(proc_id, SIGTERM, out_exit_code, err_buf, err_cap);
+}
+
+int
+coding_bg_proc_resize(const char* proc_id, int cols, int rows, char* err_buf, size_t err_cap)
+{
+    if (!proc_id || !proc_id[0]) {
+        coding_bg_proc_set_err(err_buf, err_cap, "proc_id is required");
+        return -1;
+    }
+    if (cols < 20) cols = 20;
+    if (cols > 500) cols = 500;
+    if (rows < 4) rows = 4;
+    if (rows > 200) rows = 200;
+
+    pthread_mutex_lock(&s_bg_lock);
+    bg_slot_t* s = find_slot_locked(proc_id);
+    if (!s || !s->used || !s->running || !s->is_pty || s->in_fd < 0) {
+        pthread_mutex_unlock(&s_bg_lock);
+        coding_bg_proc_set_err(err_buf, err_cap, "process is not a running PTY");
+        return -1;
+    }
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    ws.ws_col = (unsigned short)cols;
+    ws.ws_row = (unsigned short)rows;
+    int   irc = ioctl(s->in_fd, TIOCSWINSZ, &ws);
+    int   saved_err = errno;
+    pid_t pid = s->pid;
+    pthread_mutex_unlock(&s_bg_lock);
+
+    if (irc != 0) {
+        char emsg[128];
+        snprintf(emsg, sizeof(emsg), "TIOCSWINSZ failed: %s", strerror(saved_err));
+        coding_bg_proc_set_err(err_buf, err_cap, emsg);
+        return -1;
+    }
+    if (pid > 0) {
+        if (kill(-pid, SIGWINCH) != 0 && errno == ESRCH) {
+            (void)kill(pid, SIGWINCH);
+        }
+    }
+    return 0;
 }
 
 size_t

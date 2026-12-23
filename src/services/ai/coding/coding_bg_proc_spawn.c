@@ -306,7 +306,10 @@ coding_bg_proc_spawn_launch(const coding_bg_spawn_plan_t* plan,
             const char* argv[224];
             int         idx = 0;
             argv[idx++] = "bwrap";
-            argv[idx++] = "--die-with-parent";
+            /* Do NOT pass --die-with-parent for persistent background/PTY processes:
+             * Linux PR_SET_PDEATHSIG fires when the spawning *thread* (e.g. an RPC
+             * or turn worker thread) exits, sending SIGKILL (137) to the child.
+             * pico-agent cleans up all background processes via coding_bg_proc_stop_all(). */
             argv[idx++] = "--new-session";
             argv[idx++] = "--ro-bind";
             argv[idx++] = "/";

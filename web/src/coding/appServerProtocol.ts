@@ -62,3 +62,11 @@ export interface McpServerOauthLoginResponse { authorizationUrl: string; loginId
 export interface McpServerOauthLoginCompletedNotification { name: string; success: boolean; loginId?: string | null; threadId?: string | null; error?: string | null; }
 export interface McpServerElicitationRequestParams { serverName: string; threadId: string; turnId?: string | null; message?: string; requestedSchema?: Record<string, unknown>; }
 export interface McpServerElicitationRequestResponse { action: McpServerElicitationAction; content?: unknown; }
+
+export interface CommandExecParams { command: string; cwd?: string | null; tty?: boolean; cols?: number; rows?: number; timeout_ms?: number; }
+export interface CommandExecWriteParams { processId: string; chars?: string | null; deltaBase64?: string | null; yield_time_ms?: number; }
+export interface CommandExecResizeParams { processId: string; cols?: number; rows?: number; size?: { cols: number; rows: number }; }
+export interface CommandExecTerminateParams { processId: string; signal?: string | null; }
+export interface ThreadReadParams { threadId?: string | null; includeTurns?: boolean; }
+export interface ThreadNameSetParams { threadId?: string | null; name: string; }
+export interface AccountReadResponse { account: { authenticated: boolean; authMode: string; provider: string; model: string }; requiresOpenaiAuth: boolean; }
