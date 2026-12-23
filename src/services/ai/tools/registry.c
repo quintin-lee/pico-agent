@@ -21,8 +21,9 @@ static size_t           s_csilk_readonly_count = 0;
 static csilk_ai_tool_t  s_csilk_coding_tools[MAX_TOOLS];
 static size_t           s_csilk_coding_count = 0;
 
-/* 注册表与派生视图缓存统一受 s_registry_mutex 保护；初始化/注册时一次性重建只读快照，
-   读取路径只读返回快照指针，避免多线程并发调用时清零覆写静态数组引发数据竞争。 */
+/* The registry and derived view caches are uniformly protected by s_registry_mutex; during init/registration
+   a read-only snapshot is rebuilt once, and read paths only return the snapshot pointer, avoiding data races
+   from clearing/overwriting static arrays under concurrent multi-threaded calls. */
 static pthread_once_t  s_registry_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t s_registry_mutex = PTHREAD_MUTEX_INITIALIZER;
 
@@ -35,10 +36,10 @@ rebuild_caches_locked(void)
     for (size_t i = 0; i < s_tool_count; i++) {
         s_tool_list_cache[i] = &s_registered_tools[i];
         if (s_registered_tools[i].internal_only) {
-            continue; /* 内部专用工具（如 confirm_*）绝不暴露给 LLM，防止 Prompt Injection 自主绕过确认 */
+            continue; /* Internal-only tools (e.g. confirm_*) are never exposed to the LLM, preventing Prompt Injection from bypassing confirmation */
         }
         if (s_registered_tools[i].is_coding_tool) {
-            /* Coding 工具不进入默认远程 HTTP 对话视图，仅按需显式合并 */
+            /* Coding tools do not enter the default remote HTTP chat view, only merged explicitly on demand */
             s_csilk_coding_tools[s_csilk_coding_count].type = "function";
             s_csilk_coding_tools[s_csilk_coding_count].function.name = s_registered_tools[i].name;
             s_csilk_coding_tools[s_csilk_coding_count].function.description =
@@ -83,7 +84,7 @@ registry_init_impl(void)
     ai_tool_skill_register_all();
     ai_tool_memory_register_all();
     ai_tool_coding_register_all();
-    /* MCP 外部工具由 mcp_bridge 在发现服务器后动态注册 */
+    /* MCP external tools are dynamically registered by mcp_bridge after server discovery */
 
     pthread_mutex_lock(&s_registry_mutex);
     rebuild_caches_locked();

@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* 读 PICO_AGENT_MCP_CACHE_TTL，默认 1800 秒（30 分钟）。负值 → 0（禁用 TTL）。 */
+/* Read PICO_AGENT_MCP_CACHE_TTL, default 1800 seconds (30 minutes). Negative -> 0 (disable TTL). */
 int
 mf_mcp_config_cache_ttl_sec(void)
 {
@@ -13,7 +13,7 @@ mf_mcp_config_cache_ttl_sec(void)
     return n < 0 ? 0 : (int)n;
 }
 
-/* 读 PICO_AGENT_MCP_STDIO_MAX_PROCS，默认 16。负值 → 0（禁用池）。 */
+/* Read PICO_AGENT_MCP_STDIO_MAX_PROCS, default 16. Negative -> 0 (disable pool). */
 int
 mf_mcp_config_stdio_max_procs(void)
 {
@@ -23,7 +23,7 @@ mf_mcp_config_stdio_max_procs(void)
     return n < 0 ? 0 : (int)n;
 }
 
-/* 读 PICO_AGENT_MCP_RATE_PER_MIN，默认 30。负值 → 0（禁用 MCP 专属限频）。 */
+/* Read PICO_AGENT_MCP_RATE_PER_MIN, default 30. Negative -> 0 (disable MCP-specific rate limit). */
 int
 mf_mcp_config_rate_per_min(void)
 {
@@ -33,7 +33,7 @@ mf_mcp_config_rate_per_min(void)
     return n < 0 ? 0 : (int)n;
 }
 
-/* PICO_AGENT_MCP_ALLOW_LOCAL=1 放行内网/回环地址。与 usecases.c 现有 mcp_allow_local 等价，集中此供全局复用。 */
+/* PICO_AGENT_MCP_ALLOW_LOCAL=1 permits private/loopback addresses. Equivalent to the existing mcp_allow_local in usecases.c, centralized here for global reuse. */
 bool
 mf_mcp_config_allow_local(void)
 {

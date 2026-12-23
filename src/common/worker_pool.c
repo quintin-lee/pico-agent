@@ -5,41 +5,41 @@
 
 /**
  * @file worker_pool.c
- * @brief 基于 pthread 的固定大小工作线程池实现
+ * @brief Fixed-size pthread-based worker thread pool implementation
  *
- * 队列用单向链表 + 互斥锁 + 条件变量实现：生产者 submit 时加锁入队并 signal，
- * 工作线程在队列为空且未关闭时 cond_wait 休眠；取出的任务在锁外执行，
- * 避免执行期间阻塞其他线程取任务。destroy 时广播唤醒并 join 所有线程。
+ * The queue uses a singly linked list + mutex + condition variable: the producer locks, enqueues and signals on submit,
+ * workers sleep in cond_wait while the queue is empty and not shut down; dequeued tasks run outside the lock to avoid
+ * blocking other threads from taking tasks. destroy broadcasts a wakeup and joins all threads.
  */
 
-/** 队列节点：保存任务函数与不透明参数 */
+/** Queue node: stores the task function and an opaque argument */
 typedef struct scheduler_task_node {
-    scheduler_task_func_t       func; /**< 任务函数 */
-    void*                       arg;  /**< 任务参数 */
-    struct scheduler_task_node* next; /**< 下一个节点 */
+    scheduler_task_func_t       func; /**< task function */
+    void*                       arg;  /**< task argument */
+    struct scheduler_task_node* next; /**< next node */
 } scheduler_task_node_t;
 
-/** 线程池内部结构（对外不透明） */
+/** Thread pool internal structure (opaque to callers) */
 struct scheduler_worker_pool {
-    pthread_t*             threads;        /**< 工作线程 ID 数组 */
-    bool*                  started;        /**< 各线程是否成功启动 */
-    int                    num_threads;    /**< 线程数量 */
-    scheduler_task_node_t* head;           /**< 队列头 */
-    scheduler_task_node_t* tail;           /**< 队列尾 */
-    size_t                 queued;         /**< 当前队列中的待执行任务数 */
-    size_t                 max_queue_size; /**< 队列长度上限 */
-    pthread_mutex_t        lock;           /**< 保护队列与 shutdown 标志 */
-    pthread_cond_t         cond;           /**< 队列非空/关闭通知 */
-    bool                   shutdown;       /**< 是否已请求关闭 */
+    pthread_t*             threads;        /**< worker thread ID array */
+    bool*                  started;        /**< whether each thread started successfully */
+    int                    num_threads;    /**< thread count */
+    scheduler_task_node_t* head;           /**< queue head */
+    scheduler_task_node_t* tail;           /**< queue tail */
+    size_t                 queued;         /**< number of pending tasks currently in the queue */
+    size_t                 max_queue_size; /**< queue length limit */
+    pthread_mutex_t        lock;           /**< protects the queue and shutdown flag */
+    pthread_cond_t         cond;           /**< queue non-empty / shutdown notification */
+    bool                   shutdown;       /**< whether shutdown has been requested */
 };
 
 /**
- * @brief 工作线程主循环
+ * @brief Worker thread main loop
  *
- * 加锁等待任务；若队列空且未关闭则 cond_wait；若已关闭且队列空则退出。
- * 取出节点后立刻解锁，在锁外执行任务函数并释放节点，提高并发度。
+ * Locks and waits for a task; cond_wait if the queue is empty and not shut down; exits if shut down and empty.
+ * Unlocks immediately after dequeuing, runs the task function and frees the node outside the lock for better concurrency.
  *
- * @param arg 指向所属线程池的指针
+ * @param arg pointer to the owning thread pool
  * @return NULL
  */
 static void*
@@ -53,13 +53,13 @@ worker_thread(void* arg)
             pthread_cond_wait(&pool->cond, &pool->lock);
         }
 
-        /* 已关闭且没有待处理任务：退出线程 */
+        /* Shut down with no pending tasks: exit thread */
         if (pool->shutdown && !pool->head) {
             pthread_mutex_unlock(&pool->lock);
             break;
         }
 
-        /* 从队头摘取节点 */
+        /* Dequeue a node from the head */
         scheduler_task_node_t* node = pool->head;
         if (node) {
             pool->head = node->next;
@@ -72,7 +72,7 @@ worker_thread(void* arg)
         }
         pthread_mutex_unlock(&pool->lock);
 
-        /* 在锁外执行任务，避免阻塞其他线程取任务 */
+        /* Run the task outside the lock to avoid blocking other threads from taking tasks */
         if (node) {
             if (node->func) {
                 node->func(node->arg);
@@ -85,13 +85,13 @@ worker_thread(void* arg)
 }
 
 /**
- * @brief 创建线程池并启动工作线程
+ * @brief Create a thread pool and start worker threads
  *
- * num_threads <= 0 时回退为 3。用 calloc 零初始化，逐个 pthread_create；
- * 若一个线程都没启动成功，则清理资源并返回 NULL。
+ * Falls back to 3 when num_threads <= 0. Zero-initializes with calloc and calls pthread_create one by one;
+ * if no thread starts successfully, cleans up resources and returns NULL.
  *
- * @param num_threads 工作线程数量
- * @return 线程池句柄；失败返回 NULL
+ * @param num_threads number of worker threads
+ * @return thread pool handle, or NULL on failure
  */
 scheduler_worker_pool_t*
 scheduler_worker_pool_create_ex(int num_threads, size_t max_queue_size)
@@ -169,15 +169,15 @@ scheduler_worker_pool_max_queue_size(scheduler_worker_pool_t* pool)
 }
 
 /**
- * @brief 提交任务入队（FIFO），唤醒一个工作线程
+ * @brief Submit a task to the queue (FIFO) and wake one worker thread
  *
- * 在锁内检查 shutdown 并追加节点；构造节点时分配失败或线程池已关闭则直接返回 -1。
- * arg 的生命周期由调用方保证——线程池只保存指针，不负责释放。
+ * Checks shutdown and appends a node under the lock; returns -1 immediately if node allocation fails or the pool is shut down.
+ * The caller guarantees arg's lifetime - the pool only stores the pointer and does not free it.
  *
- * @param pool 线程池句柄
- * @param func 任务函数
- * @param arg  任务参数
- * @return 0 成功；<0 参数非法/已关闭/内存不足
+ * @param pool thread pool handle
+ * @param func task function
+ * @param arg  task argument
+ * @return 0 on success; <0 invalid parameters / shut down / out of memory
  */
 int
 scheduler_worker_pool_submit(scheduler_worker_pool_t* pool, scheduler_task_func_t func, void* arg)
@@ -221,13 +221,13 @@ scheduler_worker_pool_submit(scheduler_worker_pool_t* pool, scheduler_task_func_
 }
 
 /**
- * @brief 关闭线程池并释放全部资源
+ * @brief Shut down the thread pool and release all resources
  *
- * 设置 shutdown=true 并广播唤醒所有等待线程，使它们在队列耗尽后退出；
- * join 所有成功启动的线程，再释放队列中尚未执行的任务节点、
- * 互斥量/条件变量及线程池本身。工作线程已取出的任务会在退出前执行完毕。
+ * Sets shutdown=true and broadcasts to wake all waiting threads so they exit once the queue is drained;
+ * joins all successfully started threads, then frees unexecuted task nodes still in the queue,
+ * mutex/condvar and the pool itself. Tasks already dequeued by workers finish before they exit.
  *
- * @param pool 线程池句柄（NULL 时无操作）
+ * @param pool thread pool handle (no-op when NULL)
  */
 void
 scheduler_worker_pool_destroy(scheduler_worker_pool_t* pool)
@@ -247,7 +247,7 @@ scheduler_worker_pool_destroy(scheduler_worker_pool_t* pool)
         }
     }
 
-    /* 释放队列中残留的未执行任务节点 */
+    /* Free residual unexecuted task nodes in the queue */
     scheduler_task_node_t* cur = pool->head;
     while (cur) {
         scheduler_task_node_t* next = cur->next;

@@ -16,14 +16,14 @@ mf_ai_rule_validate_session_title(
     }
 
     if (!title || !title[0]) {
-        snprintf(out_title, out_cap, "新对话");
+        snprintf(out_title, out_cap, "New chat");
         return 0;
     }
 
     size_t len = strlen(title);
     if (len > 128) {
         if (err_buf && err_len) {
-            snprintf(err_buf, err_len, "会话标题不能超过 128 字符");
+            snprintf(err_buf, err_len, "Session title must not exceed 128 characters");
         }
         return -1;
     }
@@ -120,7 +120,7 @@ mf_ai_rule_model_prices(const char*   provider,
     if ((provider_in && *provider_in < 0.0) || (provider_out && *provider_out < 0.0)) {
         return -1;
     }
-    /* 默认价表（按更具体的型号先匹配） */
+    /* Default price table (more specific model names matched first) */
     double in_p = 0.50;
     double out_p = 1.50;
     if (model && (strstr(model, "gpt-4o-mini") || strstr(model, "4o-mini"))) {
@@ -182,7 +182,7 @@ mf_ai_rule_model_prices(const char*   provider,
         in_p = 0.0;
         out_p = 0.0;
     }
-    /* 配置价逐侧覆盖：>0 的字段生效，<=0 的侧保持默认表值 */
+    /* Per-side override by configured price: >0 fields take effect, <=0 fields keep the default table value */
     if (provider_in && *provider_in > 0.0) {
         in_p = *provider_in;
     }
@@ -231,14 +231,14 @@ url_host_is_internal(const char* host)
     }
     buf[n] = '\0';
 
-    /* 去掉可能存在的 user@ 前缀 */
+    /* Strip any leading user@ prefix */
     const char* hostpart = buf;
     const char* at = strchr(buf, '@');
     if (at) {
         hostpart = at + 1;
     }
 
-    /* 处理 IPv6 [::1] 括号与去端口 */
+    /* Handle IPv6 [::1] brackets and port removal */
     char hbuf[256];
     if (hostpart[0] == '[') {
         const char* end_bracket = strchr(hostpart, ']');
@@ -256,7 +256,7 @@ url_host_is_internal(const char* host)
         hbuf[sizeof(hbuf) - 1] = '\0';
         char* first_colon = strchr(hbuf, ':');
         char* last_colon = strrchr(hbuf, ':');
-        /* 仅在单冒号（host:port）时切除端口；多冒号为裸 IPv6 地址（如 ::1） */
+        /* Strip the port only for a single colon (host:port); multiple colons indicate a bare IPv6 address (e.g. ::1) */
         if (first_colon && first_colon == last_colon) {
             *first_colon = '\0';
         }
@@ -267,7 +267,7 @@ url_host_is_internal(const char* host)
         return true;
     }
 
-    /* 常见的私有局域网/保留顶级域名直接拦截 */
+    /* Directly block common private LAN / reserved top-level domains */
     size_t hlen = strlen(hostpart);
     if ((hlen > 6 && strcmp(hostpart + hlen - 6, ".local") == 0) ||
         (hlen > 9 && strcmp(hostpart + hlen - 9, ".internal") == 0) ||
@@ -277,23 +277,23 @@ url_host_is_internal(const char* host)
         return true;
     }
 
-    /* 使用 inet_aton 检查 IPv4（支持十进制点分、八进制、十六进制、纯整数与 0） */
+    /* Use inet_aton to check IPv4 (supports dotted decimal, octal, hex, plain integer and 0) */
     struct in_addr in4;
     if (inet_aton(hostpart, &in4)) {
         uint32_t ip = ntohl(in4.s_addr);
-        if ((ip >> 24) == 127 ||                /* 127.0.0.0/8 回环 */
-            (ip >> 24) == 10 ||                 /* 10.0.0.0/8 私网 */
+        if ((ip >> 24) == 127 ||                /* 127.0.0.0/8 loopback */
+            (ip >> 24) == 10 ||                 /* 10.0.0.0/8 private */
             (ip >> 20) == ((172 << 4) | 1) ||   /* 172.16.0.0/12 (172.16-172.31) */
-            (ip >> 16) == ((192 << 8) | 168) || /* 192.168.0.0/16 私网 */
-            (ip >> 16) == ((169 << 8) | 254) || /* 169.254.0.0/16 链路本地 */
-            (ip >> 24) == 0 ||                  /* 0.0.0.0/8 及 0 */
-            ip == 0xFFFFFFFF) {                 /* 255.255.255.255 广播 */
+            (ip >> 16) == ((192 << 8) | 168) || /* 192.168.0.0/16 private */
+            (ip >> 16) == ((169 << 8) | 254) || /* 169.254.0.0/16 link-local */
+            (ip >> 24) == 0 ||                  /* 0.0.0.0/8 and 0 */
+            ip == 0xFFFFFFFF) {                 /* 255.255.255.255 broadcast */
             return true;
         }
         return false;
     }
 
-    /* 使用 inet_pton 检查标准 IPv6 及 IPv4-mapped IPv6 */
+    /* Use inet_pton to check standard IPv6 and IPv4-mapped IPv6 */
     struct in6_addr in6;
     if (inet_pton(AF_INET6, hostpart, &in6) == 1) {
         if (IN6_IS_ADDR_LOOPBACK(&in6) || IN6_IS_ADDR_LINKLOCAL(&in6) ||
@@ -308,14 +308,14 @@ url_host_is_internal(const char* host)
                 return true;
             }
         }
-        /* 唯一本地 IPv6 fc00::/7 (包括 fc00:: 与 fd00::) */
+        /* Unique local IPv6 fc00::/7 (including fc00:: and fd00::) */
         if ((in6.s6_addr[0] & 0xfe) == 0xfc) {
             return true;
         }
         return false;
     }
 
-    /* 兜底文本前缀匹配 */
+    /* Fallback textual prefix match */
     if (strncmp(hostpart, "127.", 4) == 0 || strcmp(hostpart, "0.0.0.0") == 0 ||
         strncmp(hostpart, "10.", 3) == 0 || strncmp(hostpart, "192.168.", 8) == 0 ||
         strncmp(hostpart, "169.254.", 8) == 0 || strcmp(hostpart, "::1") == 0 ||
@@ -323,7 +323,7 @@ url_host_is_internal(const char* host)
         return true;
     }
 
-    /* 域名深度检测：通过 getaddrinfo 解析目标域名背后的真实 IP，防止域名指向内网 (SSRF/DNS Rebinding) */
+    /* Deep hostname check: resolve the target hostname's real IPs via getaddrinfo to prevent hostnames pointing to private networks (SSRF/DNS Rebinding) */
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
@@ -391,7 +391,7 @@ mf_ai_rule_validate_url(const char* url, size_t max_len)
         return false;
     }
 
-    /* 解析 host */
+    /* Resolve host */
     const char* p = url + (url[0] == 'h' && strncmp(url, "https://", 8) == 0 ? 8 : 7);
     const char* host_start = p;
     if (*p == '[') {

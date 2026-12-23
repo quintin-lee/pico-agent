@@ -31,9 +31,9 @@ mf_sse_init(csilk_ctx_t* c)
         csilk_ctx_set_header(c, "X-Enc-Version", "1");
     }
 
-    /* 强制按短连接收尾：确保同步处理器末尾调用 csilk_response_end() 输出 "0\r\n\r\n" 后
-       立即切入 CSILK_CONN_CLOSING，既避免 _csilk_dispatch_request 二次发包，也防止客户端
-       复用 keep-alive 连接池命中已停读的句柄。 */
+    /* Force short-connection teardown: ensure the synchronous handler's final csilk_response_end() emits
+       "0\r\n\r\n" and then immediately switches to CSILK_CONN_CLOSING, both to avoid a second send by
+       _csilk_dispatch_request and to prevent clients from reusing a keep-alive pool handle that stopped reading. */
     csilk_ctx_set_request_header(c, "Connection", "close");
 
     return csilk_response_write(c, (const uint8_t*)"", 0);

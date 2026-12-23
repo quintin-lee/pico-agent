@@ -2,44 +2,44 @@
 
 /**
  * @file db_config.h
- * @brief 数据库配置与迁移初始化接口
+ * @brief Database configuration and migration initialization interface
  *
- * 提供数据库连接池的配置初始化与数据库迁移脚本执行接口，
- * 封装对底层通用数据库模块（common/db.h）的调用。
+ * Provides DB connection pool config initialization and migration script execution interfaces,
+ * wrapping calls to the underlying common database module (common/db.h).
  */
 
 #include "csilk/drivers/db.h"
 
 /**
- * @brief 初始化数据库连接池配置
+ * @brief Initialize the database connection pool configuration
  *
- * 根据环境变量中的配置项（PICO_AGENT_DB_DRIVER / PICO_AGENT_DB_DSN）创建并初始化数据库连接池。
- * 支持 SQLite 与 PostgreSQL 驱动。
+ * Creates and initializes the DB connection pool from environment variables (PICO_AGENT_DB_DRIVER / PICO_AGENT_DB_DSN).
+ * Supports SQLite and PostgreSQL drivers.
  *
- * @param[out] out_pool 指向数据库连接池指针的地址，成功时被赋值为新创建的连接池实例
+ * @param[out] out_pool address of the pool pointer, assigned the newly created instance on success
  *
- * @return int 状态码
- * @retval 0 初始化成功
- * @retval -1 初始化失败（配置读取失败、驱动未启用或连接池创建失败）
+ * @return int status code
+ * @retval 0 initialization succeeded
+ * @retval -1 initialization failed (config read failure, driver not enabled or pool creation failure)
  *
- * @note 内存所有权：成功返回后，连接池指针 *out_pool 的所有权归调用方所有，程序退出时需负责释放。
- * @note 线程安全性：应在单线程初始化阶段调用，并发调用可能导致资源竞争。
+ * @note Memory ownership: on success, ownership of *out_pool belongs to the caller and must be released at exit.
+ * @note Thread safety: call during single-threaded initialization; concurrent calls may cause resource races.
  */
 int db_config_init(csilk_db_pool_t** out_pool);
 
 /**
- * @brief 执行数据库迁移脚本
+ * @brief Execute database migration scripts
  *
- * 针对当前连接池执行预置的 SQL 迁移脚本（SQLite 或 PostgreSQL），
- * 创建所需的数据表及初始字段。
+ * Runs the preset SQL migration scripts (SQLite or PostgreSQL) against the current pool,
+ * creating the required tables and initial columns.
  *
- * @param[in] pool 数据库连接池指针，不可为 NULL
+ * @param[in] pool database connection pool pointer, must not be NULL
  *
- * @return int 状态码
- * @retval 0 迁移执行成功
- * @retval -1 迁移执行失败（SQL 语法错误、连接中断或权限不足）
+ * @return int status code
+ * @retval 0 migration succeeded
+ * @retval -1 migration failed (SQL syntax error, connection interrupted or insufficient permissions)
  *
- * @note 内存所有权：不改变 pool 的所有权。
- * @note 线程安全性：应在服务启动阶段单线程执行，避免并发迁移导致模式锁冲突。
+ * @note Memory ownership: does not change ownership of pool.
+ * @note Thread safety: run single-threaded at service startup to avoid schema lock conflicts from concurrent migrations.
  */
 int db_config_run_migrations(csilk_db_pool_t* pool);

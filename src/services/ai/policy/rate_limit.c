@@ -1,9 +1,9 @@
 /**
  * @file rate_limit.c
- * @brief 用户级"每分钟调用频次"限频 LRU 组件实现（机制层，零策略语义）。
+ * @brief User-level 'calls per minute' frequency limiter LRU component implementation (mechanism layer, zero policy semantics).
  *
- * 环形缓冲：head 指向下一个可写槽位（满表时即淘汰最旧条目）。
- * 职责边界（全局 AI 策略 vs MCP 专属限频）见 rate_limit.h 文件头注释。
+ * Ring buffer: head points to the next writable slot (on a full table, evicts the oldest entry).
+ * Responsibility boundary (global AI policy vs MCP-specific limiter) is documented in rate_limit.h's file header.
  */
 
 #include "services/ai/policy/rate_limit.h"
@@ -20,8 +20,8 @@ typedef struct {
 
 struct ai_rate_limit_s {
     rl_user_entry_t entries[AI_RATE_LIMIT_MAX_USERS];
-    size_t          head;  /**< 满表覆写指针：下一个被淘汰的槽位 */
-    size_t          count; /**< 已占用槽位数（饱和于 AI_RATE_LIMIT_MAX_USERS） */
+    size_t          head;  /**< full-table overwrite pointer: next slot to be evicted */
+    size_t          count; /**< number of occupied slots (saturates at AI_RATE_LIMIT_MAX_USERS) */
     pthread_mutex_t lock;
 };
 
@@ -58,7 +58,7 @@ ai_rate_limit_reset(ai_rate_limit_t* rl)
     pthread_mutex_unlock(&rl->lock);
 }
 
-/* 在 entries 内查找 user_id；命中返回下标，否则返回 SIZE_MAX。须持锁调用。 */
+/* Look up user_id in entries; returns the index on hit, otherwise SIZE_MAX. Must be called under lock. */
 static size_t
 rl_find_locked(const ai_rate_limit_t* rl, int64_t user_id)
 {
@@ -86,13 +86,13 @@ ai_rate_limit_check(ai_rate_limit_t* rl, int64_t user_id, int limit_per_min, boo
         if (rl->entries[idx].minute_window == current_minute) {
             if (rl->entries[idx].count >= limit_per_min) {
                 pthread_mutex_unlock(&rl->lock);
-                return false; /* 触发限流 */
+                return false; /* Trigger rate limiting */
             }
             if (count) {
                 rl->entries[idx].count++;
             }
         } else {
-            /* 新的一分钟，重置计数 */
+            /* New minute, reset counter */
             rl->entries[idx].minute_window = current_minute;
             rl->entries[idx].count = count ? 1 : 0;
         }
@@ -100,7 +100,7 @@ ai_rate_limit_check(ai_rate_limit_t* rl, int64_t user_id, int limit_per_min, boo
         return true;
     }
 
-    /* 未命中：表未填满则追加，已填满则覆写 head 槽位淘汰最旧条目 */
+    /* Miss: append if table not full, otherwise overwrite the head slot to evict the oldest entry */
     if (rl->count < AI_RATE_LIMIT_MAX_USERS) {
         rl->entries[rl->count].user_id = user_id;
         rl->entries[rl->count].minute_window = current_minute;

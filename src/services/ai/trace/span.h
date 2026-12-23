@@ -7,9 +7,9 @@ extern "C" {
 #endif
 
 typedef enum {
-    AI_SPAN_LLM = 0,     /**< LLM 推理调用跨度 */
-    AI_SPAN_TOOL = 1,    /**< Function Calling 工具执行跨度 */
-    AI_SPAN_WORKFLOW = 2 /**< 工作流步骤执行跨度 */
+    AI_SPAN_LLM = 0,     /**< LLM inference call span */
+    AI_SPAN_TOOL = 1,    /**< Function Calling tool execution span */
+    AI_SPAN_WORKFLOW = 2 /**< workflow step execution span */
 } ai_span_type_t;
 
 typedef struct {
@@ -24,12 +24,12 @@ typedef struct {
 } ai_span_t;
 
 /**
- * @brief 启动一个新的执行跨度
+ * @brief Start a new execution span
  */
 void ai_span_start(ai_span_t* span, const char* name, ai_span_type_t type);
 
 /**
- * @brief 结束执行跨度并计算持续耗时
+ * @brief End an execution span and compute its duration
  */
 void ai_span_finish(ai_span_t* span, const char* status, const char* error);
 

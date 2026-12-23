@@ -3,7 +3,7 @@
 
 /**
  * @file usecases.h
- * @brief MCP 服务器用例接口声明 (MCP Application Use Cases)
+ * @brief MCP server use-case interface declarations (MCP Application Use Cases)
  */
 
 #include "csilk/csilk.h"
@@ -11,7 +11,7 @@
 #include "application/mcp/dtos.h"
 
 /**
- * @brief 查询用户所有 MCP 服务器（含每个服务器的工具缓存数量）
+ * @brief Query all MCP servers of a user (including each server's cached tool count)
  */
 int mf_mcp_usecase_list(csilk_db_pool_t* pool, int64_t user_id, csilk_json_t** out_list);
 
@@ -23,13 +23,13 @@ int mf_mcp_usecase_list_paged(csilk_db_pool_t*          pool,
                               int64_t*       out_total);
 
 /**
- * @brief 查询单个 MCP 服务器
- * @return 0 成功, -1 查询错误
+ * @brief Query a single MCP server
+ * @return 0 on success, -1 on query error
  */
 int mf_mcp_usecase_get(csilk_db_pool_t* pool, int64_t user_id, int64_t server_id, csilk_json_t** out_obj);
 
 /**
- * @brief 创建 MCP 服务器
+ * @brief Create an MCP server
  */
 int mf_mcp_usecase_create(csilk_db_pool_t*                      pool,
                           const mf_mcp_create_cmd_t* cmd,
@@ -37,18 +37,18 @@ int mf_mcp_usecase_create(csilk_db_pool_t*                      pool,
                           mf_mcp_usecase_result_t*   out_res);
 
 /**
- * @brief 更新 MCP 服务器
+ * @brief Update an MCP server
  */
 int
 mf_mcp_usecase_update(csilk_db_pool_t* pool, const mf_mcp_update_cmd_t* cmd, mf_mcp_usecase_result_t* out_res);
 
 /**
- * @brief 删除 MCP 服务器
+ * @brief Delete an MCP server
  */
 int
 mf_mcp_usecase_delete(csilk_db_pool_t* pool, const mf_mcp_delete_cmd_t* cmd, mf_mcp_usecase_result_t* out_res);
 
 /**
- * @brief 读取某服务器已缓存的工具列表（不重拉）
+ * @brief Read a server's cached tool list (without refetching)
  */
 int mf_mcp_usecase_tools(csilk_db_pool_t* pool, int64_t user_id, int64_t server_id, csilk_json_t** out_list);

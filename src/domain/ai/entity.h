@@ -4,8 +4,8 @@
 #include <stdbool.h>
 
 /**
- * @brief AI 会话实体 (Domain AI Session Entity)
- * @note 严格禁止依赖任何外部 DB、传输协议或 JSON 框架
+ * @brief AI session entity (Domain AI Session Entity)
+ * @note Strictly forbidden to depend on any external DB, transport protocol or JSON framework
  */
 typedef struct mf_ai_session {
     int64_t id;
@@ -18,7 +18,7 @@ typedef struct mf_ai_session {
 } mf_ai_session_t;
 
 /**
- * @brief AI 会话消息实体
+ * @brief AI session message entity
  */
 typedef struct mf_ai_message {
     int64_t id;
@@ -29,7 +29,7 @@ typedef struct mf_ai_message {
 } mf_ai_message_t;
 
 /**
- * @brief AI 供应商配置模型
+ * @brief AI provider configuration model
  */
 typedef struct mf_ai_provider_config {
     char id[64];
@@ -41,7 +41,7 @@ typedef struct mf_ai_provider_config {
 } mf_ai_provider_config_t;
 
 /**
- * @brief AI 链路追踪汇总统计实体
+ * @brief AI trace summary statistics entity
  */
 typedef struct mf_ai_trace_summary {
     int64_t total_traces;

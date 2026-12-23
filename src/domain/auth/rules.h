@@ -5,24 +5,24 @@
 #include <stdint.h>
 
 /**
- * @brief 校验用户名长度及合法性
+ * @brief Validate username length and legality
  */
 int mf_auth_rule_validate_username(const char* username, char* err_buf, size_t err_len);
 
 /**
- * @brief 校验明文密码长度及安全要求 (>= 6 字符)
+ * @brief Validate plaintext password length and security requirements (>= 6 characters)
  */
 int mf_auth_rule_validate_password(const char* password, char* err_buf, size_t err_len);
 
 /**
- * @brief 判断当前系统是否允许开放用户注册
- * @param existing_user_count 当前已存在用户数 (0 表示系统初始化)
- * @param allow_registration 系统配置是否开放后续注册
+ * @brief Check whether the system currently allows open user registration
+ * @param existing_user_count current number of users (0 means system initialization)
+ * @param allow_registration whether system config allows subsequent registrations
  */
 bool mf_auth_rule_can_register(int existing_user_count, bool allow_registration);
 
 /**
- * @brief 校验 TOTP 应急备用恢复码是否匹配有效
+ * @brief Validate whether a TOTP emergency backup recovery code matches and is valid
  */
 bool mf_auth_rule_verify_backup_code(char        backup_codes[16][16],
                                      int         count,
@@ -30,23 +30,23 @@ bool mf_auth_rule_verify_backup_code(char        backup_codes[16][16],
                                      int*        out_matched_index);
 
 /**
- * @brief 校验 JWT 用户 Subject 声明是否为有效正整数 ID (sub > 0)
+ * @brief Validate that a JWT user Subject claim is a valid positive integer ID (sub > 0)
  */
 bool mf_auth_rule_validate_user_id(int64_t user_id);
 
 /**
- * @brief 校验用户角色是否合法 ('admin' 或 'user')
+ * @brief Validate that a user role is legal ('admin' or 'user')
  */
 int mf_auth_rule_validate_role(const char* role, char* err_buf, size_t err_len);
 
 /**
- * @brief 校验管理员更新目标用户角色/禁用状态是否符合安全保护规则
- * @param actor_id                    执行操作的管理员 ID
- * @param target_id                   目标用户 ID
- * @param target_is_active_admin      目标用户当前是否为启用的管理员
- * @param new_role                    目标角色 (NULL 表示不变)
- * @param new_disabled                目标禁用状态
- * @param active_admin_count          系统当前启用中的管理员总数
+ * @brief Validate that an admin's update of a target user's role/disabled status follows safety rules
+ * @param actor_id              administrator ID performing the operation
+ * @param target_id             target user ID
+ * @param target_is_active_admin whether the target user is currently an active administrator
+ * @param new_role              target role (NULL means unchanged)
+ * @param new_disabled          target disabled status
+ * @param active_admin_count    total number of currently active administrators
  */
 int mf_auth_rule_can_update_user(int64_t     actor_id,
                                  int64_t     target_id,
@@ -58,7 +58,7 @@ int mf_auth_rule_can_update_user(int64_t     actor_id,
                                  size_t      err_len);
 
 /**
- * @brief 校验管理员删除目标用户是否符合安全保护规则
+ * @brief Validate that an admin's deletion of a target user follows safety rules
  */
 int mf_auth_rule_can_delete_user(int64_t actor_id,
                                  int64_t target_id,

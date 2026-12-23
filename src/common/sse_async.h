@@ -2,12 +2,12 @@
 
 /**
  * @file sse_async.h
- * @brief AI SSE 流式响应工作线程池与 csilk 事件循环异步桥接层
+ * @brief AI SSE streaming response worker thread pool and csilk event loop async bridge layer
  *
- * 将耗时 AI 多轮推理、工具执行与阻塞等待（如 Vision / MCP / 摘要）从 csilk I/O
- * 事件循环线程卸载到独立的工作线程池；工作线程通过 csilk_ctx_acquire_async()
- * 锁定连接生命周期，经由 csilk_dispatch() 将每条 SSE 帧与流结束动作序列化回到
- * 所属 worker 事件循环线程安全写出（含加密信封与背压控制）。
+ * Offloads time-consuming AI multi-turn inference, tool execution and blocking waits (e.g. Vision / MCP / summary)
+ * from the csilk I/O event loop thread to an independent worker thread pool; workers lock the connection lifetime via
+ * csilk_ctx_acquire_async() and serialize each SSE frame and the stream-end action back to the owning worker event
+ * loop thread via csilk_dispatch() for safe writing (including encrypted envelopes and backpressure control).
  */
 
 #include "csilk/csilk.h"
@@ -17,69 +17,70 @@
 extern "C" {
 #endif
 
-/** 异步 SSE 工作函数签名（运行于工作线程池线程；c 仅用于绑定的 mf_sse_* 路由） */
+/** Async SSE worker function signature (runs on a worker pool thread; c is only for bound mf_sse_* routes) */
 typedef void (*mf_sse_async_fn_t)(csilk_ctx_t* c, void* arg);
 
-/** 异步 SSE 作业参数清理函数（在工作线程收尾或提交失败时调用） */
+/** Async SSE job parameter cleanup function (called on worker teardown or submission failure) */
 typedef void (*mf_sse_async_cleanup_fn_t)(void* arg);
 
 /**
- * @brief 初始化 AI SSE 异步工作线程池
- * @param num_threads 工作线程数（<=0 时读取 PICO_AGENT_AI_SSE_WORKERS，范围 2..32，默认 8）
- * @return 0 成功，-1 失败
+ * @brief Initialize the AI SSE async worker thread pool
+ * @param num_threads number of worker threads (<=0 reads PICO_AGENT_AI_SSE_WORKERS, range 2..32, default 8)
+ * @return 0 on success, -1 on failure
  */
 int mf_sse_async_pool_init(int num_threads);
 
 /**
- * @brief 挂载 csilk_server STOP 生命周期钩子，确保事件循环停机前关断跨线程 dispatch 闸门
+ * @brief Register a csilk_server STOP lifecycle hook to close the cross-thread dispatch gate before event loop shutdown
  */
 void mf_sse_async_attach_server(csilk_server_t* server);
 
 /**
- * @brief 通知所有在途 AI SSE 流立即进入协作取消状态（可在信号停机线程调用）
+ * @brief Notify all in-flight AI SSE streams to enter cooperative cancellation immediately (may be called from a signal shutdown thread)
  */
 void mf_sse_async_request_stop(void);
 
 /**
- * @brief 停止闸门并等待 AI SSE 线程池内所有工作线程安全退出（必须在释放 app/db 前调用）
+ * @brief Close the gate and wait for all AI SSE pool workers to exit safely (must be called before releasing app/db)
  */
 void mf_sse_async_pool_shutdown(void);
 
 /**
- * @brief 查询是否正在停机（工作循环可据此提前中止等待）
+ * @brief Query whether shutdown is in progress (worker loops can abort waits early accordingly)
  */
 bool mf_sse_async_is_stopping(void);
 
 /**
- * @brief 查询 AI SSE 异步线程池是否已就绪
+ * @brief Query whether the AI SSE async worker pool is ready
  */
 bool mf_sse_async_is_available(void);
 
 /**
- * @brief 将 SSE 处理器卸载到异步工作线程池执行
+ * @brief Offload an SSE handler to the async worker thread pool
  *
- * 必须在所属 I/O 事件循环线程调用，且通常紧随 mf_sse_init(c) 之后。
- * - 若线程池未初始化（如独立单元测试直调 handler），返回 1（调用方应回退同步执行，不接管 arg 所有权）；
- * - 若服务正在停机，返回 -1（未接管 arg 所有权，调用方需自行 cleanup 并结束 SSE）；
- * - 若成功入队，接管 arg 所有权并由工作线程释放，返回 0。
+ * Must be called on the owning I/O event loop thread, typically right after mf_sse_init(c).
+ * - If the pool is uninitialized (e.g. a standalone unit test calling the handler directly), returns 1
+ *   (caller should fall back to synchronous execution and does not transfer arg ownership);
+ * - If the service is shutting down, returns -1 (arg ownership not taken; caller must clean up and end SSE);
+ * - If successfully enqueued, takes ownership of arg and the worker frees it, returns 0.
  */
 int mf_sse_async_submit(csilk_ctx_t*               c,
                         mf_sse_async_fn_t          fn,
                         void*                      arg,
                         mf_sse_async_cleanup_fn_t  cleanup);
 
-/* ---- 供 common/sse.c 调用的线程局部透明桥接接口 ---- */
+/* ---- Thread-local transparent bridge interfaces for common/sse.c ---- */
 
-/** 判断当前调用线程是否已绑定指向 c 的异步 SSE 通道 */
+/** Check whether the current calling thread is bound to the async SSE channel pointing to c */
 bool mf_sse_async_is_bound(csilk_ctx_t* c);
 
-/** 查询当前线程绑定的异步 SSE 通道是否已断开或停机（未绑定时返回 false） */
+/** Query whether the current thread's bound async SSE channel is disconnected or shutting down (false when unbound) */
 bool mf_sse_async_current_is_closed(void);
 
-/** 从工作线程通过背压 + csilk_dispatch 发送一条 SSE 事件（NULL/NULL 为 keepalive） */
+/** Send an SSE event from a worker thread with backpressure + csilk_dispatch (NULL/NULL for keepalive) */
 int mf_sse_async_send(csilk_ctx_t* c, const char* event, const char* data);
 
-/** 从工作线程投递终端结束事件并在所属事件循环线程完成 csilk_response_end + 租约释放 */
+/** Deliver a terminal end event from a worker thread and complete csilk_response_end + lease release on the owning event loop thread */
 void mf_sse_async_end(csilk_ctx_t* c);
 
 #ifdef __cplusplus

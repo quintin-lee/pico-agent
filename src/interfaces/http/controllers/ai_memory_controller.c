@@ -48,7 +48,7 @@ api_ai_memories_create_handler(csilk_ctx_t* c)
 
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -94,13 +94,13 @@ api_ai_memories_update_handler(csilk_ctx_t* c)
     }
     int64_t mem_id = mf_ai_mem_parse_id_strict(csilk_ctx_get_param(c, "id"));
     if (mem_id <= 0) {
-        respond_bad_request(c, "无效的记忆 ID");
+        respond_bad_request(c, "Invalid memory ID");
         return;
     }
 
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -176,7 +176,7 @@ api_ai_memories_delete_handler(csilk_ctx_t* c)
     }
     int64_t mem_id = mf_ai_mem_parse_id_strict(csilk_ctx_get_param(c, "id"));
     if (mem_id <= 0) {
-        respond_bad_request(c, "无效的记忆 ID");
+        respond_bad_request(c, "Invalid memory ID");
         return;
     }
     int  code = 0;

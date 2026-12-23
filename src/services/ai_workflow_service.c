@@ -61,7 +61,7 @@ ai_workflow_run_handler(csilk_ctx_t* c)
 
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -71,14 +71,14 @@ ai_workflow_run_handler(csilk_ctx_t* c)
 
     if (!workflow_id || !workflow_id[0]) {
         csilk_json_free(body);
-        respond_bad_request(c, "缺少 workflow_id");
+        respond_bad_request(c, "Missing workflow_id");
         return;
     }
 
     const ai_workflow_graph_t* graph = ai_workflow_find(workflow_id);
     if (!graph) {
         csilk_json_free(body);
-        respond_bad_request(c, "未找到指定的工作流");
+        respond_bad_request(c, "Specified workflow not found");
         return;
     }
 
@@ -97,15 +97,15 @@ ai_workflow_run_handler(csilk_ctx_t* c)
     ai_wf_context_t* wf_ctx = ai_wf_context_create(pool, user_id, session_id, params);
     if (!wf_ctx) {
         csilk_json_free(body);
-        respond_error(c, 1002, "分配工作流上下文失败");
+        respond_error(c, 1002, "Failed to allocate workflow context");
         return;
     }
-    /* 用户提示：前端传递展示文本（默认为工作流标题），用于落库到会话历史 */
+    /* User prompt: display text passed by the frontend (defaults to the workflow title), persisted to session history */
     const char* user_content = csilk_json_get_string(body, "content");
     snprintf(wf_ctx->user_prompt,
              sizeof(wf_ctx->user_prompt),
              "%s",
-             (user_content && user_content[0]) ? user_content : "🪄 启动工作流");
+             (user_content && user_content[0]) ? user_content : "🪄 Starting workflow");
     const char* req_pm = csilk_json_get_string(body, "privacy_mode");
     snprintf(wf_ctx->privacy_mode, sizeof(wf_ctx->privacy_mode), "%s", req_pm ? req_pm : "");
 
@@ -113,7 +113,7 @@ ai_workflow_run_handler(csilk_ctx_t* c)
     if (!job) {
         ai_wf_context_free(wf_ctx);
         csilk_json_free(body);
-        respond_error(c, 500, "分配异步工作流任务失败");
+        respond_error(c, 500, "Failed to allocate async workflow task");
         return;
     }
     job->graph = graph;
@@ -137,7 +137,7 @@ ai_workflow_run_handler(csilk_ctx_t* c)
     if (async_ready) {
         mf_sse_end(c);
     } else {
-        respond_error(c, 503, "AI 流式服务正在停机");
+        respond_error(c, 503, "AI streaming service is shutting down");
     }
     ai_workflow_async_cleanup(job);
 }

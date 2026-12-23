@@ -2,13 +2,13 @@
 
 /**
  * @file commands.h
- * @brief MCP 服务器用例命令对象 (MCP Application Commands)
+ * @brief MCP server use-case command objects (MCP Application Commands)
  */
 
 #include <stdbool.h>
 #include <stdint.h>
 
-/** 创建 MCP 服务器命令 */
+/** Create MCP server command */
 typedef struct {
     int64_t     user_id;
     const char* name;
@@ -24,7 +24,7 @@ typedef struct {
     bool        enabled;
 } mf_mcp_create_cmd_t;
 
-/** 更新 MCP 服务器命令 */
+/** Update MCP server command */
 typedef struct {
     int64_t     user_id;
     int64_t     server_id;
@@ -40,7 +40,7 @@ typedef struct {
     bool        enabled;
 } mf_mcp_update_cmd_t;
 
-/** 删除 MCP 服务器命令 */
+/** Delete MCP server command */
 typedef struct {
     int64_t user_id;
     int64_t server_id;

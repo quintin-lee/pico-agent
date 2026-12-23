@@ -1,6 +1,6 @@
 /**
  * @file loop_dispatch_seq.c
- * @brief AI Runtime 串行工具调度：PreToolUse hook、exec_policy 校验、审批确认与沙箱升级重试。
+ * @brief AI Runtime serial tool dispatch: PreToolUse hook, exec_policy validation, approval confirmation and sandbox escalation retry.
  */
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/runtime/loop.h"
@@ -603,6 +603,6 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
 }
 
 /* -------------------------------------------------------------------------- */
-/* 混合批次并行/串行分段调度                                                     */
+/* Mixed-batch parallel/serial segmented dispatch                                                     */
 /* -------------------------------------------------------------------------- */
 

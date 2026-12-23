@@ -1,5 +1,5 @@
 #include "services/ai/workflow/engine.h"
-/* pico-agent: 无内置领域工作流，可由宿主平台动态注册 */
+/* pico-agent: no built-in domain workflows; may be dynamically registered by the host platform */
 #include <pthread.h>
 #include <string.h>
 
@@ -7,14 +7,14 @@
 static ai_workflow_graph_t g_workflows[MAX_WORKFLOWS];
 static size_t              g_workflow_count = 0;
 
-/* 工作流表为只读注册：启动后只读，find/get_all 无需持锁 */
+/* Workflow table is read-only registration: read-only after startup, find/get_all need no lock */
 static pthread_once_t  s_engine_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t s_engine_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static void
 ensure_init_builtin_workflows(void)
 {
-    /* pico-agent: 无内置业务工作流，可由宿主平台动态注册 */
+    /* pico-agent: no built-in business workflows; may be dynamically registered by the host platform */
     g_workflow_count = 0;
 }
 

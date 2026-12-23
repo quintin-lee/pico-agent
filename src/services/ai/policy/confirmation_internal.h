@@ -47,8 +47,9 @@ ai_confirmation_get_secret(void)
 
     const char* sec_jwt = config_secret_get("JWT_SECRET", NULL, 0);
     if (sec_jwt && sec_jwt[0]) {
-        /* 域分离派生：未显式配置 AI_SECRET 时，使用 HMAC-SHA256(JWT_SECRET, domain) 派生独立子密钥，
-         * 保留零配置自托管便利性同时杜绝与 HS256 JWT 直接复用同一签名密钥。 */
+        /* Domain-separated key derivation: when AI_SECRET is not explicitly configured, derive an independent subkey via
+         * HMAC-SHA256(JWT_SECRET, domain), preserving zero-config self-hosting convenience while avoiding direct reuse
+         * of the same signing key as HS256 JWT. */
         static const unsigned char k_domain[] = "pico-agent-ai-confirmation-v1";
         pthread_mutex_lock(&s_derived_lock);
         if (strcmp(s_derived_src, sec_jwt) != 0 || s_derived_key[0] == '\0') {
@@ -157,7 +158,7 @@ ai_confirmation_hash_args(const csilk_json_t* args, char* out_hash, size_t out_h
         return;
     }
 
-    /* 构造按键名字母字典序排列的干净参数对象 (Canonical JSON Hashing) */
+    /* Construct a clean arguments object with keys sorted alphabetically (Canonical JSON Hashing) */
     csilk_json_t* clean = csilk_json_object();
     if (csilk_json_is_object(args)) {
         size_t sz = csilk_json_object_size(args);
@@ -246,7 +247,7 @@ static void
 record_nonce_consumed_locked(const char* nonce, int64_t expiration)
 {
     int64_t now = (int64_t)time(NULL);
-    /* 寻找过期槽位重用 */
+    /* Look for an expired slot to reuse */
     for (size_t i = 0; i < s_nonce_count; i++) {
         if (s_consumed_nonces[i].expiration < now) {
             snprintf(s_consumed_nonces[i].nonce, sizeof(s_consumed_nonces[i].nonce), "%s", nonce);
@@ -262,7 +263,7 @@ record_nonce_consumed_locked(const char* nonce, int64_t expiration)
         s_consumed_nonces[s_nonce_count].expiration = expiration;
         s_nonce_count++;
     } else {
-        /* 环形覆盖：按游标轮转（本函数在 s_nonce_lock 下调用），确定性且不依赖全局 PRNG */
+        /* Ring overwrite: rotate by cursor (called under s_nonce_lock in this function), deterministic and independent of the global PRNG */
         size_t idx = s_nonce_ring;
         s_nonce_ring = (s_nonce_ring + 1) % MAX_NONCES;
         snprintf(s_consumed_nonces[idx].nonce, sizeof(s_consumed_nonces[idx].nonce), "%s", nonce);
@@ -312,13 +313,13 @@ ai_confirmation_create_bound_token(int64_t             user_id,
     char args_hash[65];
     ai_confirmation_hash_args(args, args_hash, sizeof(args_hash));
 
-    /* 生成随机高熵 Nonce（参与 HMAC canonical 与重放唯一性，须用 CSPRNG） */
+    /* Generate a random high-entropy Nonce (used in HMAC canonical and replay uniqueness, must use a CSPRNG) */
     char nonce[40];
     if (generate_nonce_csprng(now, nonce, sizeof(nonce)) != 0) {
         return NULL;
     }
 
-    /* 规范载荷字符串 */
+    /* Canonical payload string */
     char canonical[512];
     snprintf(canonical,
              sizeof(canonical),
@@ -341,7 +342,7 @@ ai_confirmation_create_bound_token(int64_t             user_id,
         return NULL;
     }
 
-    /* 返回格式: v2.<canonical>.<mac> */
+    /* Return format: v2.<canonical>.<mac> */
     size_t out_sz = strlen(canonical) + strlen(mac) + 16;
     char*  token = (char*)malloc(out_sz);
     if (!token) {
@@ -355,7 +356,7 @@ static ai_confirmation_status_t
 consume_nonce_atomic(const char* tok_nonce, int64_t tok_uid, int64_t tok_exp, int64_t now)
 {
     csilk_db_pool_t* pool = db_get_pool();
-    /* 8.1 快速路径：内存环形缓冲区检测（无 DB 时在锁内原子检查并记录，避免 TOCTOU 竞态） */
+    /* 8.1 Fast path: in-memory ring buffer check (when no DB, atomically check and record under lock to avoid TOCTOU race) */
     pthread_mutex_lock(&s_nonce_lock);
     if (is_nonce_consumed_locked(tok_nonce, now)) {
         pthread_mutex_unlock(&s_nonce_lock);
@@ -368,7 +369,7 @@ consume_nonce_atomic(const char* tok_nonce, int64_t tok_uid, int64_t tok_exp, in
     }
     pthread_mutex_unlock(&s_nonce_lock);
 
-    /* 8.2 持久化层检测：数据库查询 */
+    /* 8.2 Persistence layer check: database query */
     if (pool) {
         char now_str[32];
         snprintf(now_str, sizeof(now_str), "%lld", (long long)now);
@@ -379,7 +380,7 @@ consume_nonce_atomic(const char* tok_nonce, int64_t tok_uid, int64_t tok_exp, in
             params_chk);
         if (res_chk && csilk_json_array_size(res_chk) > 0) {
             csilk_json_free(res_chk);
-            /* 回填内存环形缓存 */
+            /* Backfill the in-memory ring cache */
             pthread_mutex_lock(&s_nonce_lock);
             record_nonce_consumed_locked(tok_nonce, tok_exp);
             pthread_mutex_unlock(&s_nonce_lock);
@@ -390,7 +391,7 @@ consume_nonce_atomic(const char* tok_nonce, int64_t tok_uid, int64_t tok_exp, in
         }
     }
 
-    /* 8.3 持久化消费落库 */
+    /* 8.3 Persist the consumption record to DB */
     if (pool) {
         char exp_str[32], uid_str[32];
         snprintf(exp_str, sizeof(exp_str), "%lld", (long long)tok_exp);
@@ -401,12 +402,12 @@ consume_nonce_atomic(const char* tok_nonce, int64_t tok_uid, int64_t tok_exp, in
             "INSERT INTO ai_consumed_nonces (nonce, expiration, user_id) VALUES (?, ?, ?)",
             params_ins);
         if (!res_ins) {
-            /* 主键冲突说明并发重放 */
+            /* Primary key conflict indicates concurrent replay */
             return AI_CONFIRM_ERR_REPLAY;
         }
         csilk_json_free(res_ins);
 
-        /* 低频清理过期 Nonce（每 10 次写入触发一次） */
+        /* Low-frequency cleanup of expired Nonces (triggered once every 10 writes) */
         static _Atomic uint32_t s_gc_counter = 0;
         if ((++s_gc_counter % 10) == 0) {
             char old_str[32];
@@ -421,7 +422,7 @@ consume_nonce_atomic(const char* tok_nonce, int64_t tok_uid, int64_t tok_exp, in
         }
     }
 
-    /* 8.4 更新内存环形缓冲区 */
+    /* 8.4 Update the in-memory ring buffer */
     pthread_mutex_lock(&s_nonce_lock);
     record_nonce_consumed_locked(tok_nonce, tok_exp);
     pthread_mutex_unlock(&s_nonce_lock);

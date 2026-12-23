@@ -1,9 +1,9 @@
 /**
  * @file db_config.c
- * @brief 数据库配置与迁移初始化实现
+ * @brief Database configuration and migration initialization implementation
  *
- * 实现了配置层的数据库连接池初始化和数据库表迁移调用，
- * 作为应用启动配置流程与底层 common/db 模块之间的适配层。
+ * Implements configuration-layer DB connection pool initialization and database table migration calls,
+ * serving as an adapter between the application startup config flow and the underlying common/db module.
  */
 
 #include "infrastructure/config/db_config.h"
@@ -11,12 +11,12 @@
 #include <stdio.h>
 
 /**
- * @brief 初始化数据库连接池配置
+ * @brief Initialize the database connection pool configuration
  *
- * 转发调用通用数据库模块的 db_init 函数以初始化连接池。
+ * Forwards to db_init in the common database module to initialize the pool.
  *
- * @param[out] out_pool 输出参数，用于接收初始化后的连接池指针
- * @return int 0 表示成功，-1 表示失败
+ * @param[out] out_pool output parameter receiving the initialized connection pool pointer
+ * @return int 0 on success, -1 on failure
  */
 int
 db_config_init(csilk_db_pool_t** out_pool)
@@ -25,12 +25,12 @@ db_config_init(csilk_db_pool_t** out_pool)
 }
 
 /**
- * @brief 执行数据库迁移脚本
+ * @brief Execute database migration scripts
  *
- * 转发调用通用数据库模块的 db_run_migrations 函数执行数据库脚本。
+ * Forwards to db_run_migrations in the common database module.
  *
- * @param[in] pool 数据库连接池指针
- * @return int 0 表示成功，-1 表示失败
+ * @param[in] pool database connection pool pointer
+ * @return int 0 on success, -1 on failure
  */
 int
 db_config_run_migrations(csilk_db_pool_t* pool)

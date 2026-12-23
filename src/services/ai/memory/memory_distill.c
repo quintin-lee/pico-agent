@@ -161,13 +161,13 @@ run_distill_task(distill_task_t* t)
     csilk_ai_message_t msgs[2] = {
         {.role = "system",
          .content =
-             "你是通用长期记忆提炼器。仅从对话中抽取稳定、跨会话可复用的用户画像、偏好、"
-             "规则或长期事实（绝不记录临时闲聊或一次性任务）。请对比[已有长期记忆]："
-             "若完全重复则不输出；若属于已有记忆的修订或冲突，输出 op:\"update\" 或 "
-             "op:\"conflict\" 并复用其 key；全新内容输出 op:\"create\"。输出纯 JSON 数组，最多 3 "
-             "条，无任何额外解释；若无可提炼项输出 []。字段：kind(profile|preference|rule|fact),"
-             "op(create|update|conflict),memory_key(英文slug),title,content(<=200字),"
-             "confidence(0~1),evidence(<=60字一句话依据),expires_at(可选YYYY-MM-DD或空串)。"},
+             "You are a general-purpose long-term memory distiller. Extract only stable, cross-session reusable user profile, preferences,"
+             "rules or long-term facts from the conversation (never record casual chat or one-off tasks). Compare against [Existing long-term memories]:"
+             "if completely duplicated, output nothing; if it revises or conflicts with an existing memory, output op:\"update\" or "
+             "op:\"conflict\" and reuse its key; for brand-new content output op:\"create\". Output a pure JSON array of at most 3 "
+             "entries with no extra explanation; output [] if nothing can be distilled. Fields: kind(profile|preference|rule|fact),"
+             "op(create|update|conflict),memory_key(English slug),title,content(<=200 chars),"
+             "confidence(0~1),evidence(<=60 chars one-sentence basis),expires_at(optional YYYY-MM-DD or empty string)."},
         {.role = "user", .content = t->user_prompt},
     };
     csilk_ai_chat_request_t req = {
@@ -393,7 +393,7 @@ ai_memory_distill_enqueue_session(csilk_db_pool_t* pool, int64_t user_id, int64_
     }
     size_t off = 0;
     if (active && csilk_json_is_array(active) && csilk_json_array_size(active) > 0) {
-        off += (size_t)snprintf(prompt + off, cap - off, "[已有长期记忆]\n");
+        off += (size_t)snprintf(prompt + off, cap - off, "[Existing long-term memories]\n");
         size_t an = csilk_json_array_size(active);
         for (size_t i = 0; i < an && i < 25 && off + 256 < cap; i++) {
             const csilk_json_t* row = csilk_json_array_get(active, i);
@@ -427,7 +427,7 @@ ai_memory_distill_enqueue_session(csilk_db_pool_t* pool, int64_t user_id, int64_
     }
 
     if (off + 32 < cap) {
-        off += (size_t)snprintf(prompt + off, cap - off, "对话记录：\n");
+        off += (size_t)snprintf(prompt + off, cap - off, "Conversation transcript:\n");
     }
     for (size_t i = 0; i < csilk_json_array_size(msgs) && off + 64 < cap; i++) {
         const csilk_json_t* m = csilk_json_array_get(msgs, i);
@@ -466,8 +466,8 @@ static bool
 has_memory_signal_in_recent(const csilk_json_t* msgs)
 {
     static const char* const kSignals[] = {
-        "以后", "默认", "总是", "不要", "偏好", "习惯", "规则", "记住", "要求",
-        "约定", "注意", "禁止", "使用", "语言", "风格", "环境", "项目",
+        "from now on", "default", "always", "never", "prefer", "habit", "rule", "remember", "require",
+        "agreed", "note", "forbid", "use", "language", "style", "environment", "project",
     };
     if (!msgs || !csilk_json_is_array(msgs)) {
         return false;

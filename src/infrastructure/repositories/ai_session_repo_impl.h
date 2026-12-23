@@ -2,7 +2,7 @@
 
 /**
  * @file ai_session_repo_impl.h
- * @brief 基础设施层 AI 会话仓储实现头文件
+ * @brief Infrastructure-layer AI session repository implementation header
  */
 
 #include "csilk/csilk.h"
@@ -14,7 +14,7 @@ csilk_json_t* mf_ai_session_list(
 csilk_json_t* mf_ai_session_get(csilk_db_pool_t* pool, int64_t user_id, int64_t id);
 
 /**
- * @brief 增量同步：列出 updated_at 晚于 since_ts（unix 秒）的会话
+ * @brief Incremental sync: list sessions with updated_at later than since_ts (unix seconds)
  */
 csilk_json_t* mf_ai_session_list_since(
     csilk_db_pool_t* pool, int64_t user_id, int64_t since_ts, int limit);
@@ -38,7 +38,7 @@ csilk_json_t* mf_ai_message_list(
 csilk_json_t* mf_ai_message_recent(csilk_db_pool_t* pool, int64_t session_id, int limit);
 
 /**
- * @brief 增量同步：列出 session 中 id 大于 after_id 的消息（按 id 升序）
+ * @brief Incremental sync: list messages in a session with id greater than after_id (ascending id)
  */
 csilk_json_t* mf_ai_message_list_after(
     csilk_db_pool_t* pool, int64_t session_id, int64_t after_id, int limit);
@@ -63,11 +63,11 @@ int64_t mf_ai_message_insert_ex(csilk_db_pool_t* pool,
 int mf_ai_message_delete_last_assistant(csilk_db_pool_t* pool, int64_t session_id);
 
 /**
- * @brief 删除会话中 id >= from_id 的全部消息（编辑重发前的历史截断）
- * @param pool 数据库连接池
- * @param session_id 会话 ID
- * @param from_id 起始消息 ID（包含）；传一个不存在的大 ID 时等价于不删除
- * @return 实际删除的行数；失败返回 -1
+ * @brief Delete all messages in a session with id >= from_id (history truncation before edit & resend)
+ * @param pool database connection pool
+ * @param session_id session ID
+ * @param from_id starting message ID (inclusive); passing a non-existent large ID is equivalent to no deletion
+ * @return number of rows actually deleted; -1 on failure
  */
 int mf_ai_messages_delete_from(csilk_db_pool_t* pool, int64_t session_id, int64_t from_id);
 

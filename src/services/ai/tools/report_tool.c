@@ -155,14 +155,14 @@ ai_tool_parse_file_to_string(
 static const ai_tool_spec_t s_report_tool_specs[] = {
     {
         .name = "get_current_time",
-        .description = "获取当前系统服务器的标准时间、日期与时区信息",
+        .description = "Get the current server's standard time, date and timezone information",
         .permission = AI_PERM_READ,
         .risk = AI_RISK_LOW,
         .execute = exec_get_current_time,
     },
     {
         .name = "calculate_date_range",
-        .description = "根据自然语义计算起止日期区间 (YYYY-MM-DD)",
+        .description = "Compute a start/end date range from natural-language semantics (YYYY-MM-DD)",
         .permission = AI_PERM_READ,
         .risk = AI_RISK_LOW,
         .execute = exec_calculate_date_range,
@@ -170,7 +170,7 @@ static const ai_tool_spec_t s_report_tool_specs[] = {
         .params = {
             AI_TOOL_PARAM_REQ("range_type",
                               "string",
-                              "时间跨度：today, this_month, last_month, this_year, last_year"),
+                              "Time span: today, this_month, last_month, this_year, last_year"),
         },
     },
 };

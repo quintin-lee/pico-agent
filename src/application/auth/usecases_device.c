@@ -1,9 +1,9 @@
 /**
  * @file usecases_device.c
- * @brief 跨端（Web / Tauri 桌面端）登录态共享用例
+ * @brief Cross-device (Web / Tauri desktop) login session sharing use cases
  *
- * 一次性票据用于「Web 已登录 → 桌面端免密进入」；设备绑定 refresh token
- * 让两端都能在 24h JWT 过期后续期，并支持按设备单独吊销。
+ * One-time tickets are used for 'Web logged in -> passwordless desktop entry'; device-bound refresh tokens
+ * let both clients renew after the 24h JWT expires and support revoking individual devices.
  */
 
 #include "common/pool_fwd.h"
@@ -33,7 +33,7 @@ bytes_to_hex(const unsigned char* bytes, size_t len, char* out_hex)
     out_hex[len * 2] = '\0';
 }
 
-/** 生成 64 位十六进制随机串及其 sha256(hex)，分别作为明文令牌与库内存储哈希 */
+/** Generate a 64-character hex random string and its sha256(hex), used as the plaintext token and the stored DB hash respectively */
 static int
 generate_token_pair(char* out_raw, size_t raw_cap, char* out_hash, size_t hash_cap)
 {
@@ -124,14 +124,14 @@ auth_usecase_device_ticket_create(csilk_db_pool_t*       pool,
 
     if (!pool || user_id <= 0 || !out_data) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "需要登录");
+        snprintf(out_res->message, sizeof(out_res->message), "Login required");
         return -1;
     }
 
     mf_user_t user = {0};
     if (mf_auth_repo_get_by_id(pool, user_id, &user) != 0) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "用户不存在");
+        snprintf(out_res->message, sizeof(out_res->message), "User not found");
         return -1;
     }
 
@@ -139,7 +139,7 @@ auth_usecase_device_ticket_create(csilk_db_pool_t*       pool,
     char hash[65] = {0};
     if (generate_token_pair(raw, sizeof(raw), hash, sizeof(hash)) != 0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "生成登录票据失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to generate login ticket");
         return -1;
     }
 
@@ -148,7 +148,7 @@ auth_usecase_device_ticket_create(csilk_db_pool_t*       pool,
             pool, user_id, hash, user.token_version, now + MF_DEVICE_TICKET_TTL_SEC, now) != 0) {
         OPENSSL_cleanse(raw, sizeof(raw));
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "保存登录票据失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to save login ticket");
         return -1;
     }
 
@@ -177,7 +177,7 @@ auth_usecase_device_ticket_exchange(csilk_db_pool_t*                       pool,
     if (!pool || !cmd || !cmd->ticket || !cmd->ticket[0] || !cmd->device_id || !cmd->device_id[0] ||
         !out_data) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "缺少票据或设备标识");
+        snprintf(out_res->message, sizeof(out_res->message), "Missing ticket or device identifier");
         return -1;
     }
 
@@ -190,23 +190,23 @@ auth_usecase_device_ticket_exchange(csilk_db_pool_t*                       pool,
     if (mf_auth_repo_consume_device_ticket(pool, hash, now, &ticket_user, &ticket_version) != 0 ||
         ticket_user <= 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "票据无效、已使用或已过期");
+        snprintf(out_res->message, sizeof(out_res->message), "Ticket is invalid, already used or expired");
         return -1;
     }
 
     mf_user_t user = {0};
     if (mf_auth_repo_get_by_id(pool, ticket_user, &user) != 0 || user.disabled ||
         user.token_version != ticket_version) {
-        /* 全局登出 / 改密后 token_version 已变，未消费完的票据必须失效 */
+        /* token_version has changed after global logout / password change; unconsumed tickets must be invalidated */
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "登录已失效，请重新登录");
+        snprintf(out_res->message, sizeof(out_res->message), "Login has expired; please log in again");
         return -1;
     }
 
     char* token = jwt_generate_token(c, user.id, (int)user.token_version);
     if (!token) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "签发令牌失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to issue tokens");
         return -1;
     }
 
@@ -228,7 +228,7 @@ auth_usecase_device_ticket_exchange(csilk_db_pool_t*                       pool,
             pool, user.id, cmd->device_id, device_name, user.token_version, resp) != 0) {
         csilk_json_free(resp);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "签发刷新令牌失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to issue refresh token");
         return -1;
     }
 
@@ -261,7 +261,7 @@ auth_usecase_devices_list(csilk_db_pool_t*       pool,
 
     if (!pool || user_id <= 0 || !out_data) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "需要登录");
+        snprintf(out_res->message, sizeof(out_res->message), "Login required");
         return -1;
     }
 
@@ -270,7 +270,7 @@ auth_usecase_devices_list(csilk_db_pool_t*       pool,
     if (mf_auth_repo_list_device_sessions(
             pool, user_id, (int64_t)time(NULL), items, MF_DEVICE_SESSION_LIST_CAP, &count) != 0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "查询设备会话失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to query device sessions");
         return -1;
     }
 
@@ -302,7 +302,7 @@ auth_usecase_device_revoke(csilk_db_pool_t*             pool,
 
     if (!pool || !cmd || cmd->user_id <= 0 || cmd->device_session_id <= 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "缺少设备会话标识");
+        snprintf(out_res->message, sizeof(out_res->message), "Missing device session identifier");
         return -1;
     }
 
@@ -313,7 +313,7 @@ auth_usecase_device_revoke(csilk_db_pool_t*             pool,
         snprintf(out_res->message,
                  sizeof(out_res->message),
                  "%s",
-                 rc == -2 ? "设备会话不存在或已吊销" : "吊销设备会话失败");
+                 rc == -2 ? "Device session not found or revoked" : "Failed to revoke device session");
         return -1;
     }
 

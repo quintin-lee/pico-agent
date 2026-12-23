@@ -5,14 +5,14 @@ set(CMAKE_C_STANDARD 23)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# 默认 Release：确保 -O 优化存在，否则 -D_FORTIFY_SOURCE=2 会触发大量编译警告
+# Default Release build: ensure -O optimization is present, otherwise -D_FORTIFY_SOURCE=2 triggers many compiler warnings
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-# ── 内存安全检查（ASan / UBSan）────────────────────────────────────────
-# PICO_SANITIZE=ON 展开为 address,undefined；也可传自定义列表（如 "address"）。
-# 解析后的 flags 写入缓存 PICO_SANITIZE_FLAGS，供 tests/verify_*.sh 手工编译测试时复用。
+# ── Memory safety checks (ASan / UBSan) ──────────────────────────────────
+# PICO_SANITIZE=ON expands to address,undefined; a custom list (e.g. "address") can also be passed.
+# The parsed flags are cached in PICO_SANITIZE_FLAGS for reuse by tests/verify_*.sh when compiling tests manually.
 set(PICO_SANITIZE "OFF" CACHE STRING "Enable sanitizers (ON = address,undefined, custom list, or OFF)")
 string(TOUPPER "${PICO_SANITIZE}" _pico_sanitize_upper)
 if(PICO_SANITIZE AND NOT _pico_sanitize_upper STREQUAL "OFF")
@@ -26,11 +26,11 @@ else()
 endif()
 set(PICO_SANITIZE_FLAGS "${_pico_sanitize_flags}" CACHE STRING "Resolved sanitizer flags" FORCE)
 
-# ── 依赖查找 ────────────────────────────────────────────────────────────
-# 通过自定义 Find 模块以 find_package 方式定位 csilk / csilk-ai / cmod，
-# 路径由缓存变量（CSILK_ROOT / CSILK_BUILD_DIR / CSILK_AI_ROOT /
-# CSILK_AI_BUILD_DIR / CMODEL_ROOT / CMODEL_BUILD_DIR）控制，不再硬编码。
-# 例：cmake -S . -B build -DCSILK_ROOT=/opt/csilk -DCSILK_BUILD_DIR=/opt/csilk/build
+# ── Dependency lookup ────────────────────────────────────────────────────
+# Locate csilk / csilk-ai / cmod via find_package using custom Find modules,
+# with paths controlled by cache variables (CSILK_ROOT / CSILK_BUILD_DIR / CSILK_AI_ROOT /
+# CSILK_AI_BUILD_DIR / CMODEL_ROOT / CMODEL_BUILD_DIR) instead of hardcoded paths.
+# Example: cmake -S . -B build -DCSILK_ROOT=/opt/csilk -DCSILK_BUILD_DIR=/opt/csilk/build
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 find_package(csilk REQUIRED)
@@ -40,14 +40,14 @@ find_package(CURL REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
 
-# csilk_db 在构建环境存在 libpq 时会编入 PostgreSQL 驱动，需要同步链接 libpq
+# csilk_db compiles in the PostgreSQL driver when libpq is available in the build environment, so libpq must also be linked
 find_library(PQ_LIBRARY NAMES pq libpq)
 set(PICO_EXTRA_DB_LIBS "")
 if(PQ_LIBRARY)
   list(APPEND PICO_EXTRA_DB_LIBS "${PQ_LIBRARY}")
 endif()
 
-# ── 源文件 ──────────────────────────────────────────────────────────────
+# ── Source files ─────────────────────────────────────────────────────────
 file(GLOB_RECURSE PICO_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.c")
 
 add_executable(pico-agent ${PICO_SOURCES})
@@ -76,9 +76,9 @@ target_include_directories(pico-agent PRIVATE
   ${cmodel_INCLUDE_DIRS}
 )
 
-# ── 链接选项 ────────────────────────────────────────────────────────────
-# -Wl,-E 导出自身符号：满足 csilk runtime 动态库中 OOM 测试钩子
-# （g_oom_count / g_oom_fail_after，见 src/common/platform_stubs.c）的引用。
+# ── Link options ─────────────────────────────────────────────────────────
+# -Wl,-E exports our own symbols to satisfy references from OOM test hooks
+# (g_oom_count / g_oom_fail_after, see src/common/platform_stubs.c) in the csilk runtime shared library.
 target_link_options(pico-agent PRIVATE
   -Wl,--allow-shlib-undefined
   -Wl,-E
@@ -89,7 +89,7 @@ foreach(_rpath_dir IN ITEMS "${CSILK_BUILD_DIR}" "${CSILK_AI_BUILD_DIR}" "${CMOD
   endif()
 endforeach()
 
-# --start-group/--end-group 处理 csilk 组件间的循环依赖
+# --start-group/--end-group resolves circular dependencies between csilk components
 target_link_libraries(pico-agent PRIVATE
   "-Wl,--start-group"
   csilk::base
@@ -116,7 +116,7 @@ target_link_libraries(pico-agent PRIVATE
   "-Wl,--end-group"
 )
 
-# ── 资源复制（config / sql 随构建产物一起输出） ────────────────────────
+# ── Resource copying (config / sql are copied alongside build artifacts) ──
 add_custom_target(pico_copy_assets ALL
   COMMAND ${CMAKE_COMMAND} -E copy_directory
     "${CMAKE_CURRENT_SOURCE_DIR}/config"

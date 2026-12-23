@@ -13,13 +13,13 @@ typedef struct {
     int64_t          session_id;
     csilk_json_t*    params;
     csilk_json_t*    shared_state;
-    volatile bool*   cancel_token;      /* SSE 断开/客户端取消 → 置位；NULL = 不检查 */
-    char             user_prompt[2048]; /* 用户发起工作流的展示提示（落库到会话历史） */
-    char             privacy_mode[32];  /* 请求级隐私脱敏模式覆盖：full / quantized / ratio_only */
+    volatile bool*   cancel_token;      /* SSE disconnect / client cancel -> set; NULL = do not check */
+    char             user_prompt[2048]; /* Display prompt for the user initiating a workflow (persisted to session history) */
+    char             privacy_mode[32];  /* Request-level privacy redaction mode override: full / quantized / ratio_only */
 } ai_wf_context_t;
 
 /**
- * @brief 创建工作流执行上下文
+ * @brief Create a workflow execution context
  */
 ai_wf_context_t* ai_wf_context_create(csilk_db_pool_t*    pool,
                                       int64_t             user_id,
@@ -27,17 +27,17 @@ ai_wf_context_t* ai_wf_context_create(csilk_db_pool_t*    pool,
                                       const csilk_json_t* params);
 
 /**
- * @brief 释放工作流执行上下文
+ * @brief Free a workflow execution context
  */
 void ai_wf_context_free(ai_wf_context_t* ctx);
 
 /**
- * @brief 设置共享状态变量
+ * @brief Set a shared state variable
  */
 void ai_wf_context_set(ai_wf_context_t* ctx, const char* key, const char* value);
 
 /**
- * @brief 获取共享状态变量
+ * @brief Get a shared state variable
  */
 const char* ai_wf_context_get(const ai_wf_context_t* ctx, const char* key);
 

@@ -1,6 +1,6 @@
 /**
  * @file loop_safety.c
- * @brief AI Runtime 工具结果裁剪、不受信任外部内容封装、Markdown 图片剥离与安全防护指令。
+ * @brief AI Runtime tool result truncation, untrusted external content wrapping, Markdown image stripping and safety instructions.
  */
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/runtime/loop.h"
@@ -12,7 +12,7 @@
 #include <strings.h>
 
 /* -------------------------------------------------------------------------- */
-/* 工具结果裁剪与不受信任内容封装                                                */
+/* Tool result truncation and untrusted content wrapping                                                */
 /* -------------------------------------------------------------------------- */
 
 char*
@@ -61,7 +61,7 @@ ai_strip_markdown_images(const char* text)
                 }
             }
         }
-        /* 同步剥离 <img ...> HTML 媒体标签（不区分大小写） */
+        /* Synchronously strip <img ...> HTML media tags (case-insensitive) */
         if (src[0] == '<' && strncasecmp(src, "<img", 4) == 0 &&
             (src[4] == ' ' || src[4] == '\t' || src[4] == '/' || src[4] == '>' ||
              src[4] == '\n' || src[4] == '\r')) {
@@ -92,9 +92,9 @@ is_untrusted_tool(const char* tool_name)
     if (strcmp(tool_name, "use_skill") == 0 || strcmp(tool_name, "confirm_l3_skill") == 0) {
         return true;
     }
-    /* MCP 远端/本地工具：当前路由名为 mcp__<id>__<tool> / mcp_local__<server>__<tool>
-       （兼容旧 mcp:<id>:<tool> / mcp_local:<server>:<tool>）。都必须包裹，
-       否则 MCP 抓取的外部内容会零包裹直进模型上下文（Prompt Injection 主通道）。 */
+    /* MCP remote/local tools: current route name is mcp__<id>__<tool> / mcp_local__<server>__<tool>
+       (compatible with legacy mcp:<id>:<tool> / mcp_local:<server>:<tool>). All must be wrapped,
+       otherwise external content fetched by MCP enters the model context with zero wrapping (main Prompt Injection vector). */
     if (strncmp(tool_name, "mcp:", 4) == 0 || strncmp(tool_name, "mcp_", 4) == 0) {
         return true;
     }
@@ -143,7 +143,7 @@ ai_escape_untrusted_closing_tags(const char* text)
     }
 
     size_t orig_len = strlen(text);
-    /* 每个匹配 "</untrusted_tool_result...>" 替换 "<" / ">" 为 "&lt;" / "&gt;" 增加 6 字节 */
+    /* Each match of "</untrusted_tool_result...>" replaces "<" / ">" with "&lt;" / "&gt;", adding 6 bytes */
     size_t new_len = orig_len + count * 6;
     char*  out = (char*)malloc(new_len + 1);
     if (!out) {
@@ -225,9 +225,9 @@ ai_sanitize_untrusted_content(const char* tool_name, const char* raw_content)
 }
 
 /**
- * @brief 为模型上下文裁剪过大的工具结果
- * @details 超限时输出 `{"truncated":true,"original_bytes":N,"preview":"<前 8KB 预览>"}`，
- *          保持 JSON 合法；完整结果仍用于 SSE 展示与落库（tc_record）。
+ * @brief Truncate oversized tool results for the model context
+ * @details When over the limit, outputs `{"truncated":true,"original_bytes":N,"preview":"<first 8KB preview>"}`,
+ *          keeping valid JSON; the full result is still used for SSE display and persistence (tc_record).
  */
 static char*
 loop_clamp_tool_result(const char* result)
@@ -241,7 +241,7 @@ loop_clamp_tool_result(const char* result)
     }
     size_t preview_len = LOOP_TOOL_RESULT_MAX_BYTES;
     while (preview_len > 0 && ((unsigned char)result[preview_len] & 0xC0) == 0x80) {
-        preview_len--; /* 回退到 UTF-8 字符边界 */
+        preview_len--; /* Fall back to a UTF-8 character boundary */
     }
     size_t cap = preview_len * 6 + 160;
     char*  out = (char*)malloc(cap);
@@ -260,7 +260,7 @@ loop_clamp_tool_result(const char* result)
     return out;
 }
 
-/* 供 loop_dispatch.c 使用 */
+/* For use by loop_dispatch.c */
 char*
 loop_clamp_tool_result_export(const char* result)
 {
@@ -268,7 +268,7 @@ loop_clamp_tool_result_export(const char* result)
 }
 
 /* -------------------------------------------------------------------------- */
-/* 安全指令                                                                      */
+/* Safety instructions                                                                      */
 /* -------------------------------------------------------------------------- */
 
 const char*

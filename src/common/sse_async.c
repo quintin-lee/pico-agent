@@ -186,7 +186,7 @@ mf_sse_async_is_available(void)
     return ready;
 }
 
-/* 运行于所属 csilk worker 事件循环线程 */
+/* Runs on the owning csilk worker event loop thread */
 static void
 on_sse_dispatch_frame(void* raw)
 {
@@ -268,7 +268,7 @@ mf_sse_async_submit(csilk_ctx_t*              c,
     scheduler_worker_pool_t* pool = s_sse_pool;
     if (!pool) {
         pthread_mutex_unlock(&s_dispatch_lock);
-        return 1; /* 未启用异步池，回退同步路径 */
+        return 1; /* Async pool not enabled, falling back to synchronous path */
     }
     if (atomic_load_explicit(&s_stopping, memory_order_acquire) ||
         !atomic_load_explicit(&s_loop_alive, memory_order_acquire)) {
@@ -290,7 +290,7 @@ mf_sse_async_submit(csilk_ctx_t*              c,
     atomic_init(&ch->ended, false);
     atomic_init(&ch->ref_count, 1);
 
-    /* 在事件循环线程锁定 async 响应模式与连接租约，防止 handler 返回后被回收 */
+    /* Lock async response mode and connection lease on the event loop thread to prevent reclamation after handler returns */
     csilk_ctx_set_async(c, 1);
     ch->token = csilk_ctx_acquire_async(c);
 

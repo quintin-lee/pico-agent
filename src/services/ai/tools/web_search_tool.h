@@ -15,38 +15,38 @@ int  ai_web_search_cache_put_for_test(const char* query, size_t num_results, con
 char* ai_web_search_cache_get_for_test(const char* query, size_t num_results);
 
 /**
- * @brief 注册网络搜索 (web_search) 与网页深度阅读 (fetch_webpage) 工具
+ * @brief Register web_search and fetch_webpage tools
  */
 void ai_tool_web_search_register_all(void);
 
 /**
- * @brief 解码 Bing 点击跟踪 URL（/ck/a?u=a1<base64>）还原原始目标链接
+ * @brief Decode a Bing click-tracking URL (/ck/a?u=a1<base64>) to restore the original target link
  */
 char* mf_bing_unpack_url(const char* href);
 
 /**
- * @brief 解析 Bing SERP HTML 返回条目列表
+ * @brief Parse Bing SERP HTML and return an entry list
  */
 csilk_json_t* mf_bing_html_parse(const char* html, size_t max_results);
 
 /**
- * @brief 解码 DuckDuckGo 重定向跟踪 URL（//duckduckgo.com/l/?uddg=<url-encoded>）
+ * @brief Decode a DuckDuckGo redirect tracking URL (//duckduckgo.com/l/?uddg=<url-encoded>)
  */
 char* mf_ddg_unpack_url(const char* href);
 
 /**
- * @brief 解析 DuckDuckGo HTML 搜索结果返回条目列表
+ * @brief Parse DuckDuckGo HTML search results and return an entry list
  */
 csilk_json_t* mf_ddg_html_parse(const char* html, size_t max_results);
 
 /**
- * @brief 规范化 Bing 重定向 URL，修复丢失的 /search 路由与查询参数
+ * @brief Normalize a Bing redirect URL, fixing the missing /search route and query params
  */
 void mf_bing_normalize_redirect_url(char* target_url, size_t cap);
 
 /**
- * @brief 安全截断 UTF-8 字符串，确保不切断多字节字符边界
- * @return 截断后的有效字节长度
+ * @brief Safely truncate a UTF-8 string without cutting multibyte character boundaries
+ * @return truncated valid byte length
  */
 size_t mf_utf8_truncate(char* str, size_t max_bytes);
 

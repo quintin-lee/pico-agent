@@ -49,9 +49,9 @@ static bool
 is_stopword_token(const char* tok)
 {
     static const char* const kStops[] = {
-        "帮我", "一下", "这个", "那个", "什么", "怎么", "如何", "是否", "可以", "请问",
-        "现在", "目前", "已经", "以及", "我们", "我的", "看看", "计算", "分析", "最近",
-        "今天", "刚才", "the",  "and",  "for",  "with", "this", "that", "what", "how",
+        "help me", "do", "this", "that", "what", "how", "how to", "whether", "can", "please",
+        "now", "currently", "already", "and", "we", "my", "check", "calculate", "analyze", "recent",
+        "today", "earlier", "the",  "and",  "for",  "with", "this", "that", "what", "how",
     };
     for (size_t i = 0; i < sizeof(kStops) / sizeof(kStops[0]); i++) {
         if (strcmp(tok, kStops[i]) == 0) {
@@ -113,8 +113,8 @@ tokenize_with_cap(const char* text, mem_query_token_t* out, size_t* count, size_
                     push_unique_token_capped(out, count, cap, bg);
                 }
             }
-            /* 短查询（≤18 字节）trigram 兜底：让 3~4 字复合词
-             * 以完整词面成为检索 token，弥补 bigram 跨边界切分的召回缺口 */
+            /* Short-query (<=18 bytes) trigram fallback: lets 3-4 character compound words
+             * become complete retrieval tokens, compensating for bigram cross-boundary recall gaps */
             if (short_query && len1 >= 2 && p[len1] >= 0xC0) {
                 size_t len2 = utf8_char_byte_len(p + len1);
                 if (len2 >= 2 && p[len1 + len2] >= 0xC0) {
@@ -189,16 +189,16 @@ ai_memory_should_skip_vector(const char* query, size_t active_count, size_t limi
         return true;
     }
     static const char* const kGreetings[] = {
-        "你好",
-        "您好",
-        "谢谢",
-        "感谢",
-        "好的",
-        "收到",
-        "明白",
-        "嗯",
-        "嗯嗯",
-        "好的呢",
+        "hello",
+        "hi",
+        "thanks",
+        "thank you",
+        "ok",
+        "got it",
+        "understood",
+        "hmm",
+        "uh-huh",
+        "sure",
         "ok",
         "hi",
         "hello",

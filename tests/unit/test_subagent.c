@@ -1046,7 +1046,7 @@ main(void)
                         "triggers:\n"
                         "  - billing\n"
                         "  - invoice\n"
-                        "  - 账单\n"
+                        "  - Bill\n"
                         "mode: read-only\n"
                         "auto_invoke: true\n"
                         "---\n"
@@ -1065,7 +1065,7 @@ main(void)
         assert(strstr(def.when_to_use, "invoices") != NULL);
         assert(strstr(def.triggers, "billing") != NULL);
         assert(strstr(def.triggers, "invoice") != NULL);
-        assert(strstr(def.triggers, "账单") != NULL);
+        assert(strstr(def.triggers, "Bill") != NULL);
 
         assert(coding_subagent_find_def(ws, "manual_only", &def));
         assert(def.auto_invoke == false);
@@ -1078,7 +1078,7 @@ main(void)
                                                   "perf_bot",
                                                   "Perf specialist",
                                                   "Latency profiling and flamegraphs",
-                                                  "latency,profiler,性能优化",
+                                                  "latency,profiler,performance optimization",
                                                   AI_SANDBOX_READ_ONLY,
                                                   ex_path,
                                                   sizeof(ex_path),
@@ -1086,7 +1086,7 @@ main(void)
                                                   sizeof(ex_err)) == 0);
         assert(coding_subagent_find_def(ws, "perf_bot", &def));
         assert(strstr(def.when_to_use, "flamegraphs") != NULL);
-        assert(strstr(def.triggers, "性能优化") != NULL);
+        assert(strstr(def.triggers, "performance optimization") != NULL);
         printf("[PASS] 12. Frontmatter when_to_use, triggers & auto_invoke parsing + create_ex\n");
     }
 
@@ -1098,7 +1098,7 @@ main(void)
         /* auto_mode = off -> direct */
         memset(&in, 0, sizeof(in));
         in.workspace_root = ws;
-        in.user_prompt = "请梳理整个项目的架构和调用链";
+        in.user_prompt = "Please map out the architecture and call chain of the entire project";
         in.parent_sandbox = AI_SANDBOX_WORKSPACE_WRITE;
         in.parent_approval = AI_APPROVAL_ON_REQUEST;
         in.auto_mode = CODING_SUBAGENT_AUTO_OFF;
@@ -1108,11 +1108,11 @@ main(void)
 
         /* Trivial greeting & opt-out -> direct */
         in.auto_mode = CODING_SUBAGENT_AUTO_BALANCED;
-        in.user_prompt = "你好";
+        in.user_prompt = "hello";
         coding_subagent_route_task(&in, &r);
         assert(!r.should_delegate);
 
-        in.user_prompt = "请梳理整个项目架构，不要用 subagent";
+        in.user_prompt = "Please map out the entire project architecture without using a subagent";
         coding_subagent_route_task(&in, &r);
         assert(!r.should_delegate);
 
@@ -1124,7 +1124,7 @@ main(void)
         assert(strcmp(r.recommended_role, "explorer") == 0);
         assert(r.recommended_mode == AI_SANDBOX_READ_ONLY);
 
-        in.user_prompt = "请排查并梳理整个项目的源码调用链和模块架构";
+        in.user_prompt = "Please investigate and map out the source call chain and module architecture of the entire project";
         coding_subagent_route_task(&in, &r);
         assert(r.should_delegate);
         assert(strcmp(r.recommended_role, "explorer") == 0);
@@ -1136,14 +1136,14 @@ main(void)
         assert(strcmp(r.recommended_role, "reviewer") == 0);
 
         /* Multi-part parallel prompt -> spawn_parallel with explorer + reviewer */
-        in.user_prompt = "1. 梳理整个项目架构和调用链 2. 审查安全漏洞和死锁隐患，请并行分析";
+        in.user_prompt = "1. Map out the entire project architecture and call chain 2. Audit security vulnerabilities and deadlock risks; analyze in parallel";
         coding_subagent_route_task(&in, &r);
         assert(r.should_delegate);
         assert(r.strategy == CODING_SUBAGENT_STRATEGY_SPAWN_PARALLEL);
         assert(r.secondary_role[0] != '\0');
 
         /* Custom trigger routes to billing_bot; manual_only is skipped */
-        in.user_prompt = "帮我检查最近的账单 invoice 计算逻辑";
+        in.user_prompt = "Help me check the recent bill invoice calculation logic";
         coding_subagent_route_task(&in, &r);
         assert(r.should_delegate);
         assert(strcmp(r.recommended_role, "billing_bot") == 0);
@@ -1249,7 +1249,7 @@ main(void)
         snprintf(rctx.subagent_auto_mode, sizeof(rctx.subagent_auto_mode), "auto");
         csilk_json_t* u1 = csilk_json_object();
         csilk_json_add_string(u1, "role", "user");
-        csilk_json_add_string(u1, "content", "请并行梳理整个项目架构并审查安全漏洞");
+        csilk_json_add_string(u1, "content", "Please map out the entire project architecture and audit security vulnerabilities in parallel");
         csilk_json_array_append(rctx.messages, u1);
         rres = ai_runtime_execute_with_callbacks(NULL, &rctx, NULL, NULL, NULL);
         free(rres.final_content);
@@ -1296,7 +1296,7 @@ main(void)
         snprintf(rctx.subagent_auto_mode, sizeof(rctx.subagent_auto_mode), "off");
         csilk_json_t* u3 = csilk_json_object();
         csilk_json_add_string(u3, "role", "user");
-        csilk_json_add_string(u3, "content", "请并行梳理整个项目架构并审查安全漏洞");
+        csilk_json_add_string(u3, "content", "Please map out the entire project architecture and audit security vulnerabilities in parallel");
         csilk_json_array_append(rctx.messages, u3);
         rres = ai_runtime_execute_with_callbacks(NULL, &rctx, NULL, NULL, NULL);
         free(rres.final_content);
@@ -1321,7 +1321,7 @@ main(void)
                  "delegate_task,spawn_agent,send_to_agent,wait_agent,list_agents,close_agent");
         csilk_json_t* u4 = csilk_json_object();
         csilk_json_add_string(u4, "role", "user");
-        csilk_json_add_string(u4, "content", "请并行梳理整个项目架构并审查安全漏洞");
+        csilk_json_add_string(u4, "content", "Please map out the entire project architecture and audit security vulnerabilities in parallel");
         csilk_json_array_append(rctx.messages, u4);
         rres = ai_runtime_execute_with_callbacks(NULL, &rctx, NULL, NULL, NULL);
         free(rres.final_content);

@@ -27,7 +27,7 @@ copy_json_col(const csilk_json_t* r, const char* key, char* dst, size_t dst_sz)
     }
 }
 
-/* 字段映射辅助：把查询行填充进 mf_mcp_server_t */
+/* Field mapping helper: populate mf_mcp_server_t from a query row */
 static void
 fill_server_from_row(const csilk_json_t* r, mf_mcp_server_t* s)
 {
@@ -375,7 +375,7 @@ mf_mcp_server_repo_free_list(mf_mcp_server_t* list, size_t count)
     free(list);
 }
 
-/* ---- mcp_server_tool 缓存操作 ---- */
+/* ---- mcp_server_tool cache operations ---- */
 
 int
 mf_mcp_server_tool_repo_load(csilk_db_pool_t*       db_pool,
@@ -432,7 +432,7 @@ mf_mcp_server_tool_repo_upsert(csilk_db_pool_t*            db_pool,
         return -1;
     }
 
-    /* 先删旧缓存 */
+    /* Delete old cache first */
     if (csilk_db_exec_param_typed(pool,
                                   "DELETE FROM mcp_server_tool WHERE user_id=? AND server_id=?",
                                   (const csilk_db_param_t[]){db_param_i64(user_id),
@@ -464,7 +464,7 @@ mf_mcp_server_tool_repo_upsert(csilk_db_pool_t*            db_pool,
         const char*                 is_mutation = t->is_mutation ? "1" : "0";
         const char*                 risk_level = t->risk_level[0] ? t->risk_level : "medium";
         const char*                 fetched_str = t->fetched_at[0] ? t->fetched_at : utc_now;
-        /* 空值传 ""（NULL 会终止参数数组；input_schema NOT NULL 故兜底 "{}"） */
+        /* Pass "" for empty values (NULL terminates the argument array; input_schema is NOT NULL so fallback to "{}") */
         char desc_buf[512] = "";
         char schema_buf[MF_MCP_TOOL_SCHEMA_MAX] = "{}";
         if (t->description[0]) {

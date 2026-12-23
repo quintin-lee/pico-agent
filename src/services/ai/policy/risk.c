@@ -97,7 +97,7 @@ extract_object_amount(const csilk_json_t* obj, const char* fallback_currency)
         }
     }
 
-    /* 金额按原值参与风险评估（fallback_currency 保留以兼容签名） */
+    /* Amount participates in risk assessment at face value (fallback_currency kept for signature compatibility) */
     (void)fallback_currency;
 
     return max_field;
@@ -171,7 +171,7 @@ ai_risk_assess(const char* tool_name, const csilk_json_t* args)
         return AI_RISK_READ_ONLY;
     }
 
-    /* 1. 明确的极高风险工具（破坏性操作） */
+    /* 1. Explicitly very high-risk tools (destructive operations) */
     if (strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "list_dir") == 0 ||
         strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "find_files") == 0 ||
         strcmp(tool_name, "file_outline") == 0 ||
@@ -194,13 +194,13 @@ ai_risk_assess(const char* tool_name, const csilk_json_t* args)
         return AI_RISK_CRITICAL;
     }
 
-    /* 2. 检查参数金额大小（含扩展字段及批处理累计额），动态升级风险 */
+    /* 2. Check parameter amounts (including extended fields and batch cumulative amounts), dynamically escalating risk */
     double max_amount = 0.0;
     double total_amount = 0.0;
     ai_risk_extract_amounts(args, &max_amount, &total_amount);
     double amount = total_amount > max_amount ? total_amount : max_amount;
 
-    /* 3. 执行确认类写操作 (Execution) */
+    /* 3. Execution-type write operations (Execution) */
     if (strncmp(tool_name, "confirm_", 8) == 0) {
         if (amount >= 50000.0) {
             return AI_RISK_CRITICAL;
@@ -208,7 +208,7 @@ ai_risk_assess(const char* tool_name, const csilk_json_t* args)
         return AI_RISK_HIGH;
     }
 
-    /* 4. 拟录入类草案生成操作 (Proposal) */
+    /* 4. Proposal-type draft generation operations (Proposal) */
     if (strncmp(tool_name, "propose_", 8) == 0 || strncmp(tool_name, "draft_", 6) == 0) {
         if (amount >= 50000.0) {
             return AI_RISK_HIGH;
@@ -216,12 +216,12 @@ ai_risk_assess(const char* tool_name, const csilk_json_t* args)
         return AI_RISK_MEDIUM;
     }
 
-    /* 5. 试算与辅助类计算工具 */
+    /* 5. Simulation and auxiliary calculation tools */
     if (strncmp(tool_name, "calculate_", 10) == 0 || strcmp(tool_name, "web_search") == 0) {
         return AI_RISK_LOW;
     }
 
-    /* 6. 查询类工具 */
+    /* 6. Query-type tools */
     if (strncmp(tool_name, "get_", 4) == 0 || strncmp(tool_name, "query_", 6) == 0 ||
         strncmp(tool_name, "list_", 5) == 0) {
         return AI_RISK_READ_ONLY;

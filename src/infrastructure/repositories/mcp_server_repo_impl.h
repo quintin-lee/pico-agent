@@ -2,10 +2,10 @@
 
 /**
  * @file mcp_server_repo_impl.h
- * @brief 基础设施层 MCP 服务器仓储实现头文件
+ * @brief Infrastructure-layer MCP server repository implementation header
  *
- * 实现 domain/mcp/repository.h 声明的所有纯 C 仓储契约。
- * 基于 SQL 数据库 (SQLite/PostgreSQL) 执行持久化操作。
+ * Implements all pure C repository contracts declared in domain/mcp/repository.h.
+ * Performs persistence against an SQL database (SQLite/PostgreSQL).
  */
 
 #include "domain/mcp/repository.h"

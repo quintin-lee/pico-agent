@@ -14,12 +14,12 @@ ai_embedding_is_local_endpoint_ex(const char* base_url,
                                   const char* provider_id,
                                   const char* explicit_driver)
 {
-    /* 基于实际 base_url 判定：公网 URL 即使 provider_id/driver 为 "ollama" 也视为外传，
-     * 不再因 provider_id == "ollama" 忽略公网 URL 的安全风险 */
+    /* Decide based on the actual base_url: a public URL is treated as external transmission even if provider_id/driver
+     * is "ollama", no longer ignoring the security risk of public URLs just because provider_id == "ollama" */
     if (mf_http_is_local_url(base_url)) {
         return true;
     }
-    /* 省略 base_url 且解析驱动为 ollama → 默认走本地 11434 */
+    /* Omitted base_url with resolved driver ollama -> defaults to local port 11434 */
     if (!base_url || !base_url[0]) {
         if ((explicit_driver && explicit_driver[0]) || (provider_id && provider_id[0])) {
             const char* drv = ai_model_resolve_driver_ex(explicit_driver, provider_id, NULL);
@@ -27,7 +27,7 @@ ai_embedding_is_local_endpoint_ex(const char* base_url,
         }
         return false;
     }
-    /* 有 base_url 但不是本地（公网）→ 非本地 */
+    /* base_url present but not local (public) -> non-local */
     return false;
 }
 

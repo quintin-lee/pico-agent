@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* csilk_json_add_string() 不复制 key，动态栈缓冲需要用对象添加路径让 csilk 复制 key。 */
+/* csilk_json_add_string() does not copy the key; a dynamic stack buffer must use the object-add path so csilk copies the key. */
 static void
 local_mcp_json_add_string_copy(csilk_json_t* obj, const char* key, const char* value)
 {

@@ -42,20 +42,20 @@ auth_usecase_setup_first_admin(csilk_db_pool_t*                  pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || !out_data) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "服务器内部错误");
+        snprintf(out_res->message, sizeof(out_res->message), "Internal server error");
         return -1;
     }
 
     csilk_db_pool_t* db_pool = pool;
     if (mf_auth_repo_count(db_pool) > 0) {
         out_res->code = 1004;
-        snprintf(out_res->message, sizeof(out_res->message), "系统已完成初始化，禁止重复设置");
+        snprintf(out_res->message, sizeof(out_res->message), "System initialization is complete; repeated setup is forbidden");
         return -1;
     }
 
     if (!username || !password_enc || strlen(username) < 2) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "用户名需≥2字符");
+        snprintf(out_res->message, sizeof(out_res->message), "Username must be at least 2 characters");
         return -1;
     }
 
@@ -64,7 +64,7 @@ auth_usecase_setup_first_admin(csilk_db_pool_t*                  pool,
     uint8_t ct_buf[CSILK_RSA_KEY_SIZE];
     if (csilk_base64url_decode(password_enc, ct_buf, sizeof(ct_buf)) < 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "密码格式错误");
+        snprintf(out_res->message, sizeof(out_res->message), "Invalid password format");
         return -1;
     }
     if (csilk_rsa_decrypt(auth_key_get_private_pem(),
@@ -75,12 +75,12 @@ auth_usecase_setup_first_admin(csilk_db_pool_t*                  pool,
                           &pt_len) != 0 ||
         pt_len == 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "密码解密失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to decrypt password");
         return -1;
     }
     if (pt_len < 6) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "密码需≥6字符");
+        snprintf(out_res->message, sizeof(out_res->message), "Password must be at least 6 characters");
         return -1;
     }
     pt_buf[pt_len] = '\0';
@@ -94,7 +94,7 @@ auth_usecase_setup_first_admin(csilk_db_pool_t*                  pool,
     if (db_tx_scope_begin(db_pool, "mf_setup_scope", &scope) != 0) {
         OPENSSL_cleanse(hashed, sizeof(hashed));
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "数据库错误");
+        snprintf(out_res->message, sizeof(out_res->message), "Database error");
         return -1;
     }
 
@@ -102,7 +102,7 @@ auth_usecase_setup_first_admin(csilk_db_pool_t*                  pool,
         OPENSSL_cleanse(hashed, sizeof(hashed));
         db_tx_scope_rollback(db_pool, &scope);
         out_res->code = 1004;
-        snprintf(out_res->message, sizeof(out_res->message), "系统已完成初始化，禁止重复设置");
+        snprintf(out_res->message, sizeof(out_res->message), "System initialization is complete; repeated setup is forbidden");
         return -1;
     }
 
@@ -112,7 +112,7 @@ auth_usecase_setup_first_admin(csilk_db_pool_t*                  pool,
         OPENSSL_cleanse(hashed, sizeof(hashed));
         db_tx_scope_rollback(db_pool, &scope);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "初始化失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Initialization failed");
         return -1;
     }
     OPENSSL_cleanse(hashed, sizeof(hashed));
@@ -122,7 +122,7 @@ auth_usecase_setup_first_admin(csilk_db_pool_t*                  pool,
     if (db_tx_scope_commit(db_pool, &scope) != 0) {
         db_tx_scope_rollback(db_pool, &scope);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "提交事务失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to commit transaction");
         return -1;
     }
 
@@ -182,7 +182,7 @@ auth_usecase_admin_list_users(csilk_db_pool_t*                         pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || !out_data) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "服务器内部错误");
+        snprintf(out_res->message, sizeof(out_res->message), "Internal server error");
         return -1;
     }
 
@@ -205,7 +205,7 @@ auth_usecase_admin_list_users(csilk_db_pool_t*                         pool,
     if (mf_auth_repo_list_users(
             pool, page, page_size, keyword, role, disabled_filter, &items, &count, &total) != 0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "查询用户列表失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to query user list");
         return -1;
     }
 
@@ -251,7 +251,7 @@ auth_usecase_admin_create_user(csilk_db_pool_t*                          pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || !cmd || !cmd->username || !out_data) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "缺少用户名或密码");
+        snprintf(out_res->message, sizeof(out_res->message), "Missing username or password");
         return -1;
     }
 
@@ -266,7 +266,7 @@ auth_usecase_admin_create_user(csilk_db_pool_t*                          pool,
                                            &password,
                                            &password_len) != 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "密码解密失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to decrypt password");
         return -1;
     }
 
@@ -291,7 +291,7 @@ auth_usecase_admin_create_user(csilk_db_pool_t*                          pool,
     if (mf_auth_repo_find_by_username(pool, cmd->username, &existing) == 0) {
         OPENSSL_cleanse(password_buf, sizeof(password_buf));
         out_res->code = 1004;
-        snprintf(out_res->message, sizeof(out_res->message), "用户名已存在");
+        snprintf(out_res->message, sizeof(out_res->message), "Username already exists");
         return -1;
     }
 
@@ -304,7 +304,7 @@ auth_usecase_admin_create_user(csilk_db_pool_t*                          pool,
     if (db_tx_scope_begin(db_pool, "mf_admin_create_user", &scope) != 0) {
         OPENSSL_cleanse(hashed, sizeof(hashed));
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "数据库错误");
+        snprintf(out_res->message, sizeof(out_res->message), "Database error");
         return -1;
     }
 
@@ -314,7 +314,7 @@ auth_usecase_admin_create_user(csilk_db_pool_t*                          pool,
         OPENSSL_cleanse(hashed, sizeof(hashed));
         db_tx_scope_rollback(db_pool, &scope);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "创建用户失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to create user");
         return -1;
     }
     OPENSSL_cleanse(hashed, sizeof(hashed));
@@ -324,14 +324,14 @@ auth_usecase_admin_create_user(csilk_db_pool_t*                          pool,
     if (db_tx_scope_commit(db_pool, &scope) != 0) {
         db_tx_scope_rollback(db_pool, &scope);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "提交事务失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to commit transaction");
         return -1;
     }
 
     mf_user_t created = {0};
     if (mf_auth_repo_get_by_id(db_pool, user_id, &created) != 0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "读取新建用户失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to read newly created user");
         return -1;
     }
 
@@ -353,14 +353,14 @@ auth_usecase_admin_update_user(csilk_db_pool_t*                          pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || !cmd || cmd->target_user_id <= 0 || cmd->actor_user_id <= 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "参数错误");
+        snprintf(out_res->message, sizeof(out_res->message), "Invalid parameter");
         return -1;
     }
 
     db_tx_scope_t scope;
     if (db_tx_scope_begin(pool, "mf_admin_upd_user", &scope) != 0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "数据库事务开启失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to start database transaction");
         return -1;
     }
 
@@ -368,7 +368,7 @@ auth_usecase_admin_update_user(csilk_db_pool_t*                          pool,
     if (mf_auth_repo_get_by_id(pool, cmd->target_user_id, &target) != 0) {
         db_tx_scope_rollback(pool, &scope);
         out_res->code = 1003;
-        snprintf(out_res->message, sizeof(out_res->message), "用户不存在");
+        snprintf(out_res->message, sizeof(out_res->message), "User not found");
         return -1;
     }
 
@@ -380,7 +380,7 @@ auth_usecase_admin_update_user(csilk_db_pool_t*                          pool,
     if (active_admin_count < 0) {
         db_tx_scope_rollback(pool, &scope);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "查询管理员数量失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to query administrator count");
         return -1;
     }
 
@@ -405,14 +405,14 @@ auth_usecase_admin_update_user(csilk_db_pool_t*                          pool,
     if (changed_role && mf_auth_repo_update_role(pool, cmd->target_user_id, next_role) != 0) {
         db_tx_scope_rollback(pool, &scope);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "更新用户角色失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to update user role");
         return -1;
     }
     if (changed_disabled &&
         mf_auth_repo_set_disabled(pool, cmd->target_user_id, next_disabled) != 0) {
         db_tx_scope_rollback(pool, &scope);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "更新用户状态失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to update user status");
         return -1;
     }
 
@@ -420,7 +420,7 @@ auth_usecase_admin_update_user(csilk_db_pool_t*                          pool,
         if (mf_auth_repo_update_token_version(pool, cmd->target_user_id) != 0) {
             db_tx_scope_rollback(pool, &scope);
             out_res->code = 500;
-            snprintf(out_res->message, sizeof(out_res->message), "吊销用户会话失败");
+            snprintf(out_res->message, sizeof(out_res->message), "Failed to revoke user sessions");
             return -1;
         }
     }
@@ -428,7 +428,7 @@ auth_usecase_admin_update_user(csilk_db_pool_t*                          pool,
     if (db_tx_scope_commit(pool, &scope) != 0) {
         db_tx_scope_rollback(pool, &scope);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "提交用户更新事务失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to commit user update transaction");
         return -1;
     }
 
@@ -460,14 +460,14 @@ auth_usecase_admin_reset_password(csilk_db_pool_t*                             p
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || !cmd || cmd->target_user_id <= 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "参数错误");
+        snprintf(out_res->message, sizeof(out_res->message), "Invalid parameter");
         return -1;
     }
 
     mf_user_t target = {0};
     if (mf_auth_repo_get_by_id(pool, cmd->target_user_id, &target) != 0) {
         out_res->code = 1003;
-        snprintf(out_res->message, sizeof(out_res->message), "用户不存在");
+        snprintf(out_res->message, sizeof(out_res->message), "User not found");
         return -1;
     }
 
@@ -484,7 +484,7 @@ auth_usecase_admin_reset_password(csilk_db_pool_t*                             p
                                            &password,
                                            &password_len) != 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "密码解密失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to decrypt password");
         goto cleanup;
     }
 
@@ -500,7 +500,7 @@ auth_usecase_admin_reset_password(csilk_db_pool_t*                             p
     db_tx_scope_t scope;
     if (db_tx_scope_begin(pool, "mf_admin_reset_pw", &scope) != 0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "数据库事务开启失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to start database transaction");
         goto cleanup;
     }
     if (mf_auth_repo_update_password(pool, cmd->target_user_id, new_hashed) != 0 ||
@@ -508,13 +508,13 @@ auth_usecase_admin_reset_password(csilk_db_pool_t*                             p
         db_tx_scope_commit(pool, &scope) != 0) {
         db_tx_scope_rollback(pool, &scope);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "重置用户密码失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to reset user password");
         goto cleanup;
     }
 
     mf_auth_invalidate_user_jwt(cmd->target_user_id);
     out_res->code = 0;
-    snprintf(out_res->message, sizeof(out_res->message), "密码重置成功");
+    snprintf(out_res->message, sizeof(out_res->message), "Password reset successfully");
     rc = 0;
 
 cleanup:
@@ -532,21 +532,21 @@ auth_usecase_admin_disable_2fa(csilk_db_pool_t* pool, int64_t target_user_id, au
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || target_user_id <= 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "参数错误");
+        snprintf(out_res->message, sizeof(out_res->message), "Invalid parameter");
         return -1;
     }
 
     mf_user_t target = {0};
     if (mf_auth_repo_get_by_id(pool, target_user_id, &target) != 0) {
         out_res->code = 1003;
-        snprintf(out_res->message, sizeof(out_res->message), "用户不存在");
+        snprintf(out_res->message, sizeof(out_res->message), "User not found");
         return -1;
     }
 
     db_tx_scope_t scope;
     if (db_tx_scope_begin(pool, "mf_admin_dis_2fa", &scope) != 0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "数据库事务开启失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to start database transaction");
         return -1;
     }
     if (mf_auth_repo_disable_totp(pool, target_user_id) != 0 ||
@@ -554,14 +554,14 @@ auth_usecase_admin_disable_2fa(csilk_db_pool_t* pool, int64_t target_user_id, au
         db_tx_scope_commit(pool, &scope) != 0) {
         db_tx_scope_rollback(pool, &scope);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "关闭用户两步验证失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to disable user's two-factor authentication");
         return -1;
     }
 
     mf_auth_invalidate_user_jwt(target_user_id);
     mf_auth_totp_replay_clear_user(pool, target_user_id);
     out_res->code = 0;
-    snprintf(out_res->message, sizeof(out_res->message), "已关闭该用户的两步验证");
+    snprintf(out_res->message, sizeof(out_res->message), "Two-factor authentication disabled for this user");
     return 0;
 }
 
@@ -577,14 +577,14 @@ auth_usecase_admin_delete_user(csilk_db_pool_t*                  pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || actor_user_id <= 0 || target_user_id <= 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "参数错误");
+        snprintf(out_res->message, sizeof(out_res->message), "Invalid parameter");
         return -1;
     }
 
     db_tx_scope_t scope;
     if (db_tx_scope_begin(pool, "mf_admin_del_user", &scope) != 0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "数据库事务开启失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to start database transaction");
         return -1;
     }
 
@@ -592,7 +592,7 @@ auth_usecase_admin_delete_user(csilk_db_pool_t*                  pool,
     if (mf_auth_repo_get_by_id(pool, target_user_id, &target) != 0) {
         db_tx_scope_rollback(pool, &scope);
         out_res->code = 1003;
-        snprintf(out_res->message, sizeof(out_res->message), "用户不存在");
+        snprintf(out_res->message, sizeof(out_res->message), "User not found");
         return -1;
     }
 
@@ -602,7 +602,7 @@ auth_usecase_admin_delete_user(csilk_db_pool_t*                  pool,
     if (active_admin_count < 0) {
         db_tx_scope_rollback(pool, &scope);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "查询管理员数量失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to query administrator count");
         return -1;
     }
 
@@ -629,16 +629,16 @@ auth_usecase_admin_delete_user(csilk_db_pool_t*                  pool,
             snprintf(out_res->message,
                      sizeof(out_res->message),
                      "%s",
-                     del_err[0] ? del_err : "存在跨用户引用冲突，无法删除");
+                     del_err[0] ? del_err : "Cross-user reference conflict; cannot delete");
         } else if (del_rc == -3) {
             out_res->code = 1003;
-            snprintf(out_res->message, sizeof(out_res->message), "用户不存在");
+            snprintf(out_res->message, sizeof(out_res->message), "User not found");
         } else {
             out_res->code = 500;
             snprintf(out_res->message,
                      sizeof(out_res->message),
                      "%s",
-                     del_err[0] ? del_err : "删除用户失败");
+                     del_err[0] ? del_err : "Failed to delete user");
         }
         return -1;
     }
@@ -647,6 +647,6 @@ auth_usecase_admin_delete_user(csilk_db_pool_t*                  pool,
     mf_auth_totp_replay_clear_user(pool, target_user_id);
     ai_memory_sync_on_user_purged(target_user_id);
     out_res->code = 0;
-    snprintf(out_res->message, sizeof(out_res->message), "用户已删除");
+    snprintf(out_res->message, sizeof(out_res->message), "User deleted");
     return 0;
 }

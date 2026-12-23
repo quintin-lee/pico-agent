@@ -84,14 +84,14 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
         <div className="workspace-bar-left">
           {props.onBackToCloud && (
             <button type="button" className="btn-secondary btn-sm" onClick={props.onBackToCloud}>
-              ← 云端对话
+               ← Cloud chat
             </button>
           )}
           <span className={`engine-dot ${props.engineReady ? 'online' : 'offline'}`} />
-          <strong>本地工作台</strong>
+          <strong>Local workspace</strong>
           {props.gitBranch && <span className="wb-badge">git: {props.gitBranch}</span>}
           {props.bwrapOk !== undefined && (
-            <span className="wb-badge muted">{props.bwrapOk ? 'bwrap 沙箱' : 'direct'}</span>
+            <span className="wb-badge muted">{props.bwrapOk ? 'bwrap sandbox' : 'direct'}</span>
           )}
           {props.trustLevel && props.trustLevel !== 'unset' && (
             <span className="wb-badge muted">trust: {props.trustLevel}</span>
@@ -99,7 +99,7 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
           {props.engineReady && (
             <span
               className={`wb-ctx-badge ${props.contextPct >= 90 ? 'danger' : props.contextPct >= 75 ? 'warn' : ''}`}
-              title={`上下文占用 ~${props.contextTokens} / ${props.contextWindow} tokens`}
+              title={`Context usage ~${props.contextTokens} / ${props.contextWindow} tokens`}
             >
               ctx {props.contextPct}%
             </span>
@@ -129,15 +129,15 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
               disabled={!props.engineReady || props.running || props.compacting}
               onClick={() => setCompactPopoverOpen((v) => !v)}
             >
-              {props.compacting ? '压缩中…' : 'Compact'}
+              {props.compacting ? 'Compacting…' : 'Compact'}
             </button>
             {compactPopoverOpen && (
               <div className="wb-compact-popover">
-                <div className="wb-compact-title">压缩上下文</div>
+                <div className="wb-compact-title">Compact context</div>
                 <input
                   type="text"
                   value={compactFocus}
-                  placeholder="可选 focus（如：保留测试与错误细节）"
+                  placeholder="Optional focus (e.g. preserve test and error details)"
                   autoFocus
                   onChange={(e) => setCompactFocus(e.target.value)}
                   onKeyDown={(e) => {
@@ -155,10 +155,10 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
                     className="btn-secondary btn-sm"
                     onClick={() => setCompactPopoverOpen(false)}
                   >
-                    取消
+                     Cancel
                   </button>
                   <button type="button" className="btn-primary btn-sm" onClick={runCompact}>
-                    立即压缩
+                     Compact now
                   </button>
                 </div>
               </div>
@@ -173,10 +173,10 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
             Review
           </button>
           <button type="button" className="btn-secondary btn-sm" onClick={props.onOpenSessions}>
-            会话
+             Sessions
           </button>
           <button type="button" className="btn-secondary btn-sm" onClick={props.onOpenProcesses}>
-            进程
+             Processes
           </button>
           <button
             type="button"
@@ -187,7 +187,7 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
             Agents{props.runningSubagentCount > 0 ? ` (${props.runningSubagentCount})` : ''}
           </button>
           <button type="button" className="btn-secondary btn-sm" onClick={props.onOpenPolicy}>
-            策略/MCP
+             Policy/MCP
           </button>
           <button type="button" className="btn-secondary btn-sm" onClick={props.onOpenDiff}>
             Git Diff
@@ -200,7 +200,7 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
               props.onResetSession();
             }}
           >
-            清空
+             Clear
           </button>
           <button
             type="button"
@@ -208,7 +208,7 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
             disabled={props.connecting}
             onClick={props.onRestart}
           >
-            {props.connecting ? '启动中…' : '重启引擎'}
+            {props.connecting ? 'Starting…' : 'Restart engine'}
           </button>
         </div>
       </header>
@@ -218,25 +218,25 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
           <input
             type="text"
             value={props.workspaceInput}
-            placeholder="本地代码仓库路径"
+            placeholder="Local code repository path"
             onChange={(e) => props.onWorkspaceInputChange(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') props.onApplyWorkspace({ path: props.workspaceInput });
             }}
           />
           <button type="button" className="btn-secondary btn-sm" onClick={props.onPickDir}>
-            选择目录
+             Select directory
           </button>
           <button
             type="button"
             className="btn-secondary btn-sm"
             onClick={() => props.onApplyWorkspace({ path: props.workspaceInput })}
           >
-            切换
+             Switch
           </button>
         </div>
         <select
-          aria-label="沙箱模式"
+          aria-label="Sandbox mode"
           value={props.sandbox}
           onChange={(e) => {
             const v = e.target.value as SandboxMode;
@@ -244,12 +244,12 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
             props.onApplyWorkspace({ sandbox: v });
           }}
         >
-          <option value="read-only">只读沙箱</option>
-          <option value="workspace-write">工作区可写</option>
-          <option value="danger-full-access">完全权限</option>
+          <option value="read-only">Read-only sandbox</option>
+          <option value="workspace-write">Workspace writable</option>
+          <option value="danger-full-access">Full access</option>
         </select>
         <select
-          aria-label="审批策略"
+          aria-label="Approval policy"
           value={props.approval}
           onChange={(e) => {
             const v = e.target.value as ApprovalPolicy;
@@ -257,13 +257,13 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
             props.onApplyWorkspace({ approval: v });
           }}
         >
-          <option value="untrusted">严格审批 (untrusted)</option>
-          <option value="on-request">按需审批 (on-request)</option>
-          <option value="on-failure">失败审批 (on-failure)</option>
-          <option value="never">自动放行 (never)</option>
+          <option value="untrusted">Strict approval (untrusted)</option>
+          <option value="on-request">Approval on request (on-request)</option>
+          <option value="on-failure">Approval on failure (on-failure)</option>
+          <option value="never">Auto allow (never)</option>
         </select>
         <select
-          aria-label="推理强度"
+          aria-label="Reasoning effort"
           value={props.effort}
           onChange={(e) => {
             const v = e.target.value as ReasoningEffort;
@@ -277,7 +277,7 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
           <option value="high">effort: high</option>
         </select>
         <select
-          aria-label="风格"
+          aria-label="style"
           value={props.personality}
           onChange={(e) => {
             const v = e.target.value as Personality;
@@ -299,11 +299,11 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
               props.onUpdateRuntimeConfig({ web_search: v });
             }}
           />
-          联网搜索
+           Web search
         </label>
         {modelOptions.length > 0 && (
           <select
-            aria-label="模型"
+            aria-label="Model"
             value={`${props.provider}::${props.model}`}
             onChange={(e) => {
               const [p, m] = e.target.value.split('::');
@@ -322,7 +322,7 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
       {props.planSteps.length > 0 && (
         <div className="wb-plan-bar">
           <div className="wb-plan-head">
-            <strong>执行计划{props.planExplanation ? ` · ${props.planExplanation}` : ''}</strong>
+            <strong>Execution plan{props.planExplanation ? ` · ${props.planExplanation}` : ''}</strong>
             <button type="button" className="icon-btn" onClick={props.onClearPlan}>
               ✕
             </button>

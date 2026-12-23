@@ -84,7 +84,7 @@ exec_use_skill(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_
     if (exec_path && exec_path[0] != '\0') {
         if (!auth_usecase_is_instance_admin(ctx->pool, ctx->user_id)) {
             csilk_json_free(sk);
-            return ai_tool_json_error("Forbidden: L3 技能脚本执行仅限管理员", 1004);
+            return ai_tool_json_error("Forbidden: L3 skill script execution is restricted to administrators", 1004);
         }
 
         const char*   sname = (resolved_name && resolved_name[0]) ? resolved_name : skill_name;
@@ -99,17 +99,17 @@ exec_use_skill(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_
         char summary[256];
         snprintf(summary,
                  sizeof(summary),
-                 "L3 技能 #%lld · %s (%s)",
+                 "L3 skill #%lld - %s (%s)",
                  (long long)id,
                  sname,
                  exec_path);
 
         csilk_json_t* details = csilk_json_array();
-        ai_tool_detail_add(details, "技能名称", sname, false);
-        ai_tool_detail_add(details, "脚本路径", exec_path, false);
+        ai_tool_detail_add(details, "Skill name", sname, false);
+        ai_tool_detail_add(details, "Script path", exec_path, false);
         ai_tool_detail_add(
-            details, "工作根目录", (exec_root && exec_root[0]) ? exec_root : "—", false);
-        ai_tool_detail_add(details, "运行参数", sargs[0] ? sargs : "（无）", false);
+            details, "Working root directory", (exec_root && exec_root[0]) ? exec_root : "—", false);
+        ai_tool_detail_add(details, "Runtime arguments", sargs[0] ? sargs : "(none)", false);
 
         csilk_json_t* extra = csilk_json_object();
         csilk_json_add_string(extra, "operation", "execute");
@@ -118,7 +118,7 @@ exec_use_skill(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_
         csilk_json_add_string(extra, "target_summary", summary);
         csilk_json_add_array(extra, "target_details", details);
         csilk_json_add_string(
-            extra, "danger_warning", "即将以受限沙箱模式执行本地 L3 技能脚本，请核对参数安全");
+            extra, "danger_warning", "About to execute a local L3 skill script in a restricted sandbox; please verify parameter safety");
         csilk_json_add_bool(extra, "requires_confirmation", true);
 
         csilk_json_free(sk);
@@ -154,7 +154,7 @@ exec_confirm_l3_skill(const ai_tool_t* tool, const ai_tool_context_t* ctx, const
     }
 
     if (!auth_usecase_is_instance_admin(ctx->pool, ctx->user_id)) {
-        return ai_tool_json_error("Forbidden: L3 技能脚本执行仅限管理员", 1004);
+        return ai_tool_json_error("Forbidden: L3 skill script execution is restricted to administrators", 1004);
     }
 
     int64_t     skill_id = args ? (int64_t)db_get_num(args, "skill_id") : 0;
@@ -170,7 +170,7 @@ exec_confirm_l3_skill(const ai_tool_t* tool, const ai_tool_context_t* ctx, const
         if (sk_chk) {
             csilk_json_free(sk_chk);
         }
-        return ai_tool_json_error("Forbidden: 目标 L3 技能不存在或已禁用", 1004);
+        return ai_tool_json_error("Forbidden: target L3 skill does not exist or is disabled", 1004);
     }
     const char* cur_ep = csilk_json_get_string(sk_chk, "exec_path");
     const char* cur_er = csilk_json_get_string(sk_chk, "exec_root");
@@ -180,14 +180,14 @@ exec_confirm_l3_skill(const ai_tool_t* tool, const ai_tool_context_t* ctx, const
         prop_exec_root && strcmp(prop_exec_root, cur_er ? cur_er : "") != 0;
     csilk_json_free(sk_chk);
     if (ep_mismatch || er_mismatch) {
-        return ai_tool_json_error("Forbidden: 技能脚本配置已在确认前变更，请重新发起执行请求", 1004);
+        return ai_tool_json_error("Forbidden: skill script config changed before confirmation; please resubmit the execution request", 1004);
     }
 
     csilk_json_t* res = NULL;
     int           rc = skill_usecase_test_execute(
         ctx->pool, ctx->user_id, skill_id, (skill_args && skill_args[0]) ? skill_args : NULL, &res);
     if (rc == 1004) {
-        return ai_tool_json_error("Forbidden: L3 技能脚本执行仅限管理员", 1004);
+        return ai_tool_json_error("Forbidden: L3 skill script execution is restricted to administrators", 1004);
     }
     if (rc != 0 || !res) {
         return ai_tool_json_error("Failed to execute L3 skill", rc > 0 ? rc : 500);
@@ -244,7 +244,7 @@ static const ai_tool_spec_t s_skill_tool_specs[] = {
     {
         .name = "use_skill",
         .description =
-            "加载并调用已启用的领域专属技能（Agent Skill）：L2 技能直接返回规则指令；L3 脚本技能需生成高危确认卡片由管理员确认后在沙箱执行",
+            "Load and invoke an enabled domain-specific skill (Agent Skill): L2 skills return rule instructions directly; L3 script skills require generating a high-risk confirmation card for administrator approval before sandboxed execution",
         .permission = AI_PERM_READ,
         .risk = AI_RISK_LOW,
         .execute = exec_use_skill,
@@ -252,13 +252,13 @@ static const ai_tool_spec_t s_skill_tool_specs[] = {
         .params = {
             AI_TOOL_PARAM_REQ("skill_name",
                               "string",
-                              "要调用的技能名称（kebab-case）"),
-            AI_TOOL_PARAM("arguments", "string", "传递给技能的可选参数或上下文 JSON 字符串"),
+                              "Skill name to invoke (kebab-case)"),
+            AI_TOOL_PARAM("arguments", "string", "Optional arguments or context JSON string passed to the skill"),
         },
     },
     {
         .name = "confirm_l3_skill",
-        .description = "确认并在沙箱内执行管理员 L3 技能脚本（校验确认令牌与管理员权限）",
+        .description = "Confirm and execute an administrator L3 skill script in the sandbox (verifies confirmation token and admin privileges)",
         .action_type = "execute_l3_skill",
         .permission = AI_PERM_SENSITIVE,
         .risk = AI_RISK_CRITICAL,
@@ -268,17 +268,17 @@ static const ai_tool_spec_t s_skill_tool_specs[] = {
         .execute = exec_confirm_l3_skill,
         .param_count = 6,
         .params = {
-            AI_TOOL_PARAM_REQ("skill_id", "integer", "技能 ID"),
-            AI_TOOL_PARAM("skill_name", "string", "技能名称"),
-            AI_TOOL_PARAM("exec_path", "string", "绑定脚本路径"),
-            AI_TOOL_PARAM("exec_root", "string", "绑定工作根目录"),
-            AI_TOOL_PARAM("arguments", "string", "脚本参数"),
-            AI_TOOL_PARAM_REQ("draft_token", "string", "防伪确认令牌"),
+            AI_TOOL_PARAM_REQ("skill_id", "integer", "Skill ID"),
+            AI_TOOL_PARAM("skill_name", "string", "Skill name"),
+            AI_TOOL_PARAM("exec_path", "string", "Bound script path"),
+            AI_TOOL_PARAM("exec_root", "string", "Bound working root directory"),
+            AI_TOOL_PARAM("arguments", "string", "Script arguments"),
+            AI_TOOL_PARAM_REQ("draft_token", "string", "Anti-forgery confirmation token"),
         },
     },
     {
         .name = "list_skills",
-        .description = "列出当前用户已启用的所有 AI 专属技能及其描述和分类",
+        .description = "List all enabled AI-specific skills of the current user with their descriptions and categories",
         .permission = AI_PERM_READ,
         .risk = AI_RISK_LOW,
         .execute = exec_list_skills,

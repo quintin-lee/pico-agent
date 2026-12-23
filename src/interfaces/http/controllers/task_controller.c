@@ -36,7 +36,7 @@ api_tasks_list(csilk_ctx_t* c)
     if ((!ps_str || !ps_str[0]) && lim_str && lim_str[0]) {
         int64_t limit = parse_query_int_strict(lim_str, -1);
         if (limit <= 0) {
-            respond_bad_request(c, "无效的 limit 参数");
+            respond_bad_request(c, "Invalid limit parameter");
             return;
         }
         page_size = (limit > 500) ? 500 : limit;
@@ -59,7 +59,7 @@ api_tasks_get(csilk_ctx_t* c)
     const char* id_str = csilk_ctx_get_param(c, "id");
     int64_t     task_id = parse_query_int_strict(id_str, -1);
     if (task_id <= 0) {
-        respond_bad_request(c, "缺少或无效的 task_id");
+        respond_bad_request(c, "Missing or invalid task_id");
         return;
     }
 

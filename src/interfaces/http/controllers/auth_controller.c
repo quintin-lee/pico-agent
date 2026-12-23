@@ -14,7 +14,7 @@ api_auth_register(csilk_ctx_t* c)
 {
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -43,7 +43,7 @@ api_auth_login(csilk_ctx_t* c)
 {
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -123,7 +123,7 @@ api_auth_change_password(csilk_ctx_t* c)
 
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -141,7 +141,7 @@ api_auth_change_password(csilk_ctx_t* c)
         jwt_middleware_invalidate_user(user_id);
         csilk_json_t* resp = csilk_json_object();
         csilk_json_add_number(resp, "code", 0);
-        csilk_json_add_string(resp, "message", "密码修改成功");
+        csilk_json_add_string(resp, "message", "Password changed successfully");
         respond_ok(c, resp);
     } else {
         respond_error(c, res.code ? res.code : 1002, res.message);
@@ -196,7 +196,7 @@ api_auth_2fa_enable(csilk_ctx_t* c)
 
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -254,7 +254,7 @@ api_auth_2fa_verify_login(csilk_ctx_t* c)
 {
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -296,7 +296,7 @@ api_auth_oauth_callback(csilk_ctx_t* c)
 {
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "无效的 JSON 数据");
+        respond_bad_request(c, "Invalid JSON data");
         return;
     }
 
@@ -336,7 +336,7 @@ api_auth_mobile_biometric_register(csilk_ctx_t* c)
 
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -364,7 +364,7 @@ api_auth_mobile_refresh(csilk_ctx_t* c)
 {
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -438,7 +438,7 @@ api_auth_device_ticket_exchange(csilk_ctx_t* c)
 {
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -466,7 +466,7 @@ api_auth_refresh(csilk_ctx_t* c)
 {
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -516,7 +516,7 @@ api_auth_device_revoke(csilk_ctx_t* c)
 
     int64_t id = parse_query_int_strict(csilk_ctx_get_param(c, "id"), -1);
     if (id <= 0) {
-        respond_bad_request(c, "缺少或无效的 id");
+        respond_bad_request(c, "Missing or invalid id");
         return;
     }
 

@@ -1,14 +1,14 @@
 /**
  * @file mcp_bridge.c
- * @brief MCP 远端工具桥接层实现 — M2
+ * @brief MCP remote tool bridge layer implementation - M2
  *
- * 三条入口：
- *  1. mcp_bridge_merge_tools：内置工具 + 当前用户已启用 MCP 缓存工具合并为
- *     一个堆分配 csilk_ai_tool_t* 数组（loop.c step4 喂 LLM）。
- *  2. mcp_bridge_dispatch：dispatcher 对 "mcp__<id>__<tool>"（兼容旧 "mcp:<id>:<tool>"）前缀路由目标，
- *     完整 R-MCP 策略 + 远端调用 + 审计。
- *  3. mcp_bridge_refresh_server：controller /test + /refresh 实装，
- *     initialize + tools/list 回写缓存 + discovered_at。
+ * Three entry points:
+ *  1. mcp_bridge_merge_tools: merges built-in tools + the current user's enabled MCP cached tools into
+ *     one heap-allocated csilk_ai_tool_t* array (fed to the LLM at loop.c step4).
+ *  2. mcp_bridge_dispatch: dispatcher's routing target for "mcp__<id>__<tool>" (compatible with legacy
+ *     "mcp:<id>:<tool>") prefixes, performing full R-MCP policy + remote call + audit.
+ *  3. mcp_bridge_refresh_server: controller /test + /refresh implementation,
+ *     initialize + tools/list writing back cache + discovered_at.
  */
 
 #include "services/ai/tools/mcp/mcp_bridge.h"
@@ -32,17 +32,17 @@
 #include <strings.h>
 #include <time.h>
 
-/* 单个远端工具 description 最大长度（与 entity description[512] 对齐，截断 511） */
+/* Max length of a single remote tool description (aligned with entity description[512], truncated to 511) */
 #define MF_MCP_TOOL_DESC_MAX 512
 
-/* 远端 input_schema 最大长度（与 entity input_schema[16384] 对齐） */
+/* Max length of a remote input_schema (aligned with entity input_schema[16384]) */
 #define MF_MCP_TOOL_SCHEMA_MAX 16384
 
 /* ================================================================== */
-/* MCP 专属限频（设计 §5 rate_limited / §9 PICO_AGENT_MCP_RATE_PER_MIN）
- * 独立于 ai_policy 的全局 60/分 LRU，按 user_id 维度 + 独立上限。
- * 复用共享组件 ai_rate_limit_t（services/ai/policy/rate_limit.h），
- * 两者职责边界见该头文件注释，勿合并为同一实例。 */
+/* MCP-specific rate limiter (design section 5 rate_limited / section 9 PICO_AGENT_MCP_RATE_PER_MIN)
+ * independent of ai_policy's global 60/min LRU, keyed by user_id with its own limit.
+ * Reuses the shared component ai_rate_limit_t (services/ai/policy/rate_limit.h);
+ * see that header for the responsibility boundary, do not merge into one instance. */
 ai_rate_limit_t* s_mcp_rate_limit = NULL;
 pthread_mutex_t  s_mcp_rate_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -56,13 +56,13 @@ mcp_bridge_merge_tools(csilk_db_pool_t* pool, int64_t user_id, size_t* out_count
     }
     *out_count = 0;
 
-    /* 1) 内置工具静态数组（不计入合并堆，但需拷入 merged 数组供统一释放） */
+    /* 1) Static array of built-in tools (not counted in merged heap, but copied into merged array for unified freeing) */
     size_t                 builtin_count = 0;
     const csilk_ai_tool_t* builtin = ai_tool_get_csilk_definitions(&builtin_count);
-    size_t                 off = 0; /* 已填充条目数；oom 回滚边界 */
+    size_t                 off = 0; /* Number of filled entries; OOM rollback boundary */
 
-    /* 2) 加载当前用户已启用 MCP 服务器的工具缓存（JOIN mcp_server enabled=1），
-       并按缓存 TTL 过滤过期工具（设计 §9 PICO_AGENT_MCP_CACHE_TTL）。 */
+    /* 2) Load tool cache of the current user's enabled MCP servers (JOIN mcp_server enabled=1),
+       and filter out expired tools by cache TTL (design section 9 PICO_AGENT_MCP_CACHE_TTL). */
     mf_mcp_server_tool_t* cached = NULL;
     size_t                cached_count = 0;
     if (pool && user_id > 0) {
@@ -73,7 +73,7 @@ mcp_bridge_merge_tools(csilk_db_pool_t* pool, int64_t user_id, size_t* out_count
         }
     }
 
-    /* 2b) TTL 过滤：构建非过期条目子集（紧凑复制进 kept），原 cached 释放 */
+    /* 2b) TTL filtering: build a compact subset of non-expired entries into kept, free original cached */
     int ttl = mf_mcp_config_cache_ttl_sec();
     if (cached && cached_count > 0 && ttl > 0) {
         mf_mcp_server_tool_t* kept =
@@ -85,7 +85,7 @@ mcp_bridge_merge_tools(csilk_db_pool_t* pool, int64_t user_id, size_t* out_count
                     kept[kept_count++] = cached[i];
                 }
             }
-            free(cached); /* 释放原列表，kept 接管非过期条目 */
+            free(cached); /* Free the original list; kept takes over the non-expired entries */
             cached = kept;
             cached_count = kept_count;
         }
@@ -109,8 +109,8 @@ mcp_bridge_merge_tools(csilk_db_pool_t* pool, int64_t user_id, size_t* out_count
         return NULL;
     }
 
-    /* 3a) 深度拷贝内置条目（name/description 堆串，parameters_json 深拷贝 schema），
-     *     使 merged 数组所有条目内指针统一为堆分配，free_merged 可安全统一释放 */
+    /* 3a) Deep-copy built-in entries (name/description heap strings, parameters_json deep-copied schema),
+     *     so all pointers inside merged entries are uniformly heap-allocated and free_merged can free them safely */
     for (size_t i = 0; i < builtin_count; i++) {
         char* bname =
             (char*)calloc(1, strlen(builtin[i].function.name ? builtin[i].function.name : "") + 1);
@@ -127,9 +127,9 @@ mcp_bridge_merge_tools(csilk_db_pool_t* pool, int64_t user_id, size_t* out_count
         if (bdesc) {
             strcpy(bdesc, builtin[i].function.description ? builtin[i].function.description : "");
         }
-        /* csilk_json_copy 对 immutable JSON (u.ival 非 NULL, u.raw 为 NULL)
-           因 !v->u.raw 检查而返回 NULL，导致 LLM 收不到 schema。
-           改为 serialize→parse 深拷贝，确保 parameters_json 始终可用。 */
+        /* csilk_json_copy returns NULL for immutable JSON (u.ival non-NULL, u.raw NULL)
+            due to the !v->u.raw check, causing the LLM to receive no schema.
+            Use serialize->parse deep copy instead to guarantee parameters_json is always available. */
         csilk_json_t* bparams = NULL;
         if (builtin[i].function.parameters_json) {
             size_t blen = 0;
@@ -140,7 +140,7 @@ mcp_bridge_merge_tools(csilk_db_pool_t* pool, int64_t user_id, size_t* out_count
                 free(bstr);
             }
             if (!bparams) {
-                bparams = csilk_json_object(); /* 序列化/解析失败退化为空 schema */
+                bparams = csilk_json_object(); /* Fall back to an empty schema on serialization/parse failure */
             }
         }
         merged[off] = (csilk_ai_tool_t){
@@ -155,12 +155,12 @@ mcp_bridge_merge_tools(csilk_db_pool_t* pool, int64_t user_id, size_t* out_count
         off++;
     }
 
-    /* 3b) 追加 MCP 远端工具（name/description/parameters_json 均堆分配） */
+    /* 3b) Append MCP remote tools (name/description/parameters_json all heap-allocated) */
     for (size_t i = 0; i < cached_count; i++) {
         const mf_mcp_server_tool_t* t = &cached[i];
 
-        /* name 统一格式化为 LLM API 安全的 "mcp__<id>__<sanitized_tool>"（<=64 字符），
-           避免 DB 旧缓存里的冒号/非法字符触发 HTTP 400。 */
+        /* Format name uniformly as LLM-API-safe "mcp__<id>__<sanitized_tool>" (<=64 chars),
+            avoiding colons/illegal chars in legacy DB cache triggering HTTP 400. */
         char llm_name[MF_MCP_LLM_TOOL_NAME_MAX + 1];
         mf_mcp_format_qualified_name(
             t->server_id,
@@ -183,9 +183,9 @@ mcp_bridge_merge_tools(csilk_db_pool_t* pool, int64_t user_id, size_t* out_count
                  "%.511s",
                  t->description[0] ? t->description : "(MCP remote tool)");
 
-        /* parameters_json：input_schema 是 DB 行 JSON 的字符串标量（双引擎契约），
-           直接 parse 出的 yyjson_doc 与行文档无生命周期关系，可长期持有并由
-           mcp_bridge_free_merged 释放。避免先 free 再建空对象的二次分配。 */
+        /* parameters_json: input_schema is a string scalar of the DB row's JSON (dual-engine contract),
+            the directly parsed yyjson_doc has no lifetime relationship with the row doc and can be held
+            long-term and freed by mcp_bridge_free_merged. Avoids a double allocation of free-then-create-empty-object. */
         csilk_json_t* params = NULL;
         if (t->input_schema[0]) {
             params = csilk_json_parse(t->input_schema);
@@ -193,7 +193,7 @@ mcp_bridge_merge_tools(csilk_db_pool_t* pool, int64_t user_id, size_t* out_count
                 if (params) {
                     csilk_json_free(params);
                 }
-                params = csilk_json_object(); /* 解析失败或外部 $ref 退化为空 schema */
+                params = csilk_json_object(); /* Fall back to an empty schema on parse failure or external $ref */
             }
         } else {
             params = csilk_json_object();
@@ -218,7 +218,7 @@ mcp_bridge_merge_tools(csilk_db_pool_t* pool, int64_t user_id, size_t* out_count
     return merged;
 
 oom:
-    /* 部分成功回滚：释放已填充条目（0..off-1）的堆指针 + 数组本身 */
+    /* Partial-success rollback: free heap pointers of filled entries (0..off-1) + the array itself */
     for (size_t k = 0; k < off; k++) {
         free((void*)merged[k].function.name);
         free((void*)merged[k].function.description);
@@ -240,7 +240,7 @@ mcp_bridge_free_merged(const csilk_ai_tool_t* arr, size_t count)
     if (!arr || count == 0) {
         return;
     }
-    /* 数组内每条 name/description 为堆串、parameters_json 为堆 schema，统一深释放 */
+    /* Each name/description in the array is a heap string and parameters_json a heap schema; deep-free all uniformly */
     for (size_t i = 0; i < count; i++) {
         free((void*)arr[i].function.name);
         free((void*)arr[i].function.description);
@@ -252,13 +252,13 @@ mcp_bridge_free_merged(const csilk_ai_tool_t* arr, size_t count)
 }
 
 /* ================================================================== */
-/* dispatcher 路由目标：执行单个 "mcp__<id>__<tool>"（兼容旧 "mcp:<id>:<tool>"）调用 */
+/* dispatcher routing target: execute a single "mcp__<id>__<tool>" (compatible with legacy "mcp:<id>:<tool>") call */
 /* ================================================================== */
 
 char*
 mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const csilk_json_t* args)
 {
-    /* 1. 认证 */
+    /* 1. Authentication */
     if (!ctx || ctx->user_id <= 0) {
         return strdup("{\"error\":\"unauthorized: unauthenticated user context\"}");
     }
@@ -266,14 +266,14 @@ mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const c
         return strdup("{\"error\":\"missing tool name\"}");
     }
 
-    /* 2. 解析 qualified name */
+    /* 2. Parse the qualified name */
     int64_t server_id = 0;
     char    bare_tool[128] = {0};
     if (parse_mcp_qualified_name(tool_name, &server_id, bare_tool, sizeof(bare_tool)) != 0) {
         return strdup("{\"error\":\"malformed MCP tool name (expected mcp__<serverId>__<tool>)\"}");
     }
 
-    /* 3. 取服务器配置（校验归属 + enabled） */
+    /* 3. Get server config (validate ownership + enabled) */
     mf_mcp_server_t server;
     memset(&server, 0, sizeof(server));
     int find_rc = mf_mcp_server_repo_find_by_id(ctx->pool, ctx->user_id, server_id, &server);
@@ -291,7 +291,7 @@ mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const c
         return mcp_err_response("mcp_permission_denied", "stdio MCP server requires admin privilege");
     }
 
-    /* 4. R-MCP 策略评估：按缓存 risk_level + mutation 需求权限 */
+    /* 4. R-MCP policy evaluation: permission required by cached risk_level + mutation */
     mf_mcp_server_tool_t* cached = NULL;
     size_t                cached_count = 0;
     mf_mcp_server_tool_t* target = NULL;
@@ -314,7 +314,7 @@ mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const c
     }
     mf_mcp_server_tool_t anon = {0};
     if (!target) {
-        /* 缓存未命中/未知工具：保守按 high 风险 + mutation 处理并触发策略确认门槛 */
+        /* Cache miss / unknown tool: conservatively treat as high risk + mutation and trigger the policy confirmation threshold */
         anon.is_mutation = true;
         snprintf(anon.risk_level, sizeof(anon.risk_level), "%s", "high");
         target = &anon;
@@ -326,7 +326,7 @@ mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const c
         risk = risk < AI_RISK_MEDIUM ? AI_RISK_MEDIUM : risk;
     }
 
-    /* 权限校验（mutation 需 WRITE） */
+    /* Permission check (mutation requires WRITE) */
     if (perm > AI_PERM_READ && !(ctx->permissions & (1u << perm))) {
         if (cached) {
             mf_mcp_server_tool_repo_free_list(cached, cached_count);
@@ -334,8 +334,8 @@ mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const c
         return strdup("{\"error\":\"mcp_permission_denied: write permission required\"}");
     }
 
-    /* MCP 专属限频（设计 §5 rate_limited / §9 PICO_AGENT_MCP_RATE_PER_MIN）。
-       独立于 ai_policy 全局 60/分 LRU；超限返回结构化 mcp_rate_limited。 */
+    /* MCP-specific rate limit (design section 5 rate_limited / section 9 PICO_AGENT_MCP_RATE_PER_MIN).
+       Independent of ai_policy's global 60/min LRU; returns structured mcp_rate_limited on excess. */
     if (!mcp_rate_limit_check(ctx->user_id, mf_mcp_config_rate_per_min())) {
         if (cached) {
             mf_mcp_server_tool_repo_free_list(cached, cached_count);
@@ -343,7 +343,7 @@ mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const c
         return mcp_err_response("mcp_rate_limited", "MCP per-user rate limit exceeded");
     }
 
-    /* 统一策略引擎评估（限流 + 确认）；二道门只读，频次已由 loop 外层计入 */
+    /* Unified policy engine evaluation (rate limit + confirmation); second gate read-only, frequency already counted by outer loop */
     ai_policy_decision_t* decision =
         ai_policy_evaluate_ex(ctx->user_id, ctx->session_id, tool_name, args, risk, false);
     if (!decision || !decision->allowed) {
@@ -383,12 +383,12 @@ mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const c
         cached = NULL;
     }
 
-    /* 5. 协作式取消：用户取消对话时不发起远端调用 */
+    /* 5. Cooperative cancellation: do not make a remote call when the user cancels the conversation */
     if (ctx->cancel_token && *ctx->cancel_token) {
         return mcp_err_response("mcp_cancelled", "MCP tool call cancelled");
     }
 
-    /* 6. 获取客户端并握手（stdio 复用池内已 initialize 会话，池禁用/满退化 short-lived） */
+    /* 6. Acquire client and handshake (stdio reuses an initialized session in the pool; if pool disabled/full falls back to short-lived) */
     char             err[256] = {0};
     mf_mcp_client_t* c;
     int              pooled = 0;
@@ -398,7 +398,7 @@ mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const c
             const char* code = mcp_classify_error(err, server.transport);
             return mcp_err_response(code, err[0] ? err : "mcp stdio pool acquire failed");
         }
-        pooled = 1; /* 池条目：后续 release 而非 free */
+        pooled = 1; /* Pool entry: release later rather than free */
     } else {
         c = mf_mcp_client_new(&server);
         if (!c) {
@@ -411,7 +411,7 @@ mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const c
         }
     }
 
-    /* 序列化工具参数（args 为 NULL 时用局部空对象，serialize 不接管所有权须手动 free） */
+    /* Serialize tool arguments (use a local empty object when args is NULL; serialize does not take ownership so free manually) */
     char* args_str = NULL;
     if (args) {
         size_t args_len = 0;
@@ -434,7 +434,7 @@ mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const c
     mf_mcp_client_set_cancel_token(c, NULL);
     free(args_str);
     int call_failed = (result == NULL) || (err[0] != '\0');
-    /* stdio 池条目：成功归还复用，失败/超时直接销毁子进程防止响应错位；HTTP short-lived 直接 free */
+    /* stdio pool entry: return to pool on success, destroy child process directly on failure/timeout to prevent response mismatch; HTTP short-lived freed directly */
     if (pooled) {
         if (call_failed) {
             mf_mcp_stdio_pool_discard(c);
@@ -445,7 +445,7 @@ mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const c
         mf_mcp_client_free(c);
     }
 
-    /* 7. 审计归档 */
+    /* 7. Audit archive */
     bool              is_err = (result != NULL) && ai_tool_result_is_error(result);
     ai_audit_record_t audit = {
         .stage = AI_AUDIT_STAGE_EXECUTION,
@@ -461,7 +461,7 @@ mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const c
              (is_err || call_failed) ? "MCP tool call failed" : "MCP tool call succeeded");
     ai_audit_log(&audit);
 
-    /* 调用失败或空结果：产出结构化错误码供 LLM 区分失败类型（设计 §5） */
+    /* Call failure or empty result: produce a structured error code for the LLM to distinguish failure types (design section 5) */
     if (call_failed) {
         if (result) {
             free(result);
@@ -474,7 +474,7 @@ mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const c
 }
 
 /* ================================================================== */
-/* controller /test + /refresh 实装                                   */
+/* controller /test + /refresh implementation                                   */
 /* ================================================================== */
 
 int
@@ -494,7 +494,7 @@ mcp_bridge_refresh_server(
         return -1;
     }
 
-    /* 取服务器配置（校验归属） */
+    /* Get server config (validate ownership) */
     mf_mcp_server_t server;
     memset(&server, 0, sizeof(server));
     int find_rc = mf_mcp_server_repo_find_by_id(pool, user_id, server_id, &server);
@@ -518,7 +518,7 @@ mcp_bridge_refresh_server(
         return -1;
     }
 
-    /* 建立客户端 → initialize → tools/list */
+    /* Establish client -> initialize -> tools/list */
     mf_mcp_client_t* c = mf_mcp_client_new(&server);
     if (!c) {
         if (out_err) {
@@ -552,7 +552,7 @@ mcp_bridge_refresh_server(
         return -1;
     }
 
-    /* 回写缓存 + discovered_at */
+    /* Write back cache + discovered_at */
     int upsert_rc = mf_mcp_server_tool_repo_upsert(pool, user_id, server_id, tools, count);
     if (tools) {
         free(tools);
@@ -564,9 +564,9 @@ mcp_bridge_refresh_server(
         return -1;
     }
 
-    /* 更新服务器 discovered_at（失败不致命，工具缓存已成功） */
+    /* Update server discovered_at (non-fatal failure, tool cache already succeeded) */
     if (mf_mcp_server_repo_touch_discovered(pool, user_id, server_id) != 0) {
-        /* 非致命 */
+        /* Non-fatal */
     }
 
     if (out_count) {

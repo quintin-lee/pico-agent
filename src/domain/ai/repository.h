@@ -1,9 +1,9 @@
 /**
  * @file repository.h
- * @brief AI 域仓储契约接口 (Domain AI Repository Interface) — pico-agent 精简版
+ * @brief AI domain repository contract interface (Domain AI Repository Interface) - pico-agent compact edition
  *
- * 仅保留与 AI 会话/消息/草稿执行标记相关的通用契约；
- * 领域业务查询由各业务平台自行扩展。
+ * Only retains generic contracts related to AI sessions/messages/draft execution markers;
+ * domain-specific business queries are extended by each host platform.
  */
 
 #pragma once
@@ -14,7 +14,7 @@
 #include <stdint.h>
 
 /**
- * @brief 将包含 draft_token 的最近一条助手消息标记为已执行（content/tool_calls 状态改写）
- * @return 0 成功（含未找到消息的 no-op）；-1 参数错误
+ * @brief Mark the latest assistant message containing draft_token as executed (rewrites content/tool_calls status)
+ * @return 0 on success (including no-op when message not found); -1 on invalid parameters
  */
 int mf_ai_repo_mark_draft_executed(csilk_db_pool_t* pool, int64_t user_id, const char* draft_token);

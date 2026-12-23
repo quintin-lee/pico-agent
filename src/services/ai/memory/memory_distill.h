@@ -1,6 +1,6 @@
 /**
  * @file memory_distill.h
- * @brief 后台候选长期记忆异步提炼引擎（单连接 SQLite 线程安全：worker 只调 LLM，主线程串行落库为 candidate）
+ * @brief Background async distillation engine for candidate long-term memories (single-connection SQLite thread safety: worker only calls LLM, main thread serializes persistence as candidates)
  */
 #pragma once
 #include "common/pool_fwd.h"
@@ -18,34 +18,34 @@ void ai_memory_distill_pool_init(void);
 void ai_memory_distill_pool_shutdown(void);
 
 /**
- * @brief 主线程：将后台已提炼完成的候选记忆串行落库为 status='candidate'
+ * @brief Main thread: serially persist distilled candidate memories as status='candidate'
  */
 void ai_memory_distill_flush_pending(csilk_db_pool_t* pool);
 
 /**
- * @brief 解析 LLM 返回的候选记忆 JSON 数组（支持 markdown fenced JSON），最多返回 3 条有效结构化对象
- * @return 调用方负责 csilk_json_free；无有效条目返回 NULL
+ * @brief Parse the LLM-returned candidate memory JSON array (supports markdown fenced JSON), returning at most 3 valid structured objects
+ * @return caller must csilk_json_free; NULL when no valid entries
  */
 csilk_json_t* ai_memory_distill_parse_response(const char* raw_text);
 
 /**
- * @brief 主线程：快照会话近期消息与已有记忆，异步入队后台提炼候选长期记忆
- * @return 0 已入队或跳过，-1 参数非法/队列满
+ * @brief Main thread: snapshot a session's recent messages and existing memories, async-enqueue background distillation of candidate long-term memories
+ * @return 0 enqueued or skipped, -1 invalid parameters/queue full
  */
 int ai_memory_distill_enqueue_session(csilk_db_pool_t* pool, int64_t user_id, int64_t session_id);
 
 /**
- * @brief 对话完成后的轻量自动提炼触发器（消息数/间隔节流 + 偏好信号词检测）
+ * @brief Lightweight auto-distillation trigger after a conversation completes (message count/interval throttling + preference signal-word detection)
  */
 void ai_memory_distill_maybe_trigger(csilk_db_pool_t* pool, int64_t user_id, int64_t session_id);
 
 /**
- * @brief 重置自动提炼节流状态（仅供单元测试使用）
+ * @brief Reset auto-distillation throttle state (for unit tests only)
  */
 void ai_memory_distill_reset_throttle(void);
 
 /**
- * @brief 暂存一组解析后的候选记忆供 flush 测试使用（仅供单元测试使用；接管 items 所有权）
+ * @brief Stage a set of parsed candidate memories for flush tests (for unit tests only; takes ownership of items)
  */
 void ai_memory_distill_stage_test_items(int64_t       user_id,
                                         int64_t       session_id,

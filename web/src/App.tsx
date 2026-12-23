@@ -127,11 +127,11 @@ export default function App() {
         });
         setLoginNotice('');
         setAuthed(true);
-        pushToast('success', '已通过登录票据完成免密登录');
+        pushToast('success', 'Passwordless login completed via login ticket');
       } catch (err) {
         redeemedTicketsRef.current.delete(clean);
         const msg = err instanceof Error ? err.message : String(err);
-        pushToast('error', `票据登录失败：${msg}`);
+        pushToast('error', `Ticket login failed: ${msg}`);
         throw err;
       }
     },
@@ -211,7 +211,7 @@ export default function App() {
         if (cur !== null && list.length > 0 && !list.some((s) => s.id === cur)) {
           setSelectedId(null);
           setExternal([]);
-          pushToast('info', '当前会话已在其他设备删除');
+          pushToast('info', 'Current session was deleted on another device');
         }
       },
       onMessages: (sessionId, messages) => {
@@ -260,7 +260,7 @@ export default function App() {
     await setTokens(null);
     clearWorkspaceState();
     setLoginNotice('');
-    pushToast('info', '已退出当前设备');
+    pushToast('info', 'Signed out of the current device');
   }
 
   async function handleLogoutAll() {
@@ -268,14 +268,14 @@ export default function App() {
     await setTokens(null);
     clearWorkspaceState();
     setLoginNotice('');
-    pushToast('info', '已下线全部设备');
+    pushToast('info', 'Signed out of all devices');
   }
 
   if (!ready) {
     return (
       <div className="splash">
         <div className="spinner" aria-hidden="true" />
-        <span>正在启动 pico-agent...</span>
+        <span>Starting pico-agent...</span>
       </div>
     );
   }
@@ -300,13 +300,13 @@ export default function App() {
       <>
         {isTauri() && (
           <div className="local-entry-banner">
-            <span>桌面端可直接打开本地代码工作台（无需登录云端）</span>
+            <span>The desktop app can open the local coding workspace directly (no cloud login required)</span>
             <button
               type="button"
               className="btn-primary btn-sm"
               onClick={() => setLocalMode(true)}
             >
-              打开本地工作台
+               Open local workspace
             </button>
           </div>
         )}
@@ -377,7 +377,7 @@ export default function App() {
           className="floating-wb-switch btn-secondary btn-sm"
           onClick={() => setLocalMode(true)}
         >
-          本地工作台
+           Local workspace
         </button>
       )}
 

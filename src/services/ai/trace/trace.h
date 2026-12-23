@@ -6,12 +6,12 @@ extern "C" {
 #endif
 
 /**
- * @brief 创建并初始化一个 Trace 实例
+ * @brief Create and initialize a Trace instance
  */
 ai_trace_t* ai_trace_create(int64_t user_id, int64_t session_id);
 
 /**
- * @brief 销毁 Trace 实例
+ * @brief Destroy a Trace instance
  */
 void ai_trace_destroy(ai_trace_t* trace);
 

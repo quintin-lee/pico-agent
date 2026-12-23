@@ -16,7 +16,7 @@ typedef struct {
     bool    is_topic;
     char*   text;
     int     completion_tokens;
-    time_t  created_at; /* 用于 LRU 替换最旧的一项 */
+    time_t  created_at; /* Used by LRU to replace the oldest item */
 } summary_pending_t;
 
 static summary_pending_t s_pending[SUMMARY_PENDING_SLOTS];
@@ -49,7 +49,7 @@ static summary_inflight_t s_inflight[SUMMARY_INFLIGHT_SLOTS];
 static size_t             s_inflight_head = 0;
 static pthread_mutex_t    s_inflight_lock = PTHREAD_MUTEX_INITIALIZER;
 
-/* 取 slot：命中同 session 则标记 found_existing；否则优先扫描空闲槽位。 */
+/* Get a slot: if the same session hits, mark found_existing; otherwise prefer scanning for a free slot. */
 size_t
 ai_summary_internal_inflight_acquire(int64_t session_id, int* found_existing)
 {
@@ -88,8 +88,8 @@ ai_summary_internal_inflight_release(size_t idx)
     pthread_mutex_unlock(&s_inflight_lock);
 }
 
-/* worker 线程：暂存生成的摘要。不触库——与请求线程共享的 csilk 单连接 SQLite
- * 池无法跨线程安全读写，落库职责统一交回主线程（ai_summary_flush_pending）。 */
+/* Worker thread: stage the generated summary. Does not touch the DB - the csilk single-connection SQLite pool shared
+ * with the request thread cannot be safely read/written across threads, so persistence is handed back to the main thread (ai_summary_flush_pending). */
 static void
 summary_stage_result(int64_t     session_id,
                      int64_t     user_id,
@@ -108,7 +108,7 @@ summary_stage_result(int64_t     session_id,
     size_t slot = SUMMARY_PENDING_SLOTS;
     for (size_t i = 0; i < SUMMARY_PENDING_SLOTS; i++) {
         if (s_pending[i].text && s_pending[i].session_id == session_id) {
-            free(s_pending[i].text); /* 同会话旧暂存被新结果覆盖 */
+            free(s_pending[i].text); /* Old staged result for the same session is overwritten by the new one */
             slot = i;
             break;
         }
@@ -122,7 +122,7 @@ summary_stage_result(int64_t     session_id,
         }
     }
     if (slot == SUMMARY_PENDING_SLOTS) {
-        /* 槽位全满：LRU 替换最旧的一项 */
+        /* All slots full: LRU replaces the oldest item */
         size_t oldest = 0;
         time_t oldest_time = s_pending[0].created_at;
         for (size_t i = 1; i < SUMMARY_PENDING_SLOTS; i++) {
@@ -191,7 +191,7 @@ flush_staged_summary_entry(csilk_db_pool_t* pool,
     free(text);
 }
 
-/* 主线程：把该会话暂存的摘要串行落库（应在每次读取摘要/触发摘要前调用）。 */
+/* Main thread: serially persist the staged summary for a session (should be called before reading/triggering summaries). */
 void
 ai_summary_flush_pending(csilk_db_pool_t* pool, int64_t session_id)
 {
@@ -268,8 +268,8 @@ ai_summary_internal_task_destroy(summary_task_t* task)
 static void
 summary_worker(summary_task_t* task)
 {
-    /* worker 全程不触库：历史读取与 prompt 构建已由触发线程完成
-       （task->user_prompt），结果经 summary_stage_result 暂存、由主线程落库。 */
+    /* Worker never touches the DB: history reading and prompt construction were done by the triggering thread
+       (task->user_prompt); results are staged via summary_stage_result and persisted by the main thread. */
     csilk_ai_t* inst =
         csilk_ai_new(task->dname, task->api_key, task->base_url[0] ? task->base_url : NULL);
     explicit_bzero(task->api_key, sizeof(task->api_key));
@@ -280,7 +280,7 @@ summary_worker(summary_task_t* task)
     }
 
     csilk_ai_message_t messages[2] = {
-        {.role = "system", .content = "你是对话摘要助手，负责将长对话浓缩为简洁摘要。"},
+        {.role = "system", .content = "You are a conversation summarization assistant, responsible for condensing long conversations into concise summaries."},
         {.role = "user",   .content = task->user_prompt                               },
     };
     int max_out = task->is_topic ? SUMMARY_TOPIC_MAX_OUTPUT_TOKENS : SUMMARY_MAX_OUTPUT_TOKENS;
@@ -297,7 +297,7 @@ summary_worker(summary_task_t* task)
     int                      rc = csilk_ai_chat(inst, &req, &res);
 
     if (rc == 0 && res.content && res.content[0]) {
-        /* 不在此触库（与请求线程共享 csilk 单连接）：暂存结果待主线程落库 */
+        /* Do not touch the DB here (shares csilk single connection with the request thread): stage the result for main-thread persistence */
         summary_stage_result(task->session_id,
                              task->user_id,
                              res.content,
@@ -313,7 +313,7 @@ summary_worker(summary_task_t* task)
     csilk_ai_chat_response_free(&res);
     csilk_ai_free(inst);
     free(task->user_prompt);
-    /* 释放 in-flight 槽位后再销毁 task */
+    /* Release the in-flight slot before destroying the task */
     ai_summary_internal_inflight_release(task->inflight_idx);
     free(task);
 }
@@ -390,7 +390,7 @@ ai_summary_pool_shutdown(void)
     }
 
     pthread_mutex_lock(&s_pool.lock);
-    /* 清空任务队列中的任务 */
+    /* Clear tasks in the task queue */
     while (s_pool.count > 0) {
         summary_task_t* task = s_pool.queue[s_pool.head];
         s_pool.head = (s_pool.head + 1) % SUMMARY_QUEUE_CAP;
@@ -403,7 +403,7 @@ ai_summary_pool_shutdown(void)
     s_pool.initialized = false;
     pthread_mutex_unlock(&s_pool.lock);
 
-    /* 清空 pending 暂存槽中的未落库文本与节流表 */
+    /* Clear unpersisted text in pending staging slots and the throttle table */
     pthread_mutex_lock(&s_pending_lock);
     for (size_t i = 0; i < SUMMARY_PENDING_SLOTS; i++) {
         if (s_pending[i].text) {

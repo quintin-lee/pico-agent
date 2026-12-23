@@ -11,51 +11,51 @@ extern "C" {
 #endif
 
 typedef struct {
-    double single_amount_limit;      /**< 单笔最高金额上限（超过则硬拦截，默认 500,000） */
-    double large_amount_threshold;   /**< 大额临界值（超过则自动升至 CRITICAL 风险，默认 50,000） */
-    int    max_frequency_per_minute; /**< 每分钟最高调用频次限制（默认 60 次/分） */
-    bool   enforce_confirmation;     /**< 是否强制所有变更操作需要二次确认 */
+    double single_amount_limit;      /**< single-transaction maximum amount (hard block above, default 500,000) */
+    double large_amount_threshold;   /**< large-amount threshold (auto-escalates to CRITICAL risk above, default 50,000) */
+    int    max_frequency_per_minute; /**< maximum call frequency per minute (default 60/min) */
+    bool   enforce_confirmation;     /**< whether all mutating operations require secondary confirmation */
 } ai_policy_rules_t;
 
 typedef struct {
-    bool                     allowed;               /**< 策略是否放行 */
-    bool                     requires_confirmation; /**< 是否需要确认 */
-    ai_risk_level_t          risk_level;            /**< 综合评估风险等级 */
-    ai_permission_level_t    perm_level;            /**< 工具所需权限 */
-    ai_confirmation_draft_t* draft;                 /**< 若需确认，生成对应的草案对象 */
-    char                     reason[256];           /**< 放行或拦截的详细原因 */
+    bool                     allowed;               /**< whether policy allows the operation */
+    bool                     requires_confirmation; /**< whether confirmation is required */
+    ai_risk_level_t          risk_level;            /**< overall assessed risk level */
+    ai_permission_level_t    perm_level;            /**< permission required by the tool */
+    ai_confirmation_draft_t* draft;                 /**< draft object generated when confirmation is required */
+    char                     reason[256];           /**< detailed reason for allowance or block */
 } ai_policy_decision_t;
 
 /**
- * @brief 获取全局默认策略规则
+ * @brief Get the global default policy rules
  */
 ai_policy_rules_t ai_policy_get_default_rules(void);
 
 /**
- * @brief 设置自定义全局策略规则（用于运行时微调或测试）
+ * @brief Set custom global policy rules (for runtime tuning or tests)
  */
 void ai_policy_set_rules(const ai_policy_rules_t* rules);
 
 /**
- * @brief 重置用户频次计数器（主要用于单元测试）
+ * @brief Reset a user's frequency counter (mainly for unit tests)
  */
 void ai_policy_reset_frequency_limits(void);
 
 /**
- * @brief 执行完整的安全策略综合评估 (Authentication → Authorization → Policy → Risk → Confirmation)
+ * @brief Execute full security policy evaluation (Authentication -> Authorization -> Policy -> Risk -> Confirmation)
  *
- * 检查项包括：
- * 1. 认证状态 (user_id > 0)
- * 2. 授权权限 (user_role vs tool permission)
- * 3. 频次限流 (frequency rate limit)
- * 4. 金额风控 (amount limit & dynamic risk escalation)
- * 5. 二次确认要求 (confirmation requirement)
+ * Checks include:
+ * 1. Authentication status (user_id > 0)
+ * 2. Authorization (user_role vs tool permission)
+ * 3. Frequency rate limit
+ * 4. Amount limit & dynamic risk escalation
+ * 5. Secondary confirmation requirement
  *
- * @param user_id 用户 ID
- * @param session_id 会话 ID
- * @param tool_name 目标工具名称
- * @param args 参数对象
- * @return ai_policy_decision_t* 策略决策对象（调用方通过 ai_policy_decision_free 释放）
+ * @param user_id user ID
+ * @param session_id session ID
+ * @param tool_name target tool name
+ * @param args arguments object
+ * @return ai_policy_decision_t* policy decision object (caller releases via ai_policy_decision_free)
  */
 ai_policy_decision_t* ai_policy_evaluate(int64_t             user_id,
                                          int64_t             session_id,
@@ -71,7 +71,7 @@ ai_policy_decision_t* ai_policy_evaluate_ex(int64_t             user_id,
                                             bool                count);
 
 /**
- * @brief 释放策略决策对象
+ * @brief Free a policy decision object
  */
 void ai_policy_decision_free(ai_policy_decision_t* decision);
 

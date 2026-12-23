@@ -17,7 +17,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 
-/* 安全门禁：本地可执行脚本与 stdio 进程级 MCP 扩展仅实例管理员有权操作（防御普通用户 RCE） */
+/* Security gate: local executable scripts and stdio process-level MCP extensions are restricted to instance administrators (defends ordinary users from RCE) */
 #include "ai_mcp_controller_internal.h"
 
 void
@@ -31,13 +31,13 @@ api_ai_mcp_servers_update(csilk_ctx_t* c)
     const char* id_str = csilk_ctx_get_param(c, "id");
     int64_t     server_id = parse_query_int_strict(id_str, -1);
     if (server_id <= 0) {
-        respond_bad_request(c, "缺少或无效的 id");
+        respond_bad_request(c, "Missing or invalid id");
         return;
     }
 
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -85,11 +85,11 @@ api_ai_mcp_servers_update(csilk_ctx_t* c)
         respond_not_found(c);
     } else {
         respond_error(
-            c, res.code ? res.code : 500, res.message[0] ? res.message : "更新 MCP 服务器失败");
+            c, res.code ? res.code : 500, res.message[0] ? res.message : "Failed to update MCP server");
     }
 }
 
-/* 删除 MCP 服务器 */
+/* Delete MCP server */
 void
 api_ai_mcp_servers_delete(csilk_ctx_t* c)
 {
@@ -101,7 +101,7 @@ api_ai_mcp_servers_delete(csilk_ctx_t* c)
     const char* id_str = csilk_ctx_get_param(c, "id");
     int64_t     server_id = parse_query_int_strict(id_str, -1);
     if (server_id <= 0) {
-        respond_bad_request(c, "缺少或无效的 id");
+        respond_bad_request(c, "Missing or invalid id");
         return;
     }
 
@@ -119,11 +119,11 @@ api_ai_mcp_servers_delete(csilk_ctx_t* c)
         respond_not_found(c);
     } else {
         respond_error(
-            c, res.code ? res.code : 500, res.message[0] ? res.message : "删除 MCP 服务器失败");
+            c, res.code ? res.code : 500, res.message[0] ? res.message : "Failed to delete MCP server");
     }
 }
 
-/* 列表（含每个服务器的工具缓存数） */
+/* List (including each server's cached tool count) */
 void
 api_ai_mcp_servers_list(csilk_ctx_t* c)
 {
@@ -139,13 +139,13 @@ api_ai_mcp_servers_list(csilk_ctx_t* c)
     csilk_json_t* list = NULL;
     int64_t       total = 0;
     if (mf_mcp_usecase_list_paged(db_get_pool(), user_id, page, page_size, &list, &total) != 0) {
-        respond_error(c, 500, "查询 MCP 服务器列表失败");
+        respond_error(c, 500, "Failed to query MCP server list");
         return;
     }
     respond_page_ok(c, list ? list : csilk_json_array(), total, page, page_size);
 }
 
-/* 单个服务器 */
+/* Single server */
 void
 api_ai_mcp_servers_get(csilk_ctx_t* c)
 {
@@ -157,7 +157,7 @@ api_ai_mcp_servers_get(csilk_ctx_t* c)
     const char* id_str = csilk_ctx_get_param(c, "id");
     int64_t     id = parse_query_int_strict(id_str, -1);
     if (id <= 0) {
-        respond_bad_request(c, "缺少或无效的 id");
+        respond_bad_request(c, "Missing or invalid id");
         return;
     }
 
@@ -168,13 +168,13 @@ api_ai_mcp_servers_get(csilk_ctx_t* c)
         return;
     }
     if (rc != 0 || !obj) {
-        respond_error(c, 500, "查询 MCP 服务器失败");
+        respond_error(c, 500, "Failed to query MCP server");
         return;
     }
     respond_ok(c, obj);
 }
 
-/* 读取某服务器已缓存的工具（不重拉） */
+/* Read a server's cached tools (without refetching) */
 void
 api_ai_mcp_servers_tools(csilk_ctx_t* c)
 {
@@ -186,13 +186,13 @@ api_ai_mcp_servers_tools(csilk_ctx_t* c)
     const char* id_str = csilk_ctx_get_param(c, "id");
     int64_t     id = parse_query_int_strict(id_str, -1);
     if (id <= 0) {
-        respond_bad_request(c, "缺少或无效的 id");
+        respond_bad_request(c, "Missing or invalid id");
         return;
     }
 
     csilk_json_t* list = NULL;
     if (mf_mcp_usecase_tools(db_get_pool(), user_id, id, &list) != 0) {
-        respond_error(c, 500, "查询 MCP 工具失败");
+        respond_error(c, 500, "Failed to query MCP tools");
         return;
     }
     respond_ok(c, list ? list : csilk_json_array());
@@ -213,11 +213,11 @@ mcp_refresh_task_fn(csilk_db_pool_t*   pool,
 {
     mcp_refresh_task_arg_t* targ = (mcp_refresh_task_arg_t*)arg;
     if (!targ || targ->server_id <= 0) {
-        snprintf(err_buf, err_cap, "参数错误");
+        snprintf(err_buf, err_cap, "Invalid parameter");
         return -1;
     }
 
-    mf_async_task_update_progress(pool, task_id, 20, "正在连接并探活 MCP 服务器");
+    mf_async_task_update_progress(pool, task_id, 20, "Connecting to and probing MCP server");
 
     size_t tool_count = 0;
     char*  err = NULL;
@@ -228,7 +228,7 @@ mcp_refresh_task_fn(csilk_db_pool_t*   pool,
     csilk_json_add_int(data, "server_id", targ->server_id);
     if (rc != 0) {
         if (err_buf && err_cap > 0) {
-            snprintf(err_buf, err_cap, "%s", err ? err : "MCP 服务器连接或刷新失败");
+            snprintf(err_buf, err_cap, "%s", err ? err : "MCP server connection or refresh failed");
         }
         csilk_json_add_bool(data, "success", false);
         csilk_json_add_string(data, "status", "failed");
@@ -249,7 +249,7 @@ mcp_refresh_task_fn(csilk_db_pool_t*   pool,
     return rc != 0 ? -1 : 0;
 }
 
-/* 探活 / 强制重拉：校验归属后投递异步后台任务 */
+/* Probe / forced refetch: validate ownership then enqueue an async background task */
 static void
 mcp_server_refresh_enqueue(csilk_ctx_t* c, int64_t user_id, int64_t server_id)
 {
@@ -266,7 +266,7 @@ mcp_server_refresh_enqueue(csilk_ctx_t* c, int64_t user_id, int64_t server_id)
 
     mcp_refresh_task_arg_t* arg = calloc(1, sizeof(*arg));
     if (!arg) {
-        respond_error(c, 500, "内存不足");
+        respond_error(c, 500, "Out of memory");
         return;
     }
     arg->server_id = server_id;
@@ -279,13 +279,13 @@ mcp_server_refresh_enqueue(csilk_ctx_t* c, int64_t user_id, int64_t server_id)
                                            user_id,
                                            "mcp_server_refresh",
                                            dedupe_key,
-                                           "正在排队探活并刷新 MCP 工具列表",
+                                           "Queued probe and MCP tool list refresh",
                                            mcp_refresh_task_fn,
                                            arg,
                                            free,
                                            &deduplicated);
     if (task_id <= 0) {
-        respond_error(c, 500, "提交异步 MCP 探活任务失败");
+        respond_error(c, 500, "Failed to submit async MCP probe task");
         return;
     }
 
@@ -302,7 +302,7 @@ api_ai_mcp_servers_test(csilk_ctx_t* c)
     const char* id_str = csilk_ctx_get_param(c, "id");
     int64_t     id = parse_query_int_strict(id_str, -1);
     if (id <= 0) {
-        respond_bad_request(c, "缺少或无效的 id");
+        respond_bad_request(c, "Missing or invalid id");
         return;
     }
     mcp_server_refresh_enqueue(c, user_id, id);
@@ -318,14 +318,14 @@ api_ai_mcp_servers_refresh(csilk_ctx_t* c)
     const char* id_str = csilk_ctx_get_param(c, "id");
     int64_t     id = parse_query_int_strict(id_str, -1);
     if (id <= 0) {
-        respond_bad_request(c, "缺少或无效的 id");
+        respond_bad_request(c, "Missing or invalid id");
         return;
     }
     mcp_server_refresh_enqueue(c, user_id, id);
 }
 
 /* -------------------------------------------------------------------------- */
-/* Stdio 脚本上传与管理接口                                                    */
+/* Stdio script upload and management endpoint                                                    */
 /* -------------------------------------------------------------------------- */
 
 _Thread_local static char*  g_script_filename = NULL;
@@ -347,7 +347,7 @@ script_part_handler(csilk_multipart_part_t* part)
         static const size_t MAX_SCRIPT_BYTES = 5U * 1024U * 1024U;
         if (part->data_len > MAX_SCRIPT_BYTES ||
             g_script_data_len > MAX_SCRIPT_BYTES - part->data_len) {
-            /* 拒收而非静默丢块：否则文件被截断落盘却返回成功 */
+            /* Reject rather than silently drop chunks: otherwise a truncated file would be written to disk yet report success */
             g_script_overflow = true;
             return;
         }
@@ -461,7 +461,7 @@ api_ai_mcp_scripts_upload(csilk_ctx_t* c)
         g_script_data_len = 0;
         g_script_data_cap = 0;
         g_script_overflow = false;
-        respond_error(c, 413, "脚本超过 5MB 上限");
+        respond_error(c, 413, "Script exceeds the 5MB limit");
         return;
     }
 
@@ -472,7 +472,7 @@ api_ai_mcp_scripts_upload(csilk_ctx_t* c)
         g_script_data = NULL;
         g_script_data_len = 0;
         g_script_data_cap = 0;
-        respond_bad_request(c, "未接收到有效脚本文件内容");
+        respond_bad_request(c, "No valid script file content received");
         return;
     }
 
@@ -485,11 +485,11 @@ api_ai_mcp_scripts_upload(csilk_ctx_t* c)
         g_script_data = NULL;
         g_script_data_len = 0;
         g_script_data_cap = 0;
-        respond_bad_request(c, "非法脚本类型，仅支持 .py, .js, .mjs, .sh");
+        respond_bad_request(c, "Invalid script type; only .py, .js, .mjs, .sh are supported");
         return;
     }
 
-    /* 确保存储目录存在 */
+    /* Ensure the storage directory exists */
     mkdir("./data", 0755);
     mkdir("./data/mcp_scripts", 0755);
     char user_dir[512];
@@ -509,7 +509,7 @@ api_ai_mcp_scripts_upload(csilk_ctx_t* c)
         g_script_data = NULL;
         g_script_data_len = 0;
         g_script_data_cap = 0;
-        respond_error(c, 500, "脚本路径过长");
+        respond_error(c, 500, "Script path is too long");
         return;
     }
 
@@ -521,7 +521,7 @@ api_ai_mcp_scripts_upload(csilk_ctx_t* c)
         g_script_data = NULL;
         g_script_data_len = 0;
         g_script_data_cap = 0;
-        respond_error(c, 500, "保存脚本文件失败");
+        respond_error(c, 500, "Failed to save script file");
         return;
     }
     size_t written = fwrite(g_script_data, 1, g_script_data_len, fp);
@@ -534,7 +534,7 @@ api_ai_mcp_scripts_upload(csilk_ctx_t* c)
         g_script_data = NULL;
         g_script_data_len = 0;
         g_script_data_cap = 0;
-        respond_error(c, 500, "保存脚本文件失败");
+        respond_error(c, 500, "Failed to save script file");
         return;
     }
     chmod(full_path, 0755);
@@ -636,14 +636,14 @@ api_ai_mcp_scripts_delete(csilk_ctx_t* c)
 
     const char* filename = csilk_ctx_get_param(c, "filename");
     if (!filename || !filename[0]) {
-        respond_bad_request(c, "缺少文件名");
+        respond_bad_request(c, "Missing filename");
         return;
     }
 
     const char* raw_name = script_clean_filename(filename);
     const char* interp = NULL;
     if (!raw_name || !script_detect_interpreter(raw_name, &interp)) {
-        respond_bad_request(c, "非法文件名");
+        respond_bad_request(c, "Invalid filename");
         return;
     }
 

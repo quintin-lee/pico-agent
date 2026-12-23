@@ -1,9 +1,9 @@
 /**
  * @file config.c
- * @brief 轻量级 JSON 配置文件读写工具实现
+ * @brief Lightweight JSON config file read/write utility implementation
  *
- * 实现了无需解析全量 DOM 树的高效键值对流式匹配读取，
- * 以及使用 csilk JSON API 实现的多键值持久化写入。
+ * Implements efficient streaming key-value matching reads without parsing a full DOM tree,
+ * and multi-key persistent writes using the csilk JSON API.
  */
 
 #include "config.h"
@@ -15,14 +15,14 @@
 #include <sys/types.h>
 
 /**
- * @brief 从 JSON 文件中读取指定键名对应的字符串值
+ * @brief Read a string value for a given key from a JSON file
  *
- * @param[in] path 配置文件路径
- * @param[in] key 配置项键名
- * @param[out] out 接收输出字符串的缓冲区
- * @param[in] out_size 缓冲区大小
+ * @param[in] path config file path
+ * @param[in] key config key name
+ * @param[out] out buffer to receive the output string
+ * @param[in] out_size buffer size
  *
- * @return int 0 成功，-1 失败
+ * @return int 0 on success, -1 on failure
  */
 int
 config_get_str(const char* path, const char* key, char* out, size_t out_size)
@@ -44,18 +44,18 @@ config_get_str(const char* path, const char* key, char* out, size_t out_size)
     fclose(f);
     buf[n] = '\0';
 
-    /* 简单的键值匹配器 — 适用于扁平简易配置 */
+    /* Simple key-value matcher - for flat, simple configs */
     char* search = buf;
     char  key_quoted[256];
     snprintf(key_quoted, sizeof(key_quoted), "\"%s\"", key);
 
     while ((search = strstr(search, key_quoted)) != NULL) {
         search += strlen(key_quoted);
-        /* 跳过空白字符与冒号 */
+        /* Skip whitespace and colon */
         while (*search == ' ' || *search == '\t' || *search == ':' || *search == ',') {
             search++;
         }
-        /* 预期开头引号 */
+        /* Expect opening quote */
         if (*search == '\0') {
             break;
         }
@@ -63,8 +63,8 @@ config_get_str(const char* path, const char* key, char* out, size_t out_size)
             search++;
             continue;
         }
-        search++; /* 跳过起始双引号 */
-        /* 读取至闭合双引号 */
+        search++; /* Skip opening double quote */
+        /* Read until closing double quote */
         size_t oi = 0;
         while (*search && *search != '"' && oi < out_size - 1) {
             out[oi++] = *search++;
@@ -77,12 +77,12 @@ config_get_str(const char* path, const char* key, char* out, size_t out_size)
 }
 
 /**
- * @brief 将平铺键值对写入指定的 JSON 文件
+ * @brief Write flat key-value pairs to a specified JSON file
  *
- * @param[in] path 目标文件路径
- * @param[in] kv NULL 结尾的键值对数组 [k1, v1, k2, v2, ..., NULL]
+ * @param[in] path target file path
+ * @param[in] kv NULL-terminated key-value array [k1, v1, k2, v2, ..., NULL]
  *
- * @return int 0 成功，-1 失败
+ * @return int 0 on success, -1 on failure
  */
 int
 config_set(const char* path, const char** kv)
@@ -107,7 +107,7 @@ config_set(const char* path, const char** kv)
         return -1;
     }
 
-    /* 确保父级目录存在 */
+    /* Ensure parent directory exists */
     char dir[512];
     strncpy(dir, path, sizeof(dir) - 1);
     dir[sizeof(dir) - 1] = '\0';

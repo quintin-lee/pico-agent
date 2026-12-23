@@ -1,9 +1,9 @@
 /**
  * @file ai_trace.c
- * @brief AI 会话调用全链路追踪 (Trace)、性能指标与成本审计实现
+ * @brief AI conversation full-chain tracing (Trace), performance metrics and cost auditing implementation
  *
- * 实现了流式文本聚合与 Token 统计、中英文混合 Token 启发式估算、
- * 单调时钟耗时统计 (Latency & TTFT)、Tool 调用 Span 记录与堆资源释放。
+ * Implements streaming text aggregation and token counting, mixed Chinese/English token heuristic estimation,
+ * monotonic-clock latency and TTFT measurement, tool call span recording and heap resource release.
  */
 
 #include "common/ai_trace.h"
@@ -14,11 +14,11 @@
 #include <time.h>
 
 /**
- * @brief 初始化 AI 追踪上下文
+ * @brief Initialize the AI trace context
  *
- * @param[out] t 追踪结构体指针
- * @param[in] user_id 用户 ID
- * @param[in] session_id 会话 ID
+ * @param[out] t trace struct pointer
+ * @param[in] user_id user ID
+ * @param[in] session_id session ID
  */
 void
 ai_trace_init(ai_trace_t* t, int64_t user_id, int64_t session_id)
@@ -51,13 +51,13 @@ ai_trace_init(ai_trace_t* t, int64_t user_id, int64_t session_id)
 }
 
 /**
- * @brief 记录单次工具调用跨度 (Span)
+ * @brief Record a single tool call span (Span)
  *
- * @param[in,out] t 追踪上下文
- * @param[in] name 工具名称
- * @param[in] latency_ms 执行耗时（毫秒）
- * @param[in] bytes 返回结果字节数
- * @param[in] ok 执行状态（1 成功，0 失败）
+ * @param[in,out] t trace context
+ * @param[in] name tool name
+ * @param[in] latency_ms execution time (milliseconds)
+ * @param[in] bytes returned result size in bytes
+ * @param[in] ok execution status (1 success, 0 failure)
  */
 void
 ai_trace_add_tool_span(ai_trace_t* t, const char* name, long latency_ms, size_t bytes, int ok)
@@ -65,7 +65,7 @@ ai_trace_add_tool_span(ai_trace_t* t, const char* name, long latency_ms, size_t 
     if (!t || !name) {
         return;
     }
-    /* 使用 JSON 序列化安全转义工具名，防止引号/控制字符破坏 JSON 结构 */
+    /* Serialize the tool name via JSON to safely escape quotes/control characters that would break the JSON structure */
     csilk_json_t* entry_obj = csilk_json_object();
     if (!entry_obj) {
         return;
@@ -89,9 +89,9 @@ ai_trace_add_tool_span(ai_trace_t* t, const char* name, long latency_ms, size_t 
         cur = 2;
     }
 
-    const char* sep = (cur <= 2) ? "" : ","; /* 首个元素无需前置逗号 */
+    const char* sep = (cur <= 2) ? "" : ","; /* The first element needs no leading comma */
     size_t      sep_len = strlen(sep);
-    /* pos 为末尾 ']' 下标；追加 ",entry]" + '\0' */
+    /* pos is the index of the trailing ']'; append ",entry]" + '\0' */
     size_t pos = cur - 1;
     if (slen > sizeof(t->tool_spans) - pos - sep_len - 2) {
         free(entry);
@@ -104,11 +104,11 @@ ai_trace_add_tool_span(ai_trace_t* t, const char* name, long latency_ms, size_t 
 }
 
 /**
- * @brief 设置服务商与模型
+ * @brief Set provider and model
  *
- * @param[in,out] t 追踪结构体
- * @param[in] provider 提供商
- * @param[in] model 模型名称
+ * @param[in,out] t trace struct
+ * @param[in] provider provider
+ * @param[in] model model name
  */
 void
 ai_trace_set_provider(ai_trace_t* t, const char* provider, const char* model)
@@ -121,12 +121,12 @@ ai_trace_set_provider(ai_trace_t* t, const char* provider, const char* model)
 }
 
 /**
- * @brief 设置模型超参数
+ * @brief Set model hyperparameters
  *
- * @param[in,out] t 追踪结构体
- * @param[in] temperature 温度
- * @param[in] max_tokens 最大 Token
- * @param[in] top_p 核采样
+ * @param[in,out] t trace struct
+ * @param[in] temperature sampling temperature
+ * @param[in] max_tokens maximum tokens
+ * @param[in] top_p nucleus sampling
  */
 void
 ai_trace_set_params(ai_trace_t* t, double temperature, int max_tokens, double top_p)
@@ -140,11 +140,11 @@ ai_trace_set_params(ai_trace_t* t, double temperature, int max_tokens, double to
 }
 
 /**
- * @brief 设置生效的每百万 Token 价格（USD）
+ * @brief Set the effective price per million tokens (USD)
  *
- * @param[in,out] t 追踪结构体
- * @param[in] in_per_m 输入价（USD/百万 token）
- * @param[in] out_per_m 输出价（USD/百万 token）
+ * @param[in,out] t trace struct
+ * @param[in] in_per_m input price (USD per million tokens)
+ * @param[in] out_per_m output price (USD per million tokens)
  */
 void
 ai_trace_set_price(ai_trace_t* t, double in_per_m, double out_per_m)
@@ -157,10 +157,10 @@ ai_trace_set_price(ai_trace_t* t, double in_per_m, double out_per_m)
 }
 
 /**
- * @brief 设置系统提示词
+ * @brief Set the system prompt
  *
- * @param[in,out] t 追踪结构体
- * @param[in] prompt 提示词文本
+ * @param[in,out] t trace struct
+ * @param[in] prompt prompt text
  */
 void
 ai_trace_set_system_prompt(ai_trace_t* t, const char* prompt)
@@ -173,10 +173,10 @@ ai_trace_set_system_prompt(ai_trace_t* t, const char* prompt)
 }
 
 /**
- * @brief 序列化消息列表并存储
+ * @brief Serialize and store the message list
  *
- * @param[in,out] t 追踪结构体
- * @param[in] messages_array 消息 JSON 数组
+ * @param[in,out] t trace struct
+ * @param[in] messages_array JSON array of messages
  */
 void
 ai_trace_serialize_messages(ai_trace_t* t, csilk_json_t* messages_array)
@@ -191,10 +191,10 @@ ai_trace_serialize_messages(ai_trace_t* t, csilk_json_t* messages_array)
 }
 
 /**
- * @brief 追加流式输出内容
+ * @brief Append streaming output content
  *
- * @param[in,out] t 追踪结构体
- * @param[in] chunk 输出片段
+ * @param[in,out] t trace struct
+ * @param[in] chunk output fragment
  */
 void
 ai_trace_append_output(ai_trace_t* t, const char* chunk)
@@ -225,9 +225,9 @@ ai_trace_append_output(ai_trace_t* t, const char* chunk)
 }
 
 /**
- * @brief 记录首字响应时刻 (TTFT)
+ * @brief Record the time to first token (TTFT)
  *
- * @param[in,out] t 追踪结构体
+ * @param[in,out] t trace struct
  */
 void
 ai_trace_record_first_token(ai_trace_t* t)
@@ -244,10 +244,10 @@ ai_trace_record_first_token(ai_trace_t* t)
 }
 
 /**
- * @brief 启发式估算文本所占用的 Token 数量
+ * @brief Heuristically estimate the number of tokens in a text
  *
- * @param[in] text 待估算文本
- * @return int 预估 Token 数
+ * @param[in] text text to estimate
+ * @return int estimated token count
  */
 int
 ai_estimate_tokens_from_text(const char* text)
@@ -281,7 +281,7 @@ ai_estimate_tokens_from_text(const char* text)
         char_count++;
     }
 
-    /* 标准启发式：~3.5 个 ASCII 字符折合 1 个 Token，每个 CJK 字符约 1.2 个 Token */
+    /* Standard heuristic: ~3.5 ASCII characters per token, ~1.2 tokens per CJK character */
     int estimated = (int)((double)ascii_count / 3.5 + (double)cjk_count * 1.2);
     if (estimated <= 0 && char_count > 0) {
         estimated = 1;
@@ -290,11 +290,11 @@ ai_estimate_tokens_from_text(const char* text)
 }
 
 /**
- * @brief 计算 Token 与花费金额
+ * @brief Compute tokens and cost
  *
- * @param[in,out] t 追踪结构体
- * @param[in] prompt_tokens 输入 Token
- * @param[in] completion_tokens 输出 Token
+ * @param[in,out] t trace struct
+ * @param[in] prompt_tokens input tokens
+ * @param[in] completion_tokens output tokens
  */
 void
 ai_trace_calculate_tokens_and_cost(ai_trace_t* t, int prompt_tokens, int completion_tokens)
@@ -311,7 +311,7 @@ ai_trace_calculate_tokens_and_cost(ai_trace_t* t, int prompt_tokens, int complet
              (strstr(t->input_messages, "\"role\":\"system\"") != NULL ||
               strstr(t->input_messages, "\"role\": \"system\"") != NULL));
         int est_sys = sys_already_in_msgs ? 0 : ai_estimate_tokens_from_text(t->system_prompt);
-        t->prompt_tokens = est_in + est_sys + 8; /* 附加对话消息包装开销 */
+        t->prompt_tokens = est_in + est_sys + 8; /* Add conversation message wrapper overhead */
     }
 
     if (completion_tokens > 0) {
@@ -322,8 +322,8 @@ ai_trace_calculate_tokens_and_cost(ai_trace_t* t, int prompt_tokens, int complet
 
     t->total_tokens = t->prompt_tokens + t->completion_tokens;
 
-    /* 价格估算（每 100 万 Token 美元单价）：trace 已注入生效价（provider 配置价/
-     * 默认价表，见 ai_trace_set_price）时优先使用；未注入则按模型/服务商默认表 */
+    /* Price estimation (USD per 1M tokens): prefer the effective price injected into the trace (provider config /
+     * default price table, see ai_trace_set_price); otherwise use the model/provider default table */
     double in_price_per_1m = 0.50;
     double out_price_per_1m = 1.50;
 
@@ -331,7 +331,7 @@ ai_trace_calculate_tokens_and_cost(ai_trace_t* t, int prompt_tokens, int complet
         in_price_per_1m = t->price_in_per_m;
         out_price_per_1m = t->price_out_per_m;
     } else if (strstr(t->provider, "ollama") || strstr(t->model, "ollama")) {
-        /* 本地 Ollama（即使运行 qwen/deepseek 等模型）：不计量云端费用，必须在云端模型表之前判断 */
+        /* Local Ollama (even when running qwen/deepseek etc.): no cloud cost is billed, must be checked before the cloud model table */
         in_price_per_1m = 0.0;
         out_price_per_1m = 0.0;
     } else if (strstr(t->model, "gpt-4o-mini") || strstr(t->model, "4o-mini")) {
@@ -348,19 +348,19 @@ ai_trace_calculate_tokens_and_cost(ai_trace_t* t, int prompt_tokens, int complet
         out_price_per_1m = 0.60;
     }
 
-    /* 仅当 trace 未显式注入价格（provider 配置价/默认价表）且 provider 非本地 Ollama
-     * 时才走默认价表，避免把本地 Ollama 误计为云端费率。 */
+    /* Only use the default price table when the trace has no explicitly injected price (provider config / default table)
+     * and the provider is not local Ollama, to avoid mistaking local Ollama for a cloud rate. */
 
     t->cost_usd = ((double)t->prompt_tokens * in_price_per_1m / 1000000.0) +
                   ((double)t->completion_tokens * out_price_per_1m / 1000000.0);
 }
 
 /**
- * @brief 结束追踪并计算总延迟与生成速率
+ * @brief Finish tracing and compute total latency and generation rate
  *
- * @param[in,out] t 追踪结构体
- * @param[in] status 状态 ("ok"/"error")
- * @param[in] error 错误描述
+ * @param[in,out] t trace struct
+ * @param[in] status status ("ok"/"error")
+ * @param[in] error error description
  */
 void
 ai_trace_finish(ai_trace_t* t, const char* status, const char* error)
@@ -384,7 +384,7 @@ ai_trace_finish(ai_trace_t* t, const char* status, const char* error)
         t->latency_ms = 0;
     }
 
-    /* 计算生成速率 tokens/s */
+    /* Compute generation rate tokens/s */
     if (t->completion_tokens > 0) {
         long gen_ms = (t->first_token_ms > 0 && t->latency_ms > t->first_token_ms)
                           ? (t->latency_ms - t->first_token_ms)
@@ -400,9 +400,9 @@ ai_trace_finish(ai_trace_t* t, const char* status, const char* error)
 }
 
 /**
- * @brief 释放追踪对象内部堆内存
+ * @brief Free heap memory inside a trace object
  *
- * @param[in,out] t 追踪结构体
+ * @param[in,out] t trace struct
  */
 void
 ai_trace_free(ai_trace_t* t)

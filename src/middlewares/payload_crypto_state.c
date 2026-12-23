@@ -1,6 +1,6 @@
 /**
  * @file payload_crypto_state.c
- * @brief AES-256-GCM 原语、Nonce 防重放缓存及解密失败 IP 惩罚桶实现
+ * @brief AES-256-GCM primitives, Nonce replay cache and decryption-failure IP penalty bucket implementation
  */
 
 #include "middlewares/payload_crypto_state.h"

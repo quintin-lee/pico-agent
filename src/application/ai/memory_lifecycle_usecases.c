@@ -71,7 +71,7 @@ transition_status(csilk_db_pool_t*          pool,
                   size_t         msg_sz)
 {
     if (!pool || user_id <= 0 || id <= 0 || !out_data) {
-        set_err(out_code, out_msg, msg_sz, 1002, "参数错误");
+        set_err(out_code, out_msg, msg_sz, 1002, "Invalid parameter");
         return -1;
     }
     ai_memory_sync_flush_completions(pool);
@@ -79,7 +79,7 @@ transition_status(csilk_db_pool_t*          pool,
 
     csilk_json_t* cur = mf_ai_memory_repo_get(pool, user_id, id);
     if (!cur) {
-        set_err(out_code, out_msg, msg_sz, 1003, "记忆条目不存在或无权限");
+        set_err(out_code, out_msg, msg_sz, 1003, "Memory entry not found or access denied");
         return -1;
     }
 
@@ -92,7 +92,7 @@ transition_status(csilk_db_pool_t*          pool,
             return 0;
         }
         csilk_json_free(cur);
-        set_err(out_code, out_msg, msg_sz, 1004, "当前状态不允许此操作");
+        set_err(out_code, out_msg, msg_sz, 1004, "Current state does not allow this operation");
         return -1;
     }
 
@@ -109,13 +109,13 @@ transition_status(csilk_db_pool_t*          pool,
     csilk_db_pool_t* db = pool;
     db_tx_scope_t    scope;
     if (db_tx_scope_begin(db, "memory_transition", &scope) != 0) {
-        set_err(out_code, out_msg, msg_sz, 500, "开启事务失败");
+        set_err(out_code, out_msg, msg_sz, 500, "Failed to start transaction");
         return -1;
     }
     if (mf_ai_memory_repo_update_ex(
             pool, user_id, id, NULL, NULL, NULL, -1, 1, -1, "active", NULL, clear_exp) != 0) {
         db_tx_scope_rollback(db, &scope);
-        set_err(out_code, out_msg, msg_sz, 500, "更新记忆状态失败");
+        set_err(out_code, out_msg, msg_sz, 500, "Failed to update memory state");
         return -1;
     }
     (void)mf_ai_memory_repo_update_link_stale(pool, user_id, id, false, NULL, 0, true, "");
@@ -129,7 +129,7 @@ transition_status(csilk_db_pool_t*          pool,
         if (updated) {
             csilk_json_free(updated);
         }
-        set_err(out_code, out_msg, msg_sz, 500, "提交状态变更失败");
+        set_err(out_code, out_msg, msg_sz, 500, "Failed to commit state change");
         return -1;
     }
     ai_memory_sync_kick(pool);
@@ -218,19 +218,19 @@ mf_memory_usecase_batch(csilk_db_pool_t*               pool,
 {
     if (!pool || user_id <= 0 || !ids_arr || !csilk_json_is_array(ids_arr) || !action ||
         !action[0] || !out_data) {
-        set_err(out_code, out_msg, msg_sz, 1002, "参数错误");
+        set_err(out_code, out_msg, msg_sz, 1002, "Invalid parameter");
         return -1;
     }
     if (strcmp(action, "approve") != 0 && strcmp(action, "restore") != 0 &&
         strcmp(action, "archive") != 0 && strcmp(action, "delete") != 0 &&
         strcmp(action, "enable") != 0 && strcmp(action, "disable") != 0 &&
         strcmp(action, "lock") != 0 && strcmp(action, "unlock") != 0) {
-        set_err(out_code, out_msg, msg_sz, 1002, "不支持的批量操作");
+        set_err(out_code, out_msg, msg_sz, 1002, "Unsupported batch operation");
         return -1;
     }
     size_t n = csilk_json_array_size(ids_arr);
     if (n == 0 || n > BATCH_MAX_IDS) {
-        set_err(out_code, out_msg, msg_sz, 1002, "ids 数量必须在 1-100 之间");
+        set_err(out_code, out_msg, msg_sz, 1002, "ids count must be between 1 and 100");
         return -1;
     }
 
@@ -314,19 +314,19 @@ mf_memory_usecase_export(csilk_db_pool_t*          pool,
         *out_markdown = NULL;
     }
     if (!pool || user_id <= 0) {
-        set_err(out_code, out_msg, msg_sz, 1002, "参数错误");
+        set_err(out_code, out_msg, msg_sz, 1002, "Invalid parameter");
         return -1;
     }
     const char* fmt = (format && format[0]) ? format : "json";
     if (strcmp(fmt, "json") != 0 && strcmp(fmt, "markdown") != 0) {
-        set_err(out_code, out_msg, msg_sz, 1002, "format 必须为 json 或 markdown");
+        set_err(out_code, out_msg, msg_sz, 1002, "format must be json or markdown");
         return -1;
     }
 
     ai_memory_distill_flush_pending(pool);
     csilk_json_t* list = mf_ai_memory_repo_list_ex(pool, user_id, true, true, NULL, "all", NULL);
     if (!list) {
-        set_err(out_code, out_msg, msg_sz, 500, "导出记忆失败");
+        set_err(out_code, out_msg, msg_sz, 500, "Failed to export memories");
         return -1;
     }
 
@@ -338,11 +338,11 @@ mf_memory_usecase_export(csilk_db_pool_t*          pool,
         md_buf_t md = {0};
         char     hdr[128];
         snprintf(
-            hdr, sizeof(hdr), "# pico-agent AI 长期记忆导出 (%s)\n\n共 %zu 条记忆\n\n", today, cnt);
+            hdr, sizeof(hdr), "# pico-agent AI long-term memory export (%s)\n\n%zu memories\n\n", today, cnt);
         if (md_append(&md, hdr) != 0) {
             csilk_json_free(list);
             free(md.data);
-            set_err(out_code, out_msg, msg_sz, 500, "内存不足");
+            set_err(out_code, out_msg, msg_sz, 500, "Out of memory");
             return -1;
         }
         const char* kinds[4] = {"profile", "preference", "rule", "fact"};
@@ -377,7 +377,7 @@ mf_memory_usecase_export(csilk_db_pool_t*          pool,
                 if (md_append(&md, line) != 0) {
                     csilk_json_free(list);
                     free(md.data);
-                    set_err(out_code, out_msg, msg_sz, 500, "内存不足");
+                    set_err(out_code, out_msg, msg_sz, 500, "Out of memory");
                     return -1;
                 }
             }
@@ -387,7 +387,7 @@ mf_memory_usecase_export(csilk_db_pool_t*          pool,
         }
         csilk_json_free(list);
         if (out_markdown) {
-            *out_markdown = md.data ? md.data : strdup("# pico-agent AI 长期记忆导出\n");
+            *out_markdown = md.data ? md.data : strdup("# pico-agent AI long-term memory export\n");
         } else {
             free(md.data);
         }
@@ -420,17 +420,17 @@ mf_memory_usecase_import(csilk_db_pool_t*               pool,
                          size_t              msg_sz)
 {
     if (!pool || user_id <= 0 || !memories_arr || !csilk_json_is_array(memories_arr) || !out_data) {
-        set_err(out_code, out_msg, msg_sz, 1002, "请提供有效的 memories 数组");
+        set_err(out_code, out_msg, msg_sz, 1002, "Please provide a valid memories array");
         return -1;
     }
     const char* mode = (conflict_mode && conflict_mode[0]) ? conflict_mode : "overwrite";
     if (strcmp(mode, "skip") != 0 && strcmp(mode, "overwrite") != 0) {
-        set_err(out_code, out_msg, msg_sz, 1002, "conflict_mode 必须为 skip 或 overwrite");
+        set_err(out_code, out_msg, msg_sz, 1002, "conflict_mode must be skip or overwrite");
         return -1;
     }
     size_t n = csilk_json_array_size(memories_arr);
     if (n == 0 || n > IMPORT_MAX_ITEMS) {
-        set_err(out_code, out_msg, msg_sz, 1002, "单次导入条数必须在 1-100 之间");
+        set_err(out_code, out_msg, msg_sz, 1002, "Import batch size must be between 1 and 100");
         return -1;
     }
 
@@ -542,20 +542,20 @@ mf_memory_usecase_distill_session(csilk_db_pool_t*          pool,
                                   size_t         msg_sz)
 {
     if (!pool || user_id <= 0 || session_id <= 0 || !out_data) {
-        set_err(out_code, out_msg, msg_sz, 1002, "请提供有效的 session_id");
+        set_err(out_code, out_msg, msg_sz, 1002, "Please provide a valid session_id");
         return -1;
     }
     ai_memory_distill_flush_pending(pool);
     csilk_json_t* sess = mf_ai_session_get(pool, user_id, session_id);
     if (!sess) {
-        set_err(out_code, out_msg, msg_sz, 1003, "会话不存在或无权限");
+        set_err(out_code, out_msg, msg_sz, 1003, "Session not found or access denied");
         return -1;
     }
     csilk_json_free(sess);
 
     int rc = ai_memory_distill_enqueue_session(pool, user_id, session_id);
     if (rc != 0) {
-        set_err(out_code, out_msg, msg_sz, 500, "提炼队列忙，请稍后重试");
+        set_err(out_code, out_msg, msg_sz, 500, "Distillation queue is busy, please retry later");
         return -1;
     }
     csilk_json_t* resp = csilk_json_object();
@@ -580,8 +580,8 @@ evaluate_entity_stale(csilk_db_pool_t*       pool,
     (void)ent_type;
     (void)ent_id;
     (void)reason_sz;
-    /* pico-agent: 平台本体不感知业务实体，
-       实体失效检查由宿主平台通过记忆实体链接表自行扩展。 */
+    /* pico-agent: the platform core is unaware of business entities;
+       entity validity checks are extended by the host platform via the memory entity link table. */
 }
 
 int
@@ -593,13 +593,13 @@ mf_memory_usecase_check_stale(csilk_db_pool_t*          pool,
                               size_t         msg_sz)
 {
     if (!pool || user_id <= 0 || !out_data) {
-        set_err(out_code, out_msg, msg_sz, 1002, "参数错误");
+        set_err(out_code, out_msg, msg_sz, 1002, "Invalid parameter");
         return -1;
     }
     csilk_json_t* list =
         mf_ai_memory_repo_list_ex(pool, user_id, true, true, NULL, "active", NULL);
     if (!list) {
-        set_err(out_code, out_msg, msg_sz, 500, "查询长期记忆失败");
+        set_err(out_code, out_msg, msg_sz, 500, "Failed to query long-term memories");
         return -1;
     }
 

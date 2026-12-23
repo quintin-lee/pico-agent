@@ -1,6 +1,6 @@
 /**
  * @file request_body.c
- * @brief 零 csilk 侵入的加密请求体适配器实现
+ * @brief Zero-intrusion encrypted request body adapter implementation for csilk
  */
 
 #include "common/request_body.h"

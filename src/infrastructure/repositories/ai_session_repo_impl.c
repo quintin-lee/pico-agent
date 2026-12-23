@@ -130,7 +130,7 @@ mf_ai_session_insert(csilk_db_pool_t* pool,
         csilk_db_query_param_json(pool,
                                   "INSERT INTO ai_sessions (user_id, title, model, provider) "
                                   "VALUES (?, ?, ?, ?) RETURNING id",
-                                  (const char*[]){uid, title ? title : "新对话", m, p, NULL});
+                                  (const char*[]){uid, title ? title : "New chat", m, p, NULL});
     int64_t id = 0;
     if (r && csilk_json_array_size(r) > 0) {
         id = db_get_int(csilk_json_array_get(r, 0), "id");
@@ -192,8 +192,9 @@ mf_ai_message_delete_last_assistant(csilk_db_pool_t* pool, int64_t session_id)
 {
     char sid[32];
     sid_str(session_id, sid);
-    /* 只删除「最后一个用户消息之后」的 assistant 行：若上一轮失败（仅持久化了
-       用户行、无 assistant 行），旧实现会误删更早一轮的正确回答，破坏上下文 */
+    /* Only delete assistant rows 'after the last user message': if the previous turn failed (only the
+       user row was persisted, no assistant row), the old implementation wrongly deleted the correct reply
+       from an earlier turn, corrupting context */
     csilk_json_t* r = csilk_db_query_param_json(
         pool,
         "DELETE FROM ai_messages WHERE session_id=? AND role='assistant' AND id > COALESCE("

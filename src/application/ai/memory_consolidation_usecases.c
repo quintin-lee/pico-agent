@@ -206,7 +206,7 @@ mf_memory_usecase_consolidate(csilk_db_pool_t*          pool,
                               size_t         msg_sz)
 {
     if (!pool || user_id <= 0 || !out_data) {
-        set_err(out_code, out_msg, msg_sz, 1002, "参数错误");
+        set_err(out_code, out_msg, msg_sz, 1002, "Invalid parameter");
         return -1;
     }
     if (!dry_run) {
@@ -221,28 +221,28 @@ mf_memory_usecase_consolidate(csilk_db_pool_t*          pool,
         db_tx_scope_t    scope;
         if (db_tx_scope_begin(db, "memory_consolidate_expired", &scope) != 0) {
             release_user_consolidation_lock(user_id);
-            set_err(out_code, out_msg, msg_sz, 500, "开启事务失败");
+            set_err(out_code, out_msg, msg_sz, 500, "Failed to start transaction");
             return -1;
         }
         int64_t mids[64] = {0};
         if (mf_ai_memory_repo_archive_expired_for_user(pool, user_id, mids, 64, &expired) != 0) {
             db_tx_scope_rollback(db, &scope);
             release_user_consolidation_lock(user_id);
-            set_err(out_code, out_msg, msg_sz, 500, "过期记忆清理失败");
+            set_err(out_code, out_msg, msg_sz, 500, "Failed to clean up expired memories");
             return -1;
         }
         for (size_t i = 0; i < expired; i++) {
             if (mf_ai_memory_outbox_enqueue(pool, user_id, mids[i], "delete", "{}") != 0) {
                 db_tx_scope_rollback(db, &scope);
                 release_user_consolidation_lock(user_id);
-                set_err(out_code, out_msg, msg_sz, 500, "过期记忆同步入队失败");
+                set_err(out_code, out_msg, msg_sz, 500, "Failed to enqueue expired memory sync");
                 return -1;
             }
         }
         if (db_tx_scope_commit(db, &scope) != 0) {
             db_tx_scope_rollback(db, &scope);
             release_user_consolidation_lock(user_id);
-            set_err(out_code, out_msg, msg_sz, 500, "提交过期记忆事务失败");
+            set_err(out_code, out_msg, msg_sz, 500, "Failed to commit expired memory transaction");
             return -1;
         }
     }
@@ -261,7 +261,7 @@ mf_memory_usecase_consolidate(csilk_db_pool_t*          pool,
         if (!dry_run) {
             release_user_consolidation_lock(user_id);
         }
-        set_err(out_code, out_msg, msg_sz, 500, "查询长期记忆失败");
+        set_err(out_code, out_msg, msg_sz, 500, "Failed to query long-term memories");
         return -1;
     }
 
@@ -287,7 +287,7 @@ mf_memory_usecase_consolidate(csilk_db_pool_t*          pool,
         if (!dry_run) {
             release_user_consolidation_lock(user_id);
         }
-        set_err(out_code, out_msg, msg_sz, 500, "记忆衰减归档失败");
+        set_err(out_code, out_msg, msg_sz, 500, "Failed to archive decayed memories");
         return -1;
     }
 
@@ -303,7 +303,7 @@ mf_memory_usecase_consolidate(csilk_db_pool_t*          pool,
         if (!dry_run) {
             release_user_consolidation_lock(user_id);
         }
-        set_err(out_code, out_msg, msg_sz, 500, "相似记忆自动合并失败");
+        set_err(out_code, out_msg, msg_sz, 500, "Failed to auto-merge similar memories");
         return -1;
     }
 

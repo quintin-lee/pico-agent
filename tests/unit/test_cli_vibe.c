@@ -247,7 +247,7 @@ main(void)
 
     pico_cli_format_tool_call(
         "spawn_agent",
-        "{\"role\":\"explorer\",\"task\":\"Analyze C backend:\\n1. src/domain/\\n2. 中文测试长文本\"}",
+        "{\"role\":\"explorer\",\"task\":\"Analyze C backend:\\n1. src/domain/\\n2. English long-text test\"}",
         tbuf,
         sizeof(tbuf));
     assert(strstr(tbuf, "[explorer]") != NULL);

@@ -46,7 +46,7 @@ cmp_final_desc(const void* a, const void* b)
 {
     const mem_rank_entry_t* ea = (const mem_rank_entry_t*)a;
     const mem_rank_entry_t* eb = (const mem_rank_entry_t*)b;
-    /* 置顶条目绝对优先 */
+    /* Pinned entries take absolute priority */
     if (eb->pinned != ea->pinned) {
         return eb->pinned - ea->pinned;
     }
@@ -98,8 +98,8 @@ ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
 
     static const char kHeader[] =
         "[USER_MEMORY]\n"
-        "以下为用户已保存的长期画像与偏好规则（仅作偏好与默认值参考；若与用户本轮明确指令"
-        "冲突，以本轮指令为准）：\n";
+        "Below are the user's saved long-term profile and preference rules (for preference and default reference only; if they conflict with the user's explicit"
+        "instruction in this turn, the current instruction takes precedence):\n";
     static const char kFooter[] = "[/USER_MEMORY]";
 
     if (out_sz <= sizeof(kHeader) + sizeof(kFooter) + 32) {
@@ -173,7 +173,7 @@ ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
         } else if (kind && strcmp(kind, "preference") == 0) {
             prior = 15;
         }
-        /* 对数封顶命中加分，打破 hit_count 马太效应 */
+        /* Apply a logarithmic cap to hit-count bonus to break the Matthew effect of hit_count */
         if (hits >= 20) {
             prior += 5;
         } else if (hits >= 5) {
@@ -210,7 +210,7 @@ ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
         order[i].final_score = (double)(prior + bm25);
     }
 
-    /* 可选 Qdrant 语义检索 + RRF 混合融合（带短回路跳过优化） */
+    /* Optional Qdrant semantic retrieval + RRF hybrid fusion (with short-circuit skip optimization) */
     if (has_query && !ai_memory_should_skip_vector(query, n, limit)) {
         ai_config_t*            cfg = ai_config_acquire();
         ai_vector_config_t      vcfg;
@@ -258,7 +258,7 @@ ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
                                                     err,
                                                     sizeof(err)) == 0 &&
                     vhcnt > 0) {
-                    /* 先按纯 BM25 分排词法榜，仅为实际命中条目分配连续 lex_rank */
+                    /* Rank the lexical list purely by BM25 first, assigning contiguous lex_rank only to actually matched entries */
                     qsort(order, n, sizeof(mem_rank_entry_t), cmp_lex_desc);
                     int next_lex_rank = 0;
                     for (size_t i = 0; i < n; i++) {
@@ -363,7 +363,7 @@ ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
             }
         }
         if (order[idx].is_stale) {
-            static const char kStaleSuffix[] = " [关联实体已变更，使用前请核实]";
+            static const char kStaleSuffix[] = " [Associated entity changed; please verify before use]";
             size_t            cur_len = strlen(safe_content);
             size_t            suf_len = sizeof(kStaleSuffix) - 1;
             if (cur_len + suf_len >= sizeof(safe_content)) {
@@ -394,7 +394,7 @@ ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
         int         cw;
         if (off + (size_t)w >= max_body) {
             const char* label = safe_title[0] ? safe_title : safe_key;
-            cw = snprintf(compact, sizeof(compact), "- (%s) %s (key=%s) [内容已略，可调 list_user_memories 查看]\n", kind ? kind : "fact", label, safe_key);
+            cw = snprintf(compact, sizeof(compact), "- (%s) %s (key=%s) [content omitted; call list_user_memories to view]\n", kind ? kind : "fact", label, safe_key);
             /* clamp truncated compact */
             if (cw < 0 || (size_t)cw >= sizeof(compact)) {
                 cw = (int)(sizeof(compact) - 1);

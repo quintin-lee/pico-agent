@@ -1,14 +1,14 @@
 /**
  * @file loop_internal.h
- * @brief loop.c 拆分后的内部共享类型与跨模块函数声明。
+ * @brief Shared internal types and cross-module function declarations after splitting loop.c.
  *
- * 四个实现文件：
- *   loop_env.c         — 环境准备/清理、技能 L1 prompt、消息组装、trace 结算
- *   loop_safety.c      — 工具结果裁剪、不受信任内容隔离、Markdown 图片剥离与安全指令
- *   loop_dispatch.c    — 并行/串行工具调度、policy 评估、去重
- *   loop_convergence.c — 预算收敛调用、部分文本持久化、终态通知、主循环
+ * Four implementation files:
+ *   loop_env.c         - environment setup/cleanup, skill L1 prompt, message assembly, trace settlement
+ *   loop_safety.c      - tool result truncation, untrusted content isolation, Markdown image stripping and safety instructions
+ *   loop_dispatch.c    - parallel/serial tool dispatch, policy evaluation, deduplication
+ *   loop_convergence.c - budget convergence call, partial text persistence, terminal notification, main loop
  *
- * 本头仅在同一目录内使用，不对外暴露。
+ * This header is only used within the same directory and is not exposed externally.
  */
 #pragma once
 #include "csilk/csilk.h"
@@ -27,14 +27,14 @@
 #include <stdlib.h>
 
 /* -------------------------------------------------------------------------- */
-/* 常量与流式桥接                                                              */
+/* Constants and streaming bridge                                                              */
 /* -------------------------------------------------------------------------- */
 
-/** 单次运行内同参工具调用的去重槽位上限 */
+/** Maximum number of deduplication slots for same-argument tool calls within a single run */
 #define LOOP_DUP_CALL_SLOTS 256
-/** 进入模型上下文的单条工具结果字节上限（超出仅保留前缀预览） */
+/** Max bytes of a single tool result entering the model context (only a prefix preview is kept beyond this) */
 #define LOOP_TOOL_RESULT_MAX_BYTES 24576
-/** 单次模型 HTTP 调用总超时（含流式接收全程，默认 5 分钟） */
+/** Total timeout of a single model HTTP call (including full streaming reception, default 5 minutes) */
 #define LOOP_AI_HTTP_TIMEOUT_MS 300000
 
 typedef struct {
@@ -50,7 +50,7 @@ typedef struct {
 } loop_stream_bridge_t;
 
 /* -------------------------------------------------------------------------- */
-/* 环境 struct（loop_env.c 定义，各模块共享）                                   */
+/* Environment struct (defined in loop_env.c, shared by all modules)                                   */
 /* -------------------------------------------------------------------------- */
 
 typedef struct {
@@ -86,7 +86,7 @@ typedef struct {
 } loop_exec_env_t;
 
 /* -------------------------------------------------------------------------- */
-/* 并行任务 struct（loop_dispatch.c 使用）                                      */
+/* Parallel task struct (used by loop_dispatch.c)                                      */
 /* -------------------------------------------------------------------------- */
 
 typedef struct {
@@ -121,7 +121,7 @@ typedef struct {
 } ai_parallel_task_t;
 
 /* -------------------------------------------------------------------------- */
-/* loop_env.c 导出                                                            */
+/* loop_env.c exports                                                            */
 /* -------------------------------------------------------------------------- */
 
 ai_runtime_status_t loop_prepare_env(ai_runtime_context_t*         ctx,
@@ -157,10 +157,10 @@ void loop_notify_final_status(const ai_runtime_status_t*    status,
                               void*                         user_data);
 
 /* -------------------------------------------------------------------------- */
-/* loop_dispatch.c 导出                                                       */
+/* loop_dispatch.c exports                                                       */
 /* -------------------------------------------------------------------------- */
 
-/* 工具结果裁剪（UTF-8 边界安全 + JSON 合法） */
+/* Tool result truncation (UTF-8 boundary safe + valid JSON) */
 char* loop_clamp_tool_result_export(const char* result);
 
 size_t loop_append_assistant_tool_message(csilk_ai_message_t**  msgs_ptr,
@@ -208,7 +208,7 @@ void loop_dispatch_mixed_tools(csilk_db_pool_t*              pool,
                                size_t*                       mc_ptr);
 
 /* -------------------------------------------------------------------------- */
-/* loop_convergence.c 导出                                                    */
+/* loop_convergence.c exports                                                    */
 /* -------------------------------------------------------------------------- */
 
 int loop_effective_max_tokens(bool is_openai_driver, int requested_max_tokens);
@@ -232,7 +232,7 @@ bool loop_execute_budget_wrap(csilk_db_pool_t*              pool,
                               ai_runtime_status_t*          status);
 
 /* -------------------------------------------------------------------------- */
-/* 流式桥接回调（loop_env.c 实现，主循环调用）                                   */
+/* Streaming bridge callback (implemented in loop_env.c, called by the main loop)                                   */
 /* -------------------------------------------------------------------------- */
 
 void loop_stream_on_text_chunk(const char* chunk, void* user_data);
@@ -240,7 +240,7 @@ void loop_stream_on_text_chunk(const char* chunk, void* user_data);
 void loop_stream_on_thinking_chunk(const char* chunk, void* user_data);
 
 /* -------------------------------------------------------------------------- */
-/* loop_retry.c 导出                                                          */
+/* loop_retry.c exports                                                          */
 /* -------------------------------------------------------------------------- */
 
 bool loop_is_cancelled(volatile bool* cancel_token);
@@ -261,7 +261,7 @@ int  loop_chat_with_retry(csilk_ai_t*                   ai_inst,
                           int                           max_retries);
 
 /* -------------------------------------------------------------------------- */
-/* loop_dispatch.c 共享去重/缓存失效辅助（供 loop_dispatch_seq.c 使用）        */
+/* loop_dispatch.c shared deduplication/cache-invalidation helpers (for loop_dispatch_seq.c)        */
 /* -------------------------------------------------------------------------- */
 
 uint64_t loop_dispatch_call_hash(const char* name, const char* args);
@@ -270,7 +270,7 @@ bool     loop_dispatch_is_mutating_cache_invalidator(const char* name);
 int      loop_dispatch_call_seen(const uint64_t* hashes, size_t count, uint64_t h);
 
 /* -------------------------------------------------------------------------- */
-/* loop_env_setup.c 导出（供 loop_prepare_env 调用）                           */
+/* loop_env_setup.c exports (called by loop_prepare_env)                           */
 /* -------------------------------------------------------------------------- */
 
 void loop_env_resolve_tools(const ai_runtime_context_t* ctx, loop_exec_env_t* env);

@@ -2,22 +2,22 @@
 
 /**
  * @file entity.h
- * @brief MCP 服务器领域实体定义 (Domain MCP Entity)
+ * @brief MCP server domain entity definitions (Domain MCP Entity)
  *
- * 纯 C 结构体，零外部依赖，仅使用标准库类型。
- * 对应数据库表 mcp_server / mcp_server_tool。
+ * Pure C structs with zero external dependencies, using only standard library types.
+ * Correspond to database tables mcp_server / mcp_server_tool.
  */
 
 #include <stdbool.h>
 #include <stdint.h>
 
-/** MCP 传输层类型 */
+/** MCP transport layer type */
 typedef enum {
     MCP_TRANSPORT_HTTP = 0,
     MCP_TRANSPORT_STDIO = 1,
 } mf_mcp_transport_t;
 
-/** MCP 服务器聚合根实体 */
+/** MCP server aggregate root entity */
 typedef struct {
     int64_t            id;
     int64_t            user_id;
@@ -38,7 +38,7 @@ typedef struct {
 
 #define MF_MCP_TOOL_SCHEMA_MAX 16384
 
-/** MCP 工具 schema 缓存实体 */
+/** MCP tool schema cache entity */
 typedef struct {
     int64_t id;
     int64_t server_id;

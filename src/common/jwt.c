@@ -1,9 +1,9 @@
 /**
  * @file jwt.c
- * @brief JWT 令牌生成与用户信息提取工具实现
+ * @brief JWT token generation and user info extraction utility implementation
  *
- * 实现了基于 HS256 与 HMAC-SHA256 的 JWT 令牌签名签发，
- * 以及非破坏性提取请求上下文 JWT 用户载荷属性的逻辑。
+ * Implements HS256 / HMAC-SHA256 JWT signing and issuance,
+ * plus non-destructive extraction of JWT user payload attributes from a request context.
  */
 
 #include "jwt.h"
@@ -16,9 +16,9 @@
 #include <time.h>
 
 /**
- * @brief 读取 JWT 密钥 (Secret Provider)
+ * @brief Read the JWT secret (Secret Provider)
  *
- * @return const char* 密钥字符串指针，未设置返回 NULL
+ * @return const char* secret string pointer, or NULL if unset
  */
 static const char*
 jwt_secret(void)
@@ -27,13 +27,13 @@ jwt_secret(void)
 }
 
 /**
- * @brief 生成携带用户身份与版本号的 JWT 字符串
+ * @brief Generate a JWT string carrying user identity and token version
  *
- * @param[in,out] c HTTP 请求上下文
- * @param[in] user_id 用户 ID
- * @param[in] token_version Token 版本号
+ * @param[in,out] c HTTP request context
+ * @param[in] user_id user ID
+ * @param[in] token_version token version
  *
- * @return char* 生成的 JWT 字符串指针，需由调用者 free()
+ * @return char* generated JWT string, caller must free()
  */
 char*
 jwt_generate_token_with_ttl(csilk_ctx_t* c, int64_t user_id, int token_version, int expire_sec)
@@ -44,7 +44,7 @@ jwt_generate_token_with_ttl(csilk_ctx_t* c, int64_t user_id, int token_version, 
     csilk_json_add_int(payload, "sub", user_id);
     csilk_json_add_int(payload, "iat", now);
     csilk_json_add_int(payload, "exp", now + ttl);
-    csilk_json_add_int(payload, "v", token_version); /* 版本号用于批量注销 */
+    csilk_json_add_int(payload, "v", token_version); /* The version number is used for bulk logout */
 
     const char* secret = jwt_secret();
     if (!secret) {
@@ -157,15 +157,15 @@ jwt_generate_im_chat_token(csilk_ctx_t* c,
 }
 
 /**
- * @brief 从上下文中安全获取用户 ID
+ * @brief Safely get the user ID from a context
  *
- * @param[in,out] c HTTP 请求上下文
- * @return int64_t 用户 ID，失败返回 -1
+ * @param[in,out] c HTTP request context
+ * @return int64_t user ID, or -1 on failure
  */
 int64_t
 jwt_get_user_id(csilk_ctx_t* c)
 {
-    /* 读取 JWT 载荷指针而不消耗它 — 避免后续验证失效 */
+    /* Read the JWT payload pointer without consuming it - avoids invalidating subsequent verification */
     csilk_json_t* payload = (csilk_json_t*)csilk_get(c, "jwt_payload");
     if (!payload) {
         return -1;

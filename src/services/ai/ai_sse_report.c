@@ -113,7 +113,7 @@ ai_service_stream_report_ex(csilk_ctx_t*   c,
     ai_config_t* cfg = ai_config_acquire();
     if (!cfg || !cfg->default_provider[0] || !cfg->default_model[0]) {
         ai_config_release(cfg);
-        return 0; /* 未配置 → 调用方可回退模板报告 */
+        return 0; /* Unconfigured -> caller may fall back to template report */
     }
     ai_provider_t* prov = ai_config_find_provider(cfg, cfg->default_provider);
     char           key_chk[512] = {0};
@@ -123,7 +123,7 @@ ai_service_stream_report_ex(csilk_ctx_t*   c,
     const char* dname = prov ? ai_provider_resolve_driver(prov) : "";
     if (!prov || (!has_key && strcmp(dname, "ollama") != 0)) {
         ai_config_release(cfg);
-        return 0; /* 未配置可回退 → 调用方可回退模板报告 */
+        return 0; /* Unconfigured fallback available -> caller may fall back to template report */
     }
     if (prov->base_url[0]) {
         char url_buf[512];
@@ -146,29 +146,29 @@ ai_service_stream_report_ex(csilk_ctx_t*   c,
 
     const char* sys_prompt =
         (effective_mode == AI_PRIVACY_RATIO_ONLY)
-            ? "你是一名严谨的数据分析报告助手，正在执行自动化工作流（纯比例隐私模式："
-              "RATIO_ONLY）。\n"
-              "【纯比例脱敏与防编造铁律（最高优先级）】\n"
-              "1. 当前系统已剥离全部真实绝对数值，JSON 上下文中仅包含占比与比率。\n"
-              "2. 严禁猜测、反推或编造任何绝对数值；所有分析、表格与 Mermaid "
-              "图表必须仅使用百分比（%）。\n"
-              "3. 若某项数据为空数组或暂无记录，如实说明「当前暂无相关数据」，严禁杜撰示例数据。\n"
-              "4. 使用规范清晰的 Markdown 输出诊断复盘与 3 条按比例表述的优化建议。"
-            : "你是一名严谨的数据分析报告助手，正在执行自动化工作流。\n"
-              "【真实性与防编造铁律（最高优先级）】\n"
+            ? "You are a rigorous data analysis report assistant executing an automated workflow (ratio-only privacy mode:"
+              " RATIO_ONLY)\n"
+              "[Strict Rules for Ratio-Only Redaction and Anti-Fabrication (Highest Priority)]\n"
+              "1. All real absolute values have been stripped from the current system; the JSON context contains only proportions and ratios.\n"
+              "2. Never guess, reverse-engineer or fabricate any absolute value; all analysis, tables and Mermaid "
+              "charts must use percentages (%) only.\n"
+              "3. If a data item is an empty array or has no records, state honestly 'No relevant data currently available' and never invent sample data.\n"
+              "4. Use clean, well-structured Markdown to output the diagnostic review and 3 ratio-based optimization recommendations."
+            : "You are a rigorous data analysis report assistant executing an automated workflow.\n"
+              "[Strict Rules for Truthfulness and Anti-Fabrication (Highest Priority)]\n"
               "1. "
-              "严格基于真实数据：报告中的所有数字、名称、分类、日期与比例，必须 100% "
-              "严格来源于系统提供的真实 JSON 上下文。\n"
-              "2. 绝对严禁编造或假设：严禁凭空捏造、杜撰或虚构任何未在数据中出现的项目、数字或"
-              "假数据。\n"
-              "3. 数据缺失/为0处理：若某项数据在 JSON 中为 0、空数组 [] "
-              "或暂无记录，必须如实向用户陈述「当前暂无相关数据」或显示为 "
-              "0，严禁自行编造示例数据！\n"
-              "4. Mermaid 图表规范：Mermaid 图表（如饼图、柱状图）中的标签与数值必须与真实 "
-              "JSON 完全对应；若分类为空或数据为 "
-              "0，严禁生成假数据图表，应直接以文字提示说明。\n"
-              "5. 输出要求：使用规范优雅的 Markdown 格式，结构清晰、重点突出；在报告末尾提供 3 "
-              "条切实可行的建议。";
+              "Strictly based on real data: every number, name, category, date and ratio in the report must be 100% "
+              "sourced from the real JSON context provided by the system.\n"
+              "2. Absolutely no fabrication or assumptions: never invent, make up or fabricate any item, number or "
+              "fake data that does not appear in the data.\n"
+              "3. Handling missing/zero data: if a data item is 0, an empty array [] "
+              "or has no records, state honestly to the user 'No relevant data currently available' or display "
+              "0; never invent sample data!\n"
+              "4. Mermaid chart rules: labels and values in Mermaid charts (e.g. pie/bar charts) must correspond exactly to the real "
+              "JSON; if a category is empty or the data is "
+              "0, never generate a fake-data chart; explain it in text instead.\n"
+              "5. Output requirements: use clean, elegant Markdown with clear structure and highlighted key points; provide 3 "
+              "practical and actionable recommendations at the end of the report.";
 
     char now_str[64];
     {
@@ -204,17 +204,17 @@ ai_service_stream_report_ex(csilk_ctx_t*   c,
     }
     snprintf(llm_prompt,
              prompt_cap,
-             "【当前工作流】：%s\n"
-             "【隐私脱敏模式】：%s\n"
-             "【当前真实时间】：%s（服务器本地真实时间）\n\n"
-             "【系统从数据库提取的结构化上下文 JSON】：\n"
+             "[Current workflow]: %s\n"
+             "[Privacy masking mode]: %s\n"
+             "[Current real time]: %s (server local real time)\n\n"
+             "[Structured context JSON extracted by the system from the database]:\n"
              "%.*s\n\n"
-             "【指令与防幻觉要求】：\n"
-             "请基于上述经服务端脱敏策略过滤的真实结构化数据与当前时间，直接生成专业结构化的"
-             "分析报告与优化建议。"
-             "所有引用的指标、比例与分类必须完全忠实于上下文数据，严禁编造任何未提供的数值"
-             "或模拟数字；如数据为空请如实说明。",
-             workflow_title ? workflow_title : "智能分析报告工作流",
+             "[Instructions and anti-hallucination requirements]:\n"
+             "Based on the above real structured data filtered by server-side masking policy and the current time, directly generate a professional structured "
+             "analysis report and optimization recommendations."
+             "All referenced metrics, ratios and categories must be completely faithful to the context data; never fabricate any missing values "
+             "or simulated numbers; if data is empty, state so honestly.",
+             workflow_title ? workflow_title : "Intelligent analysis report workflow",
              ai_privacy_mode_to_string(effective_mode),
              now_str,
              (int)ctx_clamp_len,
@@ -238,8 +238,8 @@ ai_service_stream_report_ex(csilk_ctx_t*   c,
     ai_trace_serialize_messages(&trace, input_arr);
     csilk_json_free(input_arr);
 
-    /* 工作流用户提示落库（与 chat 路径对齐）：刷新后会话历史完整可还原。
-       优先使用调用方传入的用户展示提示（真实发起指令） */
+    /* Persist the workflow user prompt (aligned with the chat path): session history is fully restorable after refresh.
+       Prefer the caller-supplied user display prompt (the actual initiating instruction) */
     csilk_db_pool_t* pool = db_get_pool();
     if (pool && session_id > 0 && user_prompt && user_prompt[0]) {
         int64_t umid = mf_ai_message_insert(
@@ -251,8 +251,9 @@ ai_service_stream_report_ex(csilk_ctx_t*   c,
         }
     }
 
-    /* 客户端断开协作取消标志：外部传入 cancel_token 时直接绑定指针（流期间随时感知），
-     * 否则退回局部 client_gone；SSE 写失败时同步置位，杜绝出错/取消后叠加模板报告 */
+    /* Client-disconnect cooperative cancellation flag: when an external cancel_token is passed, bind the pointer directly
+     * (sensed at any time during the stream); otherwise fall back to local client_gone; set synchronously on SSE write
+     * failure to prevent appending a template report after an error/cancellation */
     volatile bool  client_gone = false;
     volatile bool* eff_cancel = cancel_token ? cancel_token : &client_gone;
 
@@ -346,10 +347,10 @@ ai_service_stream_report_ex(csilk_ctx_t*   c,
     ai_runtime_context_free(&rctx);
 
     /*
-     * 已开流后的契约：
-     *  - 成功：返回 1，调用方跳过模板回退（模型已自行落库）
-     *  - 失败 / 取消：返回 -1，调用方不得再叠加二次模板报告或 DB 双写
-     * 调用方仅当收到 0 时才应执行模板报告回退。
+     * Contract after streaming has started:
+     *  - Success: return 1; caller skips template fallback (model already persisted to DB)
+     *  - Failure / cancellation: return -1; caller must not append a second template report or DB double-write
+     * Caller should only execute template report fallback when receiving 0.
      */
     return (status.code == AI_RUNTIME_ERR_OK) ? 1 : -1;
 }

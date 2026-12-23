@@ -8,50 +8,50 @@ extern "C" {
 
 /**
  * @enum ai_permission_level_t
- * @brief 操作/工具所需权限等级
+ * @brief Permission level required by an operation/tool
  */
 typedef enum {
-    AI_PERM_READ = 0,     /**< 只读访问 */
-    AI_PERM_WRITE = 1,    /**< 普通写入（添加记账、更新标签等） */
-    AI_PERM_SENSITIVE = 2 /**< 敏感操作（大额转账、清空资产、修改凭证等） */
+    AI_PERM_READ = 0,     /**< read-only access */
+    AI_PERM_WRITE = 1,    /**< normal write (add ledger entry, update tags, etc.) */
+    AI_PERM_SENSITIVE = 2 /**< sensitive operation (large transfers, clearing assets, modifying credentials, etc.) */
 } ai_permission_level_t;
 
 /**
  * @enum ai_user_role_t
- * @brief 用户自身权限角色
+ * @brief User's own permission role
  */
 typedef enum {
-    AI_USER_ROLE_GUEST = 0,    /**< 未认证/游客（无任何权限） */
-    AI_USER_ROLE_VIEWER = 1,   /**< 只读访客（仅允许 READ） */
-    AI_USER_ROLE_STANDARD = 2, /**< 普通用户（允许 READ, WRITE） */
-    AI_USER_ROLE_ADMIN = 3     /**< 管理员（允许 READ, WRITE, SENSITIVE） */
+    AI_USER_ROLE_GUEST = 0,    /**< unauthenticated/guest (no permissions) */
+    AI_USER_ROLE_VIEWER = 1,   /**< read-only visitor (READ only) */
+    AI_USER_ROLE_STANDARD = 2, /**< regular user (READ, WRITE) */
+    AI_USER_ROLE_ADMIN = 3     /**< administrator (READ, WRITE, SENSITIVE) */
 } ai_user_role_t;
 
 /**
- * @brief 获取指定工具或操作所需权限级别
+ * @brief Get the permission level required by a given tool or operation
  */
 ai_permission_level_t ai_permission_get_level(const char* tool_name);
 
 /**
- * @brief 校验指定用户角色是否满足工具所需权限
+ * @brief Check whether a given user role satisfies a tool's required permission
  */
 bool ai_permission_role_allows(ai_user_role_t user_role, ai_permission_level_t required_level);
 
 /**
- * @brief 校验用户上下文是否具备相应执行权限
- * @param user_id 用户 ID
- * @param required_level 所需最低权限级别
- * @return true 允许执行, false 拒绝
+ * @brief Check whether a user context has the required execution permission
+ * @param user_id user ID
+ * @param required_level minimum required permission level
+ * @return true allowed, false denied
  */
 bool ai_permission_check(int64_t user_id, ai_permission_level_t required_level);
 
 /**
- * @brief 获取用户角色
+ * @brief Get a user's role
  */
 ai_user_role_t ai_permission_get_user_role(int64_t user_id);
 
 /**
- * @brief 运行时设置用户角色（用于测试或特权授权）
+ * @brief Set a user's role at runtime (for tests or privileged authorization)
  */
 void ai_permission_set_user_role(int64_t user_id, ai_user_role_t role);
 

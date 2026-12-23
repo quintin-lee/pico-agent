@@ -1,6 +1,6 @@
 /**
  * @file memory_usecases.h
- * @brief AI 长期记忆与向量索引应用层用例（统一收口 HTTP 与 AI Tool 权限、校验、去重与 Outbox）
+ * @brief AI long-term memory and vector index application-layer use cases (unified handling of HTTP and AI Tool permissions, validation, deduplication and Outbox)
  */
 #pragma once
 #include "common/pool_fwd.h"
@@ -24,31 +24,31 @@ typedef struct {
     const char* title;
     const char* content;
     const char* source;             /**< "user" | "ai" */
-    int         pinned;             /**< -1=保留/默认0, 0=否, 1=是 */
-    int         enabled;            /**< -1=保留/默认1, 0=否, 1=是 */
-    int         locked;             /**< -1=保留/默认0, 0=否, 1=是 */
-    const char* expires_at;         /**< 可选 YYYY-MM-DD */
-    int64_t     source_session_id;  /**< 可选来源会话 ID */
+    int         pinned;             /**< -1=keep/default 0, 0=no, 1=yes */
+    int         enabled;            /**< -1=keep/default 1, 0=no, 1=yes */
+    int         locked;             /**< -1=keep/default 0, 0=no, 1=yes */
+    const char* expires_at;         /**< optional YYYY-MM-DD */
+    int64_t     source_session_id;  /**< optional source session ID */
     int         privacy_mode;       /**< ai_privacy_mode_t */
-    const char* linked_entity_type; /**< 可选: file | project | task */
-    int64_t     linked_entity_id;   /**< >0 时绑定业务实体 */
+    const char* linked_entity_type; /**< optional: file | project | task */
+    int64_t     linked_entity_id;   /**< bind business entity when >0 */
 } mf_memory_save_cmd_t;
 
 typedef struct {
     int64_t     user_id;
     int64_t     id;
-    const char* kind;               /**< NULL 保持原值 */
-    const char* title;              /**< NULL 保持原值 */
-    const char* content;            /**< NULL 保持原值 */
-    int         pinned;             /**< <0 保持原值 */
-    int         enabled;            /**< <0 保持原值 */
-    int         locked;             /**< <0 保持原值 */
-    const char* status;             /**< NULL 保持原值 */
-    const char* expires_at;         /**< NULL 保持原值, "" 配合 clear_expires_at 清空 */
-    bool        clear_expires_at;   /**< true 时清空 expires_at */
-    const char* linked_entity_type; /**< NULL 保持原值 */
-    int64_t     linked_entity_id;   /**< >0 且 type 非空时更新 */
-    bool        clear_link;         /**< true 时清空实体关联 */
+    const char* kind;               /**< NULL keeps original value */
+    const char* title;              /**< NULL keeps original value */
+    const char* content;            /**< NULL keeps original value */
+    int         pinned;             /**< <0 keeps original value */
+    int         enabled;            /**< <0 keeps original value */
+    int         locked;             /**< <0 keeps original value */
+    const char* status;             /**< NULL keeps original value */
+    const char* expires_at;         /**< NULL keeps original value, "" with clear_expires_at clears it */
+    bool        clear_expires_at;   /**< true clears expires_at */
+    const char* linked_entity_type; /**< NULL keeps original value */
+    int64_t     linked_entity_id;   /**< update when >0 and type is non-empty */
+    bool        clear_link;         /**< true clears entity association */
 } mf_memory_update_cmd_t;
 
 int mf_memory_usecase_list(csilk_db_pool_t*          pool,
@@ -135,7 +135,7 @@ int mf_memory_usecase_vector_reset_collection(
     csilk_db_pool_t* pool, csilk_json_t** out_data, int* out_code, char* out_msg, size_t msg_sz);
 
 /**
- * @brief AI 写入记忆时的向量语义去重（仅匹配 active 且未过期记忆）
+ * @brief Vector semantic deduplication when AI writes memory (matches only active, non-expired memories)
  */
 void mf_memory_vector_try_dedup(csilk_db_pool_t*                       pool,
                                 const mf_memory_save_cmd_t* cmd,
@@ -148,7 +148,7 @@ void mf_memory_vector_try_dedup(csilk_db_pool_t*                       pool,
                                 csilk_json_t**              out_similar_arr);
 
 /**
- * @brief 无向量库时的词法相似度去重兜底（仅匹配同用户同 kind 的 active 未过期记忆）
+ * @brief Lexical similarity deduplication fallback when no vector store is configured (matches only active, non-expired memories of the same user and kind)
  */
 void mf_memory_lexical_try_dedup(csilk_db_pool_t*                       pool,
                                  const mf_memory_save_cmd_t* cmd,
@@ -161,17 +161,17 @@ void mf_memory_lexical_try_dedup(csilk_db_pool_t*                       pool,
                                  csilk_json_t**              out_similar_arr);
 
 /**
- * @brief 将 ai_config_t.vector 脱敏序列化为前端展示 JSON（供 GET /api/settings/ai 调用）
+ * @brief Serialize ai_config_t.vector with secrets redacted as JSON for frontend display (used by GET /api/settings/ai)
  */
 csilk_json_t* mf_memory_usecase_vector_settings_json(const ai_config_t* cfg);
 
 /**
- * @brief 将 ai_config_t.vector 完整序列化为持久化 JSON 对象（含密钥，仅用于内部落库）
+ * @brief Serialize ai_config_t.vector in full as a persistent JSON object (includes secrets, internal persistence only)
  */
 csilk_json_t* mf_memory_usecase_vector_serialize_raw(const ai_config_t* cfg);
 
 /**
- * @brief 从 PUT /api/settings/ai 请求体解析并校验 vector 配置（保留未修改密钥）
+ * @brief Parse and validate vector config from PUT /api/settings/ai request body (preserves unchanged secrets)
  */
 int mf_memory_usecase_vector_settings_apply(ai_config_t*        cfg,
                                             const csilk_json_t* body,
@@ -179,7 +179,7 @@ int mf_memory_usecase_vector_settings_apply(ai_config_t*        cfg,
                                             size_t              err_sz);
 
 /**
- * @brief 在已开启的记忆事务内同步写入 Outbox（供 lifecycle 用例复用）
+ * @brief Synchronously enqueue an Outbox entry within an already-open memory transaction (reused by lifecycle use cases)
  */
 void mf_memory_usecase_enqueue_sync_in_tx(csilk_db_pool_t* pool, int64_t user_id, const csilk_json_t* row);
 
@@ -242,7 +242,7 @@ int mf_memory_usecase_check_stale(csilk_db_pool_t*          pool,
                                   size_t         msg_sz);
 
 /**
- * @brief 执行用户长期记忆衰减归档、超时候选清理与相似记忆自动合并
+ * @brief Run user long-term memory decay archiving, expired candidate cleanup and similar-memory auto-merge
  */
 int mf_memory_usecase_consolidate(csilk_db_pool_t*          pool,
                                   int64_t        user_id,
@@ -253,7 +253,7 @@ int mf_memory_usecase_consolidate(csilk_db_pool_t*          pool,
                                   size_t         msg_sz);
 
 /**
- * @brief 后台周期维护入口：每 24 小时节流扫描活跃/候选用户并执行一次衰减与合并
+ * @brief Periodic background maintenance entry: throttled scan of active/candidate users every 24 hours to run one decay and merge pass
  */
 void mf_memory_usecase_run_scheduled_consolidation(csilk_db_pool_t* pool);
 

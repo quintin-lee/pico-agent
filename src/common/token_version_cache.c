@@ -5,12 +5,13 @@
 
 /**
  * @file token_version_cache.c
- * @brief 5s → 2s 短期 token_version 缓存（ring 淘汰 + 互斥锁）
+ * @brief Short-lived 5s -> 2s token_version cache (ring eviction + mutex)
  *
- * 语义与抽取前 jwt_middleware.c 中的静态缓存完全一致，仅把 TTL 从 5s 降为 2s：
- * - 命中：user_id 相同、未过期、found==true、版本号相同；
- * - 淘汰：优先复用该用户槽位 → 过期/空槽 → 单调时间哈希槽（被覆盖用户下次回源，不会拿到错误答案）；
- * - 失效：清空该用户槽位，对进程内所有 worker 线程生效。
+ * Semantics are identical to the static cache previously in jwt_middleware.c, only TTL reduced from 5s to 2s:
+ * - Hit: same user_id, not expired, found==true, same version;
+ * - Eviction: prefer the user's slot -> expired/empty slot -> monotonic time hashed slot (evicted user re-queries next time,
+ *   never gets a wrong answer);
+ * - Invalidation: clear the user's slot, effective across all worker threads in the process.
  */
 
 #define TV_CACHE_TTL_MS 2000

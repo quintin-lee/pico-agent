@@ -112,7 +112,7 @@ pico_coding_config_get_trust(const char* workspace_root, char* out_buf, size_t c
     pico_cfg_canonicalize_ws(workspace_root, ws_canon, sizeof(ws_canon));
     const char* tl = lookup_trust_across_sources(ws_canon);
     if (!tl) {
-        /* 仅当 worktree 本身未显式配置且通过双向 gitdir 校验时，安全继承主仓库信任状态 */
+        /* Only inherit the main repository's trust status for a worktree when the worktree itself has no explicit configuration and bidirectional gitdir validation passes */
         char main_repo[PATH_MAX];
         if (coding_worktree_resolve_verified_main_repo(ws_canon, main_repo, sizeof(main_repo))) {
             tl = lookup_trust_across_sources(main_repo);

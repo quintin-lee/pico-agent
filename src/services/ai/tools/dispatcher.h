@@ -7,35 +7,35 @@ extern "C" {
 #endif
 
 /**
- * @brief 通过完整安全流水线调度并执行 AI 工具
+ * @brief Dispatch and execute an AI tool through the full security pipeline
  *
- * 流水线包含：
- * 1. Tool Resolver (名称查找与存在性确认)
- * 2. Schema Validator (JSON 结构合法性、必填字段与类型校验)
- * 3. Permission Check (用户权限校验)
- * 4. Risk Check (风险等级评定与拦截)
- * 5. Confirmation (高危动账操作两步确认草案机制)
- * 6. Tool Executor (业务执行与事务原子控制)
- * 7. Audit & Trace (审计日志与执行链路追踪)
+ * Pipeline stages:
+ * 1. Tool Resolver (name lookup and existence check)
+ * 2. Schema Validator (JSON structure, required fields and type checks)
+ * 3. Permission Check (user permission validation)
+ * 4. Risk Check (risk level assessment and blocking)
+ * 5. Confirmation (two-step confirmation draft mechanism for high-risk monetary actions)
+ * 6. Tool Executor (business execution and atomic transaction control)
+ * 7. Audit & Trace (audit logging and execution chain tracing)
  *
- * @param ctx 工具执行上下文环境
- * @param tool_name 工具名称
- * @param raw_arguments_json 模型输出的原始 JSON 参数字符串
- * @return char* 堆分配的 JSON 字符串结果（调用方负责释放）
+ * @param ctx tool execution context
+ * @param tool_name tool name
+ * @param raw_arguments_json raw JSON argument string output by the model
+ * @return char* heap-allocated JSON result string (caller frees)
  */
 char* ai_tool_dispatch(const ai_tool_context_t* ctx,
                        const char*              tool_name,
                        const char*              raw_arguments_json);
 
 /**
- * @brief 已解析 JSON 参数对象的工具调度执行入口
+ * @brief Tool dispatch entry for an already-parsed JSON argument object
  */
 char* ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
                               const char*              tool_name,
                               const csilk_json_t*      args);
 
 /**
- * @brief 检查工具 JSON 返回值顶层对象是否包含有效错误字段
+ * @brief Check whether a tool's JSON return top-level object contains a valid error field
  */
 bool ai_tool_result_is_error(const char* result_json);
 

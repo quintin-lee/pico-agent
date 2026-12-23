@@ -34,7 +34,7 @@ mf_memory_usecase_vector_status(csilk_db_pool_t*          pool,
                                 size_t         msg_sz)
 {
     if (!pool || user_id <= 0 || !out_data) {
-        set_err_out(out_code, out_msg, msg_sz, 1002, "参数错误");
+        set_err_out(out_code, out_msg, msg_sz, 1002, "Invalid parameter");
         return -1;
     }
     ai_memory_sync_flush_completions(pool);
@@ -111,13 +111,13 @@ mf_memory_usecase_vector_reindex(csilk_db_pool_t*          pool,
                                  size_t         msg_sz)
 {
     if (!pool || user_id <= 0 || !out_data) {
-        set_err_out(out_code, out_msg, msg_sz, 1002, "参数错误");
+        set_err_out(out_code, out_msg, msg_sz, 1002, "Invalid parameter");
         return -1;
     }
     ai_memory_sync_flush_completions(pool);
     int queued = mf_ai_memory_outbox_enqueue_reindex_user(pool, user_id);
     if (queued < 0) {
-        set_err_out(out_code, out_msg, msg_sz, 500, "入队重建索引失败");
+        set_err_out(out_code, out_msg, msg_sz, 500, "Failed to enqueue index rebuild");
         return -1;
     }
     ai_memory_sync_kick(pool);
@@ -137,7 +137,7 @@ mf_memory_usecase_vector_test(const csilk_json_t* body,
                               size_t              msg_sz)
 {
     if (!out_data) {
-        set_err_out(out_code, out_msg, msg_sz, 1002, "参数错误");
+        set_err_out(out_code, out_msg, msg_sz, 1002, "Invalid parameter");
         return -1;
     }
 
@@ -223,13 +223,13 @@ mf_memory_usecase_vector_retry_failed(csilk_db_pool_t*          pool,
                                       size_t         msg_sz)
 {
     if (!pool || user_id <= 0 || !out_data) {
-        set_err_out(out_code, out_msg, msg_sz, 1002, "参数错误");
+        set_err_out(out_code, out_msg, msg_sz, 1002, "Invalid parameter");
         return -1;
     }
     ai_memory_sync_flush_completions(pool);
     int retried = mf_ai_memory_outbox_retry_failed(pool, user_id);
     if (retried < 0) {
-        set_err_out(out_code, out_msg, msg_sz, 500, "重试失败队列出错");
+        set_err_out(out_code, out_msg, msg_sz, 500, "Error retrying failed queue");
         return -1;
     }
     if (retried > 0) {
@@ -250,7 +250,7 @@ mf_memory_usecase_vector_reset_collection(csilk_db_pool_t*          pool,
                                           size_t         msg_sz)
 {
     if (!pool || !out_data) {
-        set_err_out(out_code, out_msg, msg_sz, 1002, "参数错误");
+        set_err_out(out_code, out_msg, msg_sz, 1002, "Invalid parameter");
         return -1;
     }
     ai_memory_sync_flush_completions(pool);
@@ -264,19 +264,19 @@ mf_memory_usecase_vector_reset_collection(csilk_db_pool_t*          pool,
 
     if (!mf_vector_store_is_enabled(&vcfg)) {
         explicit_bzero(&vcfg, sizeof(vcfg));
-        set_err_out(out_code, out_msg, msg_sz, 1004, "向量索引未启用");
+        set_err_out(out_code, out_msg, msg_sz, 1004, "Vector index is not enabled");
         return -1;
     }
     char derr[256] = {0};
     int  drc = mf_vector_store_delete_collection(&vcfg, derr, sizeof(derr));
     explicit_bzero(&vcfg, sizeof(vcfg));
     if (drc != 0) {
-        set_err_out(out_code, out_msg, msg_sz, 500, derr[0] ? derr : "删除向量集合失败");
+        set_err_out(out_code, out_msg, msg_sz, 500, derr[0] ? derr : "Failed to delete vector collection");
         return -1;
     }
     int queued = mf_ai_memory_repo_clear_embedded_all(pool);
     if (queued < 0) {
-        set_err_out(out_code, out_msg, msg_sz, 500, "重置索引状态失败");
+        set_err_out(out_code, out_msg, msg_sz, 500, "Failed to reset index state");
         return -1;
     }
     ai_memory_sync_kick(pool);
@@ -407,7 +407,7 @@ mf_memory_usecase_vector_settings_apply(ai_config_t*        cfg,
     if (drv) {
         if (strcmp(drv, "none") != 0 && strcmp(drv, "qdrant") != 0) {
             if (out_err && err_sz > 0) {
-                snprintf(out_err, err_sz, "无效的 vector.driver，允许值为 none / qdrant");
+                snprintf(out_err, err_sz, "Invalid vector.driver; allowed values: none / qdrant");
             }
             return -1;
         }
@@ -425,7 +425,7 @@ mf_memory_usecase_vector_settings_apply(ai_config_t*        cfg,
         if (ep && ep[0]) {
             if (mf_http_validate_and_resolve_url(ep, 512, true, has_proxy, NULL, 0) != 0) {
                 if (out_err && err_sz > 0) {
-                    snprintf(out_err, err_sz, "非法的 Qdrant endpoint URL");
+                    snprintf(out_err, err_sz, "Invalid Qdrant endpoint URL");
                 }
                 return -1;
             }
@@ -446,7 +446,7 @@ mf_memory_usecase_vector_settings_apply(ai_config_t*        cfg,
             if (out_err && err_sz > 0) {
                 snprintf(out_err,
                          err_sz,
-                         "非法的 vector.collection，仅允许 1~64 位字母数字及 . _ - 且禁止 ..");
+                         "Invalid vector.collection; only 1-64 alphanumeric characters plus . _ - are allowed, and '..' is forbidden");
             }
             return -1;
         }
@@ -477,7 +477,7 @@ mf_memory_usecase_vector_settings_apply(ai_config_t*        cfg,
                 ai_provider_allow_local(emb_drv);
             if (mf_http_validate_and_resolve_url(ebu, 512, local_ok, has_proxy, NULL, 0) != 0) {
                 if (out_err && err_sz > 0) {
-                    snprintf(out_err, err_sz, "非法的 Embedding Base URL");
+                    snprintf(out_err, err_sz, "Invalid Embedding Base URL");
                 }
                 return -1;
             }

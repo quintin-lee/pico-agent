@@ -1,7 +1,7 @@
 /**
  * @file loop_env.c
- * @brief AI Runtime loop 环境准备/清理、流式桥接回调、技能 L1 prompt 构建、
- *        消息持久化、trace 结算、终态通知。
+ * @brief AI Runtime loop environment setup/cleanup, streaming bridge callbacks, skill L1 prompt construction,
+ *        message persistence, trace settlement, terminal notification.
  */
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/runtime/loop.h"
@@ -166,7 +166,7 @@ loop_filter_coding_tools(const ai_runtime_context_t* ctx, loop_exec_env_t* env)
 }
 
 /* -------------------------------------------------------------------------- */
-/* 流式桥接回调                                                                 */
+/* Streaming bridge callbacks                                                                 */
 /* -------------------------------------------------------------------------- */
 
 
@@ -309,19 +309,19 @@ loop_copy_json_tool_calls(const csilk_json_t* item, csilk_ai_message_t* dst)
 }
 
 /* -------------------------------------------------------------------------- */
-/* 环境准备 / 清理                                                              */
+/* Environment setup / cleanup                                                              */
 /* -------------------------------------------------------------------------- */
 
 
 void
 loop_env_resolve_tools(const ai_runtime_context_t* ctx, loop_exec_env_t* env)
 {
-    /* 4. 解析可用工具集（除非显式禁用工具，否则全量合并 MCP 工具后按意图动态筛选子集） */
+    /* 4. Resolve available tool set (unless tools are explicitly disabled, merge all MCP tools then dynamically filter subset by intent) */
     env->tool_count = ctx->disable_tools ? 0 : ctx->tool_count;
     env->tools = ctx->disable_tools ? NULL : ctx->tools;
     if (!ctx->disable_tools && !env->tools && env->tool_count == 0) {
         if (ctx->enable_coding_tools) {
-            /* Coding Agent 模式：注入全部内置 Coding 工具（可选保留用户 MCP/通用工具），跳过意图裁剪 */
+            /* Coding Agent mode: inject all built-in Coding tools (optionally keep user MCP/general tools), skip intent trimming */
             csilk_db_pool_t* mcp_pool = db_get_pool();
             if (mcp_pool) {
                 env->merged_tools =
@@ -454,7 +454,7 @@ loop_env_resolve_tools(const ai_runtime_context_t* ctx, loop_exec_env_t* env)
 int
 loop_env_build_messages(const ai_runtime_context_t* ctx, loop_exec_env_t* env)
 {
-    /* 5. 组装初始消息结构数组 */
+    /* 5. Assemble the initial message structure array */
     char* skills_l1 = NULL;
     if (!ctx->disable_tools) {
         if (db_get_pool()) {
@@ -666,7 +666,7 @@ loop_env_build_messages(const ai_runtime_context_t* ctx, loop_exec_env_t* env)
                 }
             }
         }
-        /* 将易变的 routing_hint 附加到最后一条 user 消息，避免污染 system prompt 破坏 prefix cache */
+        /* Append the volatile routing_hint to the last user message to avoid polluting the system prompt and breaking the prefix cache */
         if (routing_hint && routing_hint[0]) {
             for (size_t i = env->mc; i > 0; i--) {
                 size_t idx = i - 1;

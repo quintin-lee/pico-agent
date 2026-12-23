@@ -1,8 +1,8 @@
 /**
  * @file server_bootstrap.c
- * @brief pico-agent 服务启动/关闭流程
+ * @brief pico-agent service startup/shutdown flow
  *
- * 仅保留鉴权、AI runtime、SSE 与任务管理器。
+ * Only retains authentication, AI runtime, SSE and task manager.
  */
 
 #include "interfaces/http/server_bootstrap.h"
@@ -79,7 +79,7 @@ resolve_read_timeout_ms(void)
 {
     const char* raw = getenv("PICO_AGENT_READ_TIMEOUT_MS");
     if (!raw || !raw[0]) {
-        return 0; /* 默认关闭读超时，避免长文本 SSE 流被服务端强断 */
+        return 0; /* Disable read timeout by default to prevent long-text SSE streams from being forcibly cut off by the server */
     }
     long v = strtol(raw, NULL, 10);
     if (v < 0 || v > 600000) {
@@ -108,7 +108,7 @@ pico_server_create(const pico_server_options_t* opts,
     csilk_app_t*     app = NULL;
     pico_server_t*   srv = NULL;
 
-    /* libcurl 全局初始化必须在任何工作线程创建前完成 */
+    /* libcurl global initialization must complete before any worker thread is created */
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
         set_err(err_buf, err_cap, "curl_global_init failed");
         goto fail;

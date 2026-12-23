@@ -2,11 +2,12 @@
 
 /**
  * @file request_body.h
- * @brief 零 csilk 侵入的加密请求体上下文与适配层
+ * @brief Zero-intrusion encrypted request body context and adapter layer for csilk
  *
- * payload_crypto_middleware 解密请求体后将明文缓冲挂载到 csilk 上下文（MF_ENC_CTX_KEY），
- * 业务控制器统一通过 mf_bind_json / mf_get_body / mf_multipart_parse 读取请求体：
- * 当存在已解密载荷时直接消费解密结果，否则透传至 csilk 原生接口。
+ * After payload_crypto_middleware decrypts the request body, it attaches the plaintext buffer to the csilk
+ * context (MF_ENC_CTX_KEY); business controllers uniformly read the body via mf_bind_json / mf_get_body /
+ * mf_multipart_parse: when a decrypted payload exists it is consumed directly, otherwise it passes through
+ * to the native csilk interfaces.
  */
 
 #include "csilk/csilk.h"
@@ -37,28 +38,28 @@ typedef struct {
 } mf_enc_ctx_t;
 
 /**
- * @brief 释放并安全擦除加密请求上下文（OPENSSL_cleanse 清除 DEK 与明文缓冲）
+ * @brief Free and securely wipe the encrypted request context (OPENSSL_cleanse clears DEK and plaintext buffer)
  */
 void mf_enc_ctx_free(void* raw);
 
 /**
- * @brief 获取当前请求绑定的加密上下文（未启用加密的请求返回 NULL）
+ * @brief Get the encrypted context bound to the current request (NULL for requests without encryption)
  */
 mf_enc_ctx_t* mf_enc_ctx_get(csilk_ctx_t* c);
 
 /**
- * @brief 绑定 JSON 请求体（优先解析中间件解密后的明文 JSON，否则回退 csilk_bind_json）
+ * @brief Bind a JSON request body (prefer parsing middleware-decrypted plaintext JSON, else fall back to csilk_bind_json)
  */
 csilk_json_t* mf_bind_json(csilk_ctx_t* c);
 
 /**
- * @brief 获取原始请求体指针与字节长度（优先返回解密后的明文缓冲，否则回退 csilk_ctx_get_body）
+ * @brief Get the raw request body pointer and byte length (prefer decrypted plaintext buffer, else fall back to csilk_ctx_get_body)
  */
 const char* mf_get_body(csilk_ctx_t* c, size_t* out_len);
 
 /**
- * @brief 解析 multipart/form-data 请求体（优先按 X-Enc-Orig-Type 的 boundary 解析解密缓冲）
- * @return int 0 成功，-1 解析异常或参数无效
+ * @brief Parse a multipart/form-data body (prefer parsing the decrypted buffer using the X-Enc-Orig-Type boundary)
+ * @return int 0 on success, -1 on parse error or invalid parameters
  */
 int mf_multipart_parse(csilk_ctx_t* c, csilk_multipart_handler_t handler);
 

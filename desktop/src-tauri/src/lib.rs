@@ -82,12 +82,12 @@ struct LocalAgentStatus {
 fn validate_workspace_dir_inner(path: &str) -> Result<String, String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return Err("工作区路径不能为空".to_string());
+        return Err("Workspace path must not be empty".to_string());
     }
     let pb = PathBuf::from(trimmed);
-    let canon = std::fs::canonicalize(&pb).map_err(|e| format!("无法解析工作区路径: {e}"))?;
+    let canon = std::fs::canonicalize(&pb).map_err(|e| format!("Failed to resolve workspace path: {e}"))?;
     if !canon.is_dir() {
-        return Err("指定路径不是目录".to_string());
+        return Err("The specified path is not a directory".to_string());
     }
     Ok(canon.to_string_lossy().into_owned())
 }
@@ -128,7 +128,7 @@ fn resolve_pico_agent_binary() -> Result<PathBuf, String> {
             }
         }
     }
-    Err("未找到 pico-agent 可执行文件，请先编译 build/pico-agent 或设置 PICO_AGENT_BIN".to_string())
+    Err("pico-agent executable not found; please build build/pico-agent or set PICO_AGENT_BIN".to_string())
 }
 
 fn handle_app_server_line(
@@ -179,7 +179,7 @@ fn send_rpc_inner(
     let (id, waiter, pending_arc) = {
         let mut inner = state.0.lock().map_err(|_| "state lock poisoned".to_string())?;
         if inner.stdin.is_none() {
-            return Err("本地 Coding 引擎尚未启动".to_string());
+            return Err("Local coding engine has not started yet".to_string());
         }
         let id = inner.next_id;
         inner.next_id += 1;
@@ -199,7 +199,7 @@ fn send_rpc_inner(
             if let Ok(mut map) = inner.pending.lock() {
                 map.remove(&id);
             }
-            return Err(format!("写入 app-server 失败: {e}"));
+            return Err(format!("Failed to write to app-server: {e}"));
         }
         (id, waiter, inner.pending.clone())
     };
@@ -213,7 +213,7 @@ fn send_rpc_inner(
             if let Ok(mut map) = pending_arc.lock() {
                 map.remove(&id);
             }
-            return Err(format!("调用 {method} 超时"));
+            return Err(format!("Call to {method} timed out"));
         }
         let wait_for = deadline.duration_since(now);
         let (guard, _) = waiter
@@ -235,7 +235,7 @@ fn pick_workspace_dir() -> Result<Option<String>, String> {
     #[cfg(target_os = "linux")]
     {
         if let Ok(out) = Command::new("zenity")
-            .args(["--file-selection", "--directory", "--title=选择工作区目录"])
+            .args(["--file-selection", "--directory", "--title=Select workspace directory"])
             .output()
         {
             if out.status.success() {
@@ -263,7 +263,7 @@ fn pick_workspace_dir() -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]
     {
         let out = Command::new("osascript")
-            .args(["-e", "POSIX path of (choose folder with prompt \"选择工作区目录\")"])
+            .args(["-e", "POSIX path of (choose folder with prompt \"Select workspace directory\")"])
             .output()
             .map_err(|e| e.to_string())?;
         if out.status.success() {
@@ -356,16 +356,16 @@ fn local_agent_start(
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
-            .map_err(|e| format!("启动 pico-agent app-server 失败 ({}): {e}", bin.display()))?;
+            .map_err(|e| format!("Failed to start pico-agent app-server ({}): {e}", bin.display()))?;
 
         let stdin = child
             .stdin
             .take()
-            .ok_or_else(|| "无法打开 app-server stdin".to_string())?;
+            .ok_or_else(|| "Failed to open app-server stdin".to_string())?;
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| "无法打开 app-server stdout".to_string())?;
+            .ok_or_else(|| "Failed to open app-server stdout".to_string())?;
 
         let pending_clone = inner.pending.clone();
         let app_clone = app.clone();
@@ -380,7 +380,7 @@ fn local_agent_start(
             if let Ok(mut map) = pending_clone.lock() {
                 for (_, w) in map.drain() {
                     if let Ok(mut slot) = w.0.lock() {
-                        *slot = Some(Err("app-server 已退出".to_string()));
+                        *slot = Some(Err("app-server has exited".to_string()));
                     }
                     w.1.notify_all();
                 }

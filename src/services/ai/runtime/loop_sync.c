@@ -1,6 +1,6 @@
 /**
  * @file loop_sync.c
- * @brief AI Runtime 同步执行与回调适配层 (ai_runtime_execute / ai_runtime_run_loop)。
+ * @brief AI Runtime synchronous execution and callback adapter layer (ai_runtime_execute / ai_runtime_run_loop).
  */
 #include "services/ai/runtime/loop.h"
 #include "services/ai/runtime/loop_internal.h"
@@ -288,7 +288,7 @@ ai_runtime_execute(csilk_db_pool_t* pool, ai_runtime_context_t* ctx, ai_trace_t*
 }
 
 /* -------------------------------------------------------------------------- */
-/* 兼容旧签名入口                                                               */
+/* Legacy-signature compatibility entry                                                               */
 /* -------------------------------------------------------------------------- */
 
 char*

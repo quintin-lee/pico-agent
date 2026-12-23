@@ -2,39 +2,39 @@
 
 /**
  * @file cors_middleware.h
- * @brief 跨域资源共享 (CORS) 中间件与预检请求处理接口
+ * @brief Cross-Origin Resource Sharing (CORS) middleware and preflight request handling interface
  *
- * 提供标准 CORS 响应头的自动注入及 OPTIONS 预检请求的独立处理，
- * 支持通过环境变量动态配置允许的源（Origin）及凭证携带策略。
+ * Provides automatic injection of standard CORS response headers and independent OPTIONS preflight handling,
+ * supporting dynamic configuration of allowed Origins and credential policy via environment variables.
  */
 
 #include "csilk/csilk.h"
 
 /**
- * @brief 全局 CORS 中间件包装器
+ * @brief Global CORS middleware wrapper
  *
- * 拦截传入的 HTTP 请求，根据环境变量 PICO_AGENT_CORS_ORIGIN 或请求中的 Origin 请求头，
- * 动态配置 Access-Control-Allow-* 响应头并调用底层 csilk CORS 管道。
+ * Intercepts incoming HTTP requests and dynamically configures Access-Control-Allow-* headers based on
+ * PICO_AGENT_CORS_ORIGIN or the request's Origin header, then invokes the underlying csilk CORS pipeline.
  *
- * @param[in,out] c csilk HTTP 上下文指针，不可为 NULL
+ * @param[in,out] c csilk HTTP context pointer, must not be NULL
  *
- * @note 环境变量支持：
- *   - PICO_AGENT_CORS_ORIGIN: 若设置非空，则固定允许此源并开启凭据（Allow-Credentials: true）；
- *     若未设置，则默认反射请求中的 Origin 头或回退为 "*"，同样开启凭据以支持
- *     移动端 App（https://localhost 等跨域 origin）携带 Cookie 的 axios 请求。
- * @note 允许的 HTTP 方法：GET, POST, PUT, DELETE, OPTIONS。
- * @note 允许的 HTTP 头部：Content-Type, Authorization, X-CSRF-Token 等。
- * @note 线程安全性：线程安全，仅读取环境变量及请求上下文。
+ * @note Environment variables:
+ *   - PICO_AGENT_CORS_ORIGIN: if set and non-empty, allow only this origin with credentials (Allow-Credentials: true);
+ *     if unset, default to reflecting the request Origin header or falling back to "*", also enabling credentials to
+ *     support cookie-carrying axios requests from mobile apps (cross-origin origins like https://localhost).
+ * @note Allowed HTTP methods: GET, POST, PUT, DELETE, OPTIONS.
+ * @note Allowed HTTP headers: Content-Type, Authorization, X-CSRF-Token, etc.
+ * @note Thread safety: thread-safe; reads only environment variables and request context.
  */
 void cors_middleware_wrapper(csilk_ctx_t* c);
 
 /**
- * @brief CORS OPTIONS 预检请求处理函数
+ * @brief CORS OPTIONS preflight request handler
  *
- * 专门用于响应 HTTP OPTIONS 预检请求，直接设置 CORS 相关头信息并完成请求生命周期。
+ * Specifically responds to HTTP OPTIONS preflight requests by setting CORS headers and completing the request lifecycle.
  *
- * @param[in,out] c csilk HTTP 上下文指针，不可为 NULL
+ * @param[in,out] c csilk HTTP context pointer, must not be NULL
  *
- * @note 线程安全性：线程安全。
+ * @note Thread safety: thread-safe.
  */
 void cors_preflight_handler(csilk_ctx_t* c);

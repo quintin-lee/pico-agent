@@ -110,7 +110,7 @@ export function useLocalAgentSession(onToast: ToastFn) {
         setProvider((prev) => prev || init.default_provider || init.providers?.[0]?.provider_id || '');
         setModel((prev) => prev || init.default_model || init.providers?.[0]?.models?.[0] || '');
         setEngineReady(true);
-        onToast('success', '本地 Coding 引擎已就绪');
+        onToast('success', 'Local coding engine is ready');
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setError(msg);
@@ -236,7 +236,7 @@ export function useLocalAgentSession(onToast: ToastFn) {
         const delayMs = Number(p.delay_ms || 0);
         const reason = String(p.reason || 'transient error');
         setRetryNotice(
-          `模型调用失败（${reason}），正在重试 (${attempt}/${maxRetries}，等待 ${(delayMs / 1000).toFixed(1)}s)...`,
+          `Model call failed (${reason}), retrying (${attempt}/${maxRetries}, waiting ${(delayMs / 1000).toFixed(1)}s)...`,
         );
         return;
       }
@@ -291,7 +291,7 @@ export function useLocalAgentSession(onToast: ToastFn) {
         }));
       } else if (ev.method === 'turn/error') {
         setRetryNotice('');
-        setError(String(p.message || '执行失败'));
+        setError(String(p.message || 'Execution failed'));
         setRunning(false);
         setPendingApproval(null);
         setPendingInput(null);
@@ -354,7 +354,7 @@ export function useLocalAgentSession(onToast: ToastFn) {
       setSandbox(res.sandbox_mode);
       setApproval(res.approval_policy);
       setGitBranch(res.git_branch || '');
-      onToast('success', '工作区设置已更新');
+      onToast('success', 'Workspace settings updated');
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
     }
@@ -386,9 +386,9 @@ export function useLocalAgentSession(onToast: ToastFn) {
     try {
       const res = await localAgentRpc<{ restored?: number; summary?: string }>('session/undo');
       if ((res.restored || 0) > 0) {
-        onToast('success', `已回滚 ${res.restored} 个文件: ${res.summary || ''}`);
+        onToast('success', `Rolled back ${res.restored} files: ${res.summary || ''}`);
       } else {
-        onToast('info', '没有可回滚的检查点');
+        onToast('info', 'No checkpoint available to roll back to');
       }
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
@@ -410,17 +410,17 @@ export function useLocalAgentSession(onToast: ToastFn) {
         context_tokens: res.tokens_after,
       });
       if (res.blocked_by_hook) {
-        onToast('error', `压缩被 PreCompact hook 阻止：${res.block_reason || 'exit 2'}`);
+        onToast('error', `Compaction blocked by PreCompact hook: ${res.block_reason || 'exit 2'}`);
         return false;
       }
       if (res.compacted) {
         onToast(
           'success',
-          `已压缩 ${res.messages_compacted ?? 0} 条消息（${res.strategy ?? 'heuristic'}，~${res.tokens_before ?? 0} → ~${res.tokens_after ?? 0} tok）`,
+          `Compacted ${res.messages_compacted ?? 0} messages (${res.strategy ?? 'heuristic'}, ~${res.tokens_before ?? 0} → ~${res.tokens_after ?? 0} tok)`,
         );
         return true;
       }
-      onToast('info', `当前无需压缩（共 ${res.message_count ?? 0} 条消息）`);
+      onToast('info', `No compaction needed currently (${res.message_count ?? 0} messages total)`);
       return false;
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));

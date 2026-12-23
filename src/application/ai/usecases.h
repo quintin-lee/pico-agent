@@ -16,7 +16,7 @@ int ai_usecase_sessions_list(csilk_db_pool_t*                pool,
                              ai_usecase_result_t* out_res);
 
 /**
- * @brief 增量同步：列出 updated_at 晚于 since_ts 的会话
+ * @brief Incremental sync: list sessions with updated_at later than since_ts
  */
 int ai_usecase_sessions_sync(csilk_db_pool_t*       pool,
                              int64_t                user_id,
@@ -25,7 +25,7 @@ int ai_usecase_sessions_sync(csilk_db_pool_t*       pool,
                              ai_usecase_result_t*   out_res);
 
 /**
- * @brief 增量同步：列出会话中 id 大于 after_id 的消息
+ * @brief Incremental sync: list messages in a session with id greater than after_id
  */
 int ai_usecase_messages_sync(csilk_db_pool_t*       pool,
                              int64_t                user_id,

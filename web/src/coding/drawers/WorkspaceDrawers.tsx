@@ -44,7 +44,7 @@ export function GitDiffDrawer({
   return (
     <aside className="wb-diff-drawer">
       <div className="wb-diff-drawer-head">
-        <strong>Git 变更 ({gitBranch || 'HEAD'})</strong>
+        <strong>Git changes ({gitBranch || 'HEAD'})</strong>
         <button type="button" className="icon-btn" onClick={onClose}>
           ✕
         </button>
@@ -53,7 +53,7 @@ export function GitDiffDrawer({
       {gitDiffText ? (
         <DiffViewer diff={gitDiffText} title="Working Tree Diff" defaultOpen />
       ) : (
-        <p className="muted" style={{ padding: 12 }}>当前工作区无未提交变更</p>
+        <p className="muted" style={{ padding: 12 }}>No uncommitted changes in the current workspace</p>
       )}
     </aside>
   );
@@ -106,14 +106,14 @@ export function SessionsDrawer({ onContextStats, onClose, onToast }: SessionsDra
       );
       const md = res.markdown || '';
       if (!md) {
-        onToast('info', '当前会话暂无可导出的内容');
+        onToast('info', 'No exportable content in the current session');
         return;
       }
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(md);
-        onToast('success', `已导出并复制 Markdown（${md.length} 字符）`);
+        onToast('success', `Exported and copied Markdown (${md.length} characters)`);
       } else {
-        onToast('success', `已生成 Markdown（${md.length} 字符）`);
+        onToast('success', `Generated Markdown (${md.length} characters)`);
       }
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
@@ -130,7 +130,7 @@ export function SessionsDrawer({ onContextStats, onClose, onToast }: SessionsDra
         context_pct?: number;
       }>('session/resume', { session_id: id });
       onContextStats(res);
-      onToast('success', `已恢复会话 ${res.id}（${res.message_count} 条消息）`);
+      onToast('success', `Restored session ${res.id} (${res.message_count} messages)`);
       onClose();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
@@ -140,7 +140,7 @@ export function SessionsDrawer({ onContextStats, onClose, onToast }: SessionsDra
   async function handleForkSession(id: string) {
     try {
       const res = await localAgentRpc<{ id: string }>('session/fork', { session_id: id });
-      onToast('success', `已分叉新会话 ${res.id}`);
+      onToast('success', `Forked new session ${res.id}`);
       await loadSessions();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
@@ -150,7 +150,7 @@ export function SessionsDrawer({ onContextStats, onClose, onToast }: SessionsDra
   async function handleDeleteSession(id: string) {
     try {
       await localAgentRpc('session/delete', { session_id: id });
-      onToast('success', `已删除会话 ${id}`);
+      onToast('success', `Deleted session ${id}`);
       await loadSessions();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
@@ -160,7 +160,7 @@ export function SessionsDrawer({ onContextStats, onClose, onToast }: SessionsDra
   return (
     <aside className="wb-diff-drawer">
       <div className="wb-diff-drawer-head">
-        <strong>历史会话 ({sessions.length})</strong>
+        <strong>Session history ({sessions.length})</strong>
         <button type="button" className="icon-btn" onClick={onClose}>
           ✕
         </button>
@@ -169,15 +169,15 @@ export function SessionsDrawer({ onContextStats, onClose, onToast }: SessionsDra
         <div className="wb-drawer-actions" style={{ marginBottom: 8 }}>
           <input
             type="text"
-            placeholder="搜索会话标题或消息..."
+            placeholder="Search session titles or messages..."
             value={sessionQuery}
             onChange={(e) => void handleSearchSessions(e.target.value)}
           />
           <button type="button" className="btn-secondary btn-sm" onClick={() => void handleExportSession()}>
-            导出当前
+             Export current
           </button>
         </div>
-        {sessions.length === 0 && <p className="muted">当前工作区暂无匹配会话</p>}
+        {sessions.length === 0 && <p className="muted">No matching sessions in the current workspace</p>}
         {sessions.map((s) => (
           <div key={s.id} className="wb-drawer-item">
             <div className="wb-drawer-item-title">{s.title || s.id}</div>
@@ -186,16 +186,16 @@ export function SessionsDrawer({ onContextStats, onClose, onToast }: SessionsDra
             </div>
             <div className="wb-drawer-actions">
               <button type="button" className="btn-secondary btn-sm" onClick={() => void handleResumeSession(s.id)}>
-                恢复
+                 Restore
               </button>
               <button type="button" className="btn-secondary btn-sm" onClick={() => void handleForkSession(s.id)}>
-                分叉
+                 Fork
               </button>
               <button type="button" className="btn-secondary btn-sm" onClick={() => void handleExportSession(s.id)}>
-                导出
+                 Export
               </button>
               <button type="button" className="btn-secondary btn-sm" onClick={() => void handleDeleteSession(s.id)}>
-                删除
+                 Delete
               </button>
             </div>
           </div>
@@ -239,7 +239,7 @@ export function CheckpointsDrawer({
       const res = await localAgentRpc<{ restored?: number; summary?: string }>('session/rewind', {
         target_count: targetCount,
       });
-      onToast('success', `已回滚 ${res.restored ?? 0} 个文件: ${res.summary || ''}`);
+      onToast('success', `Rolled back ${res.restored ?? 0} files: ${res.summary || ''}`);
       await loadCheckpoints();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
@@ -249,13 +249,13 @@ export function CheckpointsDrawer({
   return (
     <aside className="wb-diff-drawer">
       <div className="wb-diff-drawer-head">
-        <strong>Rewind 检查点 ({checkpoints.length})</strong>
+        <strong>Rewind checkpoints ({checkpoints.length})</strong>
         <button type="button" className="icon-btn" onClick={onClose}>
           ✕
         </button>
       </div>
       <div className="wb-drawer-list">
-        {checkpoints.length === 0 && <p className="muted">当前会话暂无可回滚的文件检查点</p>}
+        {checkpoints.length === 0 && <p className="muted">No file checkpoints available to roll back to in this session</p>}
         {checkpoints.map((cp) => (
           <div key={cp.index} className="wb-drawer-item">
             <div className="wb-drawer-item-title">#{cp.index + 1} {cp.label}</div>
@@ -266,7 +266,7 @@ export function CheckpointsDrawer({
                 className="btn-secondary btn-sm"
                 onClick={() => void handleRewindTo(cp.index)}
               >
-                回滚至此
+                 Roll back here
               </button>
             </div>
           </div>
@@ -309,7 +309,7 @@ export function ProcessesDrawer({ onClose, onToast }: ProcessesDrawerProps) {
   return (
     <aside className="wb-diff-drawer">
       <div className="wb-diff-drawer-head">
-        <strong>后台进程 ({processes.length})</strong>
+        <strong>Background processes ({processes.length})</strong>
         <div className="wb-drawer-actions">
           {processes.length > 0 && (
             <button
@@ -317,7 +317,7 @@ export function ProcessesDrawer({ onClose, onToast }: ProcessesDrawerProps) {
               className="btn-secondary btn-sm"
               onClick={() => void handleStopProcess('all')}
             >
-              全部停止
+               Stop all
             </button>
           )}
           <button type="button" className="icon-btn" onClick={onClose}>
@@ -326,7 +326,7 @@ export function ProcessesDrawer({ onClose, onToast }: ProcessesDrawerProps) {
         </div>
       </div>
       <div className="wb-drawer-list">
-        {processes.length === 0 && <p className="muted">当前无后台进程</p>}
+        {processes.length === 0 && <p className="muted">No background processes</p>}
         {processes.map((proc) => (
           <div key={proc.proc_id} className="wb-drawer-item">
             <div className="wb-drawer-item-title">{proc.command}</div>
@@ -340,7 +340,7 @@ export function ProcessesDrawer({ onClose, onToast }: ProcessesDrawerProps) {
                   className="btn-secondary btn-sm"
                   onClick={() => void handleStopProcess(proc.proc_id)}
                 >
-                  停止
+                   Stop
                 </button>
               </div>
             )}

@@ -2,13 +2,13 @@
 
 /**
  * @file dtos.h
- * @brief MCP 服务器用例结果 DTO (MCP Application DTOs)
+ * @brief MCP server use-case result DTOs (MCP Application DTOs)
  */
 
 #include <stdint.h>
 
-/** MCP 服务器用例通用结果 */
+/** Generic MCP server use-case result */
 typedef struct {
-    int  code;         /**< 错误码：0=成功, 1002=校验失败, 1003=不存在 */
-    char message[256]; /**< 错误描述 */
+    int  code;         /**< error code: 0=success, 1002=validation failed, 1003=not found */
+    char message[256]; /**< error description */
 } mf_mcp_usecase_result_t;

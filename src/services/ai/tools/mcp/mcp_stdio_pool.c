@@ -8,31 +8,31 @@
 #include <string.h>
 #include <time.h>
 
-/* 池条目。client->last_used 不存于 mf_mcp_client_t，池自维护时间戳。
-   pool 为 true 表示该条目由池管理（子进程存活供复用）；false 表示池外 short-lived
-   （调用方 release 时直接 free）。in_progress 表示 client 尚在 initialize 中
-   （client==NULL 占位），其他线程不得复用该槽位。 */
+/* Pool entry. client->last_used is not stored in mf_mcp_client_t; the pool maintains its own timestamp.
+   pool == true means the entry is pool-managed (child alive for reuse); false means short-lived outside the pool
+   (freed directly on caller release). in_progress means client is still initializing
+   (client==NULL placeholder), and other threads must not reuse this slot. */
 typedef struct {
     int64_t          user_id;
     int64_t          server_id;
     mf_mcp_client_t* client;
     time_t           last_used;
-    uint64_t         reserve_id;  /* 占位槽唯一令牌：防止解锁后下标漂移/越界 */
-    bool             in_use;      /* 已被某 dispatch 持有，evict 跳过 */
-    bool             pool;        /* 池条目（vs short-lived） */
-    bool             in_progress; /* client==NULL 占位：initialize 进行中 */
-    bool             stale;       /* 配置变更/删除标记：归还或握手完成时立即销毁 */
+    uint64_t         reserve_id;  /* Unique token for a placeholder slot: prevents index drift / out-of-bounds after unlocking */
+    bool             in_use;      /* Held by a dispatch, skipped by evict */
+    bool             pool;        /* Pool entry (vs short-lived) */
+    bool             in_progress; /* client==NULL placeholder: initialize in progress */
+    bool             stale;       /* Config-changed/deleted marker: destroy immediately on release or handshake completion */
 } pool_entry_t;
 
 #define MF_MCP_STDIO_POOL_CAP 64
 static pool_entry_t
-    s_pool[MF_MCP_STDIO_POOL_CAP]; /* 固定容量，上限由 PICO_AGENT_MCP_STDIO_MAX_PROCS 控制逻辑 */
+    s_pool[MF_MCP_STDIO_POOL_CAP]; /* Fixed capacity, upper bound controlled by PICO_AGENT_MCP_STDIO_MAX_PROCS */
 static size_t          s_pool_count = 0;
 static uint64_t        s_next_reserve_id = 0;
 static bool            s_shutting_down = false;
 static pthread_mutex_t s_pool_lock = PTHREAD_MUTEX_INITIALIZER;
 
-/* 解锁执行 I/O 后必须按 reserve_id 重新定位占位槽，禁止复用解锁前的数组下标。 */
+/* After unlocking to perform I/O, relocate the placeholder slot by reserve_id; never reuse the pre-unlock array index. */
 static size_t
 find_reserved_slot(uint64_t reserve_id)
 {
@@ -47,9 +47,9 @@ find_reserved_slot(uint64_t reserve_id)
     return SIZE_MAX;
 }
 
-/* 查找 (user, server) 对应的"就绪"闲置槽位：!in_use 且 !in_progress。
-   in_progress 槽位（client==NULL 占位、initialize 进行中）不可复用 —— 其他线程
-   必须走 short-lived 路径而非等待其握手完成。 */
+/* Find a 'ready' idle slot for (user, server): !in_use && !in_progress.
+   in_progress slots (client==NULL placeholder, initialize running) must not be reused -
+   other threads must take the short-lived path rather than wait for the handshake to finish. */
 static size_t
 find_idle_slot(int64_t user_id, int64_t server_id)
 {
@@ -63,7 +63,7 @@ find_idle_slot(int64_t user_id, int64_t server_id)
     return SIZE_MAX;
 }
 
-/* 查找 (user, server) 是否已存在"进行中"槽位（in_progress）。 */
+/* Check whether (user, server) already has an 'in progress' slot (in_progress). */
 static size_t
 find_in_progress_slot(int64_t user_id, int64_t server_id)
 {
@@ -81,7 +81,7 @@ mf_mcp_client_t*
 mf_mcp_stdio_pool_acquire(
     int64_t user_id, int64_t server_id, const mf_mcp_server_t* server, char* err, size_t err_sz)
 {
-    /* 池禁用（_STDIO_MAX_PROCS=0）或非 stdio：走 short-lived new/free，不入池 */
+    /* Pool disabled (_STDIO_MAX_PROCS=0) or non-stdio: take the short-lived new/free path, do not enter the pool */
     if (mf_mcp_config_stdio_max_procs() <= 0 || !server ||
         server->transport != MCP_TRANSPORT_STDIO) {
         mf_mcp_client_t* c = mf_mcp_client_new(server);
@@ -89,7 +89,7 @@ mf_mcp_stdio_pool_acquire(
             mf_mcp_client_free(c);
             return NULL;
         }
-        return c; /* 调用方负责 mf_mcp_client_free（池外） */
+        return c; /* Caller is responsible for mf_mcp_client_free (outside the pool) */
     }
 
     int max = mf_mcp_config_stdio_max_procs();
@@ -97,9 +97,9 @@ mf_mcp_stdio_pool_acquire(
         max = MF_MCP_STDIO_POOL_CAP;
     }
 
-    /* 阶段 1：锁内做纯簿记 —— 命中就绪闲置 / 抢占 LRU / 预留占位槽。
-       所有 spawn + 握手 I/O（initialize）与淘汰回收（mf_mcp_client_free）在锁外执行，
-       避免持锁阻塞或串行化并发 dispatch。 */
+    /* Phase 1: pure bookkeeping under lock - hit ready idle / preempt LRU / reserve placeholder slot.
+       All spawn + handshake I/O (initialize) and eviction cleanup (mf_mcp_client_free) run outside
+       the lock to avoid holding it during blocking operations or serializing concurrent dispatches. */
     mf_mcp_client_t* evicted_dead = NULL;
     pthread_mutex_lock(&s_pool_lock);
 
@@ -113,22 +113,23 @@ mf_mcp_stdio_pool_acquire(
 
     size_t slot = find_idle_slot(user_id, server_id);
     if (slot != SIZE_MAX) {
-        /* 命中就绪闲置条目：标记在用，更新 LRU 时间戳 */
+        /* Hit a ready idle entry: mark in use, update the LRU timestamp */
         s_pool[slot].in_use = true;
         s_pool[slot].last_used = time(NULL);
         mf_mcp_client_t* got = s_pool[slot].client;
         pthread_mutex_unlock(&s_pool_lock);
-        return got; /* 调用方用完后 release；命中不重新 initialize（会话保持） */
+        return got; /* Caller releases when done; hit does not re-run initialize (session preserved) */
     }
 
-    /* 另一线程正在为同一 (user, server) 做握手：不等待、不抢占，走 short-lived */
+    /* Another thread is handshaking for the same (user, server): do not wait or preempt, use short-lived */
     if (find_in_progress_slot(user_id, server_id) != SIZE_MAX) {
         pthread_mutex_unlock(&s_pool_lock);
         goto short_lived;
     }
 
-    /* 池满时先 LRU 淘汰一个"就绪且闲置"的条目（仅淘汰非 in_progress 的），
-       先在锁内从池中摘除指针，解锁后再 free 其子进程，避免持锁阻塞 waitpid。 */
+    /* When the pool is full, first LRU-evict a 'ready and idle' entry (only non-in_progress ones);
+       remove its pointer from the pool under the lock first, then free its child process after unlocking
+       to avoid blocking waitpid while holding the lock. */
     if (s_pool_count >= (size_t)max || s_pool_count >= MF_MCP_STDIO_POOL_CAP) {
         size_t victim = SIZE_MAX;
         time_t oldest = 0;
@@ -142,7 +143,7 @@ mf_mcp_stdio_pool_acquire(
             }
         }
         if (victim == SIZE_MAX) {
-            /* 全部被占用/进行中且池满：走 short-lived（并发请求安全隔离） */
+            /* All entries occupied/in-progress and pool full: use short-lived (safe isolation of concurrent requests) */
             pthread_mutex_unlock(&s_pool_lock);
             goto short_lived;
         }
@@ -150,7 +151,7 @@ mf_mcp_stdio_pool_acquire(
         s_pool[victim] = s_pool[--s_pool_count];
     }
 
-    /* 预留占位槽：in_progress=true / client=NULL，稍后锁外 initialize */
+    /* Reserve a placeholder slot: in_progress=true / client=NULL, initialize later outside the lock */
     if (s_pool_count >= MF_MCP_STDIO_POOL_CAP) {
         pthread_mutex_unlock(&s_pool_lock);
         if (evicted_dead) {
@@ -178,17 +179,17 @@ mf_mcp_stdio_pool_acquire(
         mf_mcp_client_free(evicted_dead);
     }
 
-    /* 阶段 2：锁外 spawn + 握手（子进程 I/O，秒级）。
-       占位槽已预留，并发同键线程在阶段 1 会看到 in_progress 而转 short-lived。
-       注意：解锁期间 s_pool 可能被其他线程淘汰压缩或 shutdown 清空，
-       因此重新加锁后必须通过 find_reserved_slot(my_reserve_id) 重查下标。 */
+    /* Phase 2: spawn + handshake outside the lock (child process I/O, seconds).
+       The placeholder slot is reserved, so concurrent threads with the same key see in_progress in Phase 1
+       and switch to short-lived. Note: while unlocked, s_pool may be compacted by eviction or cleared by
+       shutdown, so after re-locking the index must be relocated via find_reserved_slot(my_reserve_id). */
     {
         mf_mcp_client_t* c = mf_mcp_client_new(server);
         if (!c) {
             pthread_mutex_lock(&s_pool_lock);
             size_t idx = find_reserved_slot(my_reserve_id);
             if (idx != SIZE_MAX && s_pool_count > 0) {
-                s_pool[idx] = s_pool[--s_pool_count]; /* 回收占位槽 */
+                s_pool[idx] = s_pool[--s_pool_count]; /* Reclaim the placeholder slot */
             }
             if (s_shutting_down && s_pool_count == 0) {
                 s_shutting_down = false;
@@ -204,7 +205,7 @@ mf_mcp_stdio_pool_acquire(
             pthread_mutex_lock(&s_pool_lock);
             size_t idx = find_reserved_slot(my_reserve_id);
             if (idx != SIZE_MAX && s_pool_count > 0) {
-                s_pool[idx] = s_pool[--s_pool_count]; /* 回收占位槽 */
+                s_pool[idx] = s_pool[--s_pool_count]; /* Reclaim the placeholder slot */
             }
             if (s_shutting_down && s_pool_count == 0) {
                 s_shutting_down = false;
@@ -213,12 +214,12 @@ mf_mcp_stdio_pool_acquire(
             return NULL;
         }
 
-        /* 阶段 3：锁内重定位占位槽并回填就绪条目 */
+        /* Phase 3: relocate the placeholder slot under lock and fill in the ready entry */
         pthread_mutex_lock(&s_pool_lock);
         size_t idx = find_reserved_slot(my_reserve_id);
         if (idx == SIZE_MAX || s_shutting_down || s_pool[idx].stale) {
             bool was_stale = (idx != SIZE_MAX && s_pool[idx].stale);
-            /* 握手期间池被 shutdown 或 server 配置已变更：摘除占位槽并释放客户端后失败返回 */
+            /* Pool shut down or server config changed during handshake: remove placeholder, free client and return failure */
             if (idx != SIZE_MAX && s_pool_count > 0) {
                 s_pool[idx] = s_pool[--s_pool_count];
             }
@@ -241,17 +242,17 @@ mf_mcp_stdio_pool_acquire(
         s_pool[idx].reserve_id = 0;
         s_pool[idx].last_used = time(NULL);
         pthread_mutex_unlock(&s_pool_lock);
-        return c; /* 池条目：调用方用完后 MUST release */
+        return c; /* Pool entry: caller MUST release when done */
     }
 
 short_lived:
-    /* 池外 short-lived：spawn + 握手全程锁外；release 时直接 free（pool=false） */
+    /* Short-lived outside pool: spawn + handshake entirely outside lock; freed directly on release (pool=false) */
     mf_mcp_client_t* c = mf_mcp_client_new(server);
     if (c && mf_mcp_client_initialize(c, err, err_sz) != 0) {
         mf_mcp_client_free(c);
         return NULL;
     }
-    return c; /* 调用方 release（池外条目直接 free） */
+    return c; /* Caller releases (outside-pool entries freed directly) */
 }
 
 void
@@ -278,11 +279,11 @@ mf_mcp_stdio_pool_release(mf_mcp_client_t* client)
             if (to_free) {
                 mf_mcp_client_free(to_free);
             }
-            return; /* 池条目：保持子进程存活供下次 acquire 复用 */
+            return; /* Pool entry: keep child process alive for reuse on next acquire */
         }
     }
     pthread_mutex_unlock(&s_pool_lock);
-    /* 池外条目（池禁用/池满退化路径）：直接关闭子进程 */
+    /* Outside-pool entry (pool disabled/full fallback): close the child process directly */
     mf_mcp_client_free(client);
 }
 
@@ -355,9 +356,9 @@ mf_mcp_stdio_pool_evict_idle(void)
     pthread_mutex_lock(&s_pool_lock);
     size_t i = 0;
     while (i < s_pool_count) {
-        /* 跳过进行中的占位槽：initialize 由持有线程负责清理，evict 不得触碰
-           client==NULL 的槽位（mf_mcp_client_free(NULL) 虽是 no-op，但
-           末位覆盖会把 in_progress 标记一并搬走，破坏持有线程的回填）。 */
+        /* Skip in-progress placeholder slots: initialize is cleaned up by the owning thread, evict must not touch
+           client==NULL slots (mf_mcp_client_free(NULL) is a no-op, but last-slot compaction would also
+           move the in_progress flag, breaking the owning thread's backfill). */
         if (s_pool[i].in_progress) {
             i++;
             continue;
@@ -366,9 +367,9 @@ mf_mcp_stdio_pool_evict_idle(void)
             if (s_pool[i].client && dead_count < MF_MCP_STDIO_POOL_CAP) {
                 dead[dead_count++] = s_pool[i].client;
             }
-            s_pool[i] = s_pool[--s_pool_count]; /* 末位覆盖 */
+            s_pool[i] = s_pool[--s_pool_count]; /* Last-slot overwrite */
             evicted++;
-            /* 不 i++，检查被覆盖的末位 */
+            /* Do not i++, re-check the overwritten last slot */
         } else {
             i++;
         }
@@ -393,15 +394,15 @@ mf_mcp_stdio_pool_shutdown(void)
     size_t i = 0;
     while (i < s_pool_count) {
         if (!s_pool[i].in_use && !s_pool[i].in_progress) {
-            /* 闲置条目：立即摘除并 free 子进程 */
+            /* Idle entry: remove immediately and free the child process */
             if (s_pool[i].client && dead_count < MF_MCP_STDIO_POOL_CAP) {
                 dead[dead_count++] = s_pool[i].client;
             }
             s_pool[i] = s_pool[--s_pool_count];
             count++;
         } else {
-            /* 活跃/进行中条目：标记 stale，使持有线程 release/回填时立即销毁
-             * 子进程，而非保持存活供复用。 */
+            /* Active/in-progress entry: mark stale so the owning thread destroys the
+             * child process on release/backfill instead of keeping it alive for reuse. */
             s_pool[i].stale = true;
             i++;
         }

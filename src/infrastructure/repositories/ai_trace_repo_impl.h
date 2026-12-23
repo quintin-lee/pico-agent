@@ -2,7 +2,7 @@
 
 /**
  * @file ai_trace_repo_impl.h
- * @brief 基础设施层 AI 追踪仓储实现头文件
+ * @brief Infrastructure-layer AI trace repository implementation header
  */
 
 #include "csilk/csilk.h"

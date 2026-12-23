@@ -7,12 +7,12 @@ extern "C" {
 #endif
 
 /**
- * @brief 估算文本大致占用的 Token 数（ASCII 约 4 字符/token，CJK 多字节字符约 1 字符/token）
+ * @brief Roughly estimate the token count of a text (~4 ASCII chars/token, ~1 CJK multibyte char/token)
  */
 int ai_memory_estimate_tokens(const char* text);
 
 /**
- * @brief 构建受控上下文消息数组，并在条数滑动窗口基础上按 Token 预算反向保留最新历史
+ * @brief Build a bounded context message array, retaining the newest history by token budget on top of the message-count sliding window
  */
 csilk_json_t* ai_memory_build_messages_budgeted(const char*         system_prompt,
                                                 const csilk_json_t* history_messages,
@@ -23,22 +23,22 @@ csilk_json_t* ai_memory_build_messages_budgeted(const char*         system_promp
                                                 const char*         runtime_context);
 
 /**
- * @brief 构建送入大模型的受控上下文消息数组
+ * @brief Build the bounded context message array sent to the LLM
  *
- * 保证：
- * 1. 必定包含 system prompt（居首）；
- * 2. 若 runtime_context 非空，注入为紧随 system prompt 的非持久化动态上下文；
- * 3. 若 summary_text 非空，注入为历史摘要 system 消息；
- * 4. 对历史消息按 max_history 进行尾部滑动窗口截取；
- * 5. 追加当前 user_prompt（若非空）。
+ * Guarantees:
+ * 1. Always includes the system prompt (first);
+ * 2. If runtime_context is non-empty, injects it as a non-persistent dynamic context right after the system prompt;
+ * 3. If summary_text is non-empty, injects it as a history summary system message;
+ * 4. Takes a tail sliding window of history messages by max_history;
+ * 5. Appends the current user_prompt (if non-empty).
  *
- * @param system_prompt 系统设定提示词
- * @param history_messages 会话历史消息数组
- * @param user_prompt 当前轮次用户输入（可为空）
- * @param max_history 最大保留历史条数
- * @param summary_text 历史摘要文本（可为空或 NULL）
- * @param runtime_context 当前轮次动态运行时上下文（如页面上下文，可为空或 NULL）
- * @return 组装好的 messages JSON 数组（需调用方 csilk_json_free 释放）
+ * @param system_prompt system instruction prompt
+ * @param history_messages conversation history message array
+ * @param user_prompt current turn's user input (may be empty)
+ * @param max_history maximum number of history messages to retain
+ * @param summary_text history summary text (may be empty or NULL)
+ * @param runtime_context dynamic runtime context for the current turn (e.g. page context, may be empty or NULL)
+ * @return assembled messages JSON array (caller must csilk_json_free)
  */
 csilk_json_t* ai_memory_build_messages_with_context(const char*         system_prompt,
                                                     const csilk_json_t* history_messages,
@@ -48,7 +48,7 @@ csilk_json_t* ai_memory_build_messages_with_context(const char*         system_p
                                                     const char*         runtime_context);
 
 /**
- * @brief 构建送入大模型的受控上下文消息数组（无动态运行时上下文的兼容入口）
+ * @brief Build the bounded context message array sent to the LLM (compatibility entry without dynamic runtime context)
  */
 csilk_json_t* ai_memory_build_messages(const char*         system_prompt,
                                        const csilk_json_t* history_messages,

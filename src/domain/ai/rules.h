@@ -5,18 +5,18 @@
 #include <stdbool.h>
 
 /**
- * @brief 校验并规范化会话标题
+ * @brief Validate and normalize a session title
  */
 int mf_ai_rule_validate_session_title(
     const char* title, char* out_title, size_t out_cap, char* err_buf, size_t err_len);
 
 /**
- * @brief 约束上下文窗口轮数在合法安全区间 [5, 100]
+ * @brief Constrain the context window turn count to the safe legal range [5, 100]
  */
 int mf_ai_rule_clamp_context_size(int requested_size);
 
 /**
- * @brief 根据每百万 Token 单价计算模型推理成本 (美元/元)
+ * @brief Compute model inference cost from per-million-token unit prices (USD/CNY)
  */
 int mf_ai_rule_calculate_token_cost(int64_t prompt_tokens,
                                     int64_t completion_tokens,
@@ -25,7 +25,7 @@ int mf_ai_rule_calculate_token_cost(int64_t prompt_tokens,
                                     double* out_cost);
 
 /**
- * @brief 计算含 Prompt Cache 折扣的 Token 成本 (USD)
+ * @brief Compute token cost with Prompt Cache discount (USD)
  */
 int mf_ai_rule_calculate_token_cost_ex(int64_t prompt_tokens,
                                        int64_t cached_tokens,
@@ -36,26 +36,26 @@ int mf_ai_rule_calculate_token_cost_ex(int64_t prompt_tokens,
                                        double* out_cost);
 
 /**
- * @brief 返回模型的默认缓存命中输入单价系数 (relative to prompt_unit_price)
+ * @brief Return the model's default cache-hit input unit price factor (relative to prompt_unit_price)
  */
 double mf_ai_rule_cached_input_multiplier(const char* model, const char* driver);
 /**
- * @brief 解析供应商/模型的有效每百万 Token 价格（USD）
+ * @brief Resolve the effective per-million-token price (USD) for a provider/model
  *
- * 无配置覆盖时按默认价表回落（与既有 trace 估算口径一致）：
- * gpt-4o 2.50/10.00，gpt-4o-mini 0.15/0.60，deepseek 0.14/0.28，
- * qwen 0.20/0.60，ollama 0/0，其余 0.50/1.50。
- * 配置价（provider_in / provider_out，均为「每百万 token 美元」单价指针）逐侧覆盖
- * 默认表：值 >0 时该侧采用配置价，<=0 或指针为 NULL 时该侧保持默认表值；
- * 因此可以只配一侧。任一传入值为负视为非法。
+ * When no config override is present, falls back to the default price table (consistent with existing trace estimation):
+ * gpt-4o 2.50/10.00, gpt-4o-mini 0.15/0.60, deepseek 0.14/0.28,
+ * qwen 0.20/0.60, ollama 0/0, others 0.50/1.50.
+ * Configured prices (provider_in / provider_out, both pointers to 'USD per million tokens' unit prices) override
+ * the default table per side: when >0 that side uses the configured price, when <=0 or the pointer is NULL that side
+ * keeps the default table value; thus only one side may be configured. Any negative input value is invalid.
  *
- * @param provider 供应商标识（可 NULL）
- * @param model 模型名（可 NULL）
- * @param provider_in ai.json 配置输入价指针（可 NULL）
- * @param provider_out ai.json 配置输出价指针（可 NULL）
- * @param out_in [out] 生效输入价（USD/百万 token）
- * @param out_out [out] 生效输出价
- * @return 0 成功；-1 参数非法（out 为 NULL，或配置价为负）
+ * @param provider provider identifier (may be NULL)
+ * @param model model name (may be NULL)
+ * @param provider_in pointer to ai.json configured input price (may be NULL)
+ * @param provider_out pointer to ai.json configured output price (may be NULL)
+ * @param out_in [out] effective input price (USD per million tokens)
+ * @param out_out [out] effective output price
+ * @return 0 on success; -1 on invalid parameters (out NULL, or negative configured price)
  */
 int mf_ai_rule_model_prices(const char*   provider,
                             const char*   model,
@@ -65,13 +65,13 @@ int mf_ai_rule_model_prices(const char*   provider,
                             double*       out_out);
 
 /**
- * @brief 校验 AI 供应商标识符是否合法安全
+ * @brief Validate that an AI provider identifier is legal and safe
  */
 bool mf_ai_rule_is_safe_provider(const char* provider_id);
 
 /**
- * @brief 校验 AI 抓取目标的 URL 合法性与 SSRF 安全性
- * 规则：必须为 http:// 或 https:// 开头；长度不超过 max_len（默认上限 4096）；
- *       host 不得为内网/回环地址（localhost/127./10./172.16-31./192.168./169.254./::1/0.0.0.0）。
+ * @brief Validate the URL legality and SSRF safety of an AI fetch target
+ * Rules: must start with http:// or https://; length <= max_len (default 4096);
+ *        host must not be private/loopback (localhost/127./10./172.16-31./192.168./169.254./::1/0.0.0.0).
  */
 bool mf_ai_rule_validate_url(const char* url, size_t max_len);

@@ -14,7 +14,7 @@ extern "C" {
 typedef struct ai_tool_s ai_tool_t;
 
 /**
- * @brief 自定义参数业务逻辑校验函数指针
+ * @brief Custom argument business-logic validation function pointer
  */
 typedef int (*ai_tool_validate_fn)(const ai_tool_t*    tool,
                                    const csilk_json_t* args,
@@ -22,8 +22,8 @@ typedef int (*ai_tool_validate_fn)(const ai_tool_t*    tool,
                                    size_t              err_sz);
 
 /**
- * @brief 工具实际执行逻辑函数指针
- * @return 堆分配的 JSON 字符串结果（调用方负责释放）
+ * @brief Actual tool execution logic function pointer
+ * @return heap-allocated JSON result string (caller frees)
  */
 typedef char* (*ai_tool_execute_fn)(const ai_tool_t*         tool,
                                     const ai_tool_context_t* ctx,
@@ -31,104 +31,104 @@ typedef char* (*ai_tool_execute_fn)(const ai_tool_t*         tool,
 
 /**
  * @struct ai_tool_s
- * @brief 统一 AI 工具模型定义
+ * @brief Unified AI tool model definition
  */
 #define AI_TOOL_MAX_TOOLS 128
 
 struct ai_tool_s {
-    const char*           name;              /**< 工具唯一标识名 */
-    const char*           description;       /**< 工具功能描述 */
-    const char*           action_type;       /**< 可选：confirm_* 工具绑定的 action_type */
-    csilk_json_t*         parameters_schema; /**< 参数 JSON Schema */
-    ai_permission_level_t permission;        /**< 权限要求等级 */
-    ai_risk_level_t       risk;              /**< 风险等级 */
-    bool                  is_mutation;       /**< 是否为写操作 */
-    bool                  is_coding_tool;    /**< 是否为本地/Runner Coding 工具（默认不对远程 HTTP 对话暴露） */
-    bool                  parallel_safe;     /**< 是否允许在批次中并行执行 */
+    const char*           name;              /**< unique tool identifier name */
+    const char*           description;       /**< tool functionality description */
+    const char*           action_type;       /**< optional: action_type bound to a confirm_* tool */
+    csilk_json_t*         parameters_schema; /**< argument JSON Schema */
+    ai_permission_level_t permission;        /**< required permission level */
+    ai_risk_level_t       risk;              /**< risk level */
+    bool                  is_mutation;       /**< whether this is a mutating operation */
+    bool                  is_coding_tool;    /**< whether this is a local/Runner Coding tool (not exposed to remote HTTP chat by default) */
+    bool                  parallel_safe;     /**< whether it may execute in parallel within a batch */
     bool
-        ratio_only_allowed; /**< 是否允许在 ratio_only 隐私模式下执行（默认 false；仅无敏感副作用工具显式放行） */
-    bool requires_id; /**< 是否必须携带关联资源 ID，防模型凭空捏造 */
+        ratio_only_allowed; /**< whether it may execute in ratio_only privacy mode (default false; only tools with no sensitive side effects explicitly allow) */
+    bool requires_id; /**< whether it must carry an associated resource ID, preventing the model from fabricating one */
     bool
-        internal_only; /**< 仅供后端/卡片确认调用，不对 LLM 开放 Function Calling 定义（防御 HITL 绕过） */
-    ai_tool_validate_fn validate; /**< 业务规则校验函数（可选） */
-    ai_tool_execute_fn  execute;  /**< 执行逻辑函数 */
+        internal_only; /**< only for backend / card confirmation calls, not exposed as an LLM Function Calling definition (defends against HITL bypass) */
+    ai_tool_validate_fn validate; /**< business rule validation function (optional) */
+    ai_tool_execute_fn  execute;  /**< execution logic function */
 };
 
 /**
- * @brief 初始化工具注册表并自动注册所有系统内置工具
+ * @brief Initialize the tool registry and automatically register all built-in system tools
  */
 void ai_tool_registry_init(void);
 
 /**
- * @brief 查询工具是否要求必须携带关联资源 ID（资产/分类/账户）
+ * @brief Check whether a tool requires an associated resource ID (asset/category/account)
  *
- * 内置写路径工具（propose/confirm）标记为 true。防伪造用途：来自模型文本的
- * action 卡片可以写任意 id；要求携带注册表标记为 true 的工具签发的
- * draft_token + 原始 id，使伪造卡片无法被执行。
+ * Built-in write-path tools (propose/confirm) are marked true. Anti-forgery purpose: action cards
+ * derived from model text may contain arbitrary ids; requiring a draft_token issued by a registry-flagged
+ * tool plus the original id prevents forged cards from being executed.
  *
- * @param name 工具全名（MCP 工具返回 false）
- * @return true 要求关联 ID
+ * @param name full tool name (MCP tools return false)
+ * @return true requires an associated ID
  */
 bool ai_tool_requires_id(const char* name);
 
 /**
- * @brief 注册工具
+ * @brief Register a tool
  */
 int ai_tool_register(const ai_tool_t* tool);
 
 /**
- * @brief 根据名称注销工具
+ * @brief Unregister a tool by name
  */
 int ai_tool_unregister(const char* name);
 
 /**
- * @brief 根据名称查找工具
+ * @brief Look up a tool by name
  */
 const ai_tool_t* ai_tool_find(const char* name);
 
 /**
- * @brief 根据 action_type 查找对应的 internal_only 确认工具名称
+ * @brief Look up an internal_only confirmation tool name by action_type
  */
 const char* ai_tool_find_confirm_tool_by_action(const char* action_type);
 
 /**
- * @brief 获取所有已注册工具列表
+ * @brief Get the list of all registered tools
  */
 const ai_tool_t** ai_tool_list_all(size_t* count);
 
 /**
- * @brief 获取用于 OpenAI Function Calling 的 csilk_ai_tool_t 数组定义
+ * @brief Get the csilk_ai_tool_t array definition for OpenAI Function Calling
  */
 const csilk_ai_tool_t* ai_tool_get_csilk_definitions(size_t* count);
 
 /**
- * @brief 获取仅非动账（只读）工具的 csilk_ai_tool_t 数组定义。
- *        供 IM 机器人等只读入口使用: 过滤掉 is_mutation 与 internal_only 工具,
- *        使 LLM 只能调用查询类工具, 无法发起写操作。
+ * @brief Get the csilk_ai_tool_t array definition of non-mutating (read-only) tools only.
+ *        For read-only entry points such as IM bots: filters out is_mutation and internal_only tools,
+ *        so the LLM can only call query tools and cannot initiate writes.
  */
 const csilk_ai_tool_t* ai_tool_get_readonly_csilk_definitions(size_t* count);
 
 /**
- * @brief 获取内置 Coding 工具的 csilk_ai_tool_t 数组定义。
- *        仅在本地 CLI/exec/app-server 或绑定了在线 Runner 的云端对话中注入。
+ * @brief Get the csilk_ai_tool_t array definition of built-in Coding tools.
+ *        Only injected in local CLI/exec/app-server or cloud chats with an online Runner bound.
  */
 const csilk_ai_tool_t* ai_tool_get_coding_csilk_definitions(size_t* count);
 
 /**
- * @brief 将基础工具集与内置 Coding 工具集合并（返回堆分配数组，调用方 free）。
+ * @brief Merge the base tool set with the built-in Coding tool set (returns heap array, caller frees).
  */
 csilk_ai_tool_t* ai_tool_merge_with_coding_definitions(const csilk_ai_tool_t* base,
                                                        size_t                 base_count,
                                                        size_t*                out_count);
 
 /**
- * @brief 按工具名取 csilk_ai_tool_t 定义子集（用于受控能力档白名单）。
- *        自动跳过 internal_only 工具；未在注册表中出现的名字忽略。
- * @param names    工具名数组（按 count 个读取）
- * @param count    名字个数
- * @param out      调用方提供的输出缓冲区
- * @param out_cap  输出缓冲区容量
- * @return 实际写入 out 的工具定义个数
+ * @brief Get a subset of csilk_ai_tool_t definitions by tool name (for controlled capability-tier whitelist).
+ *        Automatically skips internal_only tools; names absent from the registry are ignored.
+ * @param names     array of tool names (read count entries)
+ * @param count     number of names
+ * @param out       caller-provided output buffer
+ * @param out_cap   output buffer capacity
+ * @return number of tool definitions actually written to out
  */
 size_t ai_tool_get_csilk_definitions_subset(const char* const* names,
                                             size_t             count,

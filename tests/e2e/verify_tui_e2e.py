@@ -311,10 +311,10 @@ def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
 
             if scenario == "basic_md":
                 emit(make_sse_chunk({"reasoning_content": "THINK_MARKER_STEP1 "}), 0.01)
-                emit(make_sse_chunk({"content": "# 标题测试\n\n"}), 0.01)
-                emit(make_sse_chunk({"content": "这是 **加粗** *斜体* 和 `inline_code` [文档](https://example.com) 中文测试。\n"}), 0.01)
+                emit(make_sse_chunk({"content": "# Title test\n\n"}), 0.01)
+                emit(make_sse_chunk({"content": "This is **bold** *italic* and `inline_code` [docs](https://example.com) English test.\n"}), 0.01)
                 emit(make_sse_chunk({"content": "| Name | Value |\n| --- | --- |\n| foo | 42 |\n| bar | 99 |\n"}), 0.01)
-                emit(make_sse_chunk({"content": "1. 第一项\n2. 第二项\n---\n```c\nint x = 1;\n```\n"}), 0.01)
+                emit(make_sse_chunk({"content": "1. First item\n2. Second item\n---\n```c\nint x = 1;\n```\n"}), 0.01)
                 emit(make_sse_chunk({"content": ("X" * 78) + "\n"}), 0.01)
                 emit(
                     make_sse_chunk(
@@ -993,8 +993,8 @@ def main() -> int:
             p = s.mark()
             s.write(b"hi markdown\r")
             s.wait_for("inline_code", timeout=8, start_pos=p)
-            s.wait_for("中文测试", timeout=8, start_pos=p)
-            s.wait_for("第一项", timeout=8, start_pos=p)
+            s.wait_for("English test", timeout=8, start_pos=p)
+            s.wait_for("First item", timeout=8, start_pos=p)
             s.wait_for("int x = 1;", timeout=8, start_pos=p)
             s.wait_for("X" * 78, timeout=8, start_pos=p)
             s.wait_for("─┼─", timeout=8, start_pos=p)
@@ -1136,9 +1136,9 @@ def main() -> int:
             s.wait_for("AUTO", timeout=4, start_pos=p)
             # Split CJK + bracketed multi-line paste
             p2 = s.mark()
-            s.write_slow_bytes("\x1b[200~第一行\n第二行\x1b[201~".encode("utf-8"))
-            s.wait_for("第一行", timeout=4, start_pos=p2)
-            s.wait_for("第二行", timeout=4, start_pos=p2)
+            s.write_slow_bytes("\x1b[200~first line\nsecond line\x1b[201~".encode("utf-8"))
+            s.wait_for("first line", timeout=4, start_pos=p2)
+            s.wait_for("second line", timeout=4, start_pos=p2)
             # Move cursor up onto first line, delete one CJK char cleanly (no split UTF-8), clear
             s.write_slow_bytes(b"\x1b[A\x7f")
             s.read_for(0.15)

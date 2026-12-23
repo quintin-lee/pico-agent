@@ -173,7 +173,7 @@ ai_vision_call_structured(const ai_vision_structured_req_t* req,
     }
     if (!req || !out_raw_text || !req->image_urls || req->image_count == 0 ||
         req->image_count > AI_VISION_STRUCTURED_MAX_IMAGES || !req->prompt || !req->prompt[0]) {
-        set_err(err_buf, err_cap, "视觉识别请求参数无效（图片数量须在 1~5 张之间）");
+        set_err(err_buf, err_cap, "Invalid vision recognition request parameters (image count must be between 1 and 5)");
         return -1;
     }
 
@@ -182,11 +182,11 @@ ai_vision_call_structured(const ai_vision_structured_req_t* req,
     for (size_t i = 0; i < req->image_count; i++) {
         if (ai_vision_parse_data_url(req->image_urls[i], &parsed_imgs[i]) != 0) {
             set_err(
-                err_buf, err_cap, "图片格式无效或超过大小限制，仅支持 PNG/JPEG/WebP/GIF");
+                err_buf, err_cap, "Invalid image format or exceeds size limit; only PNG/JPEG/WebP/GIF are supported");
             return -1;
         }
         if (parsed_imgs[i].b64_len > AI_VISION_STRUCTURED_MAX_TOTAL_B64_BYTES - total_b64) {
-            set_err(err_buf, err_cap, "多图总大小超过 25MB 上限");
+            set_err(err_buf, err_cap, "Total size of multiple images exceeds the 25MB limit");
             return -1;
         }
         total_b64 += parsed_imgs[i].b64_len;
@@ -216,8 +216,8 @@ ai_vision_call_structured(const ai_vision_structured_req_t* req,
         ai_privacy_mode_from_env(),
         ai_privacy_mode_parse(cfg ? cfg->privacy_mode : NULL),
         AI_PRIVACY_FULL);
-    /* 基于实际 base_url 判定是否为本地 Ollama，而非 driver 字符串：
-     * 公网 Ollama 端点不得被视为本地而放行原图外传 */
+    /* Determine whether it is a local Ollama based on the actual base_url rather than the driver string:
+     * Public Ollama endpoints must not be treated as local to allow uploading original images */
     bool local_ollama = prov && ai_provider_is_local_ollama(prov);
     if (eff_pm == AI_PRIVACY_RATIO_ONLY && !local_ollama) {
         if (cfg) {
@@ -225,7 +225,7 @@ ai_vision_call_structured(const ai_vision_structured_req_t* req,
         }
         set_err(err_buf,
                 err_cap,
-                "纯比例隐私模式下禁止将原图发送至云端大模型，请切换本地 Ollama 或调整隐私模式");
+                "Sending original images to cloud LLMs is forbidden in ratio-only privacy mode; switch to local Ollama or adjust the privacy mode");
         return -1;
     }
 
@@ -245,7 +245,7 @@ ai_vision_call_structured(const ai_vision_structured_req_t* req,
         if (cfg) {
             ai_config_release(cfg);
         }
-        set_err(err_buf, err_cap, "未配置可用的 AI 视觉模型服务商或 API Key");
+        set_err(err_buf, err_cap, "No available AI vision model provider or API key configured");
         return -1;
     }
 
@@ -267,7 +267,7 @@ ai_vision_call_structured(const ai_vision_structured_req_t* req,
         if (cfg) {
             ai_config_release(cfg);
         }
-        set_err(err_buf, err_cap, "视觉模型端点 URL 校验失败");
+        set_err(err_buf, err_cap, "Vision model endpoint URL validation failed");
         return -1;
     }
 
@@ -278,7 +278,7 @@ ai_vision_call_structured(const ai_vision_structured_req_t* req,
         if (cfg) {
             ai_config_release(cfg);
         }
-        set_err(err_buf, err_cap, "构造视觉模型请求失败");
+        set_err(err_buf, err_cap, "Failed to construct the vision model request");
         return -1;
     }
 
@@ -289,7 +289,7 @@ ai_vision_call_structured(const ai_vision_structured_req_t* req,
         if (cfg) {
             ai_config_release(cfg);
         }
-        set_err(err_buf, err_cap, "初始化网络客户端失败");
+        set_err(err_buf, err_cap, "Failed to initialize the network client");
         return -1;
     }
 
@@ -316,7 +316,7 @@ ai_vision_call_structured(const ai_vision_structured_req_t* req,
         if (cfg) {
             ai_config_release(cfg);
         }
-        set_err(err_buf, err_cap, "内存不足，无法接收识别响应");
+        set_err(err_buf, err_cap, "Out of memory while receiving the recognition response");
         return -1;
     }
     initial_buf[0] = '\0';
@@ -349,9 +349,9 @@ ai_vision_call_structured(const ai_vision_structured_req_t* req,
     if (curl_rc != CURLE_OK || !resp_buf.data || resp_buf.size == 0 || http_code >= 400) {
         if (err_buf && err_cap > 0) {
             if (curl_rc != CURLE_OK) {
-                snprintf(err_buf, err_cap, "视觉模型网络请求失败: %s", curl_easy_strerror(curl_rc));
+                snprintf(err_buf, err_cap, "Vision model network request failed: %s", curl_easy_strerror(curl_rc));
             } else {
-                snprintf(err_buf, err_cap, "视觉模型返回异常 HTTP 状态 %ld", http_code);
+                snprintf(err_buf, err_cap, "Vision model returned unexpected HTTP status %ld", http_code);
             }
         }
         free(resp_buf.data);
@@ -369,7 +369,7 @@ ai_vision_call_structured(const ai_vision_structured_req_t* req,
 
     if (!ai_content || !ai_content[0]) {
         free(ai_content);
-        set_err(err_buf, err_cap, "视觉模型未返回有效的文本解析结果");
+        set_err(err_buf, err_cap, "Vision model did not return a valid text recognition result");
         return -1;
     }
 

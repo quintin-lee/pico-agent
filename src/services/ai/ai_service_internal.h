@@ -42,7 +42,7 @@ typedef struct {
     csilk_arena_t*  arena;
     int64_t         user_id;
     int64_t         session_id;
-    /** 客户端断开协作取消标志：任一 SSE 写失败即置位，Runtime 据此停止后续轮次 */
+    /** Client-disconnect cooperative cancellation flag: set on any SSE write failure so Runtime stops subsequent turns */
     volatile bool* cancel_token;
 } sse_bridge_t;
 

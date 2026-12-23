@@ -47,7 +47,7 @@ auth_usecase_verify_and_upgrade_password(
 
     if (strlen(stored_hash) == 61 &&
         mf_legacy_bcrypt_v090_verify(password, password_len, stored_hash) == 0) {
-        /* 兼容升级：将 csilk < v1.2.0 遗留算法哈希透明升级为当前 OpenBSD bcrypt 哈希 */
+        /* Compatibility upgrade: transparently upgrade legacy csilk < v1.2.0 algorithm hashes to current OpenBSD bcrypt hashes */
         if (pool && user_id > 0) {
             char upgraded[MF_BCRYPT_HASH_LEN];
             mf_bcrypt_hash(password, password_len, PICO_AGENT_BCRYPT_COST, upgraded);
@@ -108,7 +108,7 @@ mf_auth_is_registration_allowed(void)
 void
 mf_auth_seed_new_user_defaults(csilk_db_pool_t* db_pool, int64_t user_id)
 {
-    /* pico-agent: 不预置领域默认数据，仅保留默认技能 seed 入口 */
+    /* pico-agent: does not preseed domain default data; only retains the default skill seed entry */
     skill_usecase_seed_defaults(db_pool, user_id);
     (void)db_pool;
     (void)user_id;
@@ -127,7 +127,7 @@ auth_usecase_register(csilk_db_pool_t*                      pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || !cmd || !cmd->username) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "缺少用户名或密码");
+        snprintf(out_res->message, sizeof(out_res->message), "Missing username or password");
         return -1;
     }
 
@@ -142,7 +142,7 @@ auth_usecase_register(csilk_db_pool_t*                      pool,
                                            &password,
                                            &password_len) != 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "密码解密失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to decrypt password");
         return -1;
     }
 
@@ -151,16 +151,16 @@ auth_usecase_register(csilk_db_pool_t*                      pool,
         mf_auth_rule_validate_password(password, err, sizeof(err)) != 0) {
         OPENSSL_cleanse(password_buf, sizeof(password_buf));
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "用户名需≥2字符，密码需≥6字符");
+        snprintf(out_res->message, sizeof(out_res->message), "Username must be at least 2 characters and password at least 6 characters");
         return -1;
     }
 
-    /* 预先快速校验（避免明显冲突或关闭注册时浪费 bcrypt 计算），权威性校验在事务内复核 */
+    /* Fast pre-check (avoids wasting bcrypt computation on obvious conflicts or closed registration); authoritative check is re-run inside the transaction */
     mf_user_t check_user = {0};
     if (mf_auth_repo_find_by_username(pool, cmd->username, &check_user) == 0) {
         OPENSSL_cleanse(password_buf, sizeof(password_buf));
         out_res->code = 1004;
-        snprintf(out_res->message, sizeof(out_res->message), "用户名已存在");
+        snprintf(out_res->message, sizeof(out_res->message), "Username already exists");
         return -1;
     }
 
@@ -169,7 +169,7 @@ auth_usecase_register(csilk_db_pool_t*                      pool,
     if (!mf_auth_rule_can_register(pre_count, allow_registration)) {
         OPENSSL_cleanse(password_buf, sizeof(password_buf));
         out_res->code = 1004;
-        snprintf(out_res->message, sizeof(out_res->message), "当前系统已关闭用户注册");
+        snprintf(out_res->message, sizeof(out_res->message), "User registration is currently disabled");
         return -1;
     }
 
@@ -182,7 +182,7 @@ auth_usecase_register(csilk_db_pool_t*                      pool,
     if (db_tx_scope_begin(db_pool, "mf_register_scope", &scope) != 0) {
         OPENSSL_cleanse(hashed, sizeof(hashed));
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "数据库错误");
+        snprintf(out_res->message, sizeof(out_res->message), "Database error");
         return -1;
     }
 
@@ -191,17 +191,17 @@ auth_usecase_register(csilk_db_pool_t*                      pool,
         OPENSSL_cleanse(hashed, sizeof(hashed));
         db_tx_scope_rollback(db_pool, &scope);
         out_res->code = 1004;
-        snprintf(out_res->message, sizeof(out_res->message), "用户名已存在");
+        snprintf(out_res->message, sizeof(out_res->message), "Username already exists");
         return -1;
     }
 
-    /* 注册开放门禁：首个用户（系统初始化引导）必须放行；已有用户时受 ENABLE_REGISTRATION 控制 */
+    /* Registration gate: the first user (system bootstrap) must always be allowed; subsequent users are controlled by ENABLE_REGISTRATION */
     int user_count = mf_auth_repo_count(db_pool);
     if (!mf_auth_rule_can_register(user_count, allow_registration)) {
         OPENSSL_cleanse(hashed, sizeof(hashed));
         db_tx_scope_rollback(db_pool, &scope);
         out_res->code = 1004;
-        snprintf(out_res->message, sizeof(out_res->message), "当前系统已关闭用户注册");
+        snprintf(out_res->message, sizeof(out_res->message), "User registration is currently disabled");
         return -1;
     }
 
@@ -213,18 +213,18 @@ auth_usecase_register(csilk_db_pool_t*                      pool,
         OPENSSL_cleanse(hashed, sizeof(hashed));
         db_tx_scope_rollback(db_pool, &scope);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "注册失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Registration failed");
         return -1;
     }
     OPENSSL_cleanse(hashed, sizeof(hashed));
 
-    /* 播种新用户默认数据 */
+    /* Seed default data for the new user */
     mf_auth_seed_new_user_defaults(db_pool, user_id);
 
     if (db_tx_scope_commit(db_pool, &scope) != 0) {
         db_tx_scope_rollback(db_pool, &scope);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "提交事务失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to commit transaction");
         return -1;
     }
 
@@ -255,7 +255,7 @@ auth_usecase_login(csilk_db_pool_t*                   pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || !cmd || !cmd->username) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "缺少用户名或密码");
+        snprintf(out_res->message, sizeof(out_res->message), "Missing username or password");
         return -1;
     }
 
@@ -271,13 +271,13 @@ auth_usecase_login(csilk_db_pool_t*                   pool,
                                            &password,
                                            &password_len) != 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "密码解密失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to decrypt password");
         goto cleanup;
     }
 
     if (!password) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "缺少用户名或密码");
+        snprintf(out_res->message, sizeof(out_res->message), "Missing username or password");
         goto cleanup;
     }
 
@@ -287,24 +287,24 @@ auth_usecase_login(csilk_db_pool_t*                   pool,
         (void)mf_bcrypt_verify(password, password_len, k_dummy_bcrypt_hash);
         atomic_fetch_add_explicit(&g_dummy_bcrypt_count, 1, memory_order_relaxed);
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "用户名或密码错误");
+        snprintf(out_res->message, sizeof(out_res->message), "Invalid username or password");
         goto cleanup;
     }
 
     if (auth_usecase_verify_and_upgrade_password(
             pool, user.id, password, password_len, user.password_hash) != 0) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "用户名或密码错误");
+        snprintf(out_res->message, sizeof(out_res->message), "Invalid username or password");
         goto cleanup;
     }
 
     if (user.disabled) {
         out_res->code = 1004;
-        snprintf(out_res->message, sizeof(out_res->message), "账号已被禁用，请联系管理员");
+        snprintf(out_res->message, sizeof(out_res->message), "Account is disabled; please contact the administrator");
         goto cleanup;
     }
 
-    /* 懒种子：已有用户在下次登录时幂等补种默认标签（覆盖 2FA 与非 2FA 两条路径） */
+    /* Lazy seed: idempotently backfill default tags for existing users on their next login (covers both 2FA and non-2FA paths) */
     skill_usecase_seed_defaults(pool, user.id);
 
     int is_2fa_active = (user.totp_secret[0] != '\0') &&
@@ -335,8 +335,8 @@ auth_usecase_login(csilk_db_pool_t*                   pool,
         free(token);
     }
 
-    /* 跨端长期会话：前端传入 device_id 时一并签发设备绑定 refresh token。
-       未传时保持旧行为（仅 24h JWT），兼容原有调用方。 */
+    /* Cross-device long-lived session: when the frontend passes device_id, also issue a device-bound refresh token.
+       When absent, retain legacy behavior (24h JWT only) for compatibility with existing callers. */
     if (cmd->device_id && cmd->device_id[0]) {
         (void)auth_usecase_issue_refresh_token(
             pool, user.id, cmd->device_id, cmd->device_name, user.token_version, resp);
@@ -364,19 +364,19 @@ auth_usecase_me(csilk_db_pool_t*                  pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || user_id <= 0 || !out_data) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "未授权");
+        snprintf(out_res->message, sizeof(out_res->message), "Unauthorized");
         return -1;
     }
 
     mf_user_t user = {0};
     if (mf_auth_repo_get_by_id(pool, user_id, &user) != 0) {
         out_res->code = 1003;
-        snprintf(out_res->message, sizeof(out_res->message), "用户不存在");
+        snprintf(out_res->message, sizeof(out_res->message), "User not found");
         return -1;
     }
     if (user.disabled) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "未授权");
+        snprintf(out_res->message, sizeof(out_res->message), "Unauthorized");
         return -1;
     }
 
@@ -408,7 +408,7 @@ auth_usecase_change_password(csilk_db_pool_t*                        pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || !cmd || cmd->user_id <= 0 || !cmd->old_password_enc || !cmd->new_password_enc) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "原密码和新密码不能为空");
+        snprintf(out_res->message, sizeof(out_res->message), "Old and new passwords must not be empty");
         return -1;
     }
 
@@ -420,47 +420,47 @@ auth_usecase_change_password(csilk_db_pool_t*                        pool,
 
     if (auth_key_decrypt(cmd->old_password_enc, old_pt, &old_len) != 0 || old_len == 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "原密码解密失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to decrypt old password");
         goto cleanup;
     }
 
     if (auth_key_decrypt(cmd->new_password_enc, new_pt, &new_len) != 0 || new_len == 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "新密码解密失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to decrypt new password");
         goto cleanup;
     }
 
     char err[256];
     if (mf_auth_rule_validate_password((const char*)new_pt, err, sizeof(err)) != 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "新密码需≥6字符");
+        snprintf(out_res->message, sizeof(out_res->message), "New password must be at least 6 characters");
         goto cleanup;
     }
 
     if (strcmp((const char*)old_pt, (const char*)new_pt) == 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "新密码不能与原密码相同");
+        snprintf(out_res->message, sizeof(out_res->message), "New password must differ from old password");
         goto cleanup;
     }
 
     mf_user_t check = {0};
     if (mf_auth_repo_get_by_id(pool, cmd->user_id, &check) != 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "原密码不正确");
+        snprintf(out_res->message, sizeof(out_res->message), "Incorrect old password");
         goto cleanup;
     }
 
     mf_user_t full_user = {0};
     if (mf_auth_repo_find_by_username(pool, check.username, &full_user) != 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "原密码不正确");
+        snprintf(out_res->message, sizeof(out_res->message), "Incorrect old password");
         goto cleanup;
     }
 
     if (auth_usecase_verify_and_upgrade_password(
             NULL, 0, (const char*)old_pt, old_len, full_user.password_hash) != 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "原密码不正确");
+        snprintf(out_res->message, sizeof(out_res->message), "Incorrect old password");
         goto cleanup;
     }
 
@@ -469,7 +469,7 @@ auth_usecase_change_password(csilk_db_pool_t*                        pool,
     db_tx_scope_t scope;
     if (db_tx_scope_begin(pool, "mf_auth_change_pw", &scope) != 0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "数据库事务开启失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to start database transaction");
         goto cleanup;
     }
     if (mf_auth_repo_update_password(pool, cmd->user_id, new_hashed) != 0 ||
@@ -477,13 +477,13 @@ auth_usecase_change_password(csilk_db_pool_t*                        pool,
         db_tx_scope_commit(pool, &scope) != 0) {
         db_tx_scope_rollback(pool, &scope);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "更新密码失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to update password");
         goto cleanup;
     }
 
     mf_auth_invalidate_user_jwt(cmd->user_id);
     out_res->code = 0;
-    snprintf(out_res->message, sizeof(out_res->message), "密码修改成功");
+    snprintf(out_res->message, sizeof(out_res->message), "Password changed successfully");
     rc = 0;
 
 cleanup:
@@ -502,20 +502,20 @@ auth_usecase_logout(csilk_db_pool_t* pool, int64_t user_id, auth_usecase_result_
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || user_id <= 0) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "未授权");
+        snprintf(out_res->message, sizeof(out_res->message), "Unauthorized");
         return -1;
     }
     db_tx_scope_t scope;
     if (db_tx_scope_begin(pool, "mf_auth_logout", &scope) != 0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "注销会话失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to revoke session");
         return -1;
     }
     if (mf_auth_repo_update_token_version(pool, user_id) != 0 ||
         db_tx_scope_commit(pool, &scope) != 0) {
         db_tx_scope_rollback(pool, &scope);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "注销会话失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to revoke session");
         return -1;
     }
     mf_auth_invalidate_user_jwt(user_id);

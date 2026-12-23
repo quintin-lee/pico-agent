@@ -127,13 +127,13 @@ export function SettingsModal({
     const res = await checkServerHealth(next);
     setHealthText(
       res.ok
-        ? { ok: true, text: `正常 · ${res.latencyMs}ms` }
-        : { ok: false, text: res.error || '连接失败' },
+        ? { ok: true, text: `OK · ${res.latencyMs}ms` }
+        : { ok: false, text: res.error || 'Connection failed' },
     );
     if (prev !== next) {
-      onToast('info', '服务器地址已更新，若账号不同请重新登录');
+      onToast('info', 'Server URL updated; please log in again if the account differs');
     } else if (res.ok) {
-      onToast('success', '服务器连接正常');
+      onToast('success', 'Server connection OK');
     }
     setTestingHealth(false);
   }
@@ -162,7 +162,7 @@ export function SettingsModal({
       setTestResults((prev) => ({ ...prev, [prov.id]: res }));
       onToast(
         res.success ? 'success' : 'error',
-        res.success ? `${prov.name || prov.id} 连接成功 (${res.latency_ms}ms)` : res.message,
+        res.success ? `${prov.name || prov.id} connected (${res.latency_ms}ms)` : res.message,
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -207,7 +207,7 @@ export function SettingsModal({
         method: 'PUT',
         body: JSON.stringify(payload),
       });
-      onToast('success', 'AI 配置已保存');
+      onToast('success', 'AI configuration saved');
       await loadAiSettings();
       await onAiSettingsSaved();
     } catch (err) {
@@ -219,24 +219,24 @@ export function SettingsModal({
 
   const storageLabel = isTauri()
     ? desktopInfo?.storage === 'file'
-      ? '本地权限文件 (0600)'
-      : '系统钥匙串'
-    : '浏览器 localStorage';
+      ? 'Local permissions file (0600)'
+      : 'System keychain'
+    : 'Browser localStorage';
 
   return (
     <div
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="设置"
+      aria-label="Settings"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div className="modal">
         <div className="modal-header">
-          <h3>设置</h3>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">
+          <h3>Settings</h3>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
             ✕
           </button>
         </div>
@@ -249,7 +249,7 @@ export function SettingsModal({
             className={tab === 'general' ? 'active' : ''}
             onClick={() => setTab('general')}
           >
-            常规与连接
+             General & Connection
           </button>
           <button
             type="button"
@@ -258,7 +258,7 @@ export function SettingsModal({
             className={tab === 'devices' ? 'active' : ''}
             onClick={() => setTab('devices')}
           >
-            设备与跨端
+             Devices & Cross-device
           </button>
           <button
             type="button"
@@ -267,7 +267,7 @@ export function SettingsModal({
             className={tab === 'ai' ? 'active' : ''}
             onClick={() => setTab('ai')}
           >
-            AI 模型配置
+             AI Model Configuration
           </button>
         </div>
 
@@ -278,25 +278,25 @@ export function SettingsModal({
                 <div className="section-row">
                   <div>
                     <div className="account-name">
-                      <strong>{user?.username || '当前用户'}</strong>
+                      <strong>{user?.username || 'Current user'}</strong>
                       <span className={`badge ${user?.is_admin ? 'badge-accent' : ''}`}>
-                        {user?.is_admin ? '管理员' : '普通用户'}
+                        {user?.is_admin ? 'Administrator' : 'Regular user'}
                       </span>
-                      {user?.totp_enabled && <span className="badge badge-ok">2FA 已启用</span>}
+                      {user?.totp_enabled && <span className="badge badge-ok">2FA enabled</span>}
                     </div>
-                    <p className="muted">当前客户端：{platformName()}</p>
+                    <p className="muted">Current client: {platformName()}</p>
                   </div>
                 </div>
               </div>
 
               <div className="section-block">
-                <h4>外观主题</h4>
+                <h4>Appearance theme</h4>
                 <div className="segmented">
                   {(
                     [
-                      ['system', '跟随系统'],
-                      ['light', '浅色'],
-                      ['dark', '深色'],
+                      ['system', 'Follow system'],
+                      ['light', 'Light'],
+                      ['dark', 'Dark'],
                     ] as const
                   ).map(([val, label]) => (
                     <button
@@ -312,7 +312,7 @@ export function SettingsModal({
               </div>
 
               <div className="section-block">
-                <h4>服务器地址</h4>
+                <h4>Server URL</h4>
                 <div className="inline-row">
                   <input
                     value={serverUrl}
@@ -325,7 +325,7 @@ export function SettingsModal({
                     onClick={() => void handleSaveAndTestServer()}
                     disabled={testingHealth}
                   >
-                    {testingHealth ? '检测中...' : '保存并测试'}
+                    {testingHealth ? 'Checking...' : 'Save and test'}
                   </button>
                 </div>
                 {healthText && (
@@ -336,10 +336,10 @@ export function SettingsModal({
               </div>
 
               <div className="section-block">
-                <h4>运行环境</h4>
+                <h4>Runtime environment</h4>
                 <dl className="kv-list">
                   <div>
-                    <dt>平台</dt>
+                    <dt>Platform</dt>
                     <dd>
                       {isTauri() && desktopInfo
                         ? `Tauri Desktop · ${desktopInfo.os} / ${desktopInfo.arch} · v${desktopInfo.version}`
@@ -347,28 +347,28 @@ export function SettingsModal({
                     </dd>
                   </div>
                   <div>
-                    <dt>令牌存储</dt>
+                    <dt>Token storage</dt>
                     <dd>{storageLabel}</dd>
                   </div>
                 </dl>
               </div>
 
               <div className="section-block">
-                <h4>会话安全</h4>
+                <h4>Session security</h4>
                 <div className="inline-row">
                   <button
                     type="button"
                     className="btn-secondary"
                     onClick={() => void onLogoutCurrent()}
                   >
-                    退出当前设备
+                     Sign out of current device
                   </button>
                   <button
                     type="button"
                     className="btn-danger-outline btn-secondary"
                     onClick={() => void onLogoutAll()}
                   >
-                    全部设备下线
+                     Sign out of all devices
                   </button>
                 </div>
               </div>
@@ -386,16 +386,16 @@ export function SettingsModal({
             <div className="settings-stack">
               {aiError && <p className="alert alert-error">{aiError}</p>}
               {aiLoading ? (
-                <p className="muted">正在加载 AI 配置...</p>
+                <p className="muted">Loading AI configuration...</p>
               ) : (
                 <>
                   {!user?.is_admin && (
-                    <p className="alert alert-info">仅实例管理员可修改全局 AI 模型配置（当前为只读视图）。</p>
+                    <p className="alert alert-info">Only the instance administrator may modify global AI model configuration (currently read-only).</p>
                   )}
 
                   <div className="form-grid">
                     <label className="field">
-                      <span>默认供应商</span>
+                      <span>Default provider</span>
                       <select
                         value={defaultProvider}
                         onChange={(e) => setDefaultProvider(e.target.value)}
@@ -409,16 +409,16 @@ export function SettingsModal({
                       </select>
                     </label>
                     <label className="field">
-                      <span>默认模型</span>
+                      <span>Default model</span>
                       <input
                         value={defaultModel}
                         onChange={(e) => setDefaultModel(e.target.value)}
                         disabled={!user?.is_admin}
-                        placeholder="如 gpt-4o-mini"
+                        placeholder="e.g. gpt-4o-mini"
                       />
                     </label>
                     <label className="field">
-                      <span>上下文条数</span>
+                      <span>Context message count</span>
                       <input
                         type="number"
                         min={1}
@@ -429,13 +429,13 @@ export function SettingsModal({
                       />
                     </label>
                     <label className="field">
-                      <span>隐私模式（生效：{effectivePrivacyMode || privacyMode}）</span>
+                      <span>Privacy mode (effective: {effectivePrivacyMode || privacyMode})</span>
                       <input value={privacyMode} disabled />
                     </label>
                   </div>
 
                   <label className="field">
-                    <span>系统提示词</span>
+                    <span>System prompt</span>
                     <textarea
                       rows={3}
                       value={systemPrompt}
@@ -445,7 +445,7 @@ export function SettingsModal({
                   </label>
 
                   <div className="section-block">
-                    <h4>供应商列表</h4>
+                    <h4>Provider list</h4>
                     <div className="provider-list">
                       {providers.map((prov, index) => {
                         const res = testResults[prov.id];
@@ -458,7 +458,7 @@ export function SettingsModal({
                               </div>
                               <div className="inline-row-tight">
                                 <span className={`badge ${prov.has_api_key ? 'badge-ok' : ''}`}>
-                                  {prov.has_api_key ? '已配置密钥' : '未配置密钥'}
+                                  {prov.has_api_key ? 'Secret configured' : 'Secret not configured'}
                                 </span>
                                 {user?.is_admin && (
                                   <button
@@ -467,7 +467,7 @@ export function SettingsModal({
                                     disabled={testingProv === prov.id}
                                     onClick={() => void testProvider(prov)}
                                   >
-                                    {testingProv === prov.id ? '测试中...' : '测试连接'}
+                                    {testingProv === prov.id ? 'Testing...' : 'Test connection'}
                                   </button>
                                 )}
                               </div>
@@ -485,7 +485,7 @@ export function SettingsModal({
                                 />
                               </label>
                               <label className="field">
-                                <span>驱动</span>
+                                <span>Driver</span>
                                 <input
                                   value={prov.driver || 'auto'}
                                   onChange={(e) =>
@@ -499,21 +499,21 @@ export function SettingsModal({
 
                             {user?.is_admin && (
                               <label className="field">
-                                <span>更新 API Key</span>
+                                <span>Update API Key</span>
                                 <input
                                   type="password"
                                   value={prov.newApiKey}
                                   onChange={(e) =>
                                     updateProvider(index, { newApiKey: e.target.value })
                                   }
-                                  placeholder="留空则保留已保存密钥"
+                                  placeholder="Leave blank to keep the saved secret"
                                   autoComplete="new-password"
                                 />
                               </label>
                             )}
 
                             <label className="field">
-                              <span>模型列表（逗号分隔）</span>
+                              <span>Model list (comma-separated)</span>
                               <input
                                 value={prov.modelsText}
                                 onChange={(e) =>
@@ -525,7 +525,7 @@ export function SettingsModal({
 
                             {res && (
                               <p className={`status-pill ${res.success ? 'ok' : 'fail'}`}>
-                                {res.success ? `可用 · ${res.latency_ms}ms` : res.message}
+                                {res.success ? `Available · ${res.latency_ms}ms` : res.message}
                               </p>
                             )}
                           </div>
@@ -542,7 +542,7 @@ export function SettingsModal({
                         disabled={aiSaving}
                         onClick={() => void saveAiSettings()}
                       >
-                        {aiSaving ? '保存中...' : '保存配置'}
+                        {aiSaving ? 'Saving...' : 'Save configuration'}
                       </button>
                     </div>
                   )}

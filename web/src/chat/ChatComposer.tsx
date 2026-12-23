@@ -78,7 +78,7 @@ export function ChatComposer({
       {error && (
         <div className="composer-error">
           <span>{error}</span>
-          <button type="button" className="icon-btn" onClick={onDismissError} aria-label="关闭错误">
+          <button type="button" className="icon-btn" onClick={onDismissError} aria-label="Dismiss error">
             ✕
           </button>
         </div>
@@ -89,10 +89,10 @@ export function ChatComposer({
           <div className="image-previews">
             {images.map((src, idx) => (
               <div key={idx} className="image-chip">
-                <img src={src} alt={`附件 ${idx + 1}`} />
+                <img src={src} alt={`Attachment ${idx + 1}`} />
                 <button
                   type="button"
-                  aria-label="移除图片"
+                  aria-label="Remove image"
                   onClick={() => onRemoveImage(idx)}
                 >
                   ✕
@@ -119,7 +119,7 @@ export function ChatComposer({
               onSend();
             }
           }}
-          placeholder="输入消息，Enter 发送，Shift+Enter 换行，支持粘贴/拖拽图片"
+          placeholder="Type a message, Enter to send, Shift+Enter for newline; paste/drop images supported"
         />
 
         <div className="composer-toolbar">
@@ -139,23 +139,23 @@ export function ChatComposer({
               type="button"
               className="tool-chip"
               onClick={() => fileInputRef.current?.click()}
-              title="附加图片（最多 3 张）"
+              title="Attach image (max 3)"
             >
-              🖼 图片{images.length > 0 ? ` (${images.length})` : ''}
+              🖼 Images{images.length > 0 ? ` (${images.length})` : ''}
             </button>
             <button
               type="button"
               className={`tool-chip ${enableThinking ? 'active' : ''}`}
               onClick={onToggleThinking}
-              title="切换深度思考模式"
+              title="Toggle deep thinking mode"
             >
-              ✦ 深度思考
+              ✦ Deep thinking
             </button>
           </div>
 
           {streaming ? (
             <button type="button" className="btn-danger send-btn" onClick={onStop}>
-              ■ 停止
+              ■ Stop
             </button>
           ) : (
             <button
@@ -164,7 +164,7 @@ export function ChatComposer({
               onClick={onSend}
               disabled={!input.trim() && images.length === 0}
             >
-              发送 ↑
+               Send ↑
             </button>
           )}
         </div>

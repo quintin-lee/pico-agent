@@ -2,7 +2,7 @@
 #include "common/db.h"
 #include <stddef.h>
 
-/* pico-agent 不预置任何领域默认技能；技能由用户自行导入或由宿主应用注册。 */
+/* pico-agent does not preseed any domain default skills; skills are imported by users or registered by the host application. */
 
 int
 skill_usecase_seed_defaults(csilk_db_pool_t* pool, int64_t user_id)

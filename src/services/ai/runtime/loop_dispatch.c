@@ -1,7 +1,7 @@
 /**
  * @file loop_dispatch.c
- * @brief AI Runtime 工具调度层：并行/串行分发、policy 评估、同参去重、
- *        assistant 消息追加、无状态网络工具判定。
+ * @brief AI Runtime tool dispatch layer: parallel/serial dispatch, policy evaluation, same-argument deduplication,
+ *        assistant message appending, stateless network tool detection.
  */
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/runtime/loop.h"
@@ -18,7 +18,7 @@
 #include <time.h>
 
 /* -------------------------------------------------------------------------- */
-/* 同参去重辅助                                                                */
+/* Same-argument deduplication helper                                                                */
 /* -------------------------------------------------------------------------- */
 
 uint64_t
@@ -81,7 +81,7 @@ loop_dispatch_call_seen(const uint64_t* hashes, size_t count, uint64_t h)
 }
 
 /* -------------------------------------------------------------------------- */
-/* 无状态网络工具判定                                                          */
+/* Stateless network tool detection                                                          */
 /* -------------------------------------------------------------------------- */
 
 bool
@@ -155,7 +155,7 @@ ai_loop_partition_tool_runs(const bool*             eligible,
 }
 
 /* -------------------------------------------------------------------------- */
-/* 并行 Worker                                                                 */
+/* Parallel Worker                                                                 */
 /* -------------------------------------------------------------------------- */
 
 static void*
@@ -206,7 +206,7 @@ ai_parallel_tool_worker(void* arg)
     return NULL;
 }
 
-/* 双工具并行批次执行（测试与高层辅助） */
+/* Two-tool parallel batch execution (test and high-level helper) */
 int
 ai_tools_execute_parallel_batch(int64_t             user_id,
                                 int64_t             session_id,
@@ -273,7 +273,7 @@ ai_tools_execute_parallel_batch(int64_t             user_id,
 }
 
 /* -------------------------------------------------------------------------- */
-/* Assistant 消息追加                                                           */
+/* Assistant message appending                                                           */
 /* -------------------------------------------------------------------------- */
 
 size_t
@@ -337,7 +337,7 @@ loop_append_assistant_tool_message(csilk_ai_message_t**  msgs_ptr,
 }
 
 /* -------------------------------------------------------------------------- */
-/* 并行工具调度                                                                 */
+/* Parallel tool dispatch                                                                 */
 /* -------------------------------------------------------------------------- */
 
 #define LOOP_MAX_PARALLEL_TOOLS 8
@@ -371,7 +371,7 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
         ai_parallel_task_t tasks[LOOP_MAX_PARALLEL_TOOLS];
         memset(tasks, 0, sizeof(tasks));
 
-        /* 1. 主线程保序预评估 (Pre-evaluation & Policy Check) */
+        /* 1. Main-thread order-preserving pre-evaluation (Pre-evaluation & Policy Check) */
         for (size_t t = 0; t < chunk_calls; t++) {
             if (ctx->cancel_token && *ctx->cancel_token) {
                 break;
@@ -415,8 +415,8 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
             tasks[t].args =
                 tasks[t].raw_arguments ? csilk_json_parse(tasks[t].raw_arguments) : NULL;
             if (!tasks[t].args || !csilk_json_is_object(tasks[t].args)) {
-                /* 畸形或非 Object tool arguments：返回 JSON 错误而非静默回退空对象，
-                 * 且确保先配对发送 on_tool_call 供前端展示工具卡 */
+                /* Malformed or non-Object tool arguments: return a JSON error rather than silently falling back to an empty object,
+                 * and ensure on_tool_call is paired and sent first so the frontend displays the tool card */
                 if (tasks[t].args) {
                     csilk_json_free(tasks[t].args);
                 }
@@ -428,7 +428,7 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
                                       "tool arguments are not valid JSON; re-invoke with well-formed arguments");
                 tasks[t].result_str = csilk_json_serialize(err_obj, &elen);
                 csilk_json_free(err_obj);
-                tasks[t].args = csilk_json_object(); /* 保 policy 评估可用 */
+                tasks[t].args = csilk_json_object(); /* Keep policy evaluation available */
                 tasks[t].executed = false;
                 continue;
             }
@@ -523,11 +523,11 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
             }
         }
 
-        /* 2. 并行 Worker 执行（堆分配线程句柄，避免 8×8MB 栈帧虚占） */
+        /* 2. Parallel Worker execution (heap-allocated thread handles to avoid 8x8MB virtual stack frames) */
         pthread_t* threads = (pthread_t*)malloc(sizeof(pthread_t) * chunk_calls);
         bool*      spawned = (bool*)calloc(chunk_calls, sizeof(bool));
         if (!threads || !spawned) {
-            /* 分配失败降级为串行执行 */
+            /* Fall back to serial execution on allocation failure */
             free(threads);
             free(spawned);
             threads = NULL;
@@ -557,7 +557,7 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
         free(threads);
         free(spawned);
 
-        /* 3. 主线程保序汇聚屏障 */
+        /* 3. Main-thread order-preserving convergence barrier */
         bool batch_mutated = false;
         for (size_t t = 0; t < chunk_calls; t++) {
             if (tasks[t].executed) {
@@ -636,7 +636,7 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
 }
 
 /* -------------------------------------------------------------------------- */
-/* 串行工具调度                                                                 */
+/* Serial tool dispatch                                                                 */
 /* -------------------------------------------------------------------------- */
 
 

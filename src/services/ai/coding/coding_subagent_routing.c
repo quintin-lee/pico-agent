@@ -129,17 +129,10 @@ prompt_has_opt_out(const char* prompt)
         "do not use subagent",
         "no subagent",
         "without subagent",
+        "without using a subagent",
         "do not delegate",
         "don't delegate",
         "no delegation",
-        "不要用 subagent",
-        "不用 subagent",
-        "不要使用 subagent",
-        "不要用子代理",
-        "不用子代理",
-        "不要使用子代理",
-        "不要委派",
-        "别用子代理",
     };
     return contains_any_ci(prompt, k_optout, sizeof(k_optout) / sizeof(k_optout[0]), NULL);
 }
@@ -155,15 +148,11 @@ prompt_has_parallel_structure(const char* prompt)
         "both ",
         "multiple modules",
         "frontend and backend",
-        "并行",
-        "同时",
-        "分别",
-        "前后端",
-        "对比",
-        "多角度",
-        "一方面",
-        "另一方面",
-        "逐个",
+        "respectively",
+        "multiple perspectives",
+        "on one hand",
+        "on the other hand",
+        "one by one",
     };
     if (contains_any_ci(prompt, k_par, sizeof(k_par) / sizeof(k_par[0]), NULL)) {
         return true;
@@ -171,7 +160,7 @@ prompt_has_parallel_structure(const char* prompt)
     if (strstr(prompt, "1.") != NULL && strstr(prompt, "2.") != NULL) {
         return true;
     }
-    if (strstr(prompt, "1、") != NULL && strstr(prompt, "2、") != NULL) {
+    if (strstr(prompt, "1)") != NULL && strstr(prompt, "2)") != NULL) {
         return true;
     }
     if (strstr(prompt, "①") != NULL && strstr(prompt, "②") != NULL) {
@@ -209,13 +198,10 @@ prompt_has_broad_scope(const char* prompt)
         "across ",
         "multiple files",
         "codebase",
-        "全仓库",
-        "整个项目",
-        "所有文件",
-        "多个模块",
-        "多个文件",
-        "全链路",
-        "跨模块",
+        "across the entire repo",
+        "the entire project",
+        "end-to-end",
+        "cross-module",
     };
     return contains_any_ci(prompt, k_broad, sizeof(k_broad) / sizeof(k_broad[0]), NULL);
 }
@@ -229,11 +215,11 @@ prompt_refs_prior_context(const char* prompt)
         "previous",
         "based on that",
         "continue",
-        "刚才",
-        "上面",
-        "前面",
-        "基于上面",
-        "继续",
+        "earlier",
+        "above",
+        "previously",
+        "Based on the above",
+        "continue",
     };
     return contains_any_ci(prompt, k_ref, sizeof(k_ref) / sizeof(k_ref[0]), NULL);
 }
@@ -363,7 +349,7 @@ coding_subagent_route_task(const coding_subagent_route_input_t* in,
                 }
                 sa_append_signal(sig, sizeof(sig), first_tok);
                 static const char* const k_rev_ctx[] = {
-                    "diff", "commit", "pull request", "改动", "提交", "代码",
+                    "diff", "commit", "pull request", "changes", "commit", "code",
                 };
                 if (contains_any_ci(
                         in->user_prompt, k_rev_ctx, sizeof(k_rev_ctx) / sizeof(k_rev_ctx[0]), NULL)) {

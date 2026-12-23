@@ -5,33 +5,33 @@
 
 /**
  * @file ai_service.h
- * @brief AI 大模型流式对话、Function Calling 工具调用及工作流执行引擎
+ * @brief AI LLM streaming chat, Function Calling tool invocation and workflow execution engine
  */
 
 /**
- * @brief 初始化 AI 引擎核心、加载系统/用户配置并注册默认 Function Calling 工具集
- * @param pool 数据库连接池
+ * @brief Initialize the AI engine core, load system/user config and register default Function Calling tool set
+ * @param pool database connection pool
  */
 void ai_init(csilk_db_pool_t* pool);
 
 /**
- * @brief 释放并优雅关闭 AI 引擎资源
+ * @brief Release and gracefully shut down AI engine resources
  */
 void ai_shutdown(void);
 
 /**
- * @brief 处理 AI 对话请求 (POST /api/ai/chat)
- * 支持 SSE (Server-Sent Events) 流式响应与多轮 Function Calling 自动执行
- * @param c HTTP 上下文
+ * @brief Handle an AI chat request (POST /api/ai/chat)
+ * Supports SSE (Server-Sent Events) streaming responses and automatic multi-turn Function Calling
+ * @param c HTTP context
  */
 void ai_chat_handler(csilk_ctx_t* c);
 
 #include "application/ai/config_provider.h"
 
 /**
- * @brief 获取当前快照预建的 csilk_ai_t 实例（需先 ai_config_acquire）。
- *        返回的实例随快照生命周期，acquire 持有期间保证有效。
- * @return csilk_ai_t* 实例指针或 NULL（未配置/实例创建失败）
+ * @brief Get the prebuilt csilk_ai_t instance in the current snapshot (requires ai_config_acquire first).
+ *        The instance's lifetime follows the snapshot and is guaranteed valid while acquire is held.
+ * @return csilk_ai_t* instance pointer or NULL (unconfigured / instance creation failed)
  */
 static inline csilk_ai_t*
 ai_snapshot_ai_instance(const ai_config_t* cfg)
@@ -40,15 +40,15 @@ ai_snapshot_ai_instance(const ai_config_t* cfg)
 }
 
 /**
- * @brief 执行工作流并以 SSE 流式推送分析报告
+ * @brief Execute a workflow and stream an analysis report over SSE
  *
- * @param c                    HTTP 上下文
- * @param user_id              用户 ID
- * @param session_id           对话会话 ID
- * @param workflow_title       工作流标题
- * @param structured_data_json 提取的结构化数据 JSON 字符串
- * @param user_prompt          用户发起工作流的展示提示（落库 ai_messages user 行；可 NULL）
- * @return int                 0 成功启动流式推送；-1 出错
+ * @param c                    HTTP context
+ * @param user_id               user ID
+ * @param session_id            conversation session ID
+ * @param workflow_title        workflow title
+ * @param structured_data_json  extracted structured data JSON string
+ * @param user_prompt           display prompt for initiating the workflow (stored as ai_messages user row; may be NULL)
+ * @return int                 0 streaming started successfully; -1 error
  */
 int ai_service_stream_report(csilk_ctx_t* c,
                              int64_t      user_id,
@@ -58,14 +58,14 @@ int ai_service_stream_report(csilk_ctx_t* c,
                              const char*  user_prompt);
 
 /**
- * @brief 执行工作流（扩展版：支持隐私模式与外部取消标志）
+ * @brief Execute a workflow (extended version: supports privacy mode and external cancellation flag)
  *
- * @param req_privacy_mode 请求级隐私模式覆盖（可 NULL）
- * @param cancel_token     调用方持有的协作取消标志（可 NULL）；非 NULL 时透传给 Runtime，
- *                         置位后停止后续轮次，避免重复模板报告叠加双写 DB
- * @return int  0 = 未配置可回退（无默认 provider/model/key，调用方应回退模板报告）
- *           1 = 模型流式报告成功（调用方应跳过模板回退与模板 DB 双写）
- *          -1 = 已开流后出错或取消（调用方不得再叠加二次模板报告/双写）
+ * @param req_privacy_mode request-level privacy mode override (may be NULL)
+ * @param cancel_token     caller-owned cooperative cancellation flag (may be NULL); when non-NULL passed to Runtime,
+ *                         stops subsequent turns once set, avoiding duplicate template report double-writes to DB
+ * @return int  0 = unconfigured fallback available (no default provider/model/key; caller should fall back to template report)
+ *           1 = model streaming report succeeded (caller should skip template fallback and template DB double-write)
+ *          -1 = error or cancellation after streaming started (caller must not append a second template report/double-write)
  */
 int ai_service_stream_report_ex(csilk_ctx_t*   c,
                                 int64_t        user_id,

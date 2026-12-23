@@ -324,7 +324,7 @@ mf_auth_repo_get_instance_admin_id(csilk_db_pool_t* pool)
         return admin_id;
     }
 
-    /* 兼容未显式指定 role 的纯 SQL 测试夹具：仅当系统无任何 role='admin' 账号时回退 MIN(id) */
+    /* Compatible with pure SQL test fixtures that do not explicitly specify role: only fall back to MIN(id) when the system has no role='admin' account */
     csilk_json_t* has_explicit = csilk_db_query_param_json(
         db_pool,
         "SELECT COUNT(*) as cnt FROM users WHERE COALESCE(role, 'user') = 'admin'",
@@ -388,7 +388,7 @@ mf_auth_repo_is_instance_admin(csilk_db_pool_t* pool, int64_t user_id)
         return 0;
     }
 
-    /* 兼容未显式指定 role 的纯 SQL 测试夹具（库中尚无任何 role='admin' 用户） */
+    /* Compatible with pure SQL test fixtures that do not explicitly specify role (no role='admin' user in DB yet) */
     csilk_json_t* has_explicit = csilk_db_query_param_json(
         db_pool,
         "SELECT COUNT(*) as cnt FROM users WHERE COALESCE(role, 'user') = 'admin'",
@@ -723,7 +723,7 @@ mf_auth_repo_count_active_admins(csilk_db_pool_t* pool)
 int
 mf_auth_repo_delete_user_cascade(csilk_db_pool_t* pool, int64_t user_id)
 {
-    /* pico-agent: 用户删除级联为 stub，业务实体清理由宿主平台扩展 */
+    /* pico-agent: user deletion cascade is a stub; business entity cleanup is extended by the host platform */
     (void)pool;
     (void)user_id;
     return 0;

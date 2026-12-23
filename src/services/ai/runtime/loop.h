@@ -17,32 +17,32 @@ typedef struct {
     void (*on_tool_call)(const char* id, const char* name, const char* args_json, void* udata);
     void (*on_tool_result)(const char* id, const char* name, const char* result_json, void* udata);
     void (*on_error)(const ai_runtime_status_t* status, void* udata);
-    /** 模型调用失败自动重试通知回调（attempt 为 1..max_retries，可为 NULL） */
+    /** Callback on automatic retry after a model call failure (attempt is 1..max_retries, may be NULL) */
     void (*on_retry)(int attempt, int max_retries, int delay_ms, const char* reason, void* udata);
     void (*on_done)(const ai_runtime_stats_t* stats, void* udata);
-    /** 消息持久化完成回调（assistant 落库后携带真实数据库 ID，可为 NULL） */
+    /** Callback on message persistence completion (carries real DB ID after assistant row is stored, may be NULL) */
     void (*on_message_persisted)(const char* role, int64_t message_id, void* udata);
-    /** Coding 工具实时输出回调（stdout/stderr，可为 NULL） */
+    /** Coding tool real-time output callback (stdout/stderr, may be NULL) */
     void (*on_tool_output_chunk)(const char* call_id, const char* stream, const char* chunk, void* udata);
-    /** Coding 工具循环内阻塞式审批回调（返回 0 表示已写入 out_decision，可为 NULL） */
+    /** Coding tool in-loop blocking approval callback (returns 0 when out_decision is written, may be NULL) */
     int (*on_approval_request)(const ai_approval_request_t* req,
                                ai_approval_decision_t*      out_decision,
                                char*                        out_feedback,
                                size_t                       feedback_cap,
                                void*                        udata);
-    /** Coding 文件补丁 diff 回调（可为 NULL） */
+    /** Coding file patch diff callback (may be NULL) */
     void (*on_file_diff)(const char* call_id, const char* path, const char* diff_text, void* udata);
-    /** Coding 任务计划更新回调（可为 NULL） */
+    /** Coding task plan update callback (may be NULL) */
     void (*on_plan_update)(const char* call_id, const char* plan_json, void* udata);
-    /** Coding 结构化用户问答回调（request_user_input，返回 0 表示已写入 out_answers_json，可为 NULL） */
+    /** Coding structured user Q&A callback (request_user_input, returns 0 when out_answers_json is written, may be NULL) */
     int (*on_user_input_request)(const char* call_id,
                                  const char* questions_json,
                                  char*       out_answers_json,
                                  size_t      answers_cap,
                                  void*       udata);
-    /** 轮中 Steering 轮询回调（每批工具执行完毕后调用；返回 true 且写入非空 out_msg 时立即注入 user 消息） */
+    /** In-turn Steering poll callback (called after each batch of tool executions; returns true with non-empty out_msg to inject a user message immediately) */
     bool (*on_steer_poll)(char* out_msg, size_t cap, void* udata);
-    /** 上下文压缩事件回调（mid_turn / overflow / auto / manual，可为 NULL） */
+    /** Context compaction event callback (mid_turn / overflow / auto / manual, may be NULL) */
     void (*on_compact)(const char* trigger,
                        const char* strategy,
                        size_t      messages_compacted,
@@ -53,18 +53,18 @@ typedef struct {
 } ai_runtime_callbacks_t;
 
 typedef struct {
-    char*               final_content; /**< 最终文本输出 (需调用方 free) */
-    ai_runtime_status_t status;        /**< 执行状态 */
-    ai_runtime_stats_t  stats;         /**< 运行指标 */
+    char*               final_content; /**< final text output (caller must free) */
+    ai_runtime_status_t status;        /**< execution status */
+    ai_runtime_stats_t  stats;         /**< runtime metrics */
 } ai_runtime_result_t;
 
 /**
- * @brief 执行统一 AI Runtime 流式/事件驱动 Agent 循环
- * @param pool 数据库连接池（可为 NULL）
- * @param ctx 运行时上下文容器
- * @param cbs 事件回调函数集合
- * @param user_data 传递给回调的用户数据指针
- * @return ai_runtime_status_t 终态状态对象
+ * @brief Execute the unified AI Runtime streaming/event-driven Agent loop
+ * @param pool database connection pool (may be NULL)
+ * @param ctx runtime context container
+ * @param cbs event callback set
+ * @param user_data user data pointer passed to callbacks
+ * @return ai_runtime_status_t terminal status object
  */
 ai_runtime_status_t ai_runtime_execute_stream(csilk_db_pool_t*              pool,
                                               ai_runtime_context_t*         ctx,
@@ -72,20 +72,20 @@ ai_runtime_status_t ai_runtime_execute_stream(csilk_db_pool_t*              pool
                                               void*                         user_data);
 
 /**
- * @brief 执行统一 AI Runtime 同步阻塞 Agent 循环
- * @param pool 数据库连接池（可为 NULL）
- * @param ctx 运行时上下文容器
- * @param out_trace [out] 可选输出参数。当 ctx->trace 为 NULL 时，Runtime 自动创建的
- *                  trace 所有权转交给调用方（通过 *out_trace 返回，调用方负责
- *                  ai_trace_free）；若 ctx->trace 已设置则 *out_trace = ctx->trace
- *                  （所有权不转移，调用方不释放）。传 NULL 表示丢弃自动创建的 trace。
- * @return ai_runtime_result_t 包含完整输出文本与执行指标的返回对象
+ * @brief Execute the unified AI Runtime synchronous blocking Agent loop
+ * @param pool database connection pool (may be NULL)
+ * @param ctx runtime context container
+ * @param out_trace [out] optional output. When ctx->trace is NULL, ownership of the trace
+ *                  auto-created by Runtime is transferred to the caller (returned via *out_trace,
+ *                  caller must ai_trace_free); if ctx->trace is already set then *out_trace = ctx->trace
+ *                  (no ownership transfer, caller does not free). Pass NULL to discard the auto-created trace.
+ * @return ai_runtime_result_t result object with full output text and execution metrics
  */
 ai_runtime_result_t
 ai_runtime_execute(csilk_db_pool_t* pool, ai_runtime_context_t* ctx, ai_trace_t** out_trace);
 
 /**
- * @brief 同步执行并额外转发工具事件回调（文本收集仍由内部完成）。
+ * @brief Execute synchronously and additionally forward tool event callbacks (text collection still done internally).
  */
 ai_runtime_result_t ai_runtime_execute_with_callbacks(csilk_db_pool_t*              pool,
                                                       ai_runtime_context_t*         ctx,
@@ -94,12 +94,12 @@ ai_runtime_result_t ai_runtime_execute_with_callbacks(csilk_db_pool_t*          
                                                       ai_trace_t**                  out_trace);
 
 /**
- * @brief 判断工具是否属于无数据库依赖的无状态网络工具
+ * @brief Check whether a tool is a stateless network tool with no DB dependency
  */
 bool is_stateless_network_tool(const char* name);
 
 /**
- * @brief 判断工具调用批次是否符合全量并行分发条件
+ * @brief Check whether a batch of tool calls qualifies for full parallel dispatch
  */
 bool ai_parallel_batch_eligible(const char* const* names, size_t count);
 
@@ -135,7 +135,7 @@ long ai_loop_parse_retry_after_ms(const char* emsg);
 long ai_loop_compute_retry_delay_ms(int attempt, const char* emsg, double jitter_unit);
 
 /**
- * @brief 并发/串行执行双工具批次（测试与高层辅助）
+ * @brief Execute a two-tool batch concurrently/serially (test and high-level helper)
  */
 int ai_tools_execute_parallel_batch(int64_t             user_id,
                                     int64_t             session_id,
@@ -146,7 +146,7 @@ int ai_tools_execute_parallel_batch(int64_t             user_id,
                                     char**              out1,
                                     char**              out2);
 
-/* 兼容旧签名 */
+/* Compatible with the old signature */
 typedef void (*ai_stream_chunk_cb)(const char* chunk, void* user_data);
 typedef struct {
     int64_t            user_id;
@@ -162,22 +162,22 @@ typedef struct {
 char* ai_runtime_run_loop(csilk_db_pool_t* pool, const ai_loop_options_t* opts, ai_trace_t* trace);
 
 /**
- * @brief 对来自外部工具的不受信任内容进行结构化 XML 隔离封装并转义闭合标签
+ * @brief Wrap untrusted content from external tools in structured XML isolation and escape closing tags
  */
 char* ai_sanitize_untrusted_content(const char* tool_name, const char* raw_content);
 
 /**
- * @brief 移除或防御 Markdown 中可能用于隐式数据外带的图片链接 ![...](...)
+ * @brief Remove or defend against Markdown image links ![...](...) that could be used for covert data exfiltration
  */
 char* ai_strip_markdown_images(const char* text);
 
 /**
- * @brief 获取防外部 Prompt 注入的系统级安全指令
+ * @brief Get system-level safety instructions defending against external prompt injection
  */
 const char* ai_get_security_guardrail_prompt(void);
 
 /**
- * @brief 获取面向本地 Coding Agent 的纯净防 Prompt 注入安全指令
+ * @brief Get clean prompt-injection safety instructions tailored for local Coding Agents
  */
 const char* ai_get_coding_security_guardrail_prompt(void);
 

@@ -68,14 +68,14 @@ export function ChatMessageItem({
                 className="btn-primary btn-sm"
                 onClick={() => onCommitEdit(m)}
               >
-                保存并重发
+                 Save and resend
               </button>
               <button
                 type="button"
                 className="btn-secondary btn-sm"
                 onClick={onCancelEdit}
               >
-                取消
+                 Cancel
               </button>
             </div>
           </div>
@@ -84,7 +84,7 @@ export function ChatMessageItem({
             {!isUser && hasThinking && (
               <details className="thinking-box">
                 <summary>
-                  {m._streaming && !m.content ? '正在思考...' : '思考过程'}
+                  {m._streaming && !m.content ? 'Thinking...' : 'Reasoning process'}
                 </summary>
                 <div className="thinking-body">{m.thinking_content}</div>
               </details>
@@ -105,7 +105,7 @@ export function ChatMessageItem({
                         </span>
                         <span className="tool-name">{tc.name}</span>
                         {tc.status === 'running' ? (
-                          <span className="muted">调用中</span>
+                          <span className="muted">Running</span>
                         ) : argSummary ? (
                           <span className="tool-arg-summary">{argSummary}</span>
                         ) : null}
@@ -113,7 +113,7 @@ export function ChatMessageItem({
                       <div className="tool-detail">
                         {hasArgs && (
                           <div>
-                            <span className="tool-label">参数</span>
+                            <span className="tool-label">Arguments</span>
                             <pre>{formatPrettyJson(tc.arguments)}</pre>
                           </div>
                         )}
@@ -125,7 +125,7 @@ export function ChatMessageItem({
                         )}
                         {tc.result !== undefined && (
                           <div>
-                            <span className="tool-label">结果</span>
+                            <span className="tool-label">Result</span>
                             <pre>{formatPrettyJson(tc.result)}</pre>
                           </div>
                         )}
@@ -138,11 +138,11 @@ export function ChatMessageItem({
 
             {!isUser && hasMemories && (
               <details className="memory-pill-wrap">
-                <summary>引用了 {m._memoryRefs!.length} 条记忆</summary>
+                <summary>Referenced {m._memoryRefs!.length} memories</summary>
                 <ul className="memory-list">
                   {m._memoryRefs!.map((mem, idx) => (
                     <li key={mem.id ?? idx}>
-                      <strong>{mem.title || mem.category || `记忆 ${idx + 1}`}</strong>
+                      <strong>{mem.title || mem.category || `Memory ${idx + 1}`}</strong>
                       {(mem.summary || mem.content) && (
                         <p>{mem.summary || mem.content}</p>
                       )}
@@ -157,7 +157,7 @@ export function ChatMessageItem({
             ) : m.content ? (
               <Markdown content={m.content} />
             ) : m._streaming ? (
-              <div className="typing-indicator" aria-label="生成中">
+              <div className="typing-indicator" aria-label="Generating">
                 <span />
                 <span />
                 <span />
@@ -181,7 +181,7 @@ export function ChatMessageItem({
                     className="msg-action-btn"
                     onClick={() => onCopy(key, m.content)}
                   >
-                    {copied ? '已复制' : '复制'}
+                    {copied ? 'Copied' : 'Copy'}
                   </button>
                   {isUser && m.id > 0 && !streaming && (
                     <button
@@ -189,7 +189,7 @@ export function ChatMessageItem({
                       className="msg-action-btn"
                       onClick={() => onStartEdit(m)}
                     >
-                      编辑
+                       Edit
                     </button>
                   )}
                   {isLastAssistant && !streaming && (
@@ -198,7 +198,7 @@ export function ChatMessageItem({
                       className="msg-action-btn"
                       onClick={onRegenerate}
                     >
-                      重新生成
+                       Regenerate
                     </button>
                   )}
                 </div>

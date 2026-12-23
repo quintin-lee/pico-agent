@@ -1,6 +1,6 @@
 /**
  * @file tool_router.h
- * @brief 基于意图的动态 AI Tool 路由与子集裁剪
+ * @brief Intent-based dynamic AI Tool routing and subset trimming
  */
 #pragma once
 
@@ -20,53 +20,53 @@ extern "C" {
 #define AI_TOOL_GROUP_ALL        0xFFFFFFFFu
 
 /**
- * @brief 检查环境变量是否启用了动态工具路由（默认启用，PICO_AGENT_AI_TOOL_ROUTING=0/false/off 关闭）
+ * @brief Check whether dynamic tool routing is enabled via env var (enabled by default; PICO_AGENT_AI_TOOL_ROUTING=0/false/off disables)
  */
 bool ai_tool_router_is_enabled(void);
 
 /**
- * @brief 根据用户输入计算目标工具分组位掩码
+ * @brief Compute the target tool group bitmask from user input
  *
- * 无内置领域默认规则（未命中时 fail-open）；进程首次调用本函数时会惰性加载 JSON 规则文件
- * （路径：PICO_AGENT_AI_TOOL_ROUTING_KEYWORDS / AI_TOOL_ROUTING_KEYWORDS 环境变量，
- * 缺省 config/ai_tool_routing.json；文件缺失或无效时返回全量）。
+ * No built-in domain default rules (fail-open when unmatched); the first call in the process lazily loads the
+ * JSON rules file (path from PICO_AGENT_AI_TOOL_ROUTING_KEYWORDS / AI_TOOL_ROUTING_KEYWORDS env vars,
+ * default config/ai_tool_routing.json; returns full set when file is missing or invalid).
  */
 uint32_t ai_tool_router_classify_intent(const char* user_prompt, const char* runtime_context);
 
 /**
- * @brief 注入数据驱动的意图规则 JSON（覆盖文件配置；解析失败不改变当前规则集）
+ * @brief Inject data-driven intent rules JSON (overrides file config; parse failure leaves current rule set unchanged)
  *
- * JSON schema（示例见 config/ai_tool_routing.sample.json）:
+ * JSON schema (see config/ai_tool_routing.sample.json for an example):
  *   { "replace_defaults": false, "rules": [
- *       { "group": "web_news" | ["calc", "web_news"] | 32, "keywords": ["搜索"] } ] }
- * group 支持分组名（core/calc/web_news/meta_write，"all" 表示全量 AI_TOOL_GROUP_ALL）、
- * 数字位掩码值或混合数组。
- * replace_defaults=true 时仅使用注入规则（空规则集将使路由回退全量）。
+ *       { "group": "web_news" | ["calc", "web_news"] | 32, "keywords": ["search"] } ] }
+ * group supports a group name (core/calc/web_news/meta_write, "all" means full AI_TOOL_GROUP_ALL),
+ * a numeric bitmask value, or a mixed array.
+ * When replace_defaults=true only injected rules are used (an empty rule set makes routing fall back to full set).
  *
- * @param[in] json JSON 字符串（关键词会在内部复制，调用方保留原指针所有权）
- * @return 0 成功；-1 解析失败（保持原规则集）
+ * @param[in] json JSON string (keywords are copied internally; caller retains original pointer ownership)
+ * @return 0 on success; -1 on parse failure (current rule set preserved)
  */
 int ai_tool_router_apply_rules_json(const char* json);
 
 /**
- * @brief 从文件加载规则 JSON；path 为 NULL 或空时解析默认路径
- *        （PICO_AGENT_AI_TOOL_ROUTING_KEYWORDS / AI_TOOL_ROUTING_KEYWORDS 环境变量，
- *        缺省 config/ai_tool_routing.json）
- * @return 0 成功；-1 文件不存在/不可读/解析失败（不改变当前规则集）
+ * @brief Load rules JSON from a file; path NULL or empty resolves the default path
+ *        (PICO_AGENT_AI_TOOL_ROUTING_KEYWORDS / AI_TOOL_ROUTING_KEYWORDS env vars,
+ *        default config/ai_tool_routing.json)
+ * @return 0 on success; -1 if file missing/unreadable/parse failed (current rule set unchanged)
  */
 int ai_tool_router_load_rules_file(const char* path);
 
 /**
- * @brief 清除已注入/加载的规则，恢复默认状态（供测试与运行时重载使用；
- *        之后首次路由会重新触发惰性文件加载）
+ * @brief Clear injected/loaded rules and restore defaults (for tests and runtime reload;
+ *        subsequent first routing re-triggers lazy file loading)
  */
 void ai_tool_router_reset_rules(void);
 
 /**
- * @brief 按意图从全量工具列表中筛选浅拷贝子集（自动保留 CORE、mcp:* 及未映射工具）
+ * @brief Filter a shallow-copy subset from the full tool list by intent (automatically keeps CORE, mcp:* and unmapped tools)
  *
- * @return 新分配的 csilk_ai_tool_t 数组（调用方仅需 free() 返回指针，不得释放内部字段），
- *         或 NULL（当禁用、回退全量 AI_TOOL_GROUP_ALL、或筛选数量与全量一致时）。
+ * @return newly allocated csilk_ai_tool_t array (caller only needs free() on the returned pointer, do not free
+ *         internal fields), or NULL (when disabled, falling back to full AI_TOOL_GROUP_ALL, or filtered count equals full)
  */
 csilk_ai_tool_t* ai_tool_router_select(const csilk_ai_tool_t* all_tools,
                                        size_t                 all_count,

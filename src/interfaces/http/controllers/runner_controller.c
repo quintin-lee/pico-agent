@@ -18,7 +18,7 @@ api_runners_register_handler(csilk_ctx_t* c)
     }
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
     const char* name = csilk_json_get_string(body, "name");
@@ -42,7 +42,7 @@ api_runners_register_handler(csilk_ctx_t* c)
                                     sizeof(runner_id));
     csilk_json_free(body);
     if (rc != 0) {
-        respond_error(c, 500, "注册本地 Runner 失败");
+        respond_error(c, 500, "Failed to register local Runner");
         return;
     }
     csilk_json_t* res = csilk_json_object();
@@ -70,7 +70,7 @@ api_runners_delete_handler(csilk_ctx_t* c)
     }
     const char* runner_id = csilk_ctx_get_param(c, "id");
     if (!runner_id || !runner_id[0]) {
-        respond_bad_request(c, "缺少 runner id");
+        respond_bad_request(c, "Missing runner id");
         return;
     }
     if (runner_broker_unregister(user_id, runner_id) != 0) {
@@ -91,7 +91,7 @@ api_runners_poll_handler(csilk_ctx_t* c)
     }
     const char* runner_id = csilk_ctx_get_param(c, "id");
     if (!runner_id || !runner_id[0]) {
-        respond_bad_request(c, "缺少 runner id");
+        respond_bad_request(c, "Missing runner id");
         return;
     }
     int           wait_ms = 15000;
@@ -136,12 +136,12 @@ api_runners_job_result_handler(csilk_ctx_t* c)
     const char* runner_id = csilk_ctx_get_param(c, "id");
     const char* job_id = csilk_ctx_get_param(c, "job_id");
     if (!runner_id || !job_id) {
-        respond_bad_request(c, "缺少 runner id 或 job id");
+        respond_bad_request(c, "Missing runner id or job id");
         return;
     }
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
     const char* result_json = csilk_json_get_string(body, "result_json");
@@ -170,12 +170,12 @@ api_ai_approval_respond_handler(csilk_ctx_t* c)
     }
     const char* request_id = csilk_ctx_get_param(c, "id");
     if (!request_id || !request_id[0]) {
-        respond_bad_request(c, "缺少审批请求 id");
+        respond_bad_request(c, "Missing approval request id");
         return;
     }
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
     const char* dec_s = csilk_json_get_string(body, "decision");

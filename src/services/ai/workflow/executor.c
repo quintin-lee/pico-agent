@@ -122,12 +122,12 @@ ai_workflow_execute_stream(csilk_ctx_t* c, const ai_workflow_graph_t* graph, ai_
     }
 
     for (int i = 0; i < graph->node_count; i++) {
-        /* 协作取消：客户端断开（cancel_token 置位）或上一条 SSE 写失败 → 立即停止，
-         * 已完成的确定性步骤结果保留在 shared_state，workflow_cancelled 事件收尾 */
+        /* Cooperative cancellation: client disconnect (cancel_token set) or previous SSE write failure -> stop
+         * immediately; completed deterministic step results remain in shared_state, wrapped up with workflow_cancelled event */
         if (cancel_token && *cancel_token) {
             cancelled = true;
         } else if (i > 0) {
-            /* 上一轮 step_complete 的发送结果未记录，这里保守：仅 token 驱动取消 */
+            /* The send result of the previous step_complete was not recorded, so be conservative: token-driven cancellation only */
         }
         if (cancelled) {
             CSILK_LOG_I("workflow %s cancelled at step %d (client disconnect)", graph->id, i);
@@ -136,7 +136,7 @@ ai_workflow_execute_stream(csilk_ctx_t* c, const ai_workflow_graph_t* graph, ai_
         }
         const ai_workflow_node_t* node = &graph->nodes[i];
 
-        /* 前置判定条件：若不满足则跳过当前步骤 */
+        /* Precondition: if not met, skip the current step */
         if (node->condition && !node->condition(pool, user_id, ctx_obj)) {
             csilk_json_t* ev_skip = csilk_json_object();
             csilk_json_add_number(ev_skip, "step_index", (double)i);
@@ -185,10 +185,10 @@ ai_workflow_execute_stream(csilk_ctx_t* c, const ai_workflow_graph_t* graph, ai_
                                                         cancel_token);
 
             /*
-             * stream_rc 契约：
-             *   0  = 未配置可回退 → 执行模板报告回退（旧行为）
-             *   1  = 模型流式报告成功 → 跳过模板回退，模型已自行落库
-             *  -1  = 已开流后出错或取消 → 不得再叠加二次模板报告/双写 DB
+             * stream_rc contract:
+             *   0  = unconfigured fallback available -> execute template report fallback (legacy behavior)
+             *   1  = model streaming report succeeded -> skip template fallback, model already persisted to DB
+             *  -1  = error or cancellation after streaming started -> must not append a second template report / DB double-write
              */
             if (stream_rc == 0) {
                 int   max_attempts = (node->max_retries > 0) ? (node->max_retries + 1) : 1;
@@ -285,13 +285,13 @@ ai_workflow_execute_stream(csilk_ctx_t* c, const ai_workflow_graph_t* graph, ai_
                     }
                 }
                 free(step_out);
-                snprintf(summary_buf, sizeof(summary_buf), "报告与图表渲染完毕");
+                snprintf(summary_buf, sizeof(summary_buf), "Report and charts rendered");
             } else if (stream_rc == 1) {
-                /* 模型流式报告成功：跳过模板回退，避免 DB 双写 */
-                snprintf(summary_buf, sizeof(summary_buf), "AI 大模型已完成深度分析与图表生成");
+                /* Model streaming report succeeded: skip template fallback to avoid DB double-write */
+                snprintf(summary_buf, sizeof(summary_buf), "AI LLM completed deep analysis and chart generation");
             } else {
-                /* stream_rc == -1：已开流后出错或取消，不得叠加二次模板报告 */
-                snprintf(summary_buf, sizeof(summary_buf), "AI 大模型执行异常已终止");
+                /* stream_rc == -1: error or cancellation after streaming started; must not append a second template report */
+                snprintf(summary_buf, sizeof(summary_buf), "AI LLM execution error terminated");
                 exec_saga_compensate(
                     c, pool, user_id, graph, succeeded_steps, succeeded_count, ctx_obj);
                 csilk_json_t* ev_err = csilk_json_object();
@@ -362,7 +362,7 @@ ai_workflow_execute_stream(csilk_ctx_t* c, const ai_workflow_graph_t* graph, ai_
                 return -1;
             }
 
-            snprintf(summary_buf, sizeof(summary_buf), "完成数据计算与分析");
+            snprintf(summary_buf, sizeof(summary_buf), "Completed data computation and analysis");
             csilk_json_add_object(ctx_obj, node->node_id, parsed_out);
             free(step_out);
             succeeded_steps[succeeded_count++] = i;
@@ -384,7 +384,7 @@ ai_workflow_execute_stream(csilk_ctx_t* c, const ai_workflow_graph_t* graph, ai_
         csilk_json_t* ev_st_cmp = csilk_json_object();
         csilk_json_add_number(ev_st_cmp, "step_index", (double)i);
         csilk_json_add_string(ev_st_cmp, "step_id", node->node_id);
-        csilk_json_add_string(ev_st_cmp, "summary", summary_buf[0] ? summary_buf : "步骤执行完成");
+        csilk_json_add_string(ev_st_cmp, "summary", summary_buf[0] ? summary_buf : "Step execution completed");
         csilk_json_add_string(ev_st_cmp, "step_time", step_fin_time_str);
         csilk_json_add_number(ev_st_cmp, "step_timestamp", (double)time(NULL));
         char* str_st_cmp = csilk_json_serialize(ev_st_cmp, &slen);
@@ -393,7 +393,7 @@ ai_workflow_execute_stream(csilk_ctx_t* c, const ai_workflow_graph_t* graph, ai_
         free(str_st_cmp);
     }
 
-    /* workflow_complete event (仅非取消收尾发送完成事件) */
+    /* workflow_complete event (completion event sent only on non-cancelled wrap-up) */
     if (!cancelled) {
         char fin_time_str[64];
         exec_get_datetime_str(fin_time_str, sizeof(fin_time_str));

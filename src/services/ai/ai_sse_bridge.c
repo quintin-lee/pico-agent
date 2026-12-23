@@ -5,8 +5,8 @@
 #include "common/http_safety.h"
 
 /**
- * @brief 发送 done 事件（携带终止原因与用量统计，供前端展示 tokens/成本/耗时）
- * @return mf_sse_send 的返回值（<0 表示客户端已断开）
+ * @brief Send a done event (carrying finish reason and usage stats for frontend to show tokens/cost/latency)
+ * @return mf_sse_send return value (<0 means client disconnected)
  */
 static int
 send_done(csilk_ctx_t* c, const ai_runtime_stats_t* stats)
@@ -37,18 +37,18 @@ static void
 format_friendly_error(const char* raw_err, char* out_buf, size_t out_cap)
 {
     if (!raw_err || !raw_err[0]) {
-        snprintf(out_buf, out_cap, "AI 请求失败");
+        snprintf(out_buf, out_cap, "AI request failed");
         return;
     }
     if (strstr(raw_err, "401") || strstr(raw_err, "Unauthorized")) {
         snprintf(out_buf,
                  out_cap,
-                 "API Key 无效或未配置 (HTTP 401)，请前往「设置 - AI 助手」检查并配置有效 API Key");
+                 "API key invalid or not configured (HTTP 401); please check and configure a valid key in Settings - AI Assistant");
     } else if (strstr(raw_err, "404") || strstr(raw_err, "Not Found")) {
         snprintf(
-            out_buf, out_cap, "模型不存在或接口地址错误 (HTTP 404)，请检查模型名称和 Base URL");
+            out_buf, out_cap, "Model does not exist or endpoint URL is wrong (HTTP 404); please check the model name and Base URL");
     } else if (strstr(raw_err, "429")) {
-        snprintf(out_buf, out_cap, "请求过于频繁或额度不足 (HTTP 429)，请检查账户额度或稍后重试");
+        snprintf(out_buf, out_cap, "Rate limited or insufficient quota (HTTP 429); please check your account quota or retry later");
     } else {
         strncpy(out_buf, raw_err, out_cap - 1);
         out_buf[out_cap - 1] = '\0';
@@ -56,8 +56,8 @@ format_friendly_error(const char* raw_err, char* out_buf, size_t out_cap)
 }
 
 /**
- * @brief 发送 error 事件（携带结构化错误码，便于前端分型提示）
- * @return mf_sse_send 的返回值（<0 表示客户端已断开）
+ * @brief Send an error event (carrying a structured error code for typed frontend messaging)
+ * @return mf_sse_send return value (<0 means client disconnected)
  */
 static int
 send_error(csilk_ctx_t* c, const char* err, int code)
@@ -76,11 +76,12 @@ send_error(csilk_ctx_t* c, const char* err, int code)
 }
 
 /**
- * @brief 统一处理 SSE 发送结果：写失败（<0）即认定客户端断开并置位协作取消标志
+ * @brief Uniformly handle SSE send results: a write failure (<0) means client disconnected and sets the cooperative cancellation flag
  *
- * @note 尽力而为：csilk 处理器同步执行在事件循环线程上，libuv 的写完成回调需等循环
- *       恢复运行才会触发，因此处理器阻塞期间本检测未必能及时发现断开。Runtime 会在
- *       每个流式分块与每轮开始检查该标志，一旦置位立即停止后续轮次与工具执行。
+ * @note Best effort: csilk handlers run synchronously on the event loop thread, and libuv's write-completion callback
+ *       only fires after the loop resumes, so this check may not detect a disconnect promptly while the handler blocks.
+ *       Runtime checks the flag at each streaming chunk and turn start, stopping subsequent turns and tool execution
+ *       immediately once set.
  */
 static void
 sse_note_send_result(sse_bridge_t* b, int send_rc)
@@ -334,9 +335,9 @@ mf_ai_sse_bridge_done(const ai_runtime_stats_t* stats, void* udata)
 }
 
 /**
- * @brief 消息落库后向前端回传真实数据库 ID
- * @description 前端本地消息使用 Date.now() 占位 ID，编辑重发需要以此 ID 截断服务端历史；
- *              id 以字符串序列化，复用前端 SSE 解析器已有的 id 字段映射
+ * @brief Return the real database ID to the frontend after a message is persisted
+ * @description Frontend local messages use Date.now() placeholder IDs; edit & resend needs this ID to truncate server
+ *              history; the id is serialized as a string to reuse the frontend SSE parser's existing id field mapping
  */
 void
 mf_ai_sse_bridge_message_persisted(const char* role, int64_t message_id, void* udata)

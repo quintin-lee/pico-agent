@@ -1,6 +1,6 @@
--- V020: 移除金融遗留的 ledger_id 作用域与默认 finance 分类
+-- V020: remove legacy finance ledger_id scope and default finance category
 
--- 重建 ai_user_memories：去掉 ledger_id 与依赖它的 UNIQUE/索引
+-- Rebuild ai_user_memories: drop ledger_id and its dependent UNIQUE/indexes
 CREATE TABLE ai_user_memories_v20 (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id            INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -49,7 +49,7 @@ CREATE INDEX IF NOT EXISTS idx_ai_user_memories_lookup
 CREATE INDEX IF NOT EXISTS idx_ai_user_memories_status_exp
     ON ai_user_memories(user_id, status, enabled, pinned, updated_at);
 
--- 重建 async_tasks：去掉 ledger_id
+-- Rebuild async_tasks: drop ledger_id
 CREATE TABLE async_tasks_v20 (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id       INTEGER NOT NULL,
@@ -82,7 +82,7 @@ CREATE INDEX IF NOT EXISTS idx_async_tasks_user_status
 CREATE INDEX IF NOT EXISTS idx_async_tasks_dedupe
     ON async_tasks(user_id, dedupe_key, status);
 
--- 重建 ai_skills：默认分类从 finance 改为 general
+-- Rebuild ai_skills: change default category from finance to general
 CREATE TABLE ai_skills_v20 (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

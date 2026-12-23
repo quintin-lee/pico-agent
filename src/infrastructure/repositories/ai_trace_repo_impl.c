@@ -1,5 +1,5 @@
 /** @file ai_trace_repo_impl.c @brief AI trace repository implementation with inlined SQL
- *  注意：tags/嵌套列在 DB层永远是字符串标量，必须 csilk_json_parse一次（见 db.c:122）
+ *  Note: tags/nested columns are always string scalars at the DB layer and must be csilk_json_parse'd once (see db.c:122)
  */
 
 #include "infrastructure/repositories/ai_trace_repo_impl.h"
@@ -298,10 +298,10 @@ mf_ai_trace_save(csilk_db_pool_t* pool, ai_trace_t* t)
     CSILK_LOG_I("mf_ai_trace_save: id=%lld", (long long)id);
     csilk_json_free(r);
 
-    /* trace 保留策略（env PICO_AGENT_TRACE_RETENTION_ROWS，0/未设 = 不清理）：
-     * 插入后按行数上限裁剪，只保留该用户最新的 N 行，防止 ai_traces 无限膨胀
-     * （input_messages/output_content 行宽大）。插入后才裁剪，避免「先裁后插」
-     * 使表恒为 N+1 行的偏差。 */
+    /* Trace retention policy (env PICO_AGENT_TRACE_RETENTION_ROWS, 0/unset = no cleanup):
+     * Trim by row count after insertion, keeping only the newest N rows for that user to prevent unbounded ai_traces growth
+     * (input_messages/output_content rows are wide). Trimming after insertion avoids the 'trim before insert'
+     * off-by-one that would keep the table at N+1 rows. */
     {
         static _Atomic int retention_rows = -1;
         int                limit = atomic_load_explicit(&retention_rows, memory_order_acquire);

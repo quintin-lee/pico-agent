@@ -21,7 +21,7 @@
 
 static atomic_llong s_mcp_req_id = 1;
 
-/* 构造 JSON-RPC 2.0 请求帧 {jsonrpc, id, method, params}，返回堆分配 JSON 串 */
+/* Construct a JSON-RPC 2.0 request frame {jsonrpc, id, method, params}, returning a heap-allocated JSON string */
 static char*
 build_request(const char* method, const csilk_json_t* params)
 {
@@ -34,13 +34,13 @@ build_request(const char* method, const csilk_json_t* params)
     csilk_json_add_int(frame, "id", req_id);
     csilk_json_add_string(frame, "method", method ? method : "");
     csilk_json_t* params_copy = params ? csilk_json_copy(params) : csilk_json_object();
-    csilk_json_add_object(frame, "params", params_copy); /* add_object 接管所有权 */
+    csilk_json_add_object(frame, "params", params_copy); /* add_object takes ownership */
     char* out = csilk_json_serialize(frame, NULL);
     csilk_json_free(frame);
     return out;
 }
 
-/* 构造 JSON-RPC 2.0 通知帧（无 id） */
+/* Construct a JSON-RPC 2.0 notification frame (no id) */
 static char*
 build_notification(const char* method, const csilk_json_t* params)
 {
@@ -97,8 +97,9 @@ mf_mcp_is_sensitive_env(const char* entry)
     return false;
 }
 
-/* 黑名单拦截 env_json 中的高危注入环境变量（LD_* / PATH / DYLD_* / 解释器预加载选项 /
- * 含控制字符或敏感键），防止通过数据库 env_json 配置对子进程实施动态库劫持或命令注入。 */
+/* Blacklist high-risk injected environment variables in env_json (LD_* / PATH / DYLD_* / interpreter preload
+ * options / those containing control chars or sensitive keys), preventing dynamic library hijacking or command
+ * injection against the child process via DB-configured env_json. */
 static bool
 is_blocked_custom_env_key(const char* key)
 {
@@ -182,7 +183,7 @@ mf_mcp_client_free(mf_mcp_client_t* c)
     if (!c) {
         return;
     }
-    /* stdio 子进程清理：优先终止整条进程组 (-pid)，SIGTERM → 轮询至多 500ms → SIGKILL */
+    /* stdio child process cleanup: prefer terminating the whole process group (-pid), SIGTERM -> poll up to 500ms -> SIGKILL */
     if (c->child_pid > 0) {
         if (kill(-c->child_pid, SIGTERM) != 0) {
             (void)kill(c->child_pid, SIGTERM);
@@ -222,7 +223,7 @@ mf_mcp_client_free(mf_mcp_client_t* c)
 }
 
 /* -------------------------------------------------------------------------- */
-/* 高层 API                                                                    */
+/* High-level API                                                                    */
 /* -------------------------------------------------------------------------- */
 
 int
@@ -231,17 +232,17 @@ mf_mcp_client_initialize(mf_mcp_client_t* c, char* out_err, size_t err_sz)
     if (!c) {
         return -1;
     }
-    /* initialize 请求 */
+    /* initialize request */
     csilk_json_t* params = csilk_json_object();
     csilk_json_t* client_info = csilk_json_object();
     csilk_json_add_string(client_info, "name", "pico-agent");
     csilk_json_add_string(client_info, "version", "1.0.0");
     csilk_json_add_object(params, "clientInfo", client_info);
     csilk_json_add_string(params, "protocolVersion", "2024-11-05");
-    /* capabilities 是 MCP 2024-11-05 规范 initialize.params 的必需字段：客户端不声明
-       任何能力时也须传空对象 {}。基于 @modelcontextprotocol/sdk 的服务器 (如 a-share-mcp)
-       用 zod 严格校验，缺此字段即回 JSON-RPC error -32603 (无 result)，客户端会误报
-       "initialize: no result"。add_object 把 caps 所有权转移给 params，随 params 级联释放。 */
+    /* capabilities is a required field of initialize.params in MCP 2024-11-05 spec: even when the client declares
+       no capabilities it must pass an empty object {}. Servers based on @modelcontextprotocol/sdk (e.g. a-share-mcp)
+       validate strictly with zod; missing this field returns JSON-RPC error -32603 (no result), and the client
+       mistakenly reports "initialize: no result". add_object transfers caps ownership to params, freed with params. */
     csilk_json_t* caps = csilk_json_object();
     csilk_json_add_object(params, "capabilities", caps);
 
@@ -294,7 +295,7 @@ mf_mcp_client_initialize(mf_mcp_client_t* c, char* out_err, size_t err_sz)
     free(req);
 
     if (ok == 0) {
-        /* MCP 握手完成：发送 notifications/initialized */
+        /* MCP handshake complete: send notifications/initialized */
         char* notif = build_notification("notifications/initialized", NULL);
         if (notif) {
             if (c->server->transport == MCP_TRANSPORT_HTTP) {
@@ -589,7 +590,7 @@ mf_mcp_client_call_tool(
     if (args_json && args_json[0]) {
         csilk_json_t* args = csilk_json_parse(args_json);
         if (args) {
-            csilk_json_add_object(params, "arguments", args); /* 移入 ownership */
+            csilk_json_add_object(params, "arguments", args); /* Transfer into ownership */
         } else {
             csilk_json_add_string(params, "arguments", args_json);
         }
@@ -614,7 +615,7 @@ mf_mcp_client_call_tool(
         return NULL;
     }
 
-    /* 从响应 result 中抽取 content[0].text */
+    /* Extract content[0].text from the response result */
     csilk_json_t* rj = csilk_json_parse(resp);
     free(resp);
     if (!rj) {
@@ -639,7 +640,7 @@ mf_mcp_client_call_tool(
         return strdup("{\"error\":\"remote\"}");
     }
 
-    /* 检查 CallToolResult.isError (MCP 规范) */
+    /* Check CallToolResult.isError (MCP spec) */
     const csilk_json_t* is_err_node = csilk_json_get(result, "isError");
     bool                is_tool_err = false;
     if (is_err_node) {
@@ -755,7 +756,7 @@ mf_mcp_client_call_tool(
             free(out);
         }
     }
-    /* 否则直接序列化整个 result */
+    /* Otherwise serialize the entire result directly */
     char* out = csilk_json_serialize(result, NULL);
     if (is_tool_err && !out_err[0]) {
         snprintf(out_err, err_sz, "tool reported error");

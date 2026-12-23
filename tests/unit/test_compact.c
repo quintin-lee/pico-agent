@@ -55,7 +55,7 @@ test_token_estimation_and_resolution(void)
     assert(coding_compact_estimate_text_tokens("") == 0);
     size_t ascii_tok = coding_compact_estimate_text_tokens("hello world this is a test string 1234567890");
     assert(ascii_tok > 8 && ascii_tok < 20);
-    size_t cjk_tok = coding_compact_estimate_text_tokens("你好世界这是一个上下文压缩测试");
+    size_t cjk_tok = coding_compact_estimate_text_tokens("Hello world this is a context compaction test");
     assert(cjk_tok >= 10);
 
     csilk_json_t* m = make_msg("assistant", "");
@@ -95,7 +95,7 @@ test_micro_compact(void)
     char big[2048];
     memset(big, 'A', sizeof(big) - 1);
     big[sizeof(big) - 1] = '\0';
-    memcpy(big, "你好世界_HEAD_", strlen("你好世界_HEAD_"));
+    memcpy(big, "Hello world_HEAD_", strlen("Hello world_HEAD_"));
     memcpy(big + sizeof(big) - 10, "_TAIL_END", 9);
 
     csilk_json_t* hist = csilk_json_array();

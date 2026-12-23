@@ -15,7 +15,7 @@ mf_memory_usecase_update(csilk_db_pool_t*                         pool,
                          size_t                        msg_sz)
 {
     if (!pool || !cmd || cmd->user_id <= 0 || cmd->id <= 0 || !out_data) {
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "参数错误");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "Invalid parameter");
         return -1;
     }
     ai_memory_sync_flush_completions(pool);
@@ -29,7 +29,7 @@ mf_memory_usecase_update(csilk_db_pool_t*                         pool,
         return -1;
     }
     if (!cmd->clear_expires_at && cmd->expires_at && !mf_mem_is_valid_date_prefix(cmd->expires_at)) {
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "expires_at 日期格式必须为 YYYY-MM-DD");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "expires_at must be in YYYY-MM-DD format");
         return -1;
     }
     if (!cmd->clear_link && cmd->linked_entity_type &&
@@ -48,7 +48,7 @@ mf_memory_usecase_update(csilk_db_pool_t*                         pool,
     if (cmd->content) {
         ai_user_memory_sanitize_text(cmd->content, clean_content, sizeof(clean_content));
         if (!clean_content[0]) {
-            mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "content 不能为空");
+            mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "content must not be empty");
             return -1;
         }
         content_arg = clean_content;
@@ -56,7 +56,7 @@ mf_memory_usecase_update(csilk_db_pool_t*                         pool,
 
     csilk_json_t* cur = mf_ai_memory_repo_get(pool, cmd->user_id, cmd->id);
     if (!cur) {
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1003, "记忆条目不存在或无权限");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1003, "Memory entry not found or access denied");
         return -1;
     }
     csilk_json_free(cur);
@@ -64,7 +64,7 @@ mf_memory_usecase_update(csilk_db_pool_t*                         pool,
     csilk_db_pool_t* db = pool;
     db_tx_scope_t    scope;
     if (db_tx_scope_begin(db, "memory_usecase_update", &scope) != 0) {
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "开启事务失败");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "Failed to start transaction");
         return -1;
     }
 
@@ -81,14 +81,14 @@ mf_memory_usecase_update(csilk_db_pool_t*                         pool,
                                     cmd->expires_at,
                                     cmd->clear_expires_at) != 0) {
         db_tx_scope_rollback(db, &scope);
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1003, "更新记忆失败");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1003, "Failed to update memory");
         return -1;
     }
 
     if (cmd->status && strcmp(cmd->status, "active") == 0 &&
         mf_ai_memory_repo_clear_archive_meta(pool, cmd->user_id, cmd->id) != 0) {
         db_tx_scope_rollback(db, &scope);
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "清理归档标记失败");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "Failed to clear archive marker");
         return -1;
     }
 
@@ -111,7 +111,7 @@ mf_memory_usecase_update(csilk_db_pool_t*                         pool,
         if (updated) {
             csilk_json_free(updated);
         }
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "提交更新事务失败");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "Failed to commit update transaction");
         return -1;
     }
 
@@ -135,19 +135,19 @@ mf_memory_usecase_delete_ex(csilk_db_pool_t*          pool,
         *out_previous = NULL;
     }
     if (!pool || user_id <= 0 || id <= 0) {
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "无效的记忆 ID");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "Invalid memory ID");
         return -1;
     }
     ai_memory_sync_flush_completions(pool);
 
     csilk_json_t* existing = mf_ai_memory_repo_get(pool, user_id, id);
     if (!existing) {
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1003, "记忆条目不存在或无权限");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1003, "Memory entry not found or access denied");
         return -1;
     }
     if (from_ai && db_get_int(existing, "locked") == 1) {
         csilk_json_free(existing);
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1004, "该记忆已被用户锁定，AI 无法删除");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1004, "This memory is locked by the user and cannot be deleted by AI");
         return -1;
     }
     csilk_json_t* prev_snap = out_previous ? mf_mem_build_snapshot(existing) : NULL;
@@ -159,7 +159,7 @@ mf_memory_usecase_delete_ex(csilk_db_pool_t*          pool,
         if (prev_snap) {
             csilk_json_free(prev_snap);
         }
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "开启事务失败");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "Failed to start transaction");
         return -1;
     }
     if (mf_ai_memory_repo_delete(pool, user_id, id) != 0) {
@@ -167,7 +167,7 @@ mf_memory_usecase_delete_ex(csilk_db_pool_t*          pool,
         if (prev_snap) {
             csilk_json_free(prev_snap);
         }
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1003, "记忆条目不存在或无权限");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1003, "Memory entry not found or access denied");
         return -1;
     }
     (void)mf_ai_memory_outbox_enqueue(pool, user_id, id, "delete", "{}");
@@ -176,7 +176,7 @@ mf_memory_usecase_delete_ex(csilk_db_pool_t*          pool,
         if (prev_snap) {
             csilk_json_free(prev_snap);
         }
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "提交删除事务失败");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "Failed to commit delete transaction");
         return -1;
     }
     ai_memory_sync_kick(pool);
@@ -210,7 +210,7 @@ mf_memory_usecase_delete_by_key_ex(csilk_db_pool_t*          pool,
         *out_previous = NULL;
     }
     if (!pool || user_id <= 0 || !memory_key || !memory_key[0]) {
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "请提供有效的 memory_key");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "Please provide a valid memory_key");
         return -1;
     }
     ai_memory_sync_flush_completions(pool);
@@ -220,12 +220,12 @@ mf_memory_usecase_delete_by_key_ex(csilk_db_pool_t*          pool,
 
     csilk_json_t* existing = mf_ai_memory_repo_find_by_key(pool, user_id, norm_key);
     if (!existing) {
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1003, "未找到对应的 memory_key");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1003, "No matching memory_key found");
         return -1;
     }
     if (from_ai && db_get_int(existing, "locked") == 1) {
         csilk_json_free(existing);
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1004, "该记忆已被用户锁定，AI 无法删除");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1004, "This memory is locked by the user and cannot be deleted by AI");
         return -1;
     }
     int64_t       did = db_get_int(existing, "id");
@@ -238,7 +238,7 @@ mf_memory_usecase_delete_by_key_ex(csilk_db_pool_t*          pool,
         if (prev_snap) {
             csilk_json_free(prev_snap);
         }
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "开启事务失败");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "Failed to start transaction");
         return -1;
     }
     if (mf_ai_memory_repo_delete(pool, user_id, did) != 0) {
@@ -246,7 +246,7 @@ mf_memory_usecase_delete_by_key_ex(csilk_db_pool_t*          pool,
         if (prev_snap) {
             csilk_json_free(prev_snap);
         }
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1003, "未找到对应的 memory_key");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1003, "No matching memory_key found");
         return -1;
     }
     (void)mf_ai_memory_outbox_enqueue(pool, user_id, did, "delete", "{}");
@@ -255,7 +255,7 @@ mf_memory_usecase_delete_by_key_ex(csilk_db_pool_t*          pool,
         if (prev_snap) {
             csilk_json_free(prev_snap);
         }
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "提交删除事务失败");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "Failed to commit delete transaction");
         return -1;
     }
     if (out_deleted_id) {

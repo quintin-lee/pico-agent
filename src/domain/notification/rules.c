@@ -63,7 +63,7 @@ mf_notification_rule_sanitize_text(const char* src, char* out, size_t cap, size_
         out[slen] = '\0';
         return;
     }
-    /* 回退到完整 UTF-8 字符边界，避免截断多字节序列 */
+    /* Fall back to a complete UTF-8 character boundary to avoid truncating multibyte sequences */
     size_t cut = limit;
     while (cut > 0 && (((unsigned char)src[cut] & 0xC0) == 0x80)) {
         cut--;

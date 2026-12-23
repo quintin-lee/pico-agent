@@ -151,61 +151,61 @@ respond_error_data(csilk_ctx_t* c, int code, const char* msg, csilk_json_t* data
 }
 
 /**
- * @brief Construct and return unauthorized error response (code: 1001, "未授权").
+ * @brief Construct and return unauthorized error response (code: 1001, "Unauthorized").
  *
  * @param[in,out] c HTTP request context.
  */
 static inline void
 respond_unauthorized(csilk_ctx_t* c)
 {
-    respond_error(c, 1001, "未授权");
+    respond_error(c, 1001, "Unauthorized");
 }
 
 /**
  * @brief Construct and return bad request parameter error response (code: 1002).
  *
  * @param[in,out] c   HTTP request context.
- * @param[in]     msg Error description (defaults to "参数错误" if NULL).
+ * @param[in]     msg Error description (defaults to "Invalid parameter" if NULL).
  */
 static inline void
 respond_bad_request(csilk_ctx_t* c, const char* msg)
 {
-    respond_error(c, 1002, msg ? msg : "参数错误");
+    respond_error(c, 1002, msg ? msg : "Invalid parameter");
 }
 
 /**
- * @brief Construct and return not found error response (code: 1003, "资源不存在").
+ * @brief Construct and return not found error response (code: 1003, "Resource not found").
  *
  * @param[in,out] c HTTP request context.
  */
 static inline void
 respond_not_found(csilk_ctx_t* c)
 {
-    respond_error(c, 1003, "资源不存在");
+    respond_error(c, 1003, "Resource not found");
 }
 
 /**
  * @brief Construct and return conflict error response (code: 1004).
  *
  * @param[in,out] c   HTTP request context.
- * @param[in]     msg Error description (defaults to "资源已存在" if NULL).
+ * @param[in]     msg Error description (defaults to "Resource already exists" if NULL).
  */
 static inline void
 respond_conflict(csilk_ctx_t* c, const char* msg)
 {
-    respond_error(c, 1004, msg ? msg : "资源已存在");
+    respond_error(c, 1004, msg ? msg : "Resource already exists");
 }
 
 /**
  * @brief Construct and return forbidden error response (code: 2001).
  *
  * @param[in,out] c   HTTP request context.
- * @param[in]     msg Error description (defaults to "操作被禁止" if NULL).
+ * @param[in]     msg Error description (defaults to "Operation forbidden" if NULL).
  */
 static inline void
 respond_forbidden(csilk_ctx_t* c, const char* msg)
 {
-    respond_error(c, 2001, msg ? msg : "操作被禁止");
+    respond_error(c, 2001, msg ? msg : "Operation forbidden");
 }
 
 /**

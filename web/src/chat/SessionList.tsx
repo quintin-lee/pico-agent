@@ -22,10 +22,10 @@ function formatRelativeTime(ts: string): string {
   const parsed = Date.parse(ts.replace(' ', 'T') + (ts.endsWith('Z') ? '' : 'Z'));
   if (!Number.isFinite(parsed)) return '';
   const diffSec = Math.max(0, Math.floor((Date.now() - parsed) / 1000));
-  if (diffSec < 60) return '刚刚';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}小时前`;
-  if (diffSec < 172800) return '昨天';
+  if (diffSec < 60) return 'just now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}min ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}hours ago`;
+  if (diffSec < 172800) return 'Yesterday';
   const d = new Date(parsed);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -63,7 +63,7 @@ export function SessionList({
   function startRename(s: Session) {
     setConfirmDeleteId(null);
     setEditingId(s.id);
-    setDraftTitle(s.title || '新对话');
+    setDraftTitle(s.title || 'New chat');
   }
 
   async function commitRename(id: number) {
@@ -81,7 +81,7 @@ export function SessionList({
       onRenamed(id, title);
       setEditingId(null);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : '重命名失败');
+      onToast('error', err instanceof Error ? err.message : 'Rename failed');
     } finally {
       setBusyId(null);
     }
@@ -93,9 +93,9 @@ export function SessionList({
       await api(`/api/ai/sessions/${id}`, { method: 'DELETE' });
       setConfirmDeleteId(null);
       onDeleted(id);
-      onToast('success', '已删除会话');
+      onToast('success', 'Session deleted');
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : '删除失败');
+      onToast('error', err instanceof Error ? err.message : 'Delete failed');
     } finally {
       setBusyId(null);
     }
@@ -103,15 +103,15 @@ export function SessionList({
 
   const syncLabel =
     syncStatus === 'syncing'
-      ? '同步中...'
+      ? 'Syncing...'
       : syncStatus === 'offline'
-        ? '连接异常'
+        ? 'Connection error'
         : syncStatus === 'synced'
-          ? '已同步'
-          : '待同步';
+          ? 'Synced'
+          : 'Pending sync';
 
   return (
-    <aside className="sidebar" aria-label="会话列表">
+    <aside className="sidebar" aria-label="Session list">
       <div className="sidebar-top">
         <div className="sidebar-brand">
           <svg viewBox="0 0 64 64" width="22" height="22" aria-hidden="true">
@@ -133,15 +133,15 @@ export function SessionList({
           type="button"
           className="icon-btn sidebar-close-btn"
           onClick={onCloseSidebar}
-          aria-label="收起侧栏"
-          title="收起侧栏 (Ctrl+B)"
+          aria-label="Collapse sidebar"
+          title="Collapse sidebar (Ctrl+B)"
         >
           ⟨
         </button>
       </div>
 
       <button type="button" className="btn-primary new-chat-btn" onClick={onNewChat}>
-        <span>＋ 新对话</span>
+        <span>+ New chat</span>
         <kbd>Ctrl+N</kbd>
       </button>
 
@@ -149,15 +149,15 @@ export function SessionList({
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="搜索会话..."
-          aria-label="搜索会话"
+          placeholder="Search sessions..."
+          aria-label="Search sessions"
         />
         {query && (
           <button
             type="button"
             className="clear-search"
             onClick={() => setQuery('')}
-            aria-label="清除搜索"
+            aria-label="Clear search"
           >
             ✕
           </button>
@@ -167,7 +167,7 @@ export function SessionList({
       <ul className="session-list">
         {filtered.length === 0 ? (
           <li className="session-empty">
-            {normalizedQuery ? '未找到匹配的会话' : '暂无会话，点击上方开始'}
+            {normalizedQuery ? 'No matching sessions found' : 'No sessions yet; click above to start'}
           </li>
         ) : (
           filtered.map((s) => {
@@ -202,9 +202,9 @@ export function SessionList({
                       type="button"
                       className="session-select"
                       onClick={() => onSelect(s.id)}
-                      title={s.title || '新对话'}
+                      title={s.title || 'New chat'}
                     >
-                      <span className="session-title">{s.title || '新对话'}</span>
+                      <span className="session-title">{s.title || 'New chat'}</span>
                       <span className="session-sub">
                         {s.model && <span className="session-model">{s.model}</span>}
                         <span className="session-time">{formatRelativeTime(s.updated_at)}</span>
@@ -219,14 +219,14 @@ export function SessionList({
                           disabled={busyId === s.id}
                           onClick={() => void commitDelete(s.id)}
                         >
-                          删除
+                           Delete
                         </button>
                         <button
                           type="button"
                           className="mini-btn"
                           onClick={() => setConfirmDeleteId(null)}
                         >
-                          取消
+                           Cancel
                         </button>
                       </div>
                     ) : (
@@ -234,8 +234,8 @@ export function SessionList({
                         <button
                           type="button"
                           className="mini-icon"
-                          title="重命名"
-                          aria-label="重命名会话"
+                          title="Rename"
+                          aria-label="Rename session"
                           onClick={() => startRename(s)}
                         >
                           ✎
@@ -243,8 +243,8 @@ export function SessionList({
                         <button
                           type="button"
                           className="mini-icon danger"
-                          title="删除"
-                          aria-label="删除会话"
+                          title="Delete"
+                          aria-label="Delete session"
                           onClick={() => setConfirmDeleteId(s.id)}
                         >
                           🗑
@@ -269,8 +269,8 @@ export function SessionList({
             type="button"
             className="icon-btn"
             onClick={onManualSync}
-            title="立即同步"
-            aria-label="立即同步"
+            title="Sync now"
+            aria-label="Sync now"
           >
             ↻
           </button>
@@ -280,14 +280,14 @@ export function SessionList({
           type="button"
           className="user-settings-btn"
           onClick={onOpenSettings}
-          title="打开设置"
+          title="Open settings"
         >
           <span className="user-avatar" aria-hidden="true">
             {(user?.username || 'U').slice(0, 1).toUpperCase()}
           </span>
           <span className="user-meta">
-            <strong>{user?.username || '账户'}</strong>
-            <span>设置与设备</span>
+            <strong>{user?.username || 'Account'}</strong>
+            <span>Settings & Devices</span>
           </span>
           <span aria-hidden="true">⚙</span>
         </button>

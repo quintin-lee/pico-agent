@@ -50,7 +50,7 @@ mf_auth_oauth_exchange_github(const char* code,
     const char* client_id = config_secret_get("OAUTH_GITHUB_CLIENT_ID", NULL, 0);
     const char* client_secret = config_secret_get("OAUTH_GITHUB_CLIENT_SECRET", NULL, 0);
     if (!client_id || !client_id[0] || !client_secret || !client_secret[0]) {
-        return -2; /* 未配置 */
+        return -2; /* Not configured */
     }
 
     CURL* curl = curl_easy_init();

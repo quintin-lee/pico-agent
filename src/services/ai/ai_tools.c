@@ -25,8 +25,8 @@ ai_tools_execute_parsed(csilk_db_pool_t* pool,
     return result;
 }
 
-/* Token-aware variant: 将运行时的协作式取消标志接入工具上下文，
-   供 MCP bridge 在 spawn 前检查 cancel，避免用户取消后仍发起远端调用。 */
+/* Token-aware variant: wire the runtime's cooperative cancellation flag into the tool context,
+   so the MCP bridge can check cancel before spawn and avoid making remote calls after user cancellation. */
 char*
 ai_tools_execute_parsed_cancel(csilk_db_pool_t*     pool,
                                int64_t              user_id,

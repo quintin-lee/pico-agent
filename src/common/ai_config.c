@@ -1,9 +1,9 @@
 /**
  * @file ai_config.c
- * @brief AI 服务商模型配置与系统提示词管理实现
+ * @brief AI provider model configuration and system prompt management implementation
  *
- * 实现了 AI 模型提供商参数解析、JSON 序列化与文件持久化、
- * 堆内存分配与回收、以及提供商根据 ID 的快速查找。
+ * Implements AI provider parameter parsing, JSON serialization and file persistence,
+ * heap memory allocation and reclamation, and fast provider lookup by ID.
  */
 
 #include "common/ai_config.h"
@@ -17,11 +17,11 @@
 #include <unistd.h>
 
 /**
- * @brief 解析 JSON 字符串数组并转换为 C 字符串指针数组
+ * @brief Parse a JSON string array into a C string pointer array
  *
- * @param[in] arr JSON 数组对象
- * @param[out] out_ptrs 输出字符串指针数组地址
- * @param[out] out_count 输出数组长度
+ * @param[in] arr JSON array object
+ * @param[out] out_ptrs address of the output string pointer array
+ * @param[out] out_count output array length
  */
 static void
 parse_string_array(const csilk_json_t* arr, char*** out_ptrs, int* out_count)
@@ -46,9 +46,9 @@ parse_string_array(const csilk_json_t* arr, char*** out_ptrs, int* out_count)
 }
 
 /**
- * @brief 释放由 parse_string_array 申请的字符串指针数组
+ * @brief Free the string pointer array allocated by parse_string_array
  *
- * @param[in,out] arr 待释放的字符指针数组
+ * @param[in,out] arr character pointer array to free
  */
 static void
 free_string_array(char** arr)
@@ -63,11 +63,11 @@ free_string_array(char** arr)
 }
 
 /**
- * @brief 从已解析的 JSON 根对象中提取 AI 配置字段
+ * @brief Extract AI configuration fields from a parsed JSON root object
  *
- * @param[in] root JSON 根节点
- * @param[out] out 输出配置结构体
- * @return int 0 成功，-1 内存分配失败
+ * @param[in] root JSON root node
+ * @param[out] out output configuration struct
+ * @return int 0 on success, -1 on memory allocation failure
  */
 static int
 ai_config_parse_root(const csilk_json_t* root, ai_config_t* out)
@@ -190,11 +190,11 @@ ai_config_parse_root(const csilk_json_t* root, ai_config_t* out)
 }
 
 /**
- * @brief 从 JSON 字符串解析加载 AI 配置
+ * @brief Parse and load AI configuration from a JSON string
  *
- * @param[in] json JSON 字符串
- * @param[out] out 目标配置对象
- * @return int 0 成功，-1 失败
+ * @param[in] json JSON string
+ * @param[out] out target configuration object
+ * @return int 0 on success, -1 on failure
  */
 int
 ai_config_load_json(const char* json, ai_config_t* out)
@@ -213,11 +213,11 @@ ai_config_load_json(const char* json, ai_config_t* out)
 }
 
 /**
- * @brief 从文件读取加载 AI 配置
+ * @brief Read and load AI configuration from a file
  *
- * @param[in] path 文件路径
- * @param[out] out 目标配置对象
- * @return int 0 成功，-1 失败
+ * @param[in] path file path
+ * @param[out] out target configuration object
+ * @return int 0 on success, -1 on failure
  */
 int
 ai_config_load(const char* path, ai_config_t* out)
@@ -237,11 +237,11 @@ ai_config_load(const char* path, ai_config_t* out)
 }
 
 /**
- * @brief 将 AI 配置序列化写入文件
+ * @brief Serialize and write AI configuration to a file
  *
- * @param[in] path 文件路径
- * @param[in] cfg 配置结构体
- * @return int 0 成功，-1 失败
+ * @param[in] path file path
+ * @param[in] cfg configuration struct
+ * @return int 0 on success, -1 on failure
  */
 int
 ai_config_save(const char* path, const ai_config_t* cfg)
@@ -353,9 +353,9 @@ ai_config_save(const char* path, const ai_config_t* cfg)
 }
 
 /**
- * @brief 释放 AI 配置对象持有的所有堆内存
+ * @brief Free all heap memory held by an AI configuration object
  *
- * @param[in,out] cfg 目标配置对象
+ * @param[in,out] cfg target configuration object
  */
 void
 ai_config_free(ai_config_t* cfg)
@@ -377,11 +377,11 @@ ai_config_free(ai_config_t* cfg)
 }
 
 /**
- * @brief 根据服务商 ID 获取配置指针
+ * @brief Get a configuration pointer by provider ID
  *
- * @param[in] cfg 配置结构体
- * @param[in] provider_id 服务商 ID
- * @return ai_provider_t* 服务商配置指针，找不到返回 NULL
+ * @param[in] cfg configuration struct
+ * @param[in] provider_id provider ID
+ * @return ai_provider_t* provider config pointer, or NULL if not found
  */
 ai_provider_t*
 ai_config_find_provider(const ai_config_t* cfg, const char* provider_id)
@@ -398,10 +398,10 @@ ai_config_find_provider(const ai_config_t* cfg, const char* provider_id)
 }
 
 /**
- * @brief 获取当前默认服务商配置
+ * @brief Get the current default provider configuration
  *
- * @param[in] cfg 配置结构体
- * @return ai_provider_t* 默认服务商配置指针，未找到返回 NULL
+ * @param[in] cfg configuration struct
+ * @return ai_provider_t* default provider config pointer, or NULL if not found
  */
 ai_provider_t*
 ai_config_default_provider(const ai_config_t* cfg)

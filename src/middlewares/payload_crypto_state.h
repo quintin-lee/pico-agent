@@ -2,10 +2,10 @@
 
 /**
  * @file payload_crypto_state.h
- * @brief payload_crypto_middleware 内部状态与基础密码学辅助接口
+ * @brief Internal state and basic crypto helper interfaces for payload_crypto_middleware
  *
- * 拆分 AES-256-GCM 加解密原语、Nonce 防重放缓存与解密失败 IP 惩罚桶，
- * 以保持主中间件源码精简且满足单文件行数限制。
+ * Splits out AES-256-GCM encrypt/decrypt primitives, the Nonce replay cache and decryption-failure IP penalty
+ * buckets to keep the main middleware source concise and within single-file line limits.
  */
 
 #include "csilk/csilk.h"
@@ -17,35 +17,35 @@ extern "C" {
 #endif
 
 /**
- * @brief 校验并记录请求 Nonce（256x32 组相联防重放缓存，TTL 120s）
+ * @brief Validate and record a request Nonce (256x32 set-associative replay cache, TTL 120s)
  *
- * @param[in] kid   公钥指纹
- * @param[in] nonce 客户端随机 Nonce
- * @return true 首次见到并已插入；false 参数过长或发生重放
+ * @param[in] kid   public key fingerprint
+ * @param[in] nonce client random Nonce
+ * @return true first seen and inserted; false parameter too long or replay detected
  */
 bool mf_nonce_check_and_insert(const char* kid, const char* nonce);
 
 /**
- * @brief 解析当前请求的客户端 IP（未开启 TRUST_PROXY 时忽略伪造代理头）
+ * @brief Resolve the client IP of the current request (ignores forged proxy headers when TRUST_PROXY is off)
  *
- * @param[in]  c       csilk 请求上下文
- * @param[out] out     IP 字符串输出缓冲区
- * @param[in]  out_cap 缓冲区容量
+ * @param[in]  c       csilk request context
+ * @param[out] out     IP string output buffer
+ * @param[in]  out_cap buffer capacity
  */
 void mf_effective_client_ip(csilk_ctx_t* c, char* out, size_t out_cap);
 
 /**
- * @brief 判断指定客户端 IP 是否处于解密失败惩罚冷却状态（60s 内失败 >= 10 次）
+ * @brief Check whether a client IP is in decryption-failure penalty cooldown (>= 10 failures within 60s)
  *
- * @param[in] ip 客户端 IP 字符串
- * @return true 已被限流惩罚；false 正常放行
+ * @param[in] ip client IP string
+ * @return true rate-limit penalized; false normal pass
  */
 bool mf_ip_is_penalized(const char* ip);
 
 /**
- * @brief 为指定客户端 IP 记录一次解密失败（触发 60s 滑动窗口计数）
+ * @brief Record one decryption failure for a client IP (triggers a 60s sliding-window counter)
  *
- * @param[in] ip 客户端 IP 字符串
+ * @param[in] ip client IP string
  */
 void mf_ip_record_decrypt_failure(const char* ip);
 

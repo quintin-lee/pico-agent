@@ -13,10 +13,10 @@ static ai_policy_rules_t s_rules = {
     .enforce_confirmation = true,
 };
 
-/* 全局 AI 频次限流实例：覆盖所有 AI 工具调用（loop 外层评估计数，
-   dispatcher / mcp_bridge 二道门只读）。上限来自 s_rules 运行时可变；
-   与 MCP 专属限频（mcp_bridge.c 的另一实例）计数互相独立，勿合并。
-   LRU 组件实现见 services/ai/policy/rate_limit.h 职责边界注释。 */
+/* Global AI frequency limiter instance: covers all AI tool calls (counted in the outer loop evaluation,
+   dispatcher / mcp_bridge second gate is read-only). Limit comes from s_rules runtime-mutable value;
+   counts are independent of the MCP-specific limiter (another instance in mcp_bridge.c) - do not merge.
+   See services/ai/policy/rate_limit.h for the LRU component's responsibility boundary comments. */
 static ai_rate_limit_t* s_global_rate_limit = NULL;
 static pthread_mutex_t  s_policy_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -72,13 +72,13 @@ ai_policy_evaluate_ex(int64_t             user_id,
 
     dec->perm_level = ai_permission_get_level(tool_name);
     dec->risk_level = ai_risk_assess(tool_name, args);
-    /* 调用方（如 MCP bridge）若持有权威的缓存风险，可传入覆盖值；
-       安全单调性：仅允许向上提升风险，禁止向下覆盖 ai_risk_assess 评估结果。 */
+    /* Callers (e.g. MCP bridge) holding an authoritative cached risk may pass an override;
+       safety monotonicity: only upward risk escalation is allowed, never downward override of ai_risk_assess results. */
     if (risk_override != AI_RISK_NO_OVERRIDE && risk_override >= AI_RISK_READ_ONLY &&
         risk_override <= AI_RISK_CRITICAL && risk_override > dec->risk_level) {
         dec->risk_level = risk_override;
     }
-    /* 1. 认证检验 (Authentication) */
+    /* 1. Authentication check (Authentication) */
     if (user_id <= 0) {
         dec->allowed = false;
         snprintf(dec->reason,
@@ -87,7 +87,7 @@ ai_policy_evaluate_ex(int64_t             user_id,
         return dec;
     }
 
-    /* 2. 授权权限检验 (Authorization & User Permission) */
+    /* 2. Authorization & user permission check (Authorization & User Permission) */
     if (!ai_permission_check(user_id, dec->perm_level)) {
         dec->allowed = false;
         snprintf(dec->reason,
@@ -97,22 +97,22 @@ ai_policy_evaluate_ex(int64_t             user_id,
         return dec;
     }
 
-    /* 3. 频次限流检验 (Frequency Limit)
+    /* 3. Frequency limit check (Frequency Limit)
      *
-     * 计数与检查分离：`count = true` 才记一次调用。loop.c 执行前的评估计入
-     * （count=true）；dispatcher/mcp_bridge 的二道门评估只读（count=false）——
-     * 旧实现每次调用被计两次，60/分名义上限实际只有 30。 */
+     * Counting and checking are separate: only `count = true` records a call. The pre-loop.c
+     * evaluation counts (count=true); dispatcher/mcp_bridge second-gate evaluations are read-only
+     * (count=false) - the old implementation counted each call twice, halving the nominal 60/min limit to 30. */
     pthread_mutex_lock(&s_policy_lock);
     int    max_freq = s_rules.max_frequency_per_minute;
     double single_limit = s_rules.single_amount_limit;
     double large_threshold = s_rules.large_amount_threshold;
     bool   enforce_confirm = s_rules.enforce_confirmation;
     if (!s_global_rate_limit) {
-        s_global_rate_limit = ai_rate_limit_new(); /* 首次使用惰性构造（s_policy_lock 保护） */
+        s_global_rate_limit = ai_rate_limit_new(); /* Lazy construction on first use (protected by s_policy_lock) */
     }
     bool freq_ok =
         s_global_rate_limit ? ai_rate_limit_check(s_global_rate_limit, user_id, max_freq, count)
-                            : true; /* OOM：保守放行，不放大拒绝 */
+                            : true; /* OOM: conservatively allow, do not amplify denials */
     pthread_mutex_unlock(&s_policy_lock);
 
     if (!freq_ok) {
@@ -124,7 +124,7 @@ ai_policy_evaluate_ex(int64_t             user_id,
         return dec;
     }
 
-    /* 4. 金额风控与动态风险升级 (Amount Limit & Risk Escalation) */
+    /* 4. Amount limit & dynamic risk escalation (Amount Limit & Risk Escalation) */
     if (args) {
         double max_amount = 0.0;
         double total_amount = 0.0;
@@ -153,7 +153,7 @@ ai_policy_evaluate_ex(int64_t             user_id,
              "Policy check passed, risk=%s",
              ai_risk_level_to_string(dec->risk_level));
 
-    /* 5. 确认要求评估 (Confirmation Requirement) */
+    /* 5. Confirmation requirement evaluation (Confirmation Requirement) */
     if (enforce_confirm && (dec->risk_level >= AI_RISK_MEDIUM)) {
         dec->requires_confirmation = true;
     }

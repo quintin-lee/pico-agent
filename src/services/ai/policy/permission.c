@@ -88,12 +88,12 @@ ai_permission_get_user_role(int64_t user_id)
         }
     }
     pthread_mutex_unlock(&s_role_lock);
-    /* 查询用户在数据库中的角色，支持管理员角色动态变更即时生效 */
+    /* Query the user's role from the DB so admin role changes take effect immediately */
     bool is_admin = (mf_auth_repo_is_instance_admin(db_get_pool(), user_id) != 0);
     if (is_admin) {
         return AI_USER_ROLE_ADMIN;
     }
-    /* 普通已认证用户：STANDARD（READ+WRITE）；SENSITIVE 工具仍需管理员 */
+    /* Regular authenticated user: STANDARD (READ+WRITE); SENSITIVE tools still require administrator */
     return AI_USER_ROLE_STANDARD;
 }
 

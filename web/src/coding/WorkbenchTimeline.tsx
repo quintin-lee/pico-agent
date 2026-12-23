@@ -89,12 +89,12 @@ export function WorkbenchTimeline({
     <div className="workbench-timeline" ref={scrollRef} onScroll={handleTimelineScroll}>
       {messages.length === 0 && (
         <div className="wb-empty">
-          <h3>pico-agent 本地代码工作台</h3>
+          <h3>pico-agent local coding workspace</h3>
           <p className="muted">
-            当前目录：<code>{workspaceRoot || workspaceInput}</code>
+            Current directory: <code>{workspaceRoot || workspaceInput}</code>
           </p>
           <p className="muted">
-            内置工具：<code>read_file</code> · <code>find_files</code> ·{' '}
+            Built-in tools: <code>read_file</code> · <code>find_files</code> ·{' '}
             <code>search_files</code> · <code>apply_patch</code> · <code>shell_exec</code> ·{' '}
             <code>shell_start</code> · <code>delegate_task</code> · <code>update_plan</code>
           </p>
@@ -106,25 +106,25 @@ export function WorkbenchTimeline({
           <div key={m.key} className="wb-msg-compact">
             <div className="wb-compact-divider">
               <span>
-                ✦ 上下文已压缩
+                ✦ Context compacted
                 {m.compactMeta
-                  ? ` · ${m.compactMeta.trigger}/${m.compactMeta.strategy} · ${m.compactMeta.messagesCompacted} ${m.compactMeta.strategy === 'micro' ? '工具输出' : '条消息'} · ~${m.compactMeta.tokensBefore} → ~${m.compactMeta.tokensAfter} tok`
+                  ? ` · ${m.compactMeta.trigger}/${m.compactMeta.strategy} · ${m.compactMeta.messagesCompacted} ${m.compactMeta.strategy === 'micro' ? 'tool outputs' : 'messages'} · ~${m.compactMeta.tokensBefore} → ~${m.compactMeta.tokensAfter} tok`
                   : ''}
               </span>
             </div>
             {m.content.trim().length > 0 && (
               <details className="wb-compact-details">
-                <summary>查看压缩摘要</summary>
+                <summary>View compaction summary</summary>
                 <Markdown content={m.content} />
               </details>
             )}
           </div>
         ) : (
           <div key={m.key} className={`wb-msg wb-msg-${m.role}`}>
-            <div className="wb-msg-role">{m.role === 'user' ? '你' : 'Agent'}</div>
+            <div className="wb-msg-role">{m.role === 'user' ? 'You' : 'Agent'}</div>
             {m.thinking.trim().length > 0 && (
               <details className="wb-thinking">
-                <summary>思考过程</summary>
+                <summary>Reasoning process</summary>
                 <pre>{m.thinking}</pre>
               </details>
             )}
@@ -145,7 +145,7 @@ export function WorkbenchTimeline({
                     </span>
                     <span className="wb-tool-name">{t.name}</span>
                     {t.status === 'running' ? (
-                      <span className="muted-mono">执行中…</span>
+                      <span className="muted-mono">Running…</span>
                     ) : argSummary ? (
                       <span className="wb-tool-summary">{argSummary}</span>
                     ) : null}
@@ -161,7 +161,7 @@ export function WorkbenchTimeline({
             })}
             {m.content && <Markdown content={m.content} />}
             {m.streaming && !m.content && m.tools.length === 0 && (
-              <div className="muted">正在思考…</div>
+              <div className="muted">Thinking…</div>
             )}
           </div>
         ),
@@ -180,7 +180,7 @@ export function WorkbenchTimeline({
           className="wb-approval-card"
           style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 12, margin: '8px 0' }}
         >
-          <div style={{ fontWeight: 600, marginBottom: 8 }}>需要确认以下问题</div>
+          <div style={{ fontWeight: 600, marginBottom: 8 }}>Please confirm the following</div>
           {pendingInput.questions.map((q) => (
             <div key={q.id} style={{ marginBottom: 10 }}>
               <div style={{ fontSize: 13, fontWeight: 500 }}>
@@ -204,7 +204,7 @@ export function WorkbenchTimeline({
               )}
               <input
                 type="text"
-                placeholder="或输入自定义回答…"
+                placeholder="Or type a custom response…"
                 value={inputAnswers[q.id] || ''}
                 disabled={inputBusy}
                 style={{ marginTop: 6, width: '100%' }}
@@ -219,7 +219,7 @@ export function WorkbenchTimeline({
               disabled={inputBusy}
               onClick={() => onSubmitUserInput(false)}
             >
-              提交回答
+               Submit answer
             </button>
             <button
               type="button"
@@ -227,7 +227,7 @@ export function WorkbenchTimeline({
               disabled={inputBusy}
               onClick={() => onSubmitUserInput(true)}
             >
-              取消
+               Cancel
             </button>
           </div>
         </div>
@@ -246,7 +246,7 @@ export function WorkbenchTimeline({
               className="btn-secondary btn-sm"
               onClick={() => onRetryPrompt(lastFailedPrompt)}
             >
-              重试
+               Retry
             </button>
           )}
         </div>
@@ -258,7 +258,7 @@ export function WorkbenchTimeline({
           style={{ position: 'sticky', bottom: 8, alignSelf: 'flex-end', zIndex: 10 }}
           onClick={() => scrollToEnd(true)}
         >
-          回到底部
+           Back to bottom
         </button>
       )}
     </div>

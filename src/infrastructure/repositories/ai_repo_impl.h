@@ -1,6 +1,6 @@
 /**
  * @file ai_repo_impl.h
- * @brief AI 域仓储实现头文件 (Infrastructure Layer)
+ * @brief AI domain repository implementation header (Infrastructure Layer)
  */
 
 #pragma once

@@ -19,14 +19,15 @@
 #include <time.h>
 
 /**
- * @brief 实例管理员门禁：AI 全局配置为实例级共享资源，仅管理员（最早注册的账号）可改写/探测
+ * @brief Instance administrator gate: AI global config is an instance-level shared resource, writable/probeable only by
+ *        the administrator (earliest registered account)
  *
- * 读接口 GET /api/settings/ai 对全体登录用户保持开放：聊天工作台（默认模型）与票据
- * OCR 依赖该接口，且响应不含密钥明文（仅 has_api_key 布尔位）。
+ * The read endpoint GET /api/settings/ai remains open to all logged-in users: the chat workspace (default model) and
+ * ticket OCR depend on it, and the response contains no plaintext secrets (only has_api_key booleans).
  *
- * 注：base_url 允许指向内网/本机——自托管场景下 Ollama 等推理服务常部署于局域网，
- * 属管理员预期配置，因此不套用 mf_ai_rule_validate_url 的内网阻断；探测端点的风险
- * 面由「仅实例管理员可达」收敛。
+ * Note: base_url is allowed to point to private/local addresses - in self-hosted setups inference services like Ollama
+ * are often deployed on the LAN, which is expected admin configuration, so mf_ai_rule_validate_url's private-address
+ * blocking is not applied; the risk surface of probing endpoints is contained by 'instance admin only' access.
  */
 static int
 require_instance_admin(csilk_ctx_t* c, int64_t user_id)
@@ -34,7 +35,7 @@ require_instance_admin(csilk_ctx_t* c, int64_t user_id)
     if (auth_usecase_is_instance_admin(db_get_pool(), user_id)) {
         return 1;
     }
-    respond_error(c, 1004, "仅实例管理员可管理 AI 配置");
+    respond_error(c, 1004, "Only the instance administrator may manage AI config");
     return 0;
 }
 
@@ -126,7 +127,7 @@ api_ai_sessions_get_handler(csilk_ctx_t* c)
     const char* id_str = csilk_ctx_get_param(c, "id");
     int64_t     id = parse_query_int_strict(id_str, -1);
     if (id <= 0) {
-        respond_bad_request(c, "缺少或无效的 id");
+        respond_bad_request(c, "Missing or invalid id");
         return;
     }
 
@@ -153,13 +154,13 @@ api_ai_sessions_update_handler(csilk_ctx_t* c)
     const char* id_str = csilk_ctx_get_param(c, "id");
     int64_t     id = parse_query_int_strict(id_str, -1);
     if (id <= 0) {
-        respond_bad_request(c, "缺少或无效的 id");
+        respond_bad_request(c, "Missing or invalid id");
         return;
     }
 
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为合法 JSON");
+        respond_bad_request(c, "Request body must be valid JSON");
         return;
     }
     ai_update_session_cmd_t cmd = {
@@ -193,7 +194,7 @@ api_ai_sessions_delete_handler(csilk_ctx_t* c)
     const char* id_str = csilk_ctx_get_param(c, "id");
     int64_t     id = parse_query_int_strict(id_str, -1);
     if (id <= 0) {
-        respond_bad_request(c, "缺少或无效的 id");
+        respond_bad_request(c, "Missing or invalid id");
         return;
     }
 
@@ -219,7 +220,7 @@ api_ai_messages_list_handler(csilk_ctx_t* c)
     const char* id_str = csilk_ctx_get_param(c, "id");
     int64_t     session_id = parse_query_int_strict(id_str, -1);
     if (session_id <= 0) {
-        respond_bad_request(c, "缺少或无效的 session_id");
+        respond_bad_request(c, "Missing or invalid session_id");
         return;
     }
 
@@ -247,12 +248,12 @@ ai_message_mark_action_executed(csilk_db_pool_t* pool, int64_t user_id, const ch
 }
 
 /**
- * @brief 用户确认执行 AI 拟提交的写操作
+ * @brief User confirms execution of a write operation proposed by AI
  *
- * 请求体：{action_type, draft_token, ...confirm 参数}
- * 动作经统一工具调度（policy + audit + HMAC 令牌验签）执行：
- * - 令牌由 propose_* 工具在用户会话内签发（300s TTL、绑定参数哈希）；
- * - 参数与令牌不符 / 令牌过期 / 重放 → 拒绝。
+ * Request body: {action_type, draft_token, ...confirm params}
+ * The action runs through unified tool dispatch (policy + audit + HMAC token signature verification):
+ * - Tokens are issued by propose_* tools within the user session (300s TTL, bound to a parameter hash);
+ * - Parameter/token mismatch, expired token or replay -> rejected.
  */
 void
 api_ai_action_confirm_handler(csilk_ctx_t* c)
@@ -264,7 +265,7 @@ api_ai_action_confirm_handler(csilk_ctx_t* c)
 
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -272,7 +273,7 @@ api_ai_action_confirm_handler(csilk_ctx_t* c)
     const char* draft_token = csilk_json_get_string(body, "draft_token");
     if (!action_type || !action_type[0] || !draft_token || !draft_token[0]) {
         csilk_json_free(body);
-        respond_bad_request(c, "缺少 action_type 或 draft_token");
+        respond_bad_request(c, "Missing action_type or draft_token");
         return;
     }
 
@@ -283,12 +284,12 @@ api_ai_action_confirm_handler(csilk_ctx_t* c)
     const char*      tool_name = ai_tool_find_confirm_tool_by_action(action_type);
     if (!tool_name) {
         csilk_json_free(body);
-        respond_bad_request(c, "未知的 action_type");
+        respond_bad_request(c, "Unknown action_type");
         return;
     }
 
-    /* 透传 confirm 参数（剔除 action_type / draft_token / session_id）并强制回填
-       draft_token，防止模型伪造参数或篡改会话上下文绕过令牌绑定 */
+    /* Pass through confirm params (excluding action_type / draft_token / session_id) and force-fill
+       draft_token to prevent the model from forging parameters or tampering with session context to bypass token binding */
     int64_t session_id = db_get_int(body, "session_id");
     if (session_id > 0) {
         csilk_json_t*       sess_chk = NULL;
@@ -296,7 +297,7 @@ api_ai_action_confirm_handler(csilk_ctx_t* c)
         if (ai_usecase_sessions_get(pool, user_id, session_id, &sess_chk, &sess_res) != 0) {
             csilk_json_free(body);
             respond_error(c, sess_res.code ? sess_res.code : 1003,
-                          sess_res.message[0] ? sess_res.message : "会话不存在");
+                          sess_res.message[0] ? sess_res.message : "Session not found");
             return;
         }
         csilk_json_free(sess_chk);
@@ -306,7 +307,7 @@ api_ai_action_confirm_handler(csilk_ctx_t* c)
     if (!ctx) {
         csilk_json_free(body);
         csilk_json_free(args);
-        respond_error(c, 500, "确认执行失败");
+        respond_error(c, 500, "Confirmation execution failed");
         return;
     }
     size_t bsize = csilk_json_object_size(body);
@@ -326,11 +327,11 @@ api_ai_action_confirm_handler(csilk_ctx_t* c)
     ai_tool_context_free(ctx);
     csilk_json_free(args);
     if (!result) {
-        respond_error(c, 500, "确认执行失败");
+        respond_error(c, 500, "Confirmation execution failed");
         return;
     }
 
-    /* 工具结果为 {success:true,...} 或 {error:...}；原样透传给前端 */
+    /* Tool result is {success:true,...} or {error:...}; pass it through to the frontend unchanged */
     csilk_json_t* parsed = csilk_json_parse(result);
     if (parsed) {
         if (csilk_json_get_bool(parsed, "success")) {
@@ -338,7 +339,7 @@ api_ai_action_confirm_handler(csilk_ctx_t* c)
         }
         respond_ok(c, parsed);
     } else {
-        respond_error(c, 500, "确认执行结果解析失败");
+        respond_error(c, 500, "Failed to parse confirmation execution result");
     }
     free(result);
 }
@@ -362,21 +363,21 @@ api_ai_action_confirm_batch_handler(csilk_ctx_t* c)
             ai_privacy_mode_effective(ai_privacy_mode_from_env(), cfg_m, AI_PRIVACY_FULL);
         if (eff_m == AI_PRIVACY_RATIO_ONLY) {
             respond_error(
-                c, 1004, "当前已开启 AI 纯比例隐私模式（ratio_only），已禁止执行批量写入");
+                c, 1004, "AI ratio-only privacy mode is enabled; batch writes are forbidden");
             return;
         }
     }
 
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
     const char* draft_token = csilk_json_get_string(body, "draft_token");
     if (!draft_token || !draft_token[0]) {
         csilk_json_free(body);
-        respond_bad_request(c, "缺少 draft_token");
+        respond_bad_request(c, "Missing draft_token");
         return;
     }
 
@@ -386,7 +387,7 @@ api_ai_action_confirm_batch_handler(csilk_ctx_t* c)
     const csilk_json_t* actions = csilk_json_get(body, "actions");
     if (!actions || !csilk_json_is_array(actions) || csilk_json_array_size(actions) == 0) {
         csilk_json_free(body);
-        respond_bad_request(c, "缺少 actions 数组");
+        respond_bad_request(c, "Missing actions array");
         return;
     }
 
@@ -398,7 +399,7 @@ api_ai_action_confirm_batch_handler(csilk_ctx_t* c)
                 db_get_pool(), user_id, session_id, &sess_chk, &sess_res) != 0) {
             csilk_json_free(body);
             respond_error(c, sess_res.code ? sess_res.code : 1003,
-                          sess_res.message[0] ? sess_res.message : "会话不存在");
+                          sess_res.message[0] ? sess_res.message : "Session not found");
             return;
         }
         csilk_json_free(sess_chk);
@@ -406,7 +407,7 @@ api_ai_action_confirm_batch_handler(csilk_ctx_t* c)
     ai_policy_decision_t* dec =
         ai_policy_evaluate(user_id, session_id, "confirm_batch_actions", body, AI_RISK_NO_OVERRIDE);
     if (!dec || !dec->allowed) {
-        const char*       reason = (dec && dec->reason[0]) ? dec->reason : "策略拦截";
+        const char*       reason = (dec && dec->reason[0]) ? dec->reason : "Blocked by policy";
         ai_risk_level_t   risk = dec ? dec->risk_level : AI_RISK_HIGH;
         ai_audit_record_t rej = {
             .stage = AI_AUDIT_STAGE_REJECTION,
@@ -439,7 +440,7 @@ api_ai_action_confirm_batch_handler(csilk_ctx_t* c)
     int           code = 0;
     char          err_buf[256] = {0};
     int           rc = -1;
-    snprintf(err_buf, sizeof(err_buf), "batch actions 未实现");
+    snprintf(err_buf, sizeof(err_buf), "batch actions not implemented");
     (void)db_get_pool;
     (void)user_id;
     (void)session_id;
@@ -478,11 +479,11 @@ api_ai_action_confirm_batch_handler(csilk_ctx_t* c)
             csilk_json_free(out_data);
         }
         if (code == 1004) {
-            respond_error(c, 1004, err_buf[0] ? err_buf : "操作冲突或令牌已被使用");
+            respond_error(c, 1004, err_buf[0] ? err_buf : "Operation conflict or token already used");
         } else if (code == 1002) {
-            respond_bad_request(c, err_buf[0] ? err_buf : "参数错误或令牌篡改");
+            respond_bad_request(c, err_buf[0] ? err_buf : "Invalid parameters or token tampering");
         } else {
-            respond_error(c, 500, err_buf[0] ? err_buf : "批量执行失败");
+            respond_error(c, 500, err_buf[0] ? err_buf : "Batch execution failed");
         }
     }
 }
@@ -518,7 +519,7 @@ api_ai_settings_update_handler(csilk_ctx_t* c)
 
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -546,7 +547,7 @@ api_ai_test_connection_handler(csilk_ctx_t* c)
 
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -578,7 +579,7 @@ api_ai_fetch_models_handler(csilk_ctx_t* c)
 
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -650,7 +651,7 @@ api_ai_messages_sync_handler(csilk_ctx_t* c)
 
     int64_t session_id = parse_query_int_strict(csilk_ctx_get_param(c, "id"), -1);
     if (session_id <= 0) {
-        respond_bad_request(c, "缺少或无效的 id");
+        respond_bad_request(c, "Missing or invalid id");
         return;
     }
     int64_t after_id = parse_query_int_strict(csilk_ctx_get_query(c, "after_id"), 0);

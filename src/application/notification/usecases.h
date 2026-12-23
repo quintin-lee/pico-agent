@@ -11,13 +11,13 @@ extern "C" {
 #endif
 
 /**
- * @brief 发射单条站内消息（自动校验与 UTF-8 安全截断）
- * @return 0 新建成功，1 命中 dedup_key 幂等跳过，-1 错误
+ * @brief Emit a single in-app notification (with automatic validation and UTF-8-safe truncation)
+ * @return 0 created, 1 idempotently skipped due to dedup_key hit, -1 error
  */
 int notification_usecase_emit(csilk_db_pool_t* pool, const notification_emit_cmd_t* cmd, int64_t* out_id);
 
 /**
- * @brief 向所有活跃管理员用户发射系统级站内消息
+ * @brief Emit a system-level in-app notification to all active administrator users
  */
 int notification_usecase_emit_admins(csilk_db_pool_t* pool, const notification_emit_cmd_t* cmd);
 

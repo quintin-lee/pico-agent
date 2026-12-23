@@ -1,11 +1,11 @@
 /**
  * @file main.c
- * @brief pico-agent 入口：解析参数 → 初始化服务 → 运行事件循环 → 优雅停机
+ * @brief pico-agent entry point: parse args -> initialize service -> run event loop -> graceful shutdown
  *
- * 使用方法：
+ * Usage:
  *   pico-agent [--port N] [--workers N] [--loopback-only]
- *   环境变量：PORT (默认 8080), PICO_AGENT_WORKERS (默认 4),
- *             JWT_SECRET (必需), PICO_AGENT_READ_TIMEOUT_MS (默认 0/禁用)
+ *   Environment: PORT (default 8080), PICO_AGENT_WORKERS (default 4),
+ *               JWT_SECRET (required), PICO_AGENT_READ_TIMEOUT_MS (default 0/disabled)
  */
 
 #include "cli/app_server.h"
@@ -29,7 +29,7 @@
 #include <string.h>
 #include <unistd.h>
 
-/* 信号处理器仅保留 async-signal-safe 状态：self-pipe 写端 + 兜底标志 */
+/* Signal handler retains only async-signal-safe state: self-pipe write end + fallback flag */
 static volatile sig_atomic_t g_sig_write_fd = -1;
 static volatile sig_atomic_t g_shutdown_requested = 0;
 

@@ -4,8 +4,8 @@
 #include <stdbool.h>
 
 /**
- * @brief 用户实体模型 (Domain User Entity)
- * @note 严格禁止依赖任何外部 DB、传输协议或 JSON 框架
+ * @brief User entity model (Domain User Entity)
+ * @note Strictly forbidden to depend on any external DB, transport protocol or JSON framework
  */
 typedef struct mf_user {
     int64_t id;
@@ -23,7 +23,7 @@ typedef struct mf_user {
 } mf_user_t;
 
 /**
- * @brief 管理员用户列表摘要实体 (Domain User Summary)
+ * @brief Administrator user list summary entity (Domain User Summary)
  */
 typedef struct mf_user_summary {
     int64_t id;
@@ -36,7 +36,7 @@ typedef struct mf_user_summary {
 } mf_user_summary_t;
 
 /**
- * @brief 用户管理统计摘要
+ * @brief User management statistics summary
  */
 typedef struct mf_user_stats {
     int64_t total_users;
@@ -47,7 +47,7 @@ typedef struct mf_user_stats {
 } mf_user_stats_t;
 
 /**
- * @brief TOTP 双因子配置模型
+ * @brief TOTP two-factor configuration model
  */
 typedef struct mf_totp_config {
     char secret[64];
@@ -57,7 +57,7 @@ typedef struct mf_totp_config {
 } mf_totp_config_t;
 
 /**
- * @brief OAuth 单点登录第三方用户信息
+ * @brief Third-party user info for OAuth single sign-on
  */
 typedef struct mf_oauth_user {
     char provider[32];
@@ -67,7 +67,7 @@ typedef struct mf_oauth_user {
 } mf_oauth_user_t;
 
 /**
- * @brief OAuth 授权状态实体（带 PKCE code_verifier、OIDC nonce 与 TTL）
+ * @brief OAuth authorization state entity (with PKCE code_verifier, OIDC nonce and TTL)
  */
 typedef struct mf_oauth_state {
     char    state[128];
@@ -79,7 +79,7 @@ typedef struct mf_oauth_state {
 } mf_oauth_state_t;
 
 /**
- * @brief 移动端设备绑定 Refresh Token 实体 (V065)
+ * @brief Mobile device-bound Refresh Token entity (V065)
  */
 typedef struct mf_refresh_token {
     int64_t id;
@@ -95,7 +95,7 @@ typedef struct mf_refresh_token {
 } mf_refresh_token_t;
 
 /**
- * @brief 设备会话视图（用于 /api/auth/devices，不含 token_hash）
+ * @brief Device session view (for /api/auth/devices, excludes token_hash)
  */
 typedef struct mf_device_session {
     int64_t id;

@@ -177,10 +177,10 @@ ai_user_memory_build_multiturn_query(const csilk_json_t* history,
     }
     size_t qlen = strlen(current_query);
     bool   need_ctx =
-        (qlen <= 96) || strstr(current_query, "这") != NULL ||
-        strstr(current_query, "那") != NULL || strstr(current_query, "刚才") != NULL ||
-        strstr(current_query, "之前") != NULL || strstr(current_query, "上面") != NULL ||
-        strstr(current_query, "按规则") != NULL || strstr(current_query, "继续") != NULL;
+        (qlen <= 96) || strstr(current_query, "this") != NULL ||
+        strstr(current_query, "that") != NULL || strstr(current_query, "earlier") != NULL ||
+        strstr(current_query, "before") != NULL || strstr(current_query, "above") != NULL ||
+        strstr(current_query, "per the rule") != NULL || strstr(current_query, "continue") != NULL;
 
     if (need_ctx && history && csilk_json_is_array(history)) {
         size_t hsz = csilk_json_array_size(history);

@@ -47,9 +47,9 @@ ai_session_load_or_create(csilk_db_pool_t* pool,
     }
 
     int64_t new_id = mf_ai_session_insert(
-        pool, user_id, "新对话", model ? model : "gpt-4o", provider ? provider : "openai");
+        pool, user_id, "New chat", model ? model : "gpt-4o", provider ? provider : "openai");
     sctx->session_id = new_id;
-    strncpy(sctx->title, "新对话", sizeof(sctx->title) - 1);
+    strncpy(sctx->title, "New chat", sizeof(sctx->title) - 1);
     if (provider) {
         strncpy(sctx->provider, provider, sizeof(sctx->provider) - 1);
     }

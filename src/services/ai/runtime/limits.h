@@ -8,29 +8,29 @@ extern "C" {
 #endif
 
 typedef struct {
-    int     max_iterations; /**< 最大循环轮数（默认 10） */
-    int64_t timeout_ms;     /**< 最大执行耗时毫秒数（0 表示不限） */
-    int     token_budget;   /**< 最大累计 Token 预算 (0 表示不限) */
-    int     tool_budget;    /**< 最大累计工具执行次数 (0 表示不限) */
-    double  cost_budget;    /**< 最大累计费用预算 (0 表示不限) */
+    int     max_iterations; /**< maximum loop turns (default 10) */
+    int64_t timeout_ms;     /**< maximum execution time in milliseconds (0 means unlimited) */
+    int     token_budget;   /**< maximum cumulative token budget (0 means unlimited) */
+    int     tool_budget;    /**< maximum cumulative tool executions (0 means unlimited) */
+    double  cost_budget;    /**< maximum cumulative cost budget (0 means unlimited) */
 } ai_runtime_limits_t;
 
 typedef struct {
-    int     iterations_done;    /**< 已完成轮数 */
-    int     prompt_tokens;      /**< 累计输入 Token */
-    int     last_prompt_tokens; /**< 最近一次 API 调用的输入 Token（用于真实上下文水位） */
-    int     cached_tokens;      /**< 累计缓存命中输入 Token */
-    int     last_cached_tokens; /**< 最近一次 API 调用的缓存命中 Token */
-    int     completion_tokens;  /**< 累计输出 Token */
-    int     reasoning_tokens;   /**< 累计推理 Token */
-    int     total_tokens;       /**< 累计总 Token */
-    int     tool_calls_count;   /**< 累计工具调用次数 */
-    int     estimated_fallback_calls; /**< 未返回 usage 而采用估算兜底的调用次数 */
-    double  total_cost;         /**< 累计估计成本 (USD) */
-    int64_t elapsed_ms;         /**< 累计已消耗时间 (ms) */
-    /** 结束原因："stop" 正常应答 / "budget" 预算耗尽后收敛 / "cancelled" 客户端中断 */
+    int     iterations_done;    /**< number of completed turns */
+    int     prompt_tokens;      /**< cumulative input tokens */
+    int     last_prompt_tokens; /**< input tokens of the most recent API call (for real context watermark) */
+    int     cached_tokens;      /**< cumulative cache-hit input tokens */
+    int     last_cached_tokens; /**< cache-hit tokens of the most recent API call */
+    int     completion_tokens;  /**< cumulative output tokens */
+    int     reasoning_tokens;   /**< cumulative reasoning tokens */
+    int     total_tokens;       /**< cumulative total tokens */
+    int     tool_calls_count;   /**< cumulative tool call count */
+    int     estimated_fallback_calls; /**< number of calls where usage was missing and estimation fallback was used */
+    double  total_cost;         /**< cumulative estimated cost (USD) */
+    int64_t elapsed_ms;         /**< cumulative elapsed time (ms) */
+    /** finish reason: "stop" normal reply / "budget" converged after budget exhaustion / "cancelled" client interrupt */
     char    finish_reason[24];
-    char    last_response_id[128]; /**< 最近一次 Responses API response.id */
+    char    last_response_id[128]; /**< most recent Responses API response.id */
 } ai_runtime_stats_t;
 
 ai_runtime_limits_t ai_runtime_limits_default(void);

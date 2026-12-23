@@ -1,20 +1,20 @@
 /**
  * @file loop.c
- * @brief AI Runtime Agent 循环 — 薄层 re-export / 兼容入口。
+ * @brief AI Runtime Agent loop - thin re-export / compatibility entry.
  *
- * 核心实现已拆分为四个职责单一模块：
- *   - loop_env.c         环境准备/清理、流式桥接、技能 prompt、trace 结算
- *   - loop_safety.c      工具结果裁剪、不受信任内容安全包装、安全指令
- *   - loop_dispatch.c    并行/串行工具调度、policy 评估、去重
- *   - loop_convergence.c 主循环状态机、预算收敛、部分文本持久化、同步入口
+ * Core implementation has been split into four single-responsibility modules:
+ *   - loop_env.c          environment setup/cleanup, streaming bridge, skill prompt, trace settlement
+ *   - loop_safety.c       tool result truncation, untrusted content safety wrapping, safety instructions
+ *   - loop_dispatch.c     parallel/serial tool dispatch, policy evaluation, deduplication
+ *   - loop_convergence.c  main loop state machine, budget convergence, partial text persistence, sync entry
  *
- * 本文件仅保留公共 API 的 re-export 声明（由 loop.h 对外暴露），
- * 以及 CMake GLOB_RECURSE 需要至少一个 .c 文件编译入 runtime 目录的约束。
+ * This file only keeps public API re-export declarations (exposed by loop.h),
+ * plus the CMake GLOB_RECURSE constraint requiring at least one .c file in the runtime directory.
  */
 #include "services/ai/runtime/loop.h"
 
 /*
- * 所有函数实现已移至上述三个模块。
- * CMake GLOB_RECURSE ("src/" 下的 *.c) 会自动编译 loop_env.c / loop_safety.c / loop_dispatch.c / loop_convergence.c。
- * 此文件作为编译单元占位与 re-export 保障（确保 loop.h 中的符号可被链接器解析）。
+ * All function implementations have moved to the modules above.
+ * CMake GLOB_RECURSE ("src/" *.c) automatically compiles loop_env.c / loop_safety.c / loop_dispatch.c / loop_convergence.c.
+ * This file serves as a compilation unit placeholder and re-export safeguard (ensuring symbols in loop.h resolve for the linker).
  */

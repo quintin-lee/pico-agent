@@ -54,7 +54,7 @@ ai_provider_normalize_driver(const char* driver)
         return "ollama";
     }
     if (strcasecmp(driver, "auto") == 0) {
-        /* 显式“自动”：按 provider id / base_url 推断，等效清空旧驱动值 */
+        /* Explicit "auto": infer from provider id / base_url, equivalent to clearing the old driver value */
         return "auto";
     }
     return NULL;
@@ -118,7 +118,7 @@ ai_model_resolve_driver_ex(const char* explicit_driver,
     if (norm && strcmp(norm, "auto") != 0) {
         return norm;
     }
-    /* norm==NULL（字段缺失）或 "auto" 均走推断 */
+    /* norm==NULL (field missing) or "auto" both go through inference */
     return ai_model_resolve_driver(provider_id, base_url);
 }
 
@@ -179,13 +179,13 @@ ai_model_test_provider(const ai_provider_t* provider, const char* model, char* o
 {
     if (!provider) {
         if (out_msg && sz > 0) {
-            snprintf(out_msg, sz, "服务商未配置");
+            snprintf(out_msg, sz, "Provider is not configured");
         }
         return -1;
     }
     (void)model;
     if (out_msg && sz > 0) {
-        snprintf(out_msg, sz, "服务商配置就绪: %s", provider->name);
+        snprintf(out_msg, sz, "Provider configuration ready: %s", provider->name);
     }
     return 0;
 }
@@ -351,7 +351,7 @@ ai_provider_is_local_ollama(const ai_provider_t* provider)
     if (mf_http_host_is_private_literal(host)) {
         return true;
     }
-    /* Docker Compose 内部单标签服务名（如 ollama）视为本地网络 */
+    /* A single-label Docker Compose internal service name (e.g. ollama) is treated as local network */
     if (strchr(host, '.') == NULL && strchr(host, ':') == NULL) {
         return true;
     }

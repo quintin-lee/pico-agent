@@ -11,15 +11,15 @@
 #include <pthread.h>
 
 /**
- * 不可变 AI 配置快照 + 引用计数（RCU 风格）：
- * 写者（init/reload）构建新快照后原子交换 g_snapshot；
- * 读者通过 ai_config_acquire()/ai_config_release() 持有引用，
- * 保证流式会话与各用例执行期间 config 与预建 csilk_ai_t 实例不会被提前释放。
+ * Immutable AI config snapshot + reference counting (RCU style):
+ * Writers (init/reload) build a new snapshot and atomically swap g_snapshot;
+ * readers hold references via ai_config_acquire()/ai_config_release(),
+ * ensuring config and prebuilt csilk_ai_t instances are not freed prematurely during streaming sessions and use cases.
  */
 typedef struct ai_config_snapshot_s {
-    ai_config_t config;      /* 深拷贝，所有权归快照独占 */
-    csilk_ai_t* ai_instance; /* 预建实例（可能为 NULL） */
-    atomic_int  refcount;    /* 写者初始持 1；读者 acquire 后递增 */
+    ai_config_t config;      /* Deep copy, owned exclusively by the snapshot */
+    csilk_ai_t* ai_instance; /* Prebuilt instance (may be NULL) */
+    atomic_int  refcount;    /* Writer initially holds 1; incremented on reader acquire */
 } ai_config_snapshot_t;
 
 static ai_config_snapshot_t* volatile g_snapshot = NULL;
@@ -32,9 +32,9 @@ make_snapshot(ai_config_t* config_src, csilk_ai_t* instance)
     if (!s) {
         return NULL;
     }
-    s->config = *config_src;      /* 结构体浅拷贝标量；内部堆内存归快照独占 */
+    s->config = *config_src;      /* Shallow copy of struct scalars; internal heap memory owned exclusively by the snapshot */
     s->ai_instance = instance;
-    atomic_init(&s->refcount, 1); /* 写者持有一份 */
+    atomic_init(&s->refcount, 1); /* Writer holds one reference */
     return s;
 }
 

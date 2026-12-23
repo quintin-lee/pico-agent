@@ -31,7 +31,7 @@ execute_task_worker(void* raw)
         return;
     }
 
-    mf_async_task_repo_mark_running(item->pool, item->task_id, "处理中");
+    mf_async_task_repo_mark_running(item->pool, item->task_id, "In progress");
 
     char* result_json = NULL;
     char  err_buf[512] = {0};
@@ -48,34 +48,34 @@ execute_task_worker(void* raw)
 
     if (rc == 0) {
         mf_async_task_repo_mark_completed(
-            item->pool, item->task_id, result_json ? result_json : "{}", "已完成");
+            item->pool, item->task_id, result_json ? result_json : "{}", "Completed");
     } else {
         mf_async_task_repo_mark_failed(
-            item->pool, item->task_id, err_buf[0] ? err_buf : "后台任务执行失败");
+            item->pool, item->task_id, err_buf[0] ? err_buf : "Background task execution failed");
     }
 
     if (item->user_id > 0 && item->task_type[0] &&
         strcmp(item->task_type, "im_chat") != 0 &&
         strcmp(item->task_type, "skill_test") != 0) {
-        const char* label = "后台任务";
+        const char* label = "Background task";
         const char* action_url = "/settings";
         if (strcmp(item->task_type, "system_backup_create") == 0) {
-            label = "数据库热备份";
+            label = "Database hot backup";
             action_url = "/settings";
         } else if (strncmp(item->task_type, "import_", 7) == 0 ||
                    strcmp(item->task_type, "file_parse") == 0) {
-            label = "数据导入";
+            label = "Data import";
             action_url = "/tasks";
         } else if (strcmp(item->task_type, "mcp_server_refresh") == 0) {
-            label = "MCP 工具同步";
+            label = "MCP tool sync";
             action_url = "/mcp";
         }
 
         char title[128];
-        snprintf(title, sizeof(title), "%s%s", label, rc == 0 ? "已完成" : "失败");
+        snprintf(title, sizeof(title), "%s%s", label, rc == 0 ? "Completed" : "Failed");
         const char* content =
-            (rc == 0) ? "后台异步任务已处理完成。" : (err_buf[0] ? err_buf : "后台任务执行失败");
-        /* task_id 为 async_tasks 自增主键，保证单次任务终态至多发一次通知，且不抑制后续重新提交 */
+            (rc == 0) ? "Background async task has completed." : (err_buf[0] ? err_buf : "Background task execution failed");
+        /* task_id is the async_tasks auto-increment primary key, ensuring a terminal task emits at most one notification without suppressing later resubmissions */
         char dedup_key[64];
         snprintf(dedup_key, sizeof(dedup_key), "task:%lld", (long long)item->task_id);
         notification_emit_cmd_t ncmd = {
@@ -203,7 +203,7 @@ mf_async_task_submit(csilk_db_pool_t*                      pool,
     async_task_work_item_t* item = calloc(1, sizeof(*item));
     if (!item) {
         pthread_mutex_unlock(&s_mgr_mutex);
-        mf_async_task_repo_mark_failed(db_pool, task_id, "内存不足");
+        mf_async_task_repo_mark_failed(db_pool, task_id, "Out of memory");
         if (cleanup) {
             cleanup(arg);
         }
@@ -228,8 +228,8 @@ mf_async_task_submit(csilk_db_pool_t*                      pool,
         mf_async_task_repo_mark_failed(
             db_pool,
             task_id,
-            sub_rc == SCHEDULER_WORKER_POOL_ERR_FULL ? "后台任务队列已满，请稍后重试"
-                                                     : "后台任务队列已关闭");
+            sub_rc == SCHEDULER_WORKER_POOL_ERR_FULL ? "Background task queue is full; please retry later"
+                                                     : "Background task queue is shut down");
         if (cleanup) {
             cleanup(arg);
         }

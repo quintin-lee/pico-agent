@@ -1,6 +1,6 @@
 /**
  * @file ai_repo_impl.c
- * @brief AI 域仓储实现（pico-agent 精简版：仅保留与 AI 会话/消息草稿执行标记相关的通用能力）
+ * @brief AI domain repository implementation (pico-agent compact edition: only generic capabilities related to AI session/message draft execution markers)
  */
 
 #include "infrastructure/repositories/ai_repo_impl.h"

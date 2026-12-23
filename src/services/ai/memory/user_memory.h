@@ -1,6 +1,6 @@
 /**
  * @file user_memory.h
- * @brief 长期记忆净化、键名规范化与混合检索引擎
+ * @brief Long-term memory sanitization, key normalization and hybrid retrieval engine
  */
 #pragma once
 #include "common/pool_fwd.h"
@@ -16,12 +16,12 @@ extern "C" {
 #endif
 
 /**
- * @brief 校验记忆类型（profile / preference / rule / fact）
+ * @brief Validate memory kind (profile / preference / rule / fact)
  */
 bool ai_user_memory_validate_kind(const char* kind);
 
 /**
- * @brief 规范化记忆键名（raw_key 为空或非 ASCII 时根据标题生成确定性 mem_<hash>）
+ * @brief Normalize a memory key (when raw_key is empty or non-ASCII, generate a deterministic mem_<hash> from the title)
  */
 void ai_user_memory_normalize_key(const char* raw_key,
                                   const char* fallback_title,
@@ -29,19 +29,19 @@ void ai_user_memory_normalize_key(const char* raw_key,
                                   size_t      out_sz);
 
 /**
- * @brief 对记忆文本进行提示注入清洗（移除控制字符、压缩空白并转义标记围栏）
+ * @brief Sanitize memory text against prompt injection (remove control chars, collapse whitespace and escape marker fences)
  */
 void ai_user_memory_sanitize_text(const char* in, char* out, size_t out_sz);
 
 /**
- * @brief 加载并格式化用户长期记忆，注入到受控运行时上下文中
- * @return 写入字节数（不含结尾 NUL）；无启用记忆或出错返回 0
+ * @brief Load and format a user's long-term memories and inject them into the bounded runtime context
+ * @return bytes written (excluding trailing NUL); 0 if no enabled memories or on error
  */
 size_t ai_user_memory_format_prompt(
     csilk_db_pool_t* pool, int64_t user_id, char* out_buf, size_t out_sz);
 
 /**
- * @brief 基于当前查询词相关性排序（置顶保底 + 规则/画像权重 + 关键词重合）并截取 Top-K 长期记忆
+ * @brief Rank by relevance to the current query (pinned guaranteed + rule/profile weights + keyword overlap) and take Top-K long-term memories
  */
 size_t ai_user_memory_format_prompt_for_query(csilk_db_pool_t*       pool,
                                               int64_t     user_id,
@@ -51,8 +51,8 @@ size_t ai_user_memory_format_prompt_for_query(csilk_db_pool_t*       pool,
                                               size_t      out_sz);
 
 /**
- * @brief 完整混合检索入口（置顶保底 + 停用词/领域意图扩展 + Qdrant RRF 融合 + 隐私脱敏 + 命中统计）
- * @param out_injected_items 可选输出注入项元数据数组（调用方 csilk_json_free）
+ * @brief Full hybrid retrieval entry (pinned guaranteed + stopword/domain intent expansion + Qdrant RRF fusion + privacy redaction + hit stats)
+ * @param out_injected_items optional output array of injected item metadata (caller csilk_json_free)
  */
 size_t ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
                                       int64_t           user_id,
@@ -65,7 +65,7 @@ size_t ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
                                       csilk_json_t**    out_injected_items);
 
 /**
- * @brief 结合近期历史用户消息构建多轮记忆检索查询（补全短句/指代上下文）
+ * @brief Build a multi-turn memory retrieval query from recent history user messages (completing short phrases / coreference context)
  */
 void ai_user_memory_build_multiturn_query(const csilk_json_t* history,
                                           const char*         current_query,

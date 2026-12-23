@@ -67,24 +67,24 @@ auth_usecase_mobile_biometric_register(csilk_db_pool_t*                         
 
     if (!pool || !cmd || cmd->user_id <= 0 || !cmd->device_id || !cmd->device_id[0] || !out_data) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "缺少设备标识");
+        snprintf(out_res->message, sizeof(out_res->message), "Missing device identifier");
         return -1;
     }
     if (strlen(cmd->device_id) > 120) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "设备标识长度非法");
+        snprintf(out_res->message, sizeof(out_res->message), "Invalid device identifier length");
         return -1;
     }
 
     mf_user_t user = {0};
     if (mf_auth_repo_get_by_id(pool, cmd->user_id, &user) != 0) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "用户不存在");
+        snprintf(out_res->message, sizeof(out_res->message), "User not found");
         return -1;
     }
     if (user.disabled) {
         out_res->code = 1004;
-        snprintf(out_res->message, sizeof(out_res->message), "账号已被禁用");
+        snprintf(out_res->message, sizeof(out_res->message), "Account is disabled");
         return -1;
     }
 
@@ -93,7 +93,7 @@ auth_usecase_mobile_biometric_register(csilk_db_pool_t*                         
     if (generate_refresh_token_pair(raw_token, sizeof(raw_token), token_hash, sizeof(token_hash)) !=
         0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "生成设备令牌失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to generate device token");
         return -1;
     }
 
@@ -110,7 +110,7 @@ auth_usecase_mobile_biometric_register(csilk_db_pool_t*                         
         OPENSSL_cleanse(raw_token, sizeof(raw_token));
         OPENSSL_cleanse(token_hash, sizeof(token_hash));
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "保存设备令牌失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to save device token");
         return -1;
     }
 
@@ -141,7 +141,7 @@ auth_usecase_mobile_refresh(csilk_db_pool_t*                     pool,
     if (!pool || !cmd || !cmd->device_id || !cmd->device_id[0] || !cmd->refresh_token ||
         !cmd->refresh_token[0] || !out_data) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "缺少刷新凭证或设备标识");
+        snprintf(out_res->message, sizeof(out_res->message), "Missing refresh credential or device identifier");
         return -1;
     }
 
@@ -152,14 +152,14 @@ auth_usecase_mobile_refresh(csilk_db_pool_t*                     pool,
     if (mf_auth_repo_find_refresh_token_by_hash(pool, old_hash, &record) != 0) {
         OPENSSL_cleanse(old_hash, sizeof(old_hash));
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "设备凭证无效或已失效，请重新密码登录");
+        snprintf(out_res->message, sizeof(out_res->message), "Device credential is invalid or expired; please log in with your password again");
         return -1;
     }
 
     if (strcmp(record.device_id, cmd->device_id) != 0) {
         OPENSSL_cleanse(old_hash, sizeof(old_hash));
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "设备不匹配，请重新密码登录");
+        snprintf(out_res->message, sizeof(out_res->message), "Device mismatch; please log in with your password again");
         return -1;
     }
 
@@ -168,7 +168,7 @@ auth_usecase_mobile_refresh(csilk_db_pool_t*                     pool,
         OPENSSL_cleanse(old_hash, sizeof(old_hash));
         mf_auth_repo_revoke_refresh_token_by_device(pool, record.user_id, record.device_id, now);
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "指纹登录凭证已过期，请重新密码登录");
+        snprintf(out_res->message, sizeof(out_res->message), "Fingerprint login credential has expired; please log in with your password again");
         return -1;
     }
 
@@ -178,7 +178,7 @@ auth_usecase_mobile_refresh(csilk_db_pool_t*                     pool,
         OPENSSL_cleanse(old_hash, sizeof(old_hash));
         mf_auth_repo_revoke_all_refresh_tokens(pool, record.user_id, now);
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "账号会话已失效，请重新密码登录");
+        snprintf(out_res->message, sizeof(out_res->message), "Account session has expired; please log in with your password again");
         return -1;
     }
 
@@ -187,7 +187,7 @@ auth_usecase_mobile_refresh(csilk_db_pool_t*                     pool,
     if (generate_refresh_token_pair(new_raw, sizeof(new_raw), new_hash, sizeof(new_hash)) != 0) {
         OPENSSL_cleanse(old_hash, sizeof(old_hash));
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "生成新设备令牌失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to generate new device token");
         return -1;
     }
 
@@ -200,7 +200,7 @@ auth_usecase_mobile_refresh(csilk_db_pool_t*                     pool,
     if (rot_rc != 0) {
         OPENSSL_cleanse(new_raw, sizeof(new_raw));
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "设备凭证已被使用或失效，请重新登录");
+        snprintf(out_res->message, sizeof(out_res->message), "Device credential already used or invalid; please log in again");
         return -1;
     }
 
@@ -209,7 +209,7 @@ auth_usecase_mobile_refresh(csilk_db_pool_t*                     pool,
     if (!jwt) {
         OPENSSL_cleanse(new_raw, sizeof(new_raw));
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "签发访问令牌失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to issue access token");
         return -1;
     }
 
@@ -239,7 +239,7 @@ auth_usecase_mobile_biometric_revoke(csilk_db_pool_t*                           
 
     if (!pool || !cmd || cmd->user_id <= 0) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "参数无效");
+        snprintf(out_res->message, sizeof(out_res->message), "Invalid parameter");
         return -1;
     }
 
@@ -252,7 +252,7 @@ auth_usecase_mobile_biometric_revoke(csilk_db_pool_t*                           
     }
     if (rc != 0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "吊销设备凭证失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to revoke device credential");
         return -1;
     }
 

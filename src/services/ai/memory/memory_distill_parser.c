@@ -175,7 +175,7 @@ format_distill_content(const char* raw_content, const char* evidence, char* out,
     }
     if (evidence && evidence[0]) {
         char combined[1180];
-        snprintf(combined, sizeof(combined), "%s (依据: %s)", raw_content ? raw_content : "", evidence);
+        snprintf(combined, sizeof(combined), "%s (basis: %s)", raw_content ? raw_content : "", evidence);
         mf_memory_distill_utf8_copy_safe(out, out_sz, combined, out_sz - 1);
     } else {
         mf_memory_distill_utf8_copy_safe(
@@ -249,7 +249,7 @@ mf_memory_distill_flush_items(csilk_db_pool_t*               pool,
                 continue;
             }
             const char* prefix =
-                (strcmp(op, "conflict") == 0) ? "[冲突待确认] " : "[更新建议] ";
+                (strcmp(op, "conflict") == 0) ? "[Conflict pending confirmation] " : "[Update suggestion] ";
             char titled[240];
             snprintf(titled, sizeof(titled), "%s%s", prefix, (title && title[0]) ? title : mkey);
             mf_memory_distill_utf8_copy_safe(

@@ -1,9 +1,9 @@
 /**
  * @file platform_stubs.c
- * @brief pico-agent 平台缺失符号的存根实现
+ * @brief Stub implementations for missing platform symbols in pico-agent
  *
- * 这些函数在 pico-agent 中依赖尚未编译进 csilk-ai 预制库的符号，
- * 在此提供最小可链接存根，供后续逐步替换。
+ * These functions depend on symbols not yet compiled into the prebuilt csilk-ai library;
+ * minimal linkable stubs are provided here for gradual replacement later.
  */
 
 #include "common/db.h"
@@ -14,21 +14,21 @@
 #include <stdint.h>
 #include <stdatomic.h>
 
-/* ── csilk OOM 测试符号存根 ──────────────────────────────────────────
- * 兄弟仓库的 csilk/build 以 ENABLE_OOM_TEST=ON 构建，导致
- * libcsilk-runtime.so 引用 g_oom_count / g_oom_fail_after，但对应的
- * 动态 base 库未导出这两个符号。本可执行文件通过 -Wl,-E 导出符号，
- * 在此提供定义即可满足动态链接；fail_after = -1 表示关闭 OOM 注入。
- * 若日后改为链接静态 csilk 包（其 base 已定义这两个符号），
- * 通过 PICO_AGENT_OOM_STUB 宏关闭本段定义以避免重复定义。
+/* ── csilk OOM test symbol stubs ───────────────────────────────────────
+ * The sibling repo's csilk/build is built with ENABLE_OOM_TEST=ON, so
+ * libcsilk-runtime.so references g_oom_count / g_oom_fail_after, but the corresponding
+ * dynamic base library does not export them. This executable exports symbols via -Wl,-E
+ * and providing definitions here satisfies dynamic linking; fail_after = -1 disables OOM injection.
+ * If later linked against the static csilk package (whose base defines both symbols),
+ * disable this block via the PICO_AGENT_OOM_STUB macro to avoid duplicate definitions.
  */
 #ifndef PICO_AGENT_OOM_STUB_OFF
-/* weak: 静态 csilk base 已有强定义时由链接器自动选用，不会重复定义 */
+/* weak: when static csilk base already has a strong definition the linker picks it automatically, no duplicate */
 __attribute__((weak)) _Atomic int g_oom_count      = 0;
 __attribute__((weak)) _Atomic int g_oom_fail_after = -1;
 #endif
 
-/* ── 通知仓库存根（pico-agent 暂不实现通知功能） ── */
+/* ── notification repository stubs (pico-agent does not implement notifications yet) ── */
 int
 mf_notification_repo_create(csilk_db_pool_t* /*pool*/,
                             const mf_notification_t* /*n*/,
@@ -104,7 +104,7 @@ mf_notification_repo_purge_expired(csilk_db_pool_t* /*pool*/,
     return 0;
 }
 
-/* ── 认证仓库存根 ── */
+/* ── authentication repository stubs ── */
 int
 mf_auth_repo_delete_user_cascade_ex(csilk_db_pool_t* /*pool*/,
                                     int64_t /*user_id*/,
@@ -114,7 +114,7 @@ mf_auth_repo_delete_user_cascade_ex(csilk_db_pool_t* /*pool*/,
     return 0;
 }
 
-/* ── csilk-ai 技能存根（若库中未提供） ── */
+/* ── csilk-ai skill stubs (if not provided by the library) ── */
 void*
 csilk_ai_skill_new(const char* name,
                    const char* script,

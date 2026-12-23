@@ -73,14 +73,14 @@ ai_memory_build_messages_budgeted(const char*         system_prompt,
     /* 1. System message */
     const char*   sys = (system_prompt && system_prompt[0])
                             ? system_prompt
-                            : "你是一个专业的 AI 助手。";
+                            : "You are a professional AI assistant.";
     csilk_json_t* sys_msg = csilk_json_object();
     csilk_json_add_string(sys_msg, "role", "system");
     csilk_json_add_string(sys_msg, "content", sys);
     csilk_json_array_append(messages, sys_msg);
     fixed_tokens += ai_memory_estimate_tokens(sys) + 4;
 
-    /* 2. 非持久化运行时上下文（如当前前端界面定位），仅作用于本轮推理 */
+    /* 2. Non-persistent runtime context (e.g. current frontend UI location), applies only to this turn */
     if (runtime_context && runtime_context[0]) {
         csilk_json_t* ctx_msg = csilk_json_object();
         csilk_json_add_string(ctx_msg, "role", "system");
@@ -89,7 +89,7 @@ ai_memory_build_messages_budgeted(const char*         system_prompt,
         fixed_tokens += ai_memory_estimate_tokens(runtime_context) + 4;
     }
 
-    /* 3. 历史摘要 system 消息（滑动窗口之前注入） */
+    /* 3. History summary system message (injected before the sliding window) */
     if (summary_text && summary_text[0]) {
         char safe_summary[3840];
         size_t slen = strlen(summary_text);
@@ -118,7 +118,7 @@ ai_memory_build_messages_budgeted(const char*         system_prompt,
         csilk_json_t* sum_msg = csilk_json_object();
         snprintf(combined,
                  sizeof(combined),
-                 "[历史对话摘要]\n%s\n[摘要结束]\n请结合以上摘要与后续对话上下文回答。",
+                 "[Conversation history summary]\n%s\n[End of summary]\nPlease answer using the above summary and the subsequent conversation context.",
                  safe_summary);
         csilk_json_add_string(sum_msg, "role", "system");
         csilk_json_add_string(sum_msg, "content", combined);

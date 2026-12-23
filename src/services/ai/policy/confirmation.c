@@ -54,11 +54,11 @@ ai_confirmation_verify_and_consume(int64_t             user_id,
         return AI_CONFIRM_ERR_FORMAT;
     }
 
-    /* 1. 检验 token 前缀结构 */
+    /* 1. Check the token prefix structure */
     if (strncmp(token, "mf_v2.", 6) != 0) {
-        /* 非 v2 格式令牌一律拒绝：老版本无 HMAC 签名、无防重放能力，
-           且双向调用会形成无限递归（verify_and_consume ↔ verify_token），
-           legacy 兼容分支已移除，legacy 令牌直接返回 FORMAT 错。 */
+        /* Reject all non-v2 format tokens: legacy versions have no HMAC signature or replay protection,
+           and bidirectional calls would cause infinite recursion (verify_and_consume <-> verify_token);
+           the legacy compatibility branch has been removed and legacy tokens directly return a FORMAT error. */
         (void)args;
         return AI_CONFIRM_ERR_FORMAT;
     }
@@ -79,7 +79,7 @@ ai_confirmation_verify_and_consume(int64_t             user_id,
 
     const char* signature = last_dot + 1;
 
-    /* 2. 恒定时间签名验证 (Constant-time comparison) */
+    /* 2. Constant-time signature verification (Constant-time comparison) */
     const char* secret = ai_confirmation_get_secret();
     if (!secret || secret[0] == '\0') {
         return AI_CONFIRM_ERR_SIGNATURE;
@@ -97,7 +97,7 @@ ai_confirmation_verify_and_consume(int64_t             user_id,
         return AI_CONFIRM_ERR_SIGNATURE;
     }
 
-    /* 3. 解析载荷字段: v2|uid|session_id|tool|args_hash|risk|timestamp|nonce|exp */
+    /* 3. Parse payload fields: v2|uid|session_id|tool|args_hash|risk|timestamp|nonce|exp */
     int64_t tok_uid = 0, tok_sid = 0, tok_ts = 0, tok_exp = 0;
     char    tok_tool[64] = {0}, tok_hash[65] = {0}, tok_nonce[64] = {0};
     int     tok_risk = 0;
@@ -116,35 +116,35 @@ ai_confirmation_verify_and_consume(int64_t             user_id,
         return AI_CONFIRM_ERR_FORMAT;
     }
 
-    /* 4. 过期校验 (Expiration) */
+    /* 4. Expiration check (Expiration) */
     int64_t now = (int64_t)time(NULL);
     if (tok_exp <= now) {
         return AI_CONFIRM_ERR_EXPIRED;
     }
 
-    /* 5. 用户身份隔离校验 (User isolation) */
+    /* 5. User identity isolation check (User isolation) */
     if (tok_uid != user_id) {
         return AI_CONFIRM_ERR_USER_MISMATCH;
     }
 
-    /* 5b. 会话强绑定校验 (Session isolation) */
+    /* 5b. Strict session binding check (Session isolation) */
     if (tok_sid != session_id) {
         return AI_CONFIRM_ERR_SESSION_MISMATCH;
     }
 
-    /* 6. 工具绑定校验 (Tool binding) */
+    /* 6. Tool binding check (Tool binding) */
     if (strcmp(tok_tool, tool_name) != 0) {
         return AI_CONFIRM_ERR_TOOL_MISMATCH;
     }
 
-    /* 7. 参数哈希防篡改校验 (Arguments tamper-proofing) */
+    /* 7. Arguments hash tamper-proofing check (Arguments tamper-proofing) */
     char cur_hash[65];
     ai_confirmation_hash_args(args, cur_hash, sizeof(cur_hash));
     if (ai_confirmation_constant_time_memcmp(tok_hash, cur_hash, 64) != 0) {
         return AI_CONFIRM_ERR_ARGS_MISMATCH;
     }
 
-    /* 8. 防重放校验与原子消费 (Anti-replay single-use check) */
+    /* 8. Anti-replay check and atomic consumption (Anti-replay single-use check) */
     return consume_nonce_atomic(tok_nonce, tok_uid, tok_exp, now);
 }
 
@@ -173,7 +173,7 @@ ai_confirmation_hash_batch_actions(const csilk_json_t* actions_array,
         return;
     }
 
-    /* 每个动作项计算 64 字节十六进制哈希，项之间用 ':' 拼接，总长度为 65 * n */
+    /* Compute a 64-byte hex hash for each action item, joined by ':', total length 65 * n */
     size_t buf_sz = n * 65 + 1;
     char*  concat_buf = (char*)malloc(buf_sz);
     if (!concat_buf) {
@@ -227,13 +227,13 @@ ai_confirmation_create_batch_token(int64_t             user_id,
     char batch_hash[65] = {0};
     ai_confirmation_hash_batch_actions(actions_array, batch_hash, sizeof(batch_hash));
 
-    /* 生成随机高熵 Nonce */
+    /* Generate a random high-entropy Nonce */
     char nonce[40];
     if (generate_nonce_csprng(now, nonce, sizeof(nonce)) != 0) {
         return NULL;
     }
 
-    /* 规范载荷字符串: batch_v1|%lld|%lld|%s|%d|%lld|%s|%lld */
+    /* Canonical payload string: batch_v1|%lld|%lld|%s|%d|%lld|%s|%lld */
     char canonical[512];
     snprintf(canonical,
              sizeof(canonical),
@@ -255,7 +255,7 @@ ai_confirmation_create_batch_token(int64_t             user_id,
         return NULL;
     }
 
-    /* 返回格式: mf_batch_v1.<canonical>.<mac> */
+    /* Return format: mf_batch_v1.<canonical>.<mac> */
     size_t out_sz = strlen(canonical) + strlen(mac) + 32;
     char*  token = (char*)malloc(out_sz);
     if (!token) {
@@ -275,7 +275,7 @@ ai_confirmation_verify_and_consume_batch(int64_t             user_id,
         return AI_CONFIRM_ERR_FORMAT;
     }
 
-    /* 1. 检验 token 前缀结构 (mf_batch_v1.) */
+    /* 1. Check the token prefix structure (mf_batch_v1.) */
     if (strncmp(token, "mf_batch_v1.", 12) != 0) {
         return AI_CONFIRM_ERR_FORMAT;
     }
@@ -296,7 +296,7 @@ ai_confirmation_verify_and_consume_batch(int64_t             user_id,
 
     const char* signature = last_dot + 1;
 
-    /* 2. 恒定时间签名验证 (Constant-time comparison) */
+    /* 2. Constant-time signature verification (Constant-time comparison) */
     const char* secret = ai_confirmation_get_secret();
     if (!secret || secret[0] == '\0') {
         return AI_CONFIRM_ERR_SIGNATURE;
@@ -314,7 +314,7 @@ ai_confirmation_verify_and_consume_batch(int64_t             user_id,
         return AI_CONFIRM_ERR_SIGNATURE;
     }
 
-    /* 3. 解析载荷字段: batch_v1|uid|sid|batch_hash|risk|timestamp|nonce|exp */
+    /* 3. Parse payload fields: batch_v1|uid|sid|batch_hash|risk|timestamp|nonce|exp */
     int64_t tok_uid = 0, tok_sid = 0, tok_ts = 0, tok_exp = 0;
     char    tok_hash[65] = {0}, tok_nonce[64] = {0};
     int     tok_risk = 0;
@@ -332,30 +332,30 @@ ai_confirmation_verify_and_consume_batch(int64_t             user_id,
         return AI_CONFIRM_ERR_FORMAT;
     }
 
-    /* 4. 过期校验 (Expiration) */
+    /* 4. Expiration check (Expiration) */
     int64_t now = (int64_t)time(NULL);
     if (tok_exp <= now) {
         return AI_CONFIRM_ERR_EXPIRED;
     }
 
-    /* 5. 用户身份隔离校验 (User isolation) */
+    /* 5. User identity isolation check (User isolation) */
     if (tok_uid != user_id) {
         return AI_CONFIRM_ERR_USER_MISMATCH;
     }
 
-    /* 5b. 会话强绑定校验 (Session isolation) */
+    /* 5b. Strict session binding check (Session isolation) */
     if (tok_sid != session_id) {
         return AI_CONFIRM_ERR_SESSION_MISMATCH;
     }
 
-    /* 6. 复合动作哈希防篡改校验 (Batch actions tamper-proofing) */
+    /* 6. Composite action hash tamper-proofing check (Batch actions tamper-proofing) */
     char cur_hash[65] = {0};
     ai_confirmation_hash_batch_actions(actions_array, cur_hash, sizeof(cur_hash));
     if (ai_confirmation_constant_time_memcmp(tok_hash, cur_hash, 64) != 0) {
         return AI_CONFIRM_ERR_ARGS_MISMATCH;
     }
 
-    /* 7. 防重放校验与原子消费 */
+    /* 7. Anti-replay check and atomic consumption */
     return consume_nonce_atomic(tok_nonce, tok_uid, tok_exp, now);
 }
 
@@ -364,29 +364,29 @@ ai_confirmation_strerror(ai_confirmation_status_t status)
 {
     switch (status) {
     case AI_CONFIRM_OK:
-        return "确认合法有效";
+        return "Confirmed valid";
     case AI_CONFIRM_ERR_FORMAT:
-        return "确认令牌格式非法或解析错误";
+        return "Confirmation token has invalid format or parse error";
     case AI_CONFIRM_ERR_EXPIRED:
-        return "确认令牌已过期，请重新发起拟录入草案";
+        return "Confirmation token expired; please regenerate the proposal draft";
     case AI_CONFIRM_ERR_USER_MISMATCH:
-        return "用户身份不匹配，禁止跨用户确认或越权使用令牌";
+        return "User identity mismatch; cross-user confirmation or unauthorized token use is forbidden";
     case AI_CONFIRM_ERR_TOOL_MISMATCH:
-        return "操作工具不匹配，禁止移花接木使用不同操作的确认令牌";
+        return "Operation tool mismatch; reusing a confirmation token for a different operation is forbidden";
     case AI_CONFIRM_ERR_ARGS_MISMATCH:
-        return "确认执行参数与拟录入草案不一致，检测到金额或字段篡改";
+        return "Confirmation parameters do not match the proposed draft; amount or field tampering detected";
     case AI_CONFIRM_ERR_REPLAY:
-        return "确认令牌已被使用，禁止二次重复执行或重放攻击";
+        return "Confirmation token already used; double execution or replay attack is forbidden";
     case AI_CONFIRM_ERR_SIGNATURE:
-        return "确认令牌签名校验失败或防伪密钥错误";
+        return "Confirmation token signature check failed or secret key is wrong";
     case AI_CONFIRM_ERR_SESSION_MISMATCH:
-        return "会话上下文不匹配，禁止跨会话使用确认令牌";
+        return "Session context mismatch; using a confirmation token across sessions is forbidden";
     default:
-        return "未知确认错误";
+        return "Unknown confirmation error";
     }
 }
 
-/* 兼容老版本接口 */
+/* Compatible with legacy interface */
 char*
 ai_confirmation_create_token(int64_t user_id, double amount, const char* a, const char* b)
 {
@@ -411,9 +411,9 @@ ai_confirmation_verify_token(
     (void)amount;
     (void)a;
     (void)b;
-    /* 老版本兼容接口：仅接受本接口（create_token）签发的 v2 令牌。
-       注意：本函数是 verify_and_consume 的单向包装，不得被 verify_and_consume
-       反向调用（曾导致无限递归崩溃）。非 v2 前缀令牌在此直接判非法。 */
+    /* Legacy compatibility interface: only accepts v2 tokens issued by create_token in this interface.
+       Note: this function is a one-way wrapper of verify_and_consume and must not be called back by
+       verify_and_consume (which previously caused infinite recursion crashes). Non-v2 prefix tokens are rejected here directly. */
     if (!token || strncmp(token, "mf_v2.", 6) != 0) {
         return 0;
     }
@@ -491,7 +491,7 @@ ai_confirmation_draft_to_json(const ai_confirmation_draft_t* draft)
     csilk_json_add_bool(obj, "requires_confirmation", draft->requires_confirmation);
     csilk_json_add_string(obj, "draft_id", draft->draft_id);
     csilk_json_add_string(obj, "action_name", draft->action_name);
-    csilk_json_add_string(obj, "summary", draft->summary ? draft->summary : "高风险操作确认");
+    csilk_json_add_string(obj, "summary", draft->summary ? draft->summary : "High-risk operation confirmation");
     csilk_json_add_string(obj, "warning", draft->warning_message ? draft->warning_message : "");
     if (draft->draft_token[0]) {
         csilk_json_add_string(obj, "draft_token", draft->draft_token);

@@ -1,27 +1,28 @@
 /**
  * @file tool_router.c
- * @brief 基于意图分类的动态 AI Tool 路由与子集筛选实现
+ * @brief Intent-classification-based dynamic AI Tool routing and subset filtering implementation
  *
- * 意图关键词表支持数据驱动扩展（无内置领域默认规则，未命中时 fail-open 全量）：
- *  - 服务进程首次路由时惰性加载 JSON 规则文件：路径取
- *    PICO_AGENT_AI_TOOL_ROUTING_KEYWORDS / AI_TOOL_ROUTING_KEYWORDS 环境变量，
- *    缺省 config/ai_tool_routing.json（文件缺失或无效时保持全量，不影响运行）；
- *  - 宿主程序/测试可 ai_tool_router_apply_rules_json() 直接注入规则；
- *  - 示例与 schema 见 config/ai_tool_routing.sample.json。
+ * The intent keyword table supports data-driven extension (no built-in domain default rules; fail-open full set
+ * when no rule matches):
+ *  - The service process lazily loads the JSON rules file on first routing: path taken from
+ *    PICO_AGENT_AI_TOOL_ROUTING_KEYWORDS / AI_TOOL_ROUTING_KEYWORDS env vars,
+ *    defaulting to config/ai_tool_routing.json (missing or invalid file keeps the full set, no runtime impact);
+ *  - Host programs/tests may inject rules directly via ai_tool_router_apply_rules_json();
+ *  - Example and schema in config/ai_tool_routing.sample.json.
  *
- * 规则 JSON schema:
+ * Rule JSON schema:
  *   {
  *     "replace_defaults": false,
  *     "rules": [
- *       { "group": "web_news", "keywords": ["搜索", "news"] },
- *       { "group": ["calc", "web_news"], "keywords": ["计算"] },
+ *       { "group": "web_news", "keywords": ["search", "news"] },
+ *       { "group": ["calc", "web_news"], "keywords": ["calculate"] },
  *       { "group": 32, "keywords": [...] },
- *       { "group": "all", "keywords": ["总结"] }
+ *       { "group": "all", "keywords": ["summary"] }
  *     ]
  *   }
- *   group 取值：分组名（core/calc/web_news/meta_write，"all" 表示全量
- *   AI_TOOL_GROUP_ALL）、数字位掩码（tool_router.h 的 AI_TOOL_GROUP_* 常量值）
- *   或上述混合数组。
+ *   group values: group name (core/calc/web_news/meta_write, "all" means full
+ *   AI_TOOL_GROUP_ALL), numeric bitmask (AI_TOOL_GROUP_* constants in tool_router.h),
+ *   or a mixed array of the above.
  */
 
 #include "services/ai/tools/tool_router.h"
@@ -36,7 +37,7 @@
 #include <strings.h>
 
 /* ==================================================================== */
-/* 工具名 → 分组位掩码映射表（编译期常量；未映射工具 fail-open 保留）      */
+/* Tool name -> group bitmask mapping table (compile-time constants; unmapped tools fail-open and are kept)      */
 /* ==================================================================== */
 
 typedef struct {
@@ -61,33 +62,33 @@ static const tool_group_entry_t s_tool_groups[] = {
 };
 
 /* ==================================================================== */
-/* 内置意图规则（编译期兜底默认值，始终可用）                              */
+/* Built-in intent rules (compile-time fallback defaults, always available)                              */
 /* ==================================================================== */
 
 typedef struct {
-    const char** keywords; /* 关键词字符串数组（默认规则指向静态区，数据驱动规则指向堆） */
+    const char** keywords; /* Keyword string array (default rules point to static area, data-driven rules point to heap) */
     size_t       keyword_count;
-    uint32_t     mask; /* 目标分组位掩码（允许 AI_TOOL_GROUP_ALL） */
+    uint32_t     mask; /* Target group bitmask (allows AI_TOOL_GROUP_ALL) */
 } rr_rule_t;
 
 typedef struct {
-    rr_rule_t* rules; /* 堆分配，仅 replace_defaults 模式可为 0 条 */
+    rr_rule_t* rules; /* Heap-allocated; may be 0 entries only in replace_defaults mode */
     size_t     rule_count;
     bool       replace_defaults;
 } rr_set_t;
 
-/** 数据驱动规则容量上限（防止超大配置拖垮路由热路径） */
+/** Data-driven rule capacity limit (prevents oversized config from bogging down the routing hot path) */
 #define RR_MAX_RULES        256
-#define RR_MAX_KEYWORDS     512 /* 单条规则关键词上限 */
-#define RR_MAX_KW_LEN       64  /* 单个关键词字节长度上限 */
+#define RR_MAX_KEYWORDS     512 /* Per-rule keyword limit */
+#define RR_MAX_KW_LEN       64  /* Per-keyword byte length limit */
 #define RR_MAX_FILE_BYTES   (1u << 20)
 
 static const char* const s_kw_broad[] = {
-    "综合", "全面", "总结", "整体", "所有", "全部", "overview", "summarize all",
+    "comprehensive", "thorough", "summary", "overall", "all", "everything", "overview", "summarize all",
 };
 
 static const char* const s_kw_web_news[] = {
-    "搜索", "联网", "新闻", "资讯", "最新", "网页",
+    "search", "online", "news", "updates", "latest", "webpage",
     "http://", "https://", "search", "news", "fetch",
 };
 
@@ -96,16 +97,16 @@ static const rr_rule_t s_default_rules[] = {
       AI_TOOL_GROUP_WEB_NEWS },
 };
 
-/* 数据驱动规则状态：发布后的 rr_set_t 内容不可变，替换/清除只在锁内完成 */
+/* Data-driven rule state: published rr_set_t contents are immutable; replacement/clearing only happens under lock */
 static pthread_mutex_t s_rules_lock    = PTHREAD_MUTEX_INITIALIZER;
 static rr_set_t*       s_loaded_set    = NULL;
-static bool            s_rules_settled = false; /* 文件加载尝试已完成（成功/失败），不重试 */
+static bool            s_rules_settled = false; /* File load attempt completed (success/failure), no retry */
 
 static bool      rr_parse_group_value(const csilk_json_t* value, uint32_t* out_mask);
 static void      rr_rules_ensure_file_loaded(void);
 
 /* ==================================================================== */
-/* 数据驱动规则：JSON 解析 / 安装 / 惰性文件加载                          */
+/* Data-driven rules: JSON parsing / installation / lazy file loading                          */
 /* ==================================================================== */
 
 static void
@@ -126,7 +127,7 @@ rr_set_free(rr_set_t* set)
 }
 
 /**
- * @brief 解析规则 JSON 为堆分配的 rr_set_t（解析失败或全空合并规则返回 NULL）
+ * @brief Parse rules JSON into a heap-allocated rr_set_t (returns NULL on parse failure or all-empty merge rules)
  */
 static rr_set_t*
 rr_set_from_json(const char* json)
@@ -219,7 +220,7 @@ rr_set_from_json(const char* json)
     }
 
     if (set->rule_count == 0 && !replace_defaults) {
-        /* 空合并规则等价于内置默认，不激活 */
+        /* Empty merge rules are equivalent to built-in defaults, not activated */
         rr_set_free(set);
         csilk_json_free(root);
         return NULL;
@@ -234,7 +235,7 @@ oom:
 }
 
 /**
- * @brief 发布新规则集（释放被替换的旧集；调用方无需持锁）
+ * @brief Publish a new rule set (frees the replaced old set; caller need not hold lock)
  */
 static void
 rr_install_set(rr_set_t* new_set)
@@ -273,7 +274,7 @@ ai_tool_router_load_rules_file(const char* path)
 
     FILE* f = fopen(path, "rb");
     if (f == NULL) {
-        return -1; /* 文件缺失：默认安装不携带规则文件，静默保持内置默认 */
+        return -1; /* File missing: default install does not ship a rules file, silently keeps built-in defaults */
     }
     char* buf = (char*)malloc(RR_MAX_FILE_BYTES + 1);
     if (buf == NULL) {
@@ -293,7 +294,7 @@ ai_tool_router_load_rules_file(const char* path)
     rr_set_t* set = rr_set_from_json(buf);
     free(buf);
     if (set == NULL) {
-        fprintf(stderr, "[tool_router] 规则文件解析失败，沿用内置默认规则: %s\n", path);
+        fprintf(stderr, "[tool_router] Failed to parse rules file, using built-in default rules: %s\n", path);
         return -1;
     }
     rr_install_set(set);
@@ -313,7 +314,7 @@ ai_tool_router_reset_rules(void)
 }
 
 /**
- * @brief 首次路由时惰性加载外部规则文件（文件缺失/无效则保持内置默认）
+ * @brief Lazily load an external rules file on first routing (missing/invalid file keeps built-in defaults)
  */
 static void
 rr_rules_ensure_file_loaded(void)
@@ -323,13 +324,13 @@ rr_rules_ensure_file_loaded(void)
     }
     pthread_mutex_lock(&s_rules_lock);
     if (s_loaded_set == NULL) {
-        s_rules_settled = true; /* 避免每次路由都尝试磁盘 IO */
+        s_rules_settled = true; /* Avoid disk IO on every routing call */
     }
     pthread_mutex_unlock(&s_rules_lock);
 }
 
 /* ==================================================================== */
-/* 关键词匹配与分组解析                                                    */
+/* Keyword matching and group resolution                                                    */
 /* ==================================================================== */
 
 static uint32_t
@@ -437,7 +438,7 @@ lookup_tool_groups(const char* name)
     }
     if (strncmp(name, "mcp:", 4) == 0 || strncmp(name, "mcp__", 5) == 0 ||
         strncmp(name, "mcp_local__", 11) == 0 || strncmp(name, "mcp_local:", 10) == 0) {
-        return AI_TOOL_GROUP_CORE; /* 始终保留外部/本地 MCP 工具 */
+        return AI_TOOL_GROUP_CORE; /* Always keep external/local MCP tools */
     }
     size_t n = sizeof(s_tool_groups) / sizeof(s_tool_groups[0]);
     for (size_t i = 0; i < n; i++) {
@@ -445,11 +446,11 @@ lookup_tool_groups(const char* name)
             return s_tool_groups[i].groups;
         }
     }
-    return AI_TOOL_GROUP_ALL; /* 未映射新工具 fail-open */
+    return AI_TOOL_GROUP_ALL; /* Unmapped new tools fail-open */
 }
 
 /* ==================================================================== */
-/* 对外 API                                                              */
+/* Public API                                                              */
 /* ==================================================================== */
 
 bool
@@ -477,7 +478,7 @@ ai_tool_router_classify_intent(const char* user_prompt, const char* runtime_cont
 
     pthread_mutex_lock(&s_rules_lock);
     if (s_loaded_set == NULL && !s_rules_settled) {
-        /* 文件加载涉及磁盘 IO 与 JSON 解析，不在锁内执行 */
+        /* File loading involves disk IO and JSON parsing, not performed under lock */
         pthread_mutex_unlock(&s_rules_lock);
         rr_rules_ensure_file_loaded();
         pthread_mutex_lock(&s_rules_lock);
@@ -490,7 +491,7 @@ ai_tool_router_classify_intent(const char* user_prompt, const char* runtime_cont
     uint32_t matched_bits = 0;
 
     if (!replace) {
-        /* 内置 broad 规则：与历史行为严格一致 —— 仅匹配 user_prompt，命中即全量 */
+        /* Built-in broad rule: strictly consistent with historical behavior - matches only user_prompt, full set on hit */
         if (matches_any_keyword(user_prompt,
                                 (const char* const*)s_kw_broad,
                                 sizeof(s_kw_broad) / sizeof(s_kw_broad[0]))) {

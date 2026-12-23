@@ -1,6 +1,6 @@
 /**
  * @file payload_crypto_middleware.c
- * @brief 全接口混合加密中间件实现（RSA-OAEP-SHA256 + AES-256-GCM）
+ * @brief Global API hybrid encryption middleware implementation (RSA-OAEP-SHA256 + AES-256-GCM)
  */
 
 #include "middlewares/payload_crypto_middleware.h"

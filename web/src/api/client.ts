@@ -77,9 +77,9 @@ export async function checkServerHealth(
   } catch (err) {
     const latencyMs = Math.round(performance.now() - started);
     if (err instanceof DOMException && err.name === 'AbortError') {
-      return { ok: false, latencyMs, error: '连接超时 (5s)' };
+      return { ok: false, latencyMs, error: 'Connection timed out (5s)' };
     }
-    return { ok: false, latencyMs, error: err instanceof Error ? err.message : '无法连接服务器' };
+    return { ok: false, latencyMs, error: err instanceof Error ? err.message : 'Cannot connect to server' };
   } finally {
     window.clearTimeout(timer);
   }
@@ -169,7 +169,7 @@ async function refreshTokens(): Promise<boolean> {
 
 async function handleExpiredSession(): Promise<void> {
   await setTokens(null);
-  notifyUnauthorized('登录已过期，请重新登录');
+  notifyUnauthorized('Login expired; please log in again');
 }
 
 function authHeaders(extra?: HeadersInit): Headers {
@@ -196,7 +196,7 @@ export async function api<T>(path: string, init?: RequestInit, allowRetry = true
       return api<T>(path, init, false);
     }
     await handleExpiredSession();
-    throw new ApiError(401, '登录已过期，请重新登录');
+    throw new ApiError(401, 'Login expired; please log in again');
   }
 
   let json: Envelope<T>;
@@ -234,11 +234,11 @@ export async function* chatStream(
       res = await doFetch();
     } else {
       await handleExpiredSession();
-      throw new ApiError(401, '登录已过期，请重新登录');
+      throw new ApiError(401, 'Login expired; please log in again');
     }
     if (res.status === 401) {
       await handleExpiredSession();
-      throw new ApiError(401, '登录已过期，请重新登录');
+      throw new ApiError(401, 'Login expired; please log in again');
     }
   }
 

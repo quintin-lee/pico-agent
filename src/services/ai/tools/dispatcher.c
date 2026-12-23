@@ -14,11 +14,11 @@
 #include <time.h>
 
 /**
- * @brief 判断工具在纯比例隐私模式下是否应被禁止写拦截。
+ * @brief Check whether a tool should be blocked from mutating in ratio-only privacy mode.
  *
- * 直接基于工具元属性（is_mutation / permission）及统一权限等级判定，
- * 避免手工名称白/黑名单随工具演进产生拼写或漏配漂移；仅显式声明
- * ratio_only_allowed 的非资金结构类工具（分类/标签/记忆）允许放行。
+ * Decides directly from tool meta-attributes (is_mutation / permission) and unified permission levels,
+ * avoiding drift from manually maintained name allow/deny lists as tools evolve; only non-financial
+ * structural tools (categories/tags/memory) that explicitly declare ratio_only_allowed are allowed.
  */
 static bool
 is_ratio_only_blocked_write_tool(const ai_tool_t* tool, const char* tool_name)
@@ -98,11 +98,11 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
                         const char*              tool_name,
                         const csilk_json_t*      args)
 {
-    /* 计算请求参数哈希用于全流程审计 */
+    /* Compute a hash of request arguments for full-flow auditing */
     char args_hash[65] = {0};
     ai_confirmation_hash_args(args, args_hash, sizeof(args_hash));
 
-    /* 1. 认证检验 (Authentication) */
+    /* 1. Authentication check (Authentication) */
     if (!ctx || ctx->user_id <= 0) {
         ai_audit_record_t audit = {
             .stage = AI_AUDIT_STAGE_REJECTION,
@@ -133,9 +133,9 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
 
     ai_privacy_mode_t privacy_mode = ai_tool_effective_privacy_mode(ctx);
 
-    /* 1.5 MCP 前缀路由 (MCP Tool Resolver) — 远端工具直接经 mcp_bridge 分发，
-       不进入内置 ai_tool_find / schema / 业务校验；R-MCP 策略与审计在 bridge 内完成。
-       远端结果同样必须 PII 脱敏后再回灌 LLM。 */
+    /* 1.5 MCP prefix routing (MCP Tool Resolver) - remote tools go directly through mcp_bridge dispatch,
+       without entering built-in ai_tool_find / schema / business validation; R-MCP policy and audit are done in bridge.
+       Remote results must also be PII-redacted before being fed back to the LLM. */
     if (strncmp(tool_name, "mcp__", 5) == 0 || strncmp(tool_name, "mcp:", 4) == 0) {
         if (privacy_mode == AI_PRIVACY_RATIO_ONLY) {
             ai_audit_record_t audit = {
@@ -157,8 +157,8 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
                      "%s",
                      "Blocked external MCP call under ratio_only privacy mode");
             ai_audit_log(&audit);
-            return strdup("{\"error\":\"当前已开启 AI "
-                          "纯比例隐私模式（ratio_only），已禁止调用外部 MCP 工具。\"}");
+            return strdup("{\"error\":\"AI "
+                          "ratio-only privacy mode (ratio_only) is enabled; external MCP tool calls are forbidden.\"}");
         }
         char* mcp_result = mcp_bridge_dispatch(ctx, tool_name, args);
         char* masked = ai_mask_tool_result_ex(tool_name, mcp_result, privacy_mode);
@@ -175,7 +175,7 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
         return mcp_res ? mcp_res : strdup("{\"error\":\"empty local MCP tool result\"}");
     }
 
-    /* 2. 工具寻址 (Tool Resolver) */
+    /* 2. Tool Resolver */
     const ai_tool_t* tool = ai_tool_find(tool_name);
     if (!tool) {
         ai_audit_record_t audit = {
@@ -248,12 +248,12 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
                  "Blocked write proposal under ratio_only privacy mode");
         ai_audit_log(&audit);
 
-        return strdup("{\"error\":\"当前已开启 AI "
-                      "纯比例隐私模式（ratio_only），已禁止执行写操作提案；"
-                      "如需执行写操作，请关闭纯比例模式或切换本地模型。\"}");
+        return strdup("{\"error\":\"AI "
+                      "ratio-only privacy mode (ratio_only) is enabled; write-operation proposals are forbidden;"
+                      "to execute write operations, disable ratio-only mode or switch to a local model.\"}");
     }
 
-    /* 3. 参数模式校验 (Schema Validator) */
+    /* 3. Schema Validator */
     char err_buf[256] = {0};
     if (ai_tool_validate_args(tool->parameters_schema, args, err_buf, sizeof(err_buf)) != 0) {
         ai_audit_record_t audit = {
@@ -284,7 +284,7 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
         return err_str ? err_str : strdup("{\"error\":\"schema validation failed\"}");
     }
 
-    /* 4. 业务校验 (Business Validator) */
+    /* 4. Business Validator */
     if (tool->validate) {
         if (tool->validate(tool, args, err_buf, sizeof(err_buf)) != 0) {
             ai_audit_record_t audit = {
@@ -317,8 +317,8 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
         }
     }
 
-    /* 5. 统一安全策略与风控评估 (Policy & Risk Evaluation)
-     * 二道门只读：loop.c 的外层评估已计入频次，这里不重复计数 */
+    /* 5. Unified security policy & risk evaluation (Policy & Risk Evaluation)
+     * Second gate is read-only: loop.c's outer evaluation already counted the frequency, no double counting here */
     ai_policy_decision_t* decision = ai_policy_evaluate_ex(
         ctx->user_id, ctx->session_id, tool_name, args, AI_RISK_NO_OVERRIDE, false);
     if (!decision || !decision->allowed) {
@@ -354,10 +354,10 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
     ai_risk_level_t effective_risk = decision->risk_level;
     ai_policy_decision_free(decision);
 
-    /* 6. 参数规范化 (Normalize Args) */
+    /* 6. Normalize Args */
     csilk_json_t* normalized = ai_tool_normalize_args(tool->parameters_schema, args);
 
-    /* 7. 执行器调用 (Execution) — 若绑定了远程 Runner，Coding 工具一律转发至本地 Runner 执行，绝不在云端宿主机执行 */
+    /* 7. Execution - if a remote Runner is bound, Coding tools are always forwarded to the local Runner and never executed on the cloud host */
     char* result = NULL;
     if (tool->is_coding_tool && ctx->runner_id[0] != '\0') {
         size_t      alen = 0;
@@ -388,8 +388,8 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
 
     bool pure_err = ai_tool_result_is_pure_error(result);
 
-    /* 数据脱敏层：仅纯错误元信息及 Coding 工具（保留源码/行号/diff 原貌）跳过脱敏；
-       其余业务字段或非 JSON 载荷强制经脱敏层，防止伪造 `"error":` 绕过 PII/金额脱敏。 */
+    /* Data redaction layer: only pure error metadata and Coding tools (preserving source/line numbers/diffs verbatim) skip redaction;
+       all other business fields or non-JSON payloads are forced through redaction to prevent forged `"error":` from bypassing PII/amount redaction. */
     if (result && !pure_err && !tool->is_coding_tool) {
         char* masked = ai_mask_tool_result_ex(tool_name, result, privacy_mode);
         if (masked) {
@@ -398,7 +398,7 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
         }
     }
 
-    /* 8. 审计归档 (Audit) */
+    /* 8. Audit archive (Audit) */
     bool              is_err = ai_tool_result_is_error(result);
     ai_audit_record_t audit = {
         .stage = (strncmp(tool_name, "propose_", 8) == 0)

@@ -10,8 +10,8 @@ key_is_dropped(const char* k)
            strcasecmp(k, "member_user_id") == 0;
 }
 
-/* 不透明键：字符串值不做 PII 文本扫描（URL / 令牌 / 时间戳 / 代码等），
- * 避免掩码破坏可机读结构。draft_token 属于 *_token，必须跳过以免破坏 HMAC。 */
+/* Opaque keys: string values are not scanned for PII text (URL / token / timestamp / code etc.),
+ * to avoid masking breaking machine-readable structures. draft_token is a *_token key and must be skipped to avoid breaking HMAC. */
 static bool
 key_is_opaque(const char* k)
 {
@@ -54,7 +54,7 @@ key_is_opaque(const char* k)
     return false;
 }
 
-/* 永远不视为金额（比率 / 计数 / 标识 / 行情） */
+/* Never treated as an amount (ratio / count / identifier / quote) */
 static bool
 key_is_never_amount(const char* k)
 {
@@ -95,7 +95,7 @@ key_is_never_amount(const char* k)
     return false;
 }
 
-/* 金额键：精确匹配 + total_ 前缀 + 金额类后缀 */
+/* Amount keys: exact match + total_ prefix + amount-like suffixes */
 static bool
 key_is_amount(const char* k)
 {
@@ -216,4 +216,4 @@ key_is_amount(const char* k)
     return false;
 }
 
-/* 纯比例模式下需彻底移除的字段：全部数值字段及可反推绝对量的侧信道字段 */
+/* Fields completely removed in ratio-only mode: all numeric fields and side-channel fields that could reveal absolute values */

@@ -68,9 +68,9 @@ export function Login({ onLogin, onExchangeTicket, notice }: Props) {
     setServerUrl(normalized);
     const result = await checkServerHealth(normalized);
     if (result.ok) {
-      setHealthStatus({ ok: true, text: `正常 · ${result.latencyMs}ms` });
+      setHealthStatus({ ok: true, text: `OK · ${result.latencyMs}ms` });
     } else {
-      setHealthStatus({ ok: false, text: result.error || '连接失败' });
+      setHealthStatus({ ok: false, text: result.error || 'Connection failed' });
     }
     setCheckingHealth(false);
   }
@@ -85,19 +85,19 @@ export function Login({ onLogin, onExchangeTicket, notice }: Props) {
     if (!tempToken) {
       if (mode === 'register') {
         if (username.trim().length < 2) {
-          setError('用户名至少需要 2 个字符');
+          setError('Username must be at least 2 characters');
           return;
         }
         if (password.length < 6) {
-          setError('密码至少需要 6 个字符');
+          setError('Password must be at least 6 characters');
           return;
         }
         if (password !== confirmPassword) {
-          setError('两次输入的密码不一致');
+          setError('The two passwords do not match');
           return;
         }
       } else if (!username.trim() || !password) {
-        setError('请输入用户名和密码');
+        setError('Please enter a username and password');
         return;
       }
     }
@@ -156,7 +156,7 @@ export function Login({ onLogin, onExchangeTicket, notice }: Props) {
     setError('');
     const ticket = extractTicket(ticketInput);
     if (!ticket) {
-      setError('请输入有效的登录票据或 pico-agent:// 深链');
+      setError('Please enter a valid login ticket or pico-agent:// deep link');
       return;
     }
     setApiBaseUrl(serverUrl);
@@ -192,14 +192,14 @@ export function Login({ onLogin, onExchangeTicket, notice }: Props) {
           </div>
           <div>
             <h1>pico-agent</h1>
-            <p className="login-subtitle">多端同步的 AI 对话与智能体工作台</p>
+            <p className="login-subtitle">Cross-device synced AI chat and agent workspace</p>
           </div>
         </div>
 
         {notice && <p className="alert alert-info">{notice}</p>}
 
         {!tempToken && (
-          <div className="segmented" role="tablist" aria-label="登录方式">
+          <div className="segmented" role="tablist" aria-label="Login method">
             <button
               type="button"
               role="tab"
@@ -210,7 +210,7 @@ export function Login({ onLogin, onExchangeTicket, notice }: Props) {
                 setError('');
               }}
             >
-              登录
+               Log in
             </button>
             <button
               type="button"
@@ -222,7 +222,7 @@ export function Login({ onLogin, onExchangeTicket, notice }: Props) {
                 setError('');
               }}
             >
-              注册账号
+               Create account
             </button>
           </div>
         )}
@@ -231,11 +231,11 @@ export function Login({ onLogin, onExchangeTicket, notice }: Props) {
           {tempToken ? (
             <>
               <label className="field">
-                <span>两步验证码（TOTP 或备用码）</span>
+                <span>Two-factor code (TOTP or backup code)</span>
                 <input
                   value={code}
                   onChange={(e) => setCode(e.target.value)}
-                  placeholder="请输入 6 位验证码"
+                  placeholder="Please enter the 6-digit verification code"
                   autoFocus
                   autoComplete="one-time-code"
                 />
@@ -249,39 +249,39 @@ export function Login({ onLogin, onExchangeTicket, notice }: Props) {
                   setError('');
                 }}
               >
-                ← 返回重新登录
+                ← Back to login
               </button>
             </>
           ) : (
             <>
               <label className="field">
-                <span>用户名</span>
+                <span>Username</span>
                 <input
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="请输入用户名"
+                  placeholder="Please enter a username"
                   autoFocus
                   autoComplete="username"
                 />
               </label>
               <label className="field">
-                <span>密码</span>
+                <span>Password</span>
                 <input
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={mode === 'register' ? '至少 6 个字符' : '请输入密码'}
+                  placeholder={mode === 'register' ? 'At least 6 characters' : 'Please enter a password'}
                   autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
                 />
               </label>
               {mode === 'register' && (
                 <label className="field">
-                  <span>确认密码</span>
+                  <span>Confirm password</span>
                   <input
                     type="password"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="再次输入密码"
+                    placeholder="Re-enter password"
                     autoComplete="new-password"
                   />
                 </label>
@@ -293,12 +293,12 @@ export function Login({ onLogin, onExchangeTicket, notice }: Props) {
 
           <button type="submit" className="btn-primary btn-block" disabled={busy}>
             {busy
-              ? '请稍候...'
+              ? 'Please wait...'
               : tempToken
-                ? '验证并登录'
+                ? 'Verify and log in'
                 : mode === 'register'
-                  ? '创建账号并进入'
-                  : '登录'}
+                  ? 'Create account and enter'
+                  : 'Log in'}
           </button>
         </form>
 
@@ -308,8 +308,8 @@ export function Login({ onLogin, onExchangeTicket, notice }: Props) {
             className="disclosure-toggle"
             onClick={() => setShowServer((v) => !v)}
           >
-            <span>服务器地址</span>
-            <span className="muted-mono">{showServer ? '收起' : serverUrl}</span>
+            <span>Server URL</span>
+            <span className="muted-mono">{showServer ? 'Collapse' : serverUrl}</span>
           </button>
           {showServer && (
             <div className="disclosure-body">
@@ -326,7 +326,7 @@ export function Login({ onLogin, onExchangeTicket, notice }: Props) {
                   onClick={() => void testConnection()}
                   disabled={checkingHealth}
                 >
-                  {checkingHealth ? '测试中...' : '测试连接'}
+                  {checkingHealth ? 'Testing...' : 'Test connection'}
                 </button>
               </div>
               {healthStatus && (
@@ -344,22 +344,22 @@ export function Login({ onLogin, onExchangeTicket, notice }: Props) {
                 className="disclosure-toggle"
                 onClick={() => setShowTicket((v) => !v)}
               >
-                <span>使用浏览器票据免密登录</span>
-                <span className="muted-mono">{showTicket ? '收起' : '展开'}</span>
+                <span>Passwordless login with browser ticket</span>
+                <span className="muted-mono">{showTicket ? 'Collapse' : 'Expand'}</span>
               </button>
               {showTicket && (
                 <form onSubmit={redeemTicket} className="disclosure-body">
                   <input
                     value={ticketInput}
                     onChange={(e) => setTicketInput(e.target.value)}
-                    placeholder="粘贴 pico-agent://auth?ticket=... 或票据"
+                    placeholder="Paste pico-agent://auth?ticket=... or a ticket"
                   />
                   <button
                     type="submit"
                     className="btn-secondary btn-block"
                     disabled={busy || !ticketInput.trim()}
                   >
-                    兑换票据并登录
+                     Exchange ticket and log in
                   </button>
                 </form>
               )}

@@ -40,7 +40,7 @@ ai_audit_log(const ai_audit_record_t* record)
         entry.timestamp = (int64_t)time(NULL);
     }
 
-    /* 安全防线：确保不会记录任何可能包含 "token" 或 "secret" 的明文 */
+    /* Safety defense: ensure no plaintext that may contain 'token' or 'secret' is ever logged */
     if (strstr(entry.result_summary, "token") || strstr(entry.result_summary, "secret") ||
         strstr(entry.result_summary, "mf_v2.") || strstr(entry.result_summary, "mf_batch_v1.")) {
         snprintf(entry.result_summary, sizeof(entry.result_summary), "%s", "[REDACTED_SECRET]");
@@ -50,14 +50,14 @@ ai_audit_log(const ai_audit_record_t* record)
     if (s_audit_count < MAX_AUDIT_LOGS) {
         s_audit_logs[s_audit_count++] = entry;
     } else {
-        /* 环形缓冲区推进 */
+        /* Advance the ring buffer */
         memmove(
             &s_audit_logs[0], &s_audit_logs[1], sizeof(ai_audit_record_t) * (MAX_AUDIT_LOGS - 1));
         s_audit_logs[MAX_AUDIT_LOGS - 1] = entry;
     }
     pthread_mutex_unlock(&s_audit_lock);
 
-    /* 格式化日志输出 */
+    /* Format the log output */
     CSILK_LOG_I("[AI_POLICY_AUDIT] stage=%s actor=%lld session=%lld tool=%s risk=%s hash=%.16s... "
                 "success=%d err=%s summary=%s",
                 stage_str(entry.stage),

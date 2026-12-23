@@ -6,11 +6,11 @@ require_instance_admin(csilk_ctx_t* c, int64_t user_id)
     if (auth_usecase_is_instance_admin(db_get_pool(), user_id)) {
         return 1;
     }
-    respond_forbidden(c, "仅实例管理员允许管理本地脚本与 Stdio MCP 扩展");
+    respond_forbidden(c, "Only the instance administrator may manage local scripts and Stdio MCP extensions");
     return 0;
 }
 
-/* 安全门禁：非空 secret_ref 仅实例管理员可配置（1004），且必须符合 MCP_SECRET_[A-Za-z0-9_]+ 白名单（1002） */
+/* Security gate: non-empty secret_ref may only be configured by the instance administrator (1004) and must match the MCP_SECRET_[A-Za-z0-9_]+ whitelist (1002) */
 static int
 validate_secret_ref_access(csilk_ctx_t* c, int64_t user_id, const char* secret_ref)
 {
@@ -18,17 +18,17 @@ validate_secret_ref_access(csilk_ctx_t* c, int64_t user_id, const char* secret_r
         return 1;
     }
     if (!auth_usecase_is_instance_admin(db_get_pool(), user_id)) {
-        respond_error(c, 1004, "仅实例管理员允许配置 secret_ref");
+        respond_error(c, 1004, "Only the instance administrator may configure secret_ref");
         return 0;
     }
     if (!mf_mcp_secret_ref_valid(secret_ref)) {
-        respond_bad_request(c, "secret_ref 非法：仅允许 MCP_SECRET_[A-Za-z0-9_]+");
+        respond_bad_request(c, "Invalid secret_ref: only MCP_SECRET_[A-Za-z0-9_]+ is allowed");
         return 0;
     }
     return 1;
 }
 
-/* Helper: 从请求体 JSON 读取可选字符串字段（缺失返回 NULL） */
+/* Helper: read an optional string field from the request body JSON (NULL if missing) */
 static const char*
 body_get_str(const csilk_json_t* body, const char* key)
 {
@@ -39,7 +39,7 @@ body_get_str(const csilk_json_t* body, const char* key)
     return NULL;
 }
 
-/* 创建 MCP 服务器 */
+/* Create MCP server */
 void
 api_ai_mcp_servers_create(csilk_ctx_t* c)
 {
@@ -50,7 +50,7 @@ api_ai_mcp_servers_create(csilk_ctx_t* c)
 
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
 
@@ -68,7 +68,7 @@ api_ai_mcp_servers_create(csilk_ctx_t* c)
         return;
     }
 
-    /* 读取 timeout_ms，缺省 30000 */
+    /* Read timeout_ms, default 30000 */
     int timeout_ms = (int)db_get_num(body, "timeout_ms");
     if (timeout_ms <= 0) {
         timeout_ms = 30000;
@@ -101,8 +101,8 @@ api_ai_mcp_servers_create(csilk_ctx_t* c)
         respond_ok(c, resp);
     } else {
         respond_error(
-            c, res.code ? res.code : 500, res.message[0] ? res.message : "创建 MCP 服务器失败");
+            c, res.code ? res.code : 500, res.message[0] ? res.message : "Failed to create MCP server");
     }
 }
 
-/* 更新 MCP 服务器 */
+/* Update MCP server */

@@ -6,8 +6,8 @@
 #include "domain/auth/entity.h"
 
 /**
- * @brief 认证与用户仓储抽象契约接口 (Domain Auth Repository Contract)
- * @note 纯 C 契约，严格禁止返回 JSON 节点或直接编写 SQL
+ * @brief Authentication and user repository abstract contract interface (Domain Auth Repository Contract)
+ * @note Pure C contract; strictly forbidden to return JSON nodes or write SQL directly
  */
 
 int mf_auth_repo_find_by_username(csilk_db_pool_t* pool, const char* username, mf_user_t* out_user);
@@ -42,17 +42,18 @@ int mf_auth_repo_count(csilk_db_pool_t* pool);
 int mf_auth_repo_is_initialized(csilk_db_pool_t* pool);
 
 /**
- * @brief 获取实例管理员用户 ID
- * @note 实例管理员 = 最早注册的账号（MIN(id)）。无用户时返回 0。
- * @return int64_t 管理员 user_id（未初始化返回 0）
+ * @brief Get the instance administrator user ID
+ * @note Instance administrator = earliest registered account (MIN(id)). Returns 0 when no users exist.
+ * @return int64_t administrator user_id (0 if uninitialized)
  */
 int64_t mf_auth_repo_get_instance_admin_id(csilk_db_pool_t* pool);
 
 /**
- * @brief 判断用户是否为实例管理员
- * @note 实例管理员 = 最早注册的账号（/system/setup 创建的首个用户）。AI 全局配置等
- *       实例级共享资源仅允许管理员改写；参数非法或查询失败时保守返回 0（拒绝）。
- * @return int 1 是管理员；0 否
+ * @brief Check whether a user is the instance administrator
+ * @note Instance administrator = earliest registered account (first user created by /system/setup). Instance-wide
+ *       shared resources such as global AI config may only be modified by the administrator; conservatively returns 0
+ *       (deny) on invalid parameters or query failure.
+ * @return int 1 is administrator; 0 is not
  */
 int mf_auth_repo_is_instance_admin(csilk_db_pool_t* pool, int64_t user_id);
 
@@ -65,9 +66,9 @@ int mf_auth_repo_create_oauth(
     csilk_db_pool_t* pool, const char* username, const char* provider, const char* oauth_id, int64_t* out_id);
 
 /**
- * @brief 分页查询用户列表（供管理员用户管理面板使用）
- * @param disabled_filter -1 全部，0 仅启用，1 仅禁用
- * @note 调用方负责对 *out_items 执行 free()
+ * @brief Paginated user list query (for the admin user management panel)
+ * @param disabled_filter -1 all, 0 enabled only, 1 disabled only
+ * @note Caller is responsible for free() on *out_items
  */
 int mf_auth_repo_list_users(csilk_db_pool_t*               pool,
                             int64_t             page,
@@ -80,40 +81,40 @@ int mf_auth_repo_list_users(csilk_db_pool_t*               pool,
                             int64_t*            out_total);
 
 /**
- * @brief 统计系统用户概况（总数 / 活跃 / 管理员 / 已禁用）
+ * @brief Get system user overview statistics (total / active / admins / disabled)
  */
 int mf_auth_repo_get_user_stats(csilk_db_pool_t* pool, mf_user_stats_t* out_stats);
 
 /**
- * @brief 更新用户角色 ('admin' | 'user')
+ * @brief Update a user's role ('admin' | 'user')
  */
 int mf_auth_repo_update_role(csilk_db_pool_t* pool, int64_t user_id, const char* role);
 
 /**
- * @brief 设置用户启用/禁用状态
+ * @brief Set a user's enabled/disabled status
  */
 int mf_auth_repo_set_disabled(csilk_db_pool_t* pool, int64_t user_id, bool disabled);
 
 /**
- * @brief 统计当前启用中的管理员总数
+ * @brief Count currently active administrators
  */
 int mf_auth_repo_count_active_admins(csilk_db_pool_t* pool);
 
 /**
- * @brief 级联删除用户及其全部业务数据（在事务中执行）
+ * @brief Cascade-delete a user and all their business data (within a transaction)
  */
 int mf_auth_repo_delete_user_cascade(csilk_db_pool_t* pool, int64_t user_id);
 
 /**
- * @brief 级联删除用户及其全部业务数据，并返回冲突或失败详情
+ * @brief Cascade-delete a user and all their business data, returning conflict or failure details
  *
- * @return 0 成功，-2 跨用户业务冲突拦截，-3 用户不存在，-1 数据库错误
+ * @return 0 success, -2 cross-user business conflict blocked, -3 user not found, -1 database error
  */
 int
 mf_auth_repo_delete_user_cascade_ex(csilk_db_pool_t* pool, int64_t user_id, char* out_err, size_t out_err_sz);
 
 /**
- * @brief 创建或覆盖指定设备的移动端 Refresh Token 记录（同一用户+设备先吊销旧记录）
+ * @brief Create or overwrite a mobile Refresh Token record for a given device (revoke old one first for same user+device)
  */
 int mf_auth_repo_create_refresh_token(csilk_db_pool_t*       pool,
                                       int64_t     user_id,
@@ -125,16 +126,16 @@ int mf_auth_repo_create_refresh_token(csilk_db_pool_t*       pool,
                                       int64_t     now_ts);
 
 /**
- * @brief 根据 token_hash 查询未吊销的 Refresh Token 记录
- * @return 0 找到；-1 未找到或数据库错误
+ * @brief Look up an unrevoked Refresh Token record by token_hash
+ * @return 0 found; -1 not found or database error
  */
 int mf_auth_repo_find_refresh_token_by_hash(csilk_db_pool_t*               pool,
                                             const char*         token_hash,
                                             mf_refresh_token_t* out_record);
 
 /**
- * @brief 原子轮换 Refresh Token（CAS 校验旧 token_hash 且未吊销，更新为新 hash 与新过期时间）
- * @return 0 轮换成功；-2 并发冲突/已吊销；-1 数据库错误
+ * @brief Atomically rotate a Refresh Token (CAS check on old token_hash and unrevoked, update to new hash and expiry)
+ * @return 0 rotated; -2 concurrent conflict/revoked; -1 database error
  */
 int mf_auth_repo_rotate_refresh_token(csilk_db_pool_t*       pool,
                                       int64_t     record_id,
@@ -144,7 +145,7 @@ int mf_auth_repo_rotate_refresh_token(csilk_db_pool_t*       pool,
                                       int64_t     now_ts);
 
 /**
- * @brief 吊销指定用户在指定设备上的 Refresh Token
+ * @brief Revoke the Refresh Token of a specified user on a specified device
  */
 int mf_auth_repo_revoke_refresh_token_by_device(csilk_db_pool_t*       pool,
                                                 int64_t     user_id,
@@ -152,13 +153,13 @@ int mf_auth_repo_revoke_refresh_token_by_device(csilk_db_pool_t*       pool,
                                                 int64_t     now_ts);
 
 /**
- * @brief 吊销指定用户的所有 Refresh Token
+ * @brief Revoke all Refresh Tokens of a specified user
  */
 int mf_auth_repo_revoke_all_refresh_tokens(csilk_db_pool_t* pool, int64_t user_id, int64_t now_ts);
 
 /**
- * @brief 持久化一条带 PKCE code_verifier、OIDC nonce 和 TTL 的一次性 OAuth state
- * @return 0 成功；-1 失败
+ * @brief Persist a one-time OAuth state with PKCE code_verifier, OIDC nonce and TTL
+ * @return 0 on success; -1 on failure
  */
 int mf_auth_repo_oauth_state_create(csilk_db_pool_t*       pool,
                                     const char* state,
@@ -169,8 +170,8 @@ int mf_auth_repo_oauth_state_create(csilk_db_pool_t*       pool,
                                     int64_t     now_ts);
 
 /**
- * @brief 原子删除并校验 OAuth state 与 provider
- * @return 0 消费成功且未过期；-2 已被消费但已过期；-1 不存在、重放、provider 不匹配或 DB 错误
+ * @brief Atomically delete and validate an OAuth state against its provider
+ * @return 0 consumed successfully and not expired; -2 consumed but expired; -1 missing, replay, provider mismatch or DB error
  */
 int mf_auth_repo_oauth_state_consume(csilk_db_pool_t*             pool,
                                      const char*       state,
@@ -179,21 +180,21 @@ int mf_auth_repo_oauth_state_consume(csilk_db_pool_t*             pool,
                                      mf_oauth_state_t* out_state);
 
 /**
- * @brief 通过数据库唯一约束 (user_id, time_step) 原子消费 TOTP 时间步并清理过期窗口
- * @return 0 成功消费；1 已消费（重放）；-1 参数非法或 DB 错误
+ * @brief Atomically consume a TOTP time step via DB unique constraint (user_id, time_step) and clean up expired windows
+ * @return 0 consumed; 1 already consumed (replay); -1 invalid parameters or DB error
  */
 int mf_auth_repo_totp_consume_step(
     csilk_db_pool_t* pool, int64_t user_id, int64_t time_step, int64_t expires_at, int64_t now_ts);
 
 /**
- * @brief 清除指定用户的 TOTP 已消费时间步记录（2FA 启用/停用/删号时调用）
+ * @brief Clear consumed TOTP time-step records for a user (called on 2FA enable/disable/account deletion)
  */
 int mf_auth_repo_totp_clear_user_steps(csilk_db_pool_t* pool, int64_t user_id);
 
-/* ── 跨端登录票据与设备会话（V019） ───────────────────────────────── */
+/* ── Cross-device login tickets and device sessions (V019) ───────────────── */
 
 /**
- * @brief 创建一次性设备登录票据
+ * @brief Create a one-time device login ticket
  */
 int mf_auth_repo_create_device_ticket(csilk_db_pool_t* pool,
                                       int64_t          user_id,
@@ -203,8 +204,8 @@ int mf_auth_repo_create_device_ticket(csilk_db_pool_t* pool,
                                       int64_t          now_ts);
 
 /**
- * @brief 原子消费一次性票据（未使用且未过期才成功，成功后写入 used_at）
- * @return 0 成功；-1 不存在/已用/已过期/DB 错误
+ * @brief Atomically consume a one-time ticket (succeeds only if unused and unexpired, sets used_at on success)
+ * @return 0 success; -1 missing/used/expired/DB error
  */
 int mf_auth_repo_consume_device_ticket(csilk_db_pool_t* pool,
                                        const char*      token_hash,
@@ -213,8 +214,8 @@ int mf_auth_repo_consume_device_ticket(csilk_db_pool_t* pool,
                                        int64_t*         out_token_version);
 
 /**
- * @brief 列出用户未吊销的 Refresh Token 会话（不含 token_hash）
- * @return 0 成功；-1 DB 错误
+ * @brief List a user's unrevoked Refresh Token sessions (excluding token_hash)
+ * @return 0 success; -1 DB error
  */
 int mf_auth_repo_list_device_sessions(csilk_db_pool_t*     pool,
                                       int64_t              user_id,
@@ -224,7 +225,7 @@ int mf_auth_repo_list_device_sessions(csilk_db_pool_t*     pool,
                                       size_t*              out_count);
 
 /**
- * @brief 按记录 id 吊销指定用户的单个设备会话
+ * @brief Revoke a single device session of a specified user by record id
  */
 int mf_auth_repo_revoke_refresh_token_by_id(csilk_db_pool_t* pool,
                                             int64_t          user_id,

@@ -14,30 +14,30 @@ static void
 format_friendly_error(const char* raw_err, char* out_buf, size_t out_cap)
 {
     if (!raw_err || !raw_err[0]) {
-        snprintf(out_buf, out_cap, "AI 请求失败");
+        snprintf(out_buf, out_cap, "AI request failed");
         return;
     }
     if (strstr(raw_err, "401") || strstr(raw_err, "Unauthorized")) {
-        snprintf(out_buf, out_cap, "API Key 无效或已过期，请在设置中检查对应 Provider 的密钥配置");
+        snprintf(out_buf, out_cap, "API key is invalid or expired; check the key configuration for the corresponding provider in settings");
     } else if (strstr(raw_err, "403") || strstr(raw_err, "Forbidden")) {
-        snprintf(out_buf, out_cap, "权限不足，请确认该 API Key 是否具备调用当前模型的权限");
+        snprintf(out_buf, out_cap, "Insufficient permissions; verify that this API key is allowed to call the current model");
     } else if (strstr(raw_err, "404") || strstr(raw_err, "Not Found")) {
-        snprintf(out_buf, out_cap, "模型或端点不存在，请检查模型名称和 Base URL 配置");
+        snprintf(out_buf, out_cap, "Model or endpoint does not exist; check the model name and Base URL configuration");
     } else if (strstr(raw_err, "429") || strstr(raw_err, "Too Many Requests") ||
                strstr(raw_err, "rate limit") || strstr(raw_err, "quota")) {
-        snprintf(out_buf, out_cap, "超出调用频率限制或账户配额不足，请稍后重试或检查账户余额");
+        snprintf(out_buf, out_cap, "Rate limit exceeded or insufficient account quota; retry later or check your account balance");
     } else if (strstr(raw_err, "500") || strstr(raw_err, "Internal Server Error")) {
-        snprintf(out_buf, out_cap, "AI 服务商服务端发生错误，请稍后重试");
+        snprintf(out_buf, out_cap, "AI provider server error, please retry later");
     } else if (strstr(raw_err, "502") || strstr(raw_err, "503") || strstr(raw_err, "504") ||
                strstr(raw_err, "Bad Gateway") || strstr(raw_err, "Service Unavailable")) {
-        snprintf(out_buf, out_cap, "AI 服务暂不可用或网关超时，请检查网络连接或稍后重试");
+        snprintf(out_buf, out_cap, "AI service temporarily unavailable or gateway timeout; check network connectivity or retry later");
     } else if (strstr(raw_err, "timeout") || strstr(raw_err, "timed out") ||
                strstr(raw_err, "Timeout")) {
-        snprintf(out_buf, out_cap, "请求超时，请检查网络连接或更换更快的推理服务");
+        snprintf(out_buf, out_cap, "Request timed out; check network connectivity or switch to a faster inference service");
     } else if (strstr(raw_err, "connection refused") || strstr(raw_err, "connect failed") ||
                strstr(raw_err, "Couldn't connect")) {
         snprintf(
-            out_buf, out_cap, "无法连接到 AI 服务，请检查 Base URL 是否正确、服务是否正常启动");
+            out_buf, out_cap, "Cannot connect to AI service; check that the Base URL is correct and the service is running");
     } else {
         snprintf(out_buf, out_cap, "%s", raw_err);
     }
@@ -54,7 +54,7 @@ ai_usecase_test_connection(const csilk_json_t*  body,
     memset(out_res, 0, sizeof(*out_res));
     if (!body || !out_resp) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "请求参数无效");
+        snprintf(out_res->message, sizeof(out_res->message), "Invalid request parameters");
         return -1;
     }
 
@@ -78,8 +78,8 @@ ai_usecase_test_connection(const csilk_json_t*  body,
             key_buf[_copy_len] = '\0';
         }
     } else {
-        /* API Key 安全复用：仅当请求与已保存 provider 同源时复用其 Key，
-         * 避免把已保存密钥泄露给调用方提供的外部 base_url */
+        /* Safe API key reuse: only reuse the key when the request shares the same origin as the saved provider,
+         * to avoid leaking the saved secret to an external base_url supplied by the caller */
         ai_provider_t* old_p = ai_config_find_provider(cfg, id);
         if (old_p && old_p->api_key[0] && mf_http_same_origin(base_url, old_p->base_url)) {
             size_t _src_len = strlen(old_p->api_key);
@@ -93,14 +93,14 @@ ai_usecase_test_connection(const csilk_json_t*  body,
 
     const char* req_drv = csilk_json_get_string(body, "driver");
     const ai_provider_t* old_drv_p = ai_config_find_provider(cfg, id);
-    /* driver 显式 "auto" 为重置契约：丢弃已存储驱动，仅按 provider id / base_url 推断 */
+    /* An explicit driver value of "auto" is a reset contract: discard the stored driver and infer it only from provider id / base_url */
     const bool req_drv_reset = (req_drv && req_drv[0] && strcmp(req_drv, "auto") == 0);
     const char* eff_drv =
         (req_drv && req_drv[0] && !req_drv_reset)
             ? req_drv
             : (req_drv_reset ? NULL : (old_drv_p ? old_drv_p->driver : NULL));
     const char* dname = ai_model_resolve_driver_ex(eff_drv, id, base_url);
-    /* 若请求未提供 base_url，则复用已保存的 provider base_url；需对其做与请求 base_url 相同的校验 */
+    /* If the request does not provide base_url, reuse the saved provider base_url; apply the same validation as for a request base_url */
     const char* eff_base_url = (base_url && base_url[0]) ? base_url : NULL;
     if (!eff_base_url && old_drv_p && old_drv_p->base_url[0]) {
         eff_base_url = old_drv_p->base_url;
@@ -112,7 +112,7 @@ ai_usecase_test_connection(const csilk_json_t*  body,
             explicit_bzero(key_buf, sizeof(key_buf));
             ai_config_release(cfg);
             out_res->code = 1002;
-            snprintf(out_res->message, sizeof(out_res->message), "非法或受限的 AI Base URL");
+            snprintf(out_res->message, sizeof(out_res->message), "Invalid or restricted AI Base URL");
             return -1;
         }
     }
@@ -122,7 +122,7 @@ ai_usecase_test_connection(const csilk_json_t*  body,
         csilk_json_t* resp = csilk_json_object();
         csilk_json_add_bool(resp, "success", false);
         csilk_json_add_number(resp, "latency_ms", 0);
-        csilk_json_add_string(resp, "message", "创建 AI 驱动失败");
+        csilk_json_add_string(resp, "message", "Failed to create AI driver");
         ai_config_release(cfg);
         *out_resp = resp;
         out_res->code = 0;
@@ -172,10 +172,10 @@ ai_usecase_test_connection(const csilk_json_t*  body,
     if (rc == 0) {
         csilk_json_add_bool(resp, "success", true);
         csilk_json_add_number(resp, "latency_ms", (double)latency_ms);
-        csilk_json_add_string(resp, "message", "连接成功");
+        csilk_json_add_string(resp, "message", "Connection succeeded");
     } else {
         const char* raw_err =
-            (res.error_message && res.error_message[0]) ? res.error_message : "连接超时或失败";
+            (res.error_message && res.error_message[0]) ? res.error_message : "Connection timed out or failed";
         char friendly_err[512];
         format_friendly_error(raw_err, friendly_err, sizeof(friendly_err));
         csilk_json_add_bool(resp, "success", false);
@@ -204,7 +204,7 @@ ai_usecase_fetch_models(const csilk_json_t*  body,
     memset(out_res, 0, sizeof(*out_res));
     if (!body || !out_resp) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "请求参数无效");
+        snprintf(out_res->message, sizeof(out_res->message), "Invalid request parameters");
         return -1;
     }
 
@@ -227,8 +227,8 @@ ai_usecase_fetch_models(const csilk_json_t*  body,
             key_buf[_copy_len] = '\0';
         }
     } else {
-        /* API Key 安全复用：仅当请求与已保存 provider 同源时复用其 Key，
-         * 避免把其他域名的密钥泄露给攻击者可控的 base_url */
+        /* Safe API key reuse: only reuse the key when the request shares the same origin as the saved provider,
+         * to avoid leaking the key for another domain to an attacker-controlled base_url */
         ai_provider_t* old_p = ai_config_find_provider(cfg, id);
         if (old_p && old_p->api_key[0] &&
             mf_http_same_origin(base_url, old_p->base_url)) {
@@ -243,7 +243,7 @@ ai_usecase_fetch_models(const csilk_json_t*  body,
 
     const char* req_drv = csilk_json_get_string(body, "driver");
     const ai_provider_t* old_drv_p = ai_config_find_provider(cfg, id);
-    /* driver 显式 "auto" 为重置契约：丢弃已存储驱动，仅按 provider id / base_url 推断 */
+    /* An explicit driver value of "auto" is a reset contract: discard the stored driver and infer it only from provider id / base_url */
     const bool req_drv_reset = (req_drv && req_drv[0] && strcmp(req_drv, "auto") == 0);
     const char* eff_drv =
         (req_drv && req_drv[0] && !req_drv_reset)
@@ -275,7 +275,7 @@ ai_usecase_fetch_models(const csilk_json_t*  body,
         explicit_bzero(key_buf, sizeof(key_buf));
         ai_config_release(cfg);
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "非法或受限的 AI Base URL");
+        snprintf(out_res->message, sizeof(out_res->message), "Invalid or restricted AI Base URL");
         return -1;
     }
 
@@ -284,7 +284,7 @@ ai_usecase_fetch_models(const csilk_json_t*  body,
         explicit_bzero(key_buf, sizeof(key_buf));
         ai_config_release(cfg);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "CURL 初始化失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to initialize CURL");
         return -1;
     }
 

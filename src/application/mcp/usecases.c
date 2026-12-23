@@ -11,7 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* 是否允许内网/回环地址（PICO_AGENT_MCP_ALLOW_LOCAL=1） */
+/* Whether private/loopback addresses are allowed (PICO_AGENT_MCP_ALLOW_LOCAL=1) */
 static bool
 mcp_allow_local(void)
 {
@@ -19,7 +19,7 @@ mcp_allow_local(void)
     return v && strcmp(v, "1") == 0;
 }
 
-/* 校验创建/更新命令中 transport 与相关字段的组合合法性 */
+/* Validate the combination of transport and related fields in create/update commands */
 static int
 validate_cmd_common(const char*              name,
                     const char*              transport,
@@ -30,12 +30,12 @@ validate_cmd_common(const char*              name,
 {
     if (!mf_mcp_rule_validate_name(name)) {
         res->code = 1002;
-        snprintf(res->message, sizeof(res->message), "MCP 名称非法：需 1-64 位小写字母/数字/_/-");
+        snprintf(res->message, sizeof(res->message), "Invalid MCP name: must be 1-64 lowercase letters, digits, '_' or '-'");
         return -1;
     }
     if (!mf_mcp_rule_validate_transport(transport)) {
         res->code = 1002;
-        snprintf(res->message, sizeof(res->message), "transport 必须为 http 或 stdio");
+        snprintf(res->message, sizeof(res->message), "transport must be http or stdio");
         return -1;
     }
     if (strcmp(transport, "http") == 0) {
@@ -43,8 +43,8 @@ validate_cmd_common(const char*              name,
             res->code = 1002;
             snprintf(res->message,
                      sizeof(res->message),
-                     "url 非法：需 http/https，且 host 不得为内网/回环地址（除非 "
-                     "PICO_AGENT_MCP_ALLOW_LOCAL=1）");
+                     "Invalid url: must be http/https, and host must not be private/loopback (unless "
+                     "PICO_AGENT_MCP_ALLOW_LOCAL=1)");
             return -1;
         }
     } else {
@@ -52,19 +52,19 @@ validate_cmd_common(const char*              name,
             res->code = 1002;
             snprintf(res->message,
                      sizeof(res->message),
-                     "command 非法：长度 ≤ 512 且禁止 shell 元字符 ; & | ` $ > <");
+                     "Invalid command: length <= 512 and shell metacharacters ; & | ` $ > < are forbidden");
             return -1;
         }
     }
     if (!mf_mcp_rule_validate_timeout_ms(timeout_ms)) {
         res->code = 1002;
-        snprintf(res->message, sizeof(res->message), "timeout_ms 需在 1000-120000 范围内");
+        snprintf(res->message, sizeof(res->message), "timeout_ms must be in the range 1000-120000");
         return -1;
     }
     return 0;
 }
 
-/* 校验 secret_ref 权限与白名单：非空时仅实例管理员可配置（1004），且必须符合 MCP_SECRET_[A-Za-z0-9_]+（1002） */
+/* Validate secret_ref permissions and whitelist: when non-empty, only the instance administrator may configure it (1004), and it must match MCP_SECRET_[A-Za-z0-9_]+ (1002) */
 static int
 validate_secret_ref_cmd(csilk_db_pool_t*                    pool,
                         int64_t                  user_id,
@@ -76,20 +76,20 @@ validate_secret_ref_cmd(csilk_db_pool_t*                    pool,
     }
     if (!mf_auth_repo_is_instance_admin(pool, user_id)) {
         res->code = 1004;
-        snprintf(res->message, sizeof(res->message), "仅实例管理员允许配置 secret_ref");
+        snprintf(res->message, sizeof(res->message), "Only the instance administrator may configure secret_ref");
         return -1;
     }
     if (!mf_mcp_secret_ref_valid(secret_ref)) {
         res->code = 1002;
         snprintf(
-            res->message, sizeof(res->message), "secret_ref 非法：仅允许 MCP_SECRET_[A-Za-z0-9_]+");
+            res->message, sizeof(res->message), "Invalid secret_ref: only MCP_SECRET_[A-Za-z0-9_]+ is allowed");
         return -1;
     }
     return 0;
 }
 
-/* 把 mcp_server_t 转为 JSON 对象。tool_count 由调用方经一次 GROUP BY 查询预取，
-   本函数不再逐 server 全量 load 工具缓存（旧实现 N 个 server = N 次全量 load）。 */
+/* Convert mcp_server_t into a JSON object. tool_count is prefetched by the caller via a single GROUP BY query;
+   this function no longer loads the full tool cache per server (the old implementation did N full loads for N servers). */
 static csilk_json_t*
 server_to_json(const mf_mcp_server_t* s, size_t tool_count)
 {
@@ -115,7 +115,7 @@ server_to_json(const mf_mcp_server_t* s, size_t tool_count)
     return obj;
 }
 
-/* 在 counts 映射中查找某 server 的工具数；缺失视为 0。 */
+/* Look up a server's tool count in the counts map; missing means 0. */
 static size_t
 count_for_server(const mf_mcp_tool_count_t* pairs, size_t pair_count, int64_t server_id)
 {
@@ -143,7 +143,7 @@ mf_mcp_usecase_list_paged(csilk_db_pool_t*          pool,
         return -1;
     }
 
-    /* 一次 GROUP BY 取回所有服务器的工具数，替代旧的逐 server 全量 load。 */
+    /* Fetch tool counts for all servers in one GROUP BY query, replacing the old per-server full load. */
     mf_mcp_tool_count_t* pairs = NULL;
     size_t               pair_count = 0;
     mf_mcp_server_tool_repo_counts_for_user(pool, user_id, &pairs, &pair_count);
@@ -175,12 +175,12 @@ mf_mcp_usecase_get(csilk_db_pool_t* pool, int64_t user_id, int64_t server_id, cs
     int             rc = mf_mcp_server_repo_find_by_id(pool, user_id, server_id, &s);
     if (rc == 1) {
         *out_obj = NULL;
-        return 1; /* 不存在 */
+        return 1; /* does not exist */
     }
     if (rc != 0) {
         return -1;
     }
-    /* 单条 get 也走同一 GROUP BY 映射（仅该用户全部缓存），取该 server 计数。 */
+    /* Single get also uses the same GROUP BY map (all caches for this user) to get the server's count. */
     mf_mcp_tool_count_t* pairs = NULL;
     size_t               pair_count = 0;
     mf_mcp_server_tool_repo_counts_for_user(pool, user_id, &pairs, &pair_count);
@@ -205,7 +205,7 @@ mf_mcp_usecase_create(csilk_db_pool_t*                      pool,
     if (cmd->transport && strcmp(cmd->transport, "stdio") == 0 &&
         !mf_auth_repo_is_instance_admin(pool, cmd->user_id)) {
         out_res->code = 1004;
-        snprintf(out_res->message, sizeof(out_res->message), "仅实例管理员允许配置 stdio MCP 服务器");
+        snprintf(out_res->message, sizeof(out_res->message), "Only the instance administrator may configure stdio MCP servers");
         return -1;
     }
     rc = validate_secret_ref_cmd(pool, cmd->user_id, cmd->secret_ref, out_res);
@@ -246,7 +246,7 @@ mf_mcp_usecase_create(csilk_db_pool_t*                      pool,
 
     if (mf_mcp_server_repo_create(pool, cmd->user_id, &s, out_id) != 0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "创建 MCP 服务器失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to create MCP server");
         return -1;
     }
     out_res->code = 0;
@@ -265,7 +265,7 @@ mf_mcp_usecase_update(csilk_db_pool_t* pool, const mf_mcp_update_cmd_t* cmd, mf_
     if (cmd->transport && strcmp(cmd->transport, "stdio") == 0 &&
         !mf_auth_repo_is_instance_admin(pool, cmd->user_id)) {
         out_res->code = 1004;
-        snprintf(out_res->message, sizeof(out_res->message), "仅实例管理员允许配置 stdio MCP 服务器");
+        snprintf(out_res->message, sizeof(out_res->message), "Only the instance administrator may configure stdio MCP servers");
         return -1;
     }
     rc = validate_secret_ref_cmd(pool, cmd->user_id, cmd->secret_ref, out_res);
@@ -310,10 +310,10 @@ mf_mcp_usecase_update(csilk_db_pool_t* pool, const mf_mcp_update_cmd_t* cmd, mf_
     }
     if (up_rc == 1) {
         out_res->code = 1003;
-        snprintf(out_res->message, sizeof(out_res->message), "MCP 服务器不存在");
+        snprintf(out_res->message, sizeof(out_res->message), "MCP server not found");
     } else if (up_rc != 0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "更新 MCP 服务器失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to update MCP server");
     }
     return up_rc == 0 ? 0 : up_rc;
 }
@@ -332,10 +332,10 @@ mf_mcp_usecase_delete(csilk_db_pool_t* pool, const mf_mcp_delete_cmd_t* cmd, mf_
     }
     if (rc == 1) {
         out_res->code = 1003;
-        snprintf(out_res->message, sizeof(out_res->message), "MCP 服务器不存在");
+        snprintf(out_res->message, sizeof(out_res->message), "MCP server not found");
     } else if (rc != 0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "删除 MCP 服务器失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to delete MCP server");
     }
     return rc == 0 ? 0 : rc;
 }
@@ -347,7 +347,7 @@ mf_mcp_usecase_tools(csilk_db_pool_t* pool, int64_t user_id, int64_t server_id, 
     int             rc = mf_mcp_server_repo_find_by_id(pool, user_id, server_id, &s);
     if (rc != 0) {
         *out_list = NULL;
-        return rc; /* 1=不存在, -1=数据库错误 */
+        return rc; /* 1=not found, -1=database error */
     }
 
     mf_mcp_server_tool_t* tools = NULL;

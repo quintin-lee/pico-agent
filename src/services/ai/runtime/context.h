@@ -15,23 +15,23 @@ extern "C" {
 #endif
 
 typedef struct {
-    /* 1. 用户与权限 */
+    /* 1. User and permissions */
     int64_t               user_id;
     ai_permission_level_t perm_level;
 
-    /* 2. 会话标识 */
+    /* 2. Session identifier */
     int64_t session_id;
     char    session_title[128];
 
-    /* 3. 消息队列 (JSON array of message objects) */
+    /* 3. Message queue (JSON array of message objects) */
     csilk_json_t* messages;
 
-    /* 4. 可用工具 */
+    /* 4. Available tools */
     csilk_ai_tool_t* tools;
     size_t           tool_count;
     bool             disable_tools;
 
-    /* 5. 模型与超参 */
+    /* 5. Model and hyperparameters */
     char   provider_id[64];
     char   model_name[128];
     double temperature;
@@ -48,23 +48,23 @@ typedef struct {
     bool   disable_prompt_cache;
     bool   disable_responses_chaining;
 
-    /* 6. 限制、统计与取消 */
+    /* 6. Limits, statistics and cancellation */
     ai_runtime_limits_t limits;
     ai_runtime_stats_t  stats;
     volatile bool*      cancel_token;
 
-    /* 7. 扩展元数据与追踪 */
+    /* 7. Extended metadata and tracing */
     csilk_json_t* metadata;
     ai_trace_t*   trace;
 
-    /* 8. 本地 / Runner Coding Agent 上下文 */
+    /* 8. Local / Runner Coding Agent context */
     bool                         enable_coding_tools;
     char                         workspace_root[4096];
     ai_sandbox_mode_t            sandbox_mode;
     ai_approval_policy_t         approval_policy;
-    ai_approval_session_cache_t* approval_cache; /**< 可选，调用方持有的会话审批白名单 */
-    char                         runner_id[64];  /**< 非空表示通过远程 Runner 执行 Coding 工具 */
-    char                         runner_context[16384]; /**< 远程 Runner 上报的 workspace 上下文摘要 */
+    ai_approval_session_cache_t* approval_cache; /**< optional, caller-held session approval whitelist */
+    char                         runner_id[64];  /**< non-empty means Coding tools execute via a remote Runner */
+    char                         runner_context[16384]; /**< workspace context summary reported by the remote Runner */
     char                         extra_writable_dirs[AI_MAX_EXTRA_WRITABLE_DIRS][4096];
     size_t                       extra_writable_dir_count;
     bool                         enable_web_search;
@@ -84,7 +84,7 @@ typedef struct {
 void ai_runtime_context_init(ai_runtime_context_t* ctx);
 void ai_runtime_context_free(ai_runtime_context_t* ctx);
 
-/* 兼容构建历史 messages 接口 */
+/* Compatible with the historical messages-building interface */
 csilk_json_t* ai_context_build_messages(const ai_config_t*  cfg,
                                         const csilk_json_t* history_messages,
                                         const char*         user_prompt);

@@ -2,9 +2,9 @@
 
 /**
  * @file ctx.h
- * @brief 请求上下文辅助工具与权限校验接口
+ * @brief Request context helper utilities and permission check interface
  *
- * 提供基于 HTTP 请求上下文快速提取已认证用户 ID 与 SQL 参数构建的内联工具函数。
+ * Provides inline helpers to quickly extract the authenticated user ID and build SQL parameters from an HTTP request context.
  */
 
 #include "csilk/csilk.h"
@@ -18,18 +18,18 @@
 #include <string.h>
 
 /**
- * @brief 从请求上下文中提取已认证的用户 ID
+ * @brief Extract the authenticated user ID from the request context
  *
- * 从 HTTP 请求上下文中检索经过 JWT 中间件校验的用户 ID。
- * 若提取失败（未登录或 Token 无效），将自动向客户端发送 401 Unauthorized 响应。
+ * Retrieves the user ID validated by JWT middleware from the HTTP request context.
+ * If extraction fails (not logged in or invalid token), automatically sends a 401 Unauthorized response to the client.
  *
- * @param[in,out] c csilk HTTP 上下文指针，不可为 NULL
+ * @param[in,out] c csilk HTTP context pointer, must not be NULL
  *
- * @return int64_t 用户 ID
- * @retval >0 成功提取的用户主键 ID
- * @retval -1 提取失败（未通过认证），已发送 401 响应
+ * @return int64_t user ID
+ * @retval >0 extracted user primary key ID
+ * @retval -1 extraction failed (unauthenticated), 401 response already sent
  *
- * @note 线程安全性：线程安全，仅读取当前请求上下文。
+ * @note Thread safety: thread-safe; reads only the current request context.
  */
 static inline int64_t
 ctx_user_id(csilk_ctx_t* c)
@@ -43,14 +43,14 @@ ctx_user_id(csilk_ctx_t* c)
 }
 
 /**
- * @brief 将 int64_t 用户 ID 格式化为固定长度字符串
+ * @brief Format an int64_t user ID as a fixed-length string
  *
- * 用于方便地构建 SQL 参数化查询数组。
+ * Convenience helper for building parameterized SQL query argument arrays.
  *
- * @param[in] user_id 目标用户 ID
- * @param[out] out 接收格式化字符串的字符数组（缓冲区长度至少为 32 字节）
+ * @param[in] user_id target user ID
+ * @param[out] out character array to receive the formatted string (at least 32 bytes)
  *
- * @note 内存所有权：由调用方提供缓冲区。
+ * @note Memory ownership: buffer provided by caller.
  */
 static inline void
 ctx_uid_str(int64_t user_id, char out[static 32])

@@ -54,7 +54,7 @@ init_builtin_defs(coding_subagent_def_t* builtins, size_t* out_count)
              "Broad codebase exploration, architecture mapping, tracing call chains across modules, or investigating unfamiliar areas without polluting main context.");
     snprintf(builtins[n].triggers,
              sizeof(builtins[n].triggers),
-             "architecture,codebase,how does,trace,call chain,call path,walk through,map out,overview,explore,survey,find all,across the repo,across the codebase,where is,investigate,root cause,diagnose,架构,源码,调用链,梳理,排查,定位,分析项目,项目结构,全仓库,跨模块,工作原理,根因");
+             "architecture,codebase,how does,trace,call chain,call path,walk through,map out,overview,explore,survey,find all,across the repo,across the codebase,where is,investigate,root cause,diagnose,source code,analyze project,project structure,entire repo,cross-module,how it works");
     builtins[n].auto_invoke = true;
     builtins[n].mode = AI_SANDBOX_READ_ONLY;
     builtins[n].has_mode = true;
@@ -78,7 +78,7 @@ init_builtin_defs(coding_subagent_def_t* builtins, size_t* out_count)
              "Code review, PR/diff inspection, security audit, bug hunting, memory/concurrency checks, or independent post-edit regression review.");
     snprintf(builtins[n].triggers,
              sizeof(builtins[n].triggers),
-             "code review,review,audit,security,vulnerability,regression,inspect diff,git diff,pull request,check bugs,find bugs,memory leak,race condition,deadlock,edge case,代码审查,审查,审计,安全检查,安全漏洞,漏洞,内存泄漏,死锁,竞态,回归,检视,复核,隐患");
+             "code review,review,audit,security,vulnerability,regression,inspect diff,git diff,pull request,check bugs,find bugs,memory leak,race condition,deadlock,edge case,security check,security vulnerability,inspect,double-check,hidden risk");
     builtins[n].auto_invoke = true;
     builtins[n].mode = AI_SANDBOX_READ_ONLY;
     builtins[n].has_mode = true;
@@ -102,7 +102,7 @@ init_builtin_defs(coding_subagent_def_t* builtins, size_t* out_count)
              "Bounded multi-file implementation, refactoring, migration, or parallel test writing (requires parent sandbox != read-only and approval_policy == never).");
     snprintf(builtins[n].triggers,
              sizeof(builtins[n].triggers),
-             "refactor,migrate,batch edit,parallel fix,parallel implement,multi-file,add unit tests,write tests,重构,迁移,批量修改,并行实现,并行修复,补充测试");
+             "refactor,migrate,batch edit,parallel fix,parallel implement,multi-file,add unit tests,write tests,add tests");
     builtins[n].auto_invoke = true;
     builtins[n].mode = AI_SANDBOX_WORKSPACE_WRITE;
     builtins[n].has_mode = true;

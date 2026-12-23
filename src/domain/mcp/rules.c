@@ -10,7 +10,7 @@
 #include <sys/socket.h>
 #include <netdb.h>
 
-/* 名称：^[a-z0-9_-]{1,64}$ */
+/* Name: ^[a-z0-9_-]{1,64}$ */
 bool
 mf_mcp_rule_validate_name(const char* name)
 {
@@ -40,11 +40,11 @@ mf_mcp_rule_validate_transport(const char* transport)
     return strcmp(transport, "http") == 0 || strcmp(transport, "stdio") == 0;
 }
 
-/* 判断 URL host 是否指向内网/回环或始终受限的云元数据地址 */
+/* Check whether a URL host points to a private/loopback or always-restricted cloud metadata address */
 static bool
 ipv4_is_restricted(uint32_t ip, bool allow_local)
 {
-    /* 云元数据链路本地 169.254.0.0/16：即使 allow_local=true 也始终拦截 */
+    /* Cloud metadata link-local 169.254.0.0/16: always blocked even when allow_local=true */
     if ((ip >> 16) == ((169U << 8) | 254U)) {
         return true;
     }
@@ -86,7 +86,7 @@ static bool
 url_host_is_internal(const char* host, bool allow_local)
 {
     if (!host || !host[0]) {
-        return true; /* 无 host 视为非法 */
+        return true; /* Missing host is invalid */
     }
     char   buf[256];
     size_t n = strlen(host);
@@ -98,7 +98,7 @@ url_host_is_internal(const char* host, bool allow_local)
     }
     buf[n] = '\0';
 
-    /* 拒绝 URL 内嵌 user:pass@ 凭证（绕过混淆与凭据泄漏风险） */
+    /* Reject user:pass@ credentials embedded in URLs (prevents obfuscation and credential leakage) */
     if (strchr(buf, '@') != NULL) {
         return true;
     }
@@ -159,7 +159,7 @@ url_host_is_internal(const char* host, bool allow_local)
         return ipv6_is_restricted(&in6, allow_local);
     }
 
-    /* 域名深度检测：getaddrinfo 校验背后解析的所有 IP */
+    /* Deep hostname check: getaddrinfo validates all resolved IPs */
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
@@ -206,7 +206,7 @@ mf_mcp_rule_validate_url(const char* url, bool allow_local)
         return false;
     }
 
-    /* 解析出 host（兼容 IPv6 方括号 [::1]:port） */
+    /* Parse out host (compatible with IPv6 brackets [::1]:port) */
     const char* p = url + (strncmp(url, "https://", 8) == 0 ? 8 : 7);
     const char* host_start = p;
     if (*p == '[') {
@@ -242,7 +242,7 @@ mf_mcp_rule_validate_command(const char* command)
     }
     for (size_t i = 0; i < len; i++) {
         char c = command[i];
-        /* 禁止 shell 元字符（纵深防御，execvp 不走 shell） */
+        /* Forbid shell metacharacters (defense in depth; execvp does not use a shell) */
         if (c == ';' || c == '&' || c == '|' || c == '`' || c == '$' || c == '>' || c == '<') {
             return false;
         }

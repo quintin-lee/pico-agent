@@ -1,6 +1,6 @@
 /**
  * @file db_backup.c
- * @brief SQLite 官方在线热备份引擎、原子写与历史轮转实现
+ * @brief SQLite official online hot backup engine, atomic write and history rotation implementation
  */
 
 #include "infrastructure/database/db_backup.h"

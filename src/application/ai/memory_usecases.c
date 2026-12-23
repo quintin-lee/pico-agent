@@ -153,7 +153,7 @@ mf_memory_usecase_list(csilk_db_pool_t*          pool,
                        size_t         msg_sz)
 {
     if (!pool || user_id <= 0 || !out_data) {
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "参数错误");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "Invalid parameter");
         return -1;
     }
     ai_memory_sync_flush_completions(pool);
@@ -178,7 +178,7 @@ mf_memory_usecase_list(csilk_db_pool_t*          pool,
                                                    eff_status,
                                                    source);
     if (!list) {
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "查询长期记忆失败");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "Failed to query long-term memories");
         return -1;
     }
     int64_t active_cnt = 0, candidate_cnt = 0, archived_cnt = 0;
@@ -208,18 +208,18 @@ mf_memory_usecase_save(csilk_db_pool_t*                       pool,
                        size_t                      msg_sz)
 {
     if (!pool || !cmd || cmd->user_id <= 0 || !out_data) {
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "参数错误");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "Invalid parameter");
         return -1;
     }
     ai_memory_sync_flush_completions(pool);
 
     if (!cmd->kind || !ai_user_memory_validate_kind(cmd->kind)) {
         mf_mem_set_err_out(
-            out_code, out_msg, msg_sz, 1002, "kind 必须为 profile / preference / rule / fact");
+            out_code, out_msg, msg_sz, 1002, "kind must be profile / preference / rule / fact");
         return -1;
     }
     if (!mf_mem_is_valid_date_prefix(cmd->expires_at)) {
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "expires_at 日期格式必须为 YYYY-MM-DD");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "expires_at must be in YYYY-MM-DD format");
         return -1;
     }
     if (!mf_mem_is_valid_entity_type(cmd->linked_entity_type)) {
@@ -231,7 +231,7 @@ mf_memory_usecase_save(csilk_db_pool_t*                       pool,
     ai_user_memory_sanitize_text(
         cmd->content ? cmd->content : "", clean_content, sizeof(clean_content));
     if (!clean_content[0]) {
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "记忆内容不能为空");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "Memory content must not be empty");
         return -1;
     }
     char clean_title[200];
@@ -277,7 +277,7 @@ mf_memory_usecase_save(csilk_db_pool_t*                       pool,
                 csilk_json_free(similar_arr);
             }
             mf_mem_set_err_out(
-                out_code, out_msg, msg_sz, 1004, "该记忆已被用户锁定，AI 无法静默覆盖");
+                out_code, out_msg, msg_sz, 1004, "This memory is locked by the user and cannot be silently overwritten by AI");
             return -1;
         }
         if (db_get_int(existing, "enabled") == 0) {
@@ -286,7 +286,7 @@ mf_memory_usecase_save(csilk_db_pool_t*                       pool,
                 csilk_json_free(similar_arr);
             }
             mf_mem_set_err_out(
-                out_code, out_msg, msg_sz, 1004, "该记忆已被用户停用，AI 无法自动重新启用");
+                out_code, out_msg, msg_sz, 1004, "This memory is disabled by the user and cannot be automatically re-enabled by AI");
             return -1;
         }
     }
@@ -297,7 +297,7 @@ mf_memory_usecase_save(csilk_db_pool_t*                       pool,
             if (similar_arr) {
                 csilk_json_free(similar_arr);
             }
-            mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "统计长期记忆数量失败");
+            mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "Failed to count long-term memories");
             return -1;
         }
         if (cnt >= MF_AI_MEMORY_MAX_PER_USER) {
@@ -308,7 +308,7 @@ mf_memory_usecase_save(csilk_db_pool_t*                       pool,
                         out_msg,
                         msg_sz,
                         1004,
-                        "用户长期记忆数量已达上限（100条），请先清理旧记忆");
+                        "User long-term memory limit reached (100 entries); please clean up old memories first");
             return -1;
         }
     }
@@ -347,7 +347,7 @@ mf_memory_usecase_save(csilk_db_pool_t*                       pool,
         if (similar_arr) {
             csilk_json_free(similar_arr);
         }
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "开启事务失败");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "Failed to start transaction");
         return -1;
     }
 
@@ -378,7 +378,7 @@ mf_memory_usecase_save(csilk_db_pool_t*                       pool,
         if (similar_arr) {
             csilk_json_free(similar_arr);
         }
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, urc == 0 && mem_id > 0 ? 1004 : 500, "保存记忆失败或超出上限");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, urc == 0 && mem_id > 0 ? 1004 : 500, "Failed to save memory or limit exceeded");
         return -1;
     }
 
@@ -411,7 +411,7 @@ mf_memory_usecase_save(csilk_db_pool_t*                       pool,
         if (similar_arr) {
             csilk_json_free(similar_arr);
         }
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "提交记忆事务失败");
+        mf_mem_set_err_out(out_code, out_msg, msg_sz, 500, "Failed to commit memory transaction");
         return -1;
     }
 

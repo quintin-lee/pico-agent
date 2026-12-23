@@ -14,20 +14,20 @@
 static bool
 ipv4_is_restricted(uint32_t ip, bool allow_local)
 {
-    /* 云元数据链路本地 169.254.0.0/16：任何模式均拦截 */
+    /* Cloud metadata link-local 169.254.0.0/16: blocked in all modes */
     if ((ip >> 16) == ((169U << 8) | 254U)) {
         return true;
     }
     if (allow_local) {
         return false;
     }
-    if ((ip >> 24) == 127U ||                 /* 127.0.0.0/8 回环 */
-        (ip >> 24) == 10U ||                  /* 10.0.0.0/8 私网 */
+    if ((ip >> 24) == 127U ||                 /* 127.0.0.0/8 loopback */
+        (ip >> 24) == 10U ||                  /* 10.0.0.0/8 private */
         (ip >> 20) == ((172U << 4) | 1U) ||   /* 172.16.0.0/12 */
         (ip >> 16) == ((192U << 8) | 168U) || /* 192.168.0.0/16 */
         (ip & 0xFFC00000U) == 0x64400000U ||  /* 100.64.0.0/10 CGNAT */
         (ip >> 24) == 0U ||                   /* 0.0.0.0/8 */
-        (ip >> 28) >= 14U ||                  /* 224.0.0.0/4 多播及 240.0.0.0/4 保留/广播 */
+        (ip >> 28) >= 14U ||                  /* 224.0.0.0/4 multicast and 240.0.0.0/4 reserved/broadcast */
         ip == 0xFFFFFFFFU) {
         return true;
     }
@@ -94,7 +94,7 @@ extract_host_and_port(
     memcpy(auth, authority_start, auth_len);
     auth[auth_len] = '\0';
 
-    /* 拒绝 URL 内嵌 user:pass@ 凭证（绕过混淆与凭据泄漏风险） */
+    /* Reject user:pass@ credentials embedded in URLs (prevents obfuscation and credential leakage) */
     if (strchr(auth, '@') != NULL) {
         return false;
     }
@@ -135,7 +135,7 @@ extract_host_and_port(
         char* first_colon = strchr(auth, ':');
         char* last_colon = strrchr(auth, ':');
         if (first_colon && first_colon != last_colon) {
-            /* 多冒号裸 IPv6 */
+            /* Bare IPv6 with multiple colons */
             size_t hlen = strlen(auth);
             if (hlen == 0 || hlen >= host_cap) {
                 return false;
@@ -261,7 +261,7 @@ mf_http_validate_and_resolve_url(const char* url,
         return -1;
     }
     size_t host_len = strlen(host);
-    /* 拒绝末尾带 '.' 的 FQDN 写法：否则与 CURLOPT_URL 传入的原始含点域名在 libcurl DNS 缓存中失配 */
+    /* Reject FQDN with trailing '.': otherwise it mismatches the original dotted hostname passed to CURLOPT_URL in libcurl's DNS cache */
     if (host_len == 0 || host[host_len - 1] == '.') {
         return -1;
     }
@@ -439,8 +439,8 @@ mf_curl_abort_xferinfo_cb(void* clientp,
 /* -------------------------------------------------------------------------- */
 
 /**
- * 从 URL 提取规范化 origin："scheme://host[:port]"（去尾部/，忽略 path/query/fragment）。
- * 失败或省略（NULL/空）返回 NULL（省略 URL 视为与任何配置同源）。
+ * Extract the normalized origin from a URL: "scheme://host[:port]" (strip trailing /, ignore path/query/fragment).
+ * Returns NULL on failure or when omitted (NULL/empty) (omitted URL is treated as same-origin with any config).
  */
 static char
 ascii_lower(char c)
@@ -468,7 +468,7 @@ extract_scheme_is_https(const char* url, bool* is_https_out)
 bool
 mf_http_same_origin(const char* url_a, const char* url_b)
 {
-    /* NULL 或空串表示请求省略 URL，保留复用已保存配置自身 URL 的语义 */
+    /* NULL or empty string means the request omitted the URL, preserving the semantics of reusing the saved config's own URL */
     if (!url_a || !url_a[0] || !url_b || !url_b[0]) {
         return true;
     }
@@ -481,14 +481,14 @@ mf_http_same_origin(const char* url_a, const char* url_b)
     char host_b[256] = {0}, port_b[16] = {0};
     char norm_a[2048];
     char norm_b[2048];
-    /* 规范化大小写方案头以复用 extract_host_and_port */
+    /* Normalize case-insensitive scheme header to reuse extract_host_and_port */
     snprintf(norm_a, sizeof(norm_a), "%s%s", https_a ? "https://" : "http://",
              url_a + (https_a ? 8 : 7));
     snprintf(norm_b, sizeof(norm_b), "%s%s", https_b ? "https://" : "http://",
              url_b + (https_b ? 8 : 7));
     if (!extract_host_and_port(norm_a, host_a, sizeof(host_a), port_a, sizeof(port_a)) ||
         !extract_host_and_port(norm_b, host_b, sizeof(host_b), port_b, sizeof(port_b))) {
-        return false; /* fail-closed: 解析失败或含 @ userinfo 一律视为异源 */
+        return false; /* fail-closed: parse failures or '@' userinfo are always treated as different origin */
     }
     return https_a == https_b && strcmp(host_a, host_b) == 0 && strcmp(port_a, port_b) == 0;
 }
@@ -508,7 +508,7 @@ mf_http_is_local_url(const char* url)
              url + (is_https ? 8 : 7));
     char host[256] = {0}, port[16] = {0};
     if (!extract_host_and_port(norm, host, sizeof(host), port, sizeof(port))) {
-        return false; /* 拒绝含 @ userinfo 或畸形 authority */
+        return false; /* Reject '@' userinfo or malformed authority */
     }
     size_t hlen = strlen(host);
     while (hlen > 0 && host[hlen - 1] == '.') {
@@ -521,7 +521,7 @@ mf_http_is_local_url(const char* url)
     struct in_addr addr;
     if (inet_aton(host, &addr) != 0) {
         uint32_t ip = ntohl(addr.s_addr);
-        /* 拒绝云元数据 169.254.0.0/16：禁止在本地判断中放行 */
+        /* Reject cloud metadata 169.254.0.0/16: never allow it in local checks */
         if ((ip >> 16) == ((169U << 8) | 254U)) {
             return false;
         }

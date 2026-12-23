@@ -337,7 +337,7 @@ export async function localAgentStart(opts: {
   approval?: ApprovalPolicy;
 }): Promise<LocalAgentInitResult> {
   if (!isTauri()) {
-    throw new Error('本地 Coding 工作台仅在 Tauri 桌面端可用');
+    throw new Error('Local Coding workspace is only available in the Tauri desktop app');
   }
   const res = await tauriInvoke<LocalAgentInitResult>('local_agent_start', {
     cwd: opts.cwd || null,
@@ -345,7 +345,7 @@ export async function localAgentStart(opts: {
     approval: opts.approval || null,
   });
   if (!res) {
-    throw new Error('启动本地 pico-agent app-server 失败');
+    throw new Error('Failed to start the local pico-agent app-server');
   }
   return res;
 }
@@ -364,7 +364,7 @@ export async function localAgentRpc<T = Record<string, unknown>>(
 ): Promise<T> {
   const res = await tauriInvoke<T>('local_agent_rpc', { method, params });
   if (res === null) {
-    throw new Error(`RPC 调用失败: ${method}`);
+    throw new Error(`RPC call failed: ${method}`);
   }
   return res;
 }

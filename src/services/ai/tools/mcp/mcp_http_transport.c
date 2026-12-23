@@ -136,7 +136,7 @@ curl_header_cb(char* buffer, size_t size, size_t nitems, void* userdata)
     return total;
 }
 
-/* 判定是否为需要阻止的自定义请求头或含控制字符的 header */
+/* Check whether it is a custom request header or header containing control characters that must be blocked */
 static bool
 is_blocked_custom_header(const char* key, const char* val, bool has_secret_ref)
 {
@@ -163,7 +163,7 @@ is_blocked_custom_header(const char* key, const char* val, bool has_secret_ref)
     return false;
 }
 
-/* 解析 headers_json（形如 {"k":"v",...}）追加到 curl slist */
+/* Parse headers_json (of the form {"k":"v",...}) and append to the curl slist */
 static void
 append_header_json(const char* headers_json, struct curl_slist** headers, bool has_secret_ref)
 {
@@ -177,7 +177,7 @@ append_header_json(const char* headers_json, struct curl_slist** headers, bool h
         }
         return;
     }
-    /* 遍历 object 键值对 */
+    /* Iterate over object key-value pairs */
     size_t n = csilk_json_object_size(obj);
     for (size_t i = 0; i < n; i++) {
         const char*         key = csilk_json_object_key(obj, i);
@@ -199,7 +199,7 @@ append_header_json(const char* headers_json, struct curl_slist** headers, bool h
     csilk_json_free(obj);
 }
 
-/* 发送 JSON-RPC 请求到 MCP HTTP 端点，返回响应体（堆分配） */
+/* Send a JSON-RPC request to the MCP HTTP endpoint and return the response body (heap-allocated) */
 char*
 mf_mcp_http_call(mf_mcp_client_t*    c,
                  const char*         request_json,
@@ -251,9 +251,9 @@ mf_mcp_http_call(mf_mcp_client_t*    c,
         snprintf(hdr, sizeof(hdr), "Mcp-Session-Id: %s", c->session_id);
         headers = curl_slist_append(headers, hdr);
     }
-    /* 用户自定义 headers */
+    /* User custom headers */
     append_header_json(s->headers_json, &headers, s->secret_ref[0] != '\0');
-    /* 凭证：secret_ref 非空时附 Authorization（白名单复核 + CRLF 拦截 + 内存擦除） */
+    /* Credentials: when secret_ref is non-empty attach Authorization (whitelist recheck + CRLF blocking + memory wipe) */
     if (s->secret_ref[0] && mf_mcp_secret_ref_valid(s->secret_ref)) {
         char        tok[512];
         const char* t = config_env_get(s->secret_ref, tok, sizeof(tok), "");
@@ -310,7 +310,7 @@ mf_mcp_http_call(mf_mcp_client_t*    c,
 
     curl_easy_cleanup(curl);
 
-    /* 处理 SSE 数据帧（"data: {...}" 行）：MCP streamable-HTTP 可能返回 text/event-stream */
+    /* Handle SSE data frames ("data: {...}" lines): MCP streamable-HTTP may return text/event-stream */
     csilk_json_t* parsed = csilk_json_parse(chunk.data);
     if (!parsed) {
         parsed = parse_sse_jsonrpc_response(chunk.data);

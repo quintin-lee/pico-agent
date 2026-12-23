@@ -1,7 +1,7 @@
 /**
  * @file loop_env.c
- * @brief AI Runtime loop 环境准备/清理、流式桥接回调、技能 L1 prompt 构建、
- *        消息持久化、trace 结算、终态通知。
+ * @brief AI Runtime loop environment setup/cleanup, streaming bridge callbacks, skill L1 prompt construction,
+ *        message persistence, trace settlement, terminal notification.
  */
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/runtime/loop.h"
@@ -38,7 +38,7 @@ loop_stream_on_text_chunk(const char* chunk, void* user_data)
         return;
     }
     loop_stream_bridge_t* b = (loop_stream_bridge_t*)user_data;
-    /* 客户端已断开：停止累积与转发，保证落库文本 == 用户实际看到的文本 */
+    /* Client already disconnected: stop accumulating and forwarding, ensuring persisted text == text actually seen by the user */
     if (b->cancel_token && *(b->cancel_token)) {
         return;
     }
@@ -103,7 +103,7 @@ loop_stream_on_thinking_chunk(const char* chunk, void* user_data)
 }
 
 /* -------------------------------------------------------------------------- */
-/* HTTP 超时                                                                    */
+/* HTTP timeout                                                                    */
 /* -------------------------------------------------------------------------- */
 
 static int
@@ -123,7 +123,7 @@ loop_ai_http_timeout_ms(void)
 }
 
 /* -------------------------------------------------------------------------- */
-/* 技能 L1 prompt 构建                                                           */
+/* Skill L1 prompt construction                                                           */
 /* -------------------------------------------------------------------------- */
 
 
@@ -165,7 +165,7 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
         return status;
     }
 
-    /* 2. 匹配大模型服务商与模型配置（acquire 快照引用，整个函数期间持有） */
+    /* 2. Match LLM provider and model config (acquire snapshot reference, held for the entire function) */
     env->cfg = ai_config_acquire();
     if (ctx->provider_id[0]) {
         env->prov = ai_config_find_provider(env->cfg, ctx->provider_id);
@@ -223,7 +223,7 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
                                                   ? env->prov->models[0]
                                                   : "default"));
 
-    /* 2.5 解析生效价格 */
+    /* 2.5 Resolve effective price */
     mf_ai_rule_model_prices(env->prov->id,
                             env->model,
                             env->prov->price_input > 0.0 ? &env->prov->price_input : NULL,
@@ -233,7 +233,7 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
     env->eff_price_cached_in =
         env->eff_price_in * mf_ai_rule_cached_input_multiplier(env->model, dname);
 
-    /* 3. 构造 AI 驱动实例 */
+    /* 3. Construct the AI driver instance */
     if (env->prov->base_url[0]) {
         bool allow_local = ai_provider_allow_local(dname);
         bool has_proxy = mf_http_env_has_proxy();
@@ -290,7 +290,7 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
         return status;
     }
 
-    /* 6. 链路追踪初始化 */
+    /* 6. Initialize trace */
     env->trace = ctx->trace;
     if (!env->trace) {
         env->trace = ai_trace_create(ctx->user_id, ctx->session_id);
@@ -384,7 +384,7 @@ loop_cleanup_env(loop_exec_env_t* env)
 }
 
 /* -------------------------------------------------------------------------- */
-/* 消息持久化                                                                   */
+/* Message persistence                                                                   */
 /* -------------------------------------------------------------------------- */
 
 void
@@ -419,7 +419,7 @@ loop_persist_assistant_message(csilk_db_pool_t*              pool,
 }
 
 /* -------------------------------------------------------------------------- */
-/* Trace 结算                                                                   */
+/* Trace settlement                                                                   */
 /* -------------------------------------------------------------------------- */
 
 void
@@ -469,7 +469,7 @@ loop_finalize_trace(ai_trace_t*               trace,
 }
 
 /* -------------------------------------------------------------------------- */
-/* 终态通知                                                                     */
+/* Terminal notification                                                                     */
 /* -------------------------------------------------------------------------- */
 
 void

@@ -12,23 +12,23 @@ extern "C" {
 #define AI_TOOL_MAX_ENUM_VALUES 12
 
 /**
- * @brief 声明式工具参数配置
+ * @brief Declarative tool argument configuration
  */
 typedef struct {
     const char* name;
     const char* type; /* "string", "number", "integer", "boolean", "array", "object" */
     const char* description;
     bool        required;
-    const char* enum_values[AI_TOOL_MAX_ENUM_VALUES]; /* NULL 结尾；首元素为 NULL 表示普通字段 */
+    const char* enum_values[AI_TOOL_MAX_ENUM_VALUES]; /* NULL-terminated; first element NULL means a plain field */
 } ai_tool_param_spec_t;
 
 /**
- * @brief 配置驱动的工具注册声明
+ * @brief Config-driven tool registration declaration
  */
 typedef struct {
     const char*           name;
     const char*           description;
-    const char*           action_type; /* 可选：绑定 confirm_* 的 action_type */
+    const char*           action_type; /* Optional: bound confirm_* action_type */
     ai_permission_level_t permission;
     ai_risk_level_t       risk;
     bool                  is_mutation;
@@ -37,7 +37,7 @@ typedef struct {
     bool                  internal_only;
     ai_tool_validate_fn   validate;
     ai_tool_execute_fn    execute;
-    const char*           raw_schema_json; /* 可选：复杂嵌套 Schema 的 JSON 原文 */
+    const char*           raw_schema_json; /* Optional: raw JSON text of a complex nested Schema */
     size_t                param_count;
     ai_tool_param_spec_t  params[AI_TOOL_MAX_PARAMS];
 } ai_tool_spec_t;
@@ -55,17 +55,17 @@ typedef struct {
     }
 
 /**
- * @brief 根据声明式配置构造 JSON Schema 对象
+ * @brief Construct a JSON Schema object from a declarative config
  */
 csilk_json_t* ai_tool_spec_build_schema(const ai_tool_spec_t* spec);
 
 /**
- * @brief 注册单个声明式工具配置
+ * @brief Register a single declarative tool config
  */
 int ai_tool_register_spec(const ai_tool_spec_t* spec);
 
 /**
- * @brief 批量注册声明式工具配置表
+ * @brief Batch-register a declarative tool config table
  */
 int ai_tool_register_specs(const ai_tool_spec_t* specs, size_t count);
 

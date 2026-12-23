@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* 取 JSON-RPC 请求体的 method 字符串；缺失返回 NULL */
+/* Get the method string from the JSON-RPC request body; NULL if missing */
 static const char*
 mcp_req_method(const csilk_json_t* body)
 {
@@ -25,14 +25,14 @@ mcp_req_method(const csilk_json_t* body)
     return NULL;
 }
 
-/* 取 JSON-RPC 请求体顶层 "id"（JSON 值，可为 number/string/null）；缺失 NULL */
+/* Get top-level "id" of the JSON-RPC body (a JSON value: number/string/null); NULL if missing */
 static const csilk_json_t*
 mcp_req_id(const csilk_json_t* body)
 {
     return csilk_json_get(body, "id");
 }
 
-/* 取 JSON-RPC 请求体 "params" 对象；缺失返回空对象（调用方 free） */
+/* Get the "params" object of the JSON-RPC body; returns an empty object if missing (caller frees) */
 static csilk_json_t*
 mcp_req_params(const csilk_json_t* body)
 {
@@ -40,7 +40,7 @@ mcp_req_params(const csilk_json_t* body)
     return p ? csilk_json_copy(p) : csilk_json_object();
 }
 
-/* 组装 JSON-RPC 成功/错误响应并写出（csilk_json 接管所有权，不 free） */
+/* Assemble and write a JSON-RPC success/error response (ownership transferred to csilk_json, do not free) */
 static void
 mcp_send_response(csilk_ctx_t*        c,
                   const csilk_json_t* id,
@@ -51,8 +51,8 @@ mcp_send_response(csilk_ctx_t*        c,
     csilk_json_t* resp = csilk_json_object();
     csilk_json_add_string(resp, "jsonrpc", "2.0");
     if (id && !csilk_json_is_null(id)) {
-        /* id 指向请求体子树（body 所有）；add_object 会夺取节点所有权，
-           故先深拷贝再入 resp，避免在 body 释放后 use-after-free。 */
+        /* id points into the request body subtree (owned by body); add_object takes ownership of the node,
+           so deep-copy it into resp first to avoid use-after-free after body is released. */
         csilk_json_add_object(resp, "id", csilk_json_copy((csilk_json_t*)id));
     } else {
         csilk_json_add_null(resp, "id");
@@ -68,7 +68,7 @@ mcp_send_response(csilk_ctx_t*        c,
     csilk_json(c, CSILK_STATUS_OK, resp);
 }
 
-/* initialize：回服务器能力声明 */
+/* initialize: reply with server capability declaration */
 static void
 mcp_handle_initialize(csilk_ctx_t* c, const csilk_json_t* body)
 {
@@ -88,7 +88,7 @@ mcp_handle_initialize(csilk_ctx_t* c, const csilk_json_t* body)
     mcp_send_response(c, mcp_req_id(body), result, 0, NULL);
 }
 
-/* 共享 AI 策略评估：拦截未授权或需确认的工具调用并直接发送 -32003 */
+/* Shared AI policy evaluation: intercept unauthorized or confirmation-required tool calls and send -32003 directly */
 static bool
 mcp_check_tool_policy(csilk_ctx_t*        c,
                       const csilk_json_t* body,
@@ -114,7 +114,7 @@ mcp_check_tool_policy(csilk_ctx_t*        c,
     return true;
 }
 
-/* tools/list：枚举内置 ai_tool_t 注册表 */
+/* tools/list: enumerate the built-in ai_tool_t registry */
 static void
 mcp_handle_tools_list(csilk_ctx_t* c, const csilk_json_t* body)
 {
@@ -129,9 +129,9 @@ mcp_handle_tools_list(csilk_ctx_t* c, const csilk_json_t* body)
         csilk_json_add_string(t, "name", defs[i].function.name ? defs[i].function.name : "");
         csilk_json_add_string(
             t, "description", defs[i].function.description ? defs[i].function.description : "");
-        /* inputSchema = 工具的 parameters_schema（csilk_json_t*，经 void* 持有）。
-           该节点属于静态注册表的 schema 子树；add_object 会夺取所有权，
-           故深拷贝入 resp，避免破坏 registry 持有的静态 schema。 */
+        /* inputSchema = the tool's parameters_schema (csilk_json_t*, held via void*).
+           This node belongs to the static registry's schema subtree; add_object takes ownership,
+           so deep-copy it into resp to avoid corrupting the registry's static schema. */
         csilk_json_t* schema = (csilk_json_t*)defs[i].function.parameters_json;
         csilk_json_add_object(
             t, "inputSchema", schema ? csilk_json_copy(schema) : csilk_json_object());
@@ -142,7 +142,7 @@ mcp_handle_tools_list(csilk_ctx_t* c, const csilk_json_t* body)
     mcp_send_response(c, mcp_req_id(body), result, 0, NULL);
 }
 
-/* tools/call：取 params.name/arguments → ai_tools_execute_parsed → 包 content */
+/* tools/call: take params.name/arguments -> ai_tools_execute_parsed -> wrap content */
 static void
 mcp_handle_tools_call(csilk_ctx_t* c, const csilk_json_t* body, int64_t user_id)
 {
@@ -156,13 +156,13 @@ mcp_handle_tools_call(csilk_ctx_t* c, const csilk_json_t* body, int64_t user_id)
         return;
     }
 
-    /* arguments 为 params.arguments（csilk_json_t*，缺省 {}） */
+    /* arguments is params.arguments (csilk_json_t*, defaults to {}) */
     const csilk_json_t* args = csilk_json_get(params, "arguments");
     csilk_json_t* args_json = args ? csilk_json_copy((csilk_json_t*)args) : csilk_json_object();
 
-    /* 在执行前做 schema 校验（与内置 dispatcher 的 step 3 一致）：
-       未知工具或内部专用工具（internal_only）→ -32602 unknown tool；
-       必填/类型不符 → -32602 + 校验器消息。 */
+    /* Perform schema validation before execution (same as built-in dispatcher step 3):
+       unknown tool or internal-only tool (internal_only) -> -32602 unknown tool;
+       missing required/invalid type -> -32602 + validator message. */
     const ai_tool_t* tool = ai_tool_find(name);
     if (!tool || tool->internal_only) {
         csilk_json_free(args_json);
@@ -205,13 +205,13 @@ mcp_handle_tools_call(csilk_ctx_t* c, const csilk_json_t* body, int64_t user_id)
     mcp_send_response(c, mcp_req_id(body), result, 0, NULL);
 }
 
-/* POST /mcp — JSON-RPC 2.0 端点（streamable-HTTP transport） */
+/* POST /mcp - JSON-RPC 2.0 endpoint (streamable-HTTP transport) */
 void
 mcp_endpoint_handler(csilk_ctx_t* c)
 {
     int64_t user_id = jwt_get_user_id(c);
     if (user_id < 0) {
-        /* 未认证：JSON-RPC error -32001（unauthorized），HTTP 仍 200 承载 JSON-RPC 体 */
+        /* Unauthenticated: JSON-RPC error -32001 (unauthorized), HTTP still 200 carrying the JSON-RPC body */
         csilk_json_t* body = mf_bind_json(c);
         mcp_send_response(c, body ? mcp_req_id(body) : NULL, NULL, -32001, "unauthorized");
         csilk_json_free(body);
@@ -235,7 +235,7 @@ mcp_endpoint_handler(csilk_ctx_t* c)
         mcp_handle_initialize(c, body);
     } else if (strncmp(method, "notifications/", 14) == 0 ||
                (mcp_req_id(body) == NULL && strcmp(method, "ping") != 0)) {
-        /* JSON-RPC 2.0 通知帧：服务端不返回错误，正常应答 200 空对象 */
+        /* JSON-RPC 2.0 notification frame: server returns no error, normally replies 200 with empty object */
         csilk_json(c, CSILK_STATUS_OK, csilk_json_object());
     } else if (strcmp(method, "tools/list") == 0) {
         mcp_handle_tools_list(c, body);

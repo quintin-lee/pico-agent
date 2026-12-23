@@ -22,7 +22,7 @@ function CodeBlock({ lang, code }: CodeBlockProps) {
       <div className="md-code-head">
         <span>{lang || 'text'}</span>
         <button type="button" className="md-copy-btn" onClick={() => void onCopy()}>
-          {copied ? '已复制' : '复制'}
+          {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
       <pre>

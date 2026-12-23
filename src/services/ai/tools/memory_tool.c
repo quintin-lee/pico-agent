@@ -108,7 +108,7 @@ serialize_with_privacy(csilk_json_t* obj, ai_privacy_mode_t mode)
         return ai_tool_json_serialize_free(obj);
     }
     csilk_json_t* scrubbed = clone_scrubbed_value(obj);
-    /* scrubbed 借用 obj 的 key 指针（csilk_json_add_* 不深拷 key），必须在 free(obj) 前完成序列化 */
+    /* scrubbed borrows obj's key pointer (csilk_json_add_* does not deep-copy keys), so serialization must complete before free(obj) */
     char* out = ai_tool_json_serialize_free(scrubbed);
     csilk_json_free(obj);
     return out;
@@ -143,7 +143,7 @@ exec_list_user_memories(const ai_tool_t*         tool,
                                &code,
                                msg,
                                sizeof(msg)) != 0) {
-        return ai_tool_json_error(msg[0] ? msg : "查询用户长期记忆失败", code);
+        return ai_tool_json_error(msg[0] ? msg : "Failed to query user long-term memories", code);
     }
 
     ai_privacy_mode_t mode = ai_tool_effective_privacy_mode(ctx);
@@ -196,13 +196,13 @@ exec_save_user_memory(const ai_tool_t* tool, const ai_tool_context_t* ctx, const
     int           code = 0;
     char          msg[256] = {0};
     if (mf_memory_usecase_save(ctx->pool, &cmd, &saved, &code, msg, sizeof(msg)) != 0) {
-        return ai_tool_json_error(msg[0] ? msg : "保存长期记忆失败", code);
+        return ai_tool_json_error(msg[0] ? msg : "Failed to save long-term memory", code);
     }
 
     csilk_json_add_bool(saved, "success", true);
     csilk_json_add_bool(saved, "memory_saved", true);
     csilk_json_add_bool(saved, "undoable", true);
-    csilk_json_add_string(saved, "message", "已记住该偏好，后续对话将自动生效");
+    csilk_json_add_string(saved, "message", "Preference remembered; it will apply automatically in future conversations");
     return serialize_with_privacy(saved, mode);
 }
 
@@ -231,7 +231,7 @@ exec_delete_user_memory(const ai_tool_t*         tool,
                                         &code,
                                         msg,
                                         sizeof(msg)) != 0) {
-            return ai_tool_json_error(msg[0] ? msg : "记忆条目不存在或无权限", code);
+            return ai_tool_json_error(msg[0] ? msg : "Memory entry not found or access denied", code);
         }
     } else if (raw_key && raw_key[0]) {
         if (mf_memory_usecase_delete_by_key_ex(ctx->pool,
@@ -243,10 +243,10 @@ exec_delete_user_memory(const ai_tool_t*         tool,
                                                &code,
                                                msg,
                                                sizeof(msg)) != 0) {
-            return ai_tool_json_error(msg[0] ? msg : "未找到对应的 memory_key", code);
+            return ai_tool_json_error(msg[0] ? msg : "No matching memory_key found", code);
         }
     } else {
-        return ai_tool_json_error("请提供 memory_id 或 memory_key", 1002);
+        return ai_tool_json_error("Please provide memory_id or memory_key", 1002);
     }
 
     csilk_json_t* res = csilk_json_object();
@@ -254,7 +254,7 @@ exec_delete_user_memory(const ai_tool_t*         tool,
     csilk_json_add_bool(res, "memory_deleted", true);
     csilk_json_add_bool(res, "undoable", true);
     csilk_json_add_number(res, "id", (double)mem_id);
-    csilk_json_add_string(res, "message", "已删除该条记忆");
+    csilk_json_add_string(res, "message", "Memory entry deleted");
     if (prev_snapshot) {
         csilk_json_add_object(res, "previous", prev_snapshot);
     }
@@ -464,7 +464,7 @@ exec_search_past_sessions(const ai_tool_t*         tool,
 static const ai_tool_spec_t s_memory_tool_specs[] = {
     {
      .name = "list_user_memories",
-     .description = "查看当前用户已保存的跨会话长期记忆（画像、偏好、规则、事实）",
+     .description = "View the current user's saved cross-session long-term memories (profile, preferences, rules, facts)",
      .permission = AI_PERM_READ,
      .risk = AI_RISK_LOW,
      .execute = exec_list_user_memories,
@@ -472,7 +472,7 @@ static const ai_tool_spec_t s_memory_tool_specs[] = {
      .params =
             {
                 AI_TOOL_PARAM_ENUM("kind",
-                                   "可选分类筛选：profile, preference, rule, fact",
+                                   "Optional category filter: profile, preference, rule, fact",
                                    false,
                                    "profile",
                                    "preference",
@@ -482,8 +482,8 @@ static const ai_tool_spec_t s_memory_tool_specs[] = {
     {
      .name = "save_user_memory",
      .description =
-            "将用户在对话中表达的长期画像、偏好或规则持久化保存；"
-            "同 memory_key 会自动覆盖更新，无需用户点卡片确认，前端会自动显示可撤销轻提示",
+            "Persist long-term profile, preferences or rules expressed by the user during conversation;"
+            "the same memory_key automatically overwrites/updates without requiring card confirmation, and the frontend shows an auto-dismissible undo toast",
      .permission = AI_PERM_WRITE,
      .risk = AI_RISK_LOW,
      .is_mutation = true,
@@ -495,30 +495,30 @@ static const ai_tool_spec_t s_memory_tool_specs[] = {
             {
                 AI_TOOL_PARAM_ENUM(
                     "kind",
-                    "记忆类型：profile(画像), preference(偏好), rule(规则), fact(事实)",
+                    "Memory kind: profile, preference, rule, fact",
                     true,
                     "profile",
                     "preference",
                     "rule",
                     "fact"),
                 AI_TOOL_PARAM_REQ(
-                    "content", "string", "具体规则或偏好内容（简洁明确，不超过 200 字）"),
-                AI_TOOL_PARAM("title", "string", "简短标题"),
+                    "content", "string", "Specific rule or preference content (concise and clear, no more than 200 characters)"),
+                AI_TOOL_PARAM("title", "string", "Short title"),
                 AI_TOOL_PARAM(
                     "memory_key",
                     "string",
-                    "可选幂等键（建议用 profile.*/pref.*/rule.*/fact.*；更新旧记忆时复用已有 key）"),
-                AI_TOOL_PARAM("pinned", "boolean", "是否置顶优先注入，默认 false"),
+                    "Optional idempotency key (recommended profile.*/pref.*/rule.*/fact.*; reuse the existing key when updating an old memory)"),
+                AI_TOOL_PARAM("pinned", "boolean", "Whether to pin for priority injection, default false"),
                 AI_TOOL_PARAM("expires_at",
                               "string",
-                              "可选过期日期（YYYY-MM-DD，仅用于阶段性事实或临时计划）"),
+                              "Optional expiration date (YYYY-MM-DD, only for time-bound facts or temporary plans)"),
                 AI_TOOL_PARAM("linked_entity_id",
                               "integer",
-                              "可选关联业务实体 ID（与 linked_entity_type 配合用于过时检测）"),
+                              "Optional associated business entity ID (used with linked_entity_type for staleness detection)"),
             }, },
     {
      .name = "delete_user_memory",
-     .description = "删除用户明确要求遗忘或作废的长期记忆条目",
+     .description = "Delete a long-term memory entry the user explicitly asked to forget or invalidate",
      .permission = AI_PERM_WRITE,
      .risk = AI_RISK_LOW,
      .is_mutation = true,
@@ -528,12 +528,12 @@ static const ai_tool_spec_t s_memory_tool_specs[] = {
      .param_count = 2,
      .params =
             {
-                AI_TOOL_PARAM("memory_id", "integer", "记忆条目 ID"),
-                AI_TOOL_PARAM("memory_key", "string", "记忆幂等键"),
+                AI_TOOL_PARAM("memory_id", "integer", "Memory entry ID"),
+                AI_TOOL_PARAM("memory_key", "string", "Memory idempotency key"),
             }, },
     {
      .name = "search_past_sessions",
-     .description = "检索历史对话摘要（情景记忆），找回过往讨论过的分析结论、方案测算或决策上下文",
+     .description = "Search historical conversation summaries (episodic memory) to retrieve past analysis conclusions, calculations or decision context",
      .permission = AI_PERM_READ,
      .risk = AI_RISK_LOW,
      .ratio_only_allowed = true,
@@ -541,8 +541,8 @@ static const ai_tool_spec_t s_memory_tool_specs[] = {
      .param_count = 2,
      .params =
             {
-                AI_TOOL_PARAM("query", "string", "检索关键词或主题（留空则返回最近历史摘要）"),
-                AI_TOOL_PARAM("limit", "integer", "返回条数上限（默认 5，最大 15）"),
+                AI_TOOL_PARAM("query", "string", "Search keyword or topic (leave empty to return the most recent summaries)"),
+                AI_TOOL_PARAM("limit", "integer", "Maximum number of results (default 5, max 15)"),
             }, },
 };
 

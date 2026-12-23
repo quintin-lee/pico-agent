@@ -1,12 +1,13 @@
 /**
  * @file rate_limit.c
- * @brief 认证相关敏感接口及 /mcp 端点限流中间件实现
+ * @brief Rate limiting middleware implementation for sensitive auth endpoints and /mcp
  *
- * 采用基于单调时钟 (CLOCK_MONOTONIC) 的按实体（IP+路径 / 用户或未认证 IP）
- * 聚合分桶滑动窗口算法：
- *  - 单一攻击源的高频洪泛仅占用 1 个分桶，避免固定事件环形缓冲区被大量事件刷满覆盖；
- *  - 淘汰时优先清理已过期的陈旧分桶，表满时优先淘汰最低频/最久未活跃的低风险分桶，
- *    保护活跃高危限流状态不被驱逐。
+ * Uses a monotonic-clock (CLOCK_MONOTONIC) per-entity (IP+path / user or unauthenticated IP)
+ * bucketed sliding window algorithm:
+ *  - High-frequency flooding from a single attack source uses only 1 bucket, preventing a fixed event ring buffer
+ *    from being flushed/overwritten by large event volumes;
+ *  - Eviction first clears expired stale buckets; when the table is full, prefers evicting the lowest-frequency /
+ *    least-recently-active low-risk bucket, protecting active high-risk rate-limit state from eviction.
  */
 
 #include "middlewares/rate_limit.h"
@@ -97,10 +98,10 @@ rate_limit_effective_ip(csilk_ctx_t* c, char* out, size_t out_cap)
         snprintf(out, out_cap, "unknown");
         return;
     }
-    /* 未开启 TRUST_PROXY 时，临时屏蔽 X-Forwarded-For / X-Real-IP 请求头，
-     * 使原版 csilk v1.2.0 的 csilk_ctx_get_client_ip(c) 退回到底层 TCP socket 对端真实 IP；
-     * 开启 TRUST_PROXY 时，优先信任可信反代设置的 X-Real-IP 或最右一跳 X-Forwarded-For，
-     * 防止客户端伪造最左侧 X-Forwarded-For 绕过限流。 */
+    /* When TRUST_PROXY is off, temporarily mask X-Forwarded-For / X-Real-IP headers,
+     * so csilk v1.2.0's csilk_ctx_get_client_ip(c) falls back to the real peer IP of the underlying TCP socket;
+     * when TRUST_PROXY is on, prefer X-Real-IP or the rightmost hop of X-Forwarded-For set by a trusted reverse proxy,
+     * preventing clients from forging the leftmost X-Forwarded-For to bypass rate limits. */
     bool trust_proxy = rate_limit_trust_proxy();
     if (trust_proxy) {
         const char* xreal = csilk_ctx_get_header(c, "X-Real-IP");
@@ -158,7 +159,7 @@ typedef struct {
     bool    active;
     char    path[64];
     char    ip[64];
-    int64_t ts[RATE_LIMIT_MAX_REQS]; /**< 精确滑动窗口时间戳槽位 */
+    int64_t ts[RATE_LIMIT_MAX_REQS]; /**< precise sliding-window timestamp slot */
     int     head;
     int     count;
     int64_t last_seen;
@@ -241,7 +242,7 @@ auth_find_or_alloc_bucket(const char* limit_path, const char* safe_ip, int64_t n
             return b;
         }
 
-        /* 若表满，优先淘汰未达限流阈值且计数最低、最久未活跃的分桶，保留活跃封禁态 */
+        /* If the table is full, prefer evicting buckets below the rate-limit threshold with the lowest count and least recent activity, preserving active ban state */
         auth_bucket_t* v = &auth_buckets[victim_idx];
         if (!v->active) {
             victim_idx = i;
@@ -299,7 +300,7 @@ rate_limit_auth_middleware(csilk_ctx_t* c)
         pthread_mutex_unlock(&g_rate_limit_mutex);
         csilk_json_t* resp = csilk_json_object();
         csilk_json_add_number(resp, "code", 1004);
-        csilk_json_add_string(resp, "message", "请求过于频繁，请稍后再试");
+        csilk_json_add_string(resp, "message", "Too many requests, please retry later");
         csilk_ctx_set_header(c, "Retry-After", "60");
         csilk_json(c, CSILK_STATUS_TOO_MANY_REQUESTS, resp);
         csilk_abort(c);
@@ -315,18 +316,18 @@ rate_limit_auth_middleware(csilk_ctx_t* c)
 }
 
 /* ================================================================== */
-/* /mcp 每用户 & 未认证 IP 限流（按实体分桶滑动子窗口，防洪水驱逐）  */
+/* /mcp per-user & unauthenticated IP rate limiting (per-entity bucketed sliding sub-window, flood-eviction resistant)  */
 /* ================================================================== */
 
 #define MCP_RATE_MAX_PER_MIN 120
 #define MCP_UNAUTH_RATE_MAX_PER_MIN 30
 #define MCP_BUCKET_CAP 1024
 #define MCP_SUB_SLOTS 6
-#define MCP_SLOT_SEC 10 /* 6 * 10s = 60s 滑动时间窗口 */
+#define MCP_SLOT_SEC 10 /* 6 * 10s = 60s sliding time window */
 
 typedef struct {
     bool     active;
-    int64_t  user_id; /**< >0 为已认证用户，0 为未认证 IP 请求 */
+    int64_t  user_id; /**< >0 for authenticated user, 0 for unauthenticated IP request */
     char     ip[64];
     int64_t  slot_epoch[MCP_SUB_SLOTS];
     uint32_t slot_count[MCP_SUB_SLOTS];

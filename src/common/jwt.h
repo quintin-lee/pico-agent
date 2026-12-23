@@ -2,87 +2,87 @@
 
 /**
  * @file jwt.h
- * @brief JWT 令牌生成与用户信息提取工具接口
+ * @brief JWT token generation and user info extraction utility interface
  *
- * 提供基于环境变量 PICO_AGENT_JWT_SECRET 的 HS256 JWT Token 签发，
- * 以及从已认证请求上下文中提取 user_id 的快捷函数。
+ * Provides HS256 JWT issuance based on the PICO_AGENT_JWT_SECRET environment variable,
+ * and a shortcut to extract user_id from an authenticated request context.
  */
 
 #include "csilk/csilk.h"
 #include "csilk/middleware/jwt.h"
 
-/** 默认 Web/PC 端 Access Token 有效期：24 小时（86400 秒） */
+/** Default Web/PC Access Token lifetime: 24 hours (86400 seconds) */
 #define MF_JWT_DEFAULT_TTL_SEC 86400
 
-/** 移动端指纹/生物识别 Refresh Token 有效期：30 天（2592000 秒） */
+/** Mobile fingerprint/biometric Refresh Token lifetime: 30 days (2592000 seconds) */
 #define MF_MOBILE_REFRESH_TTL_SEC 2592000
 
 /**
- * @brief 为指定用户与版本号生成已签名的 JWT 认证令牌（默认 24 小时有效）
+ * @brief Generate a signed JWT auth token for a user and version (default 24h lifetime)
  *
- * 构建包含 sub (用户ID)、iat (签发时间戳)、exp (过期时间戳)、以及 v (Token版本号，用于批量失效控制)
- * 的 JSON 载荷，使用环境变量 PICO_AGENT_JWT_SECRET 通过 HS256 算法生成 JWT 字符串。
+ * Builds a JSON payload containing sub (user ID), iat (issued-at timestamp), exp (expiration timestamp)
+ * and v (token version for bulk invalidation), and signs it with HS256 using the PICO_AGENT_JWT_SECRET environment variable.
  *
- * @param[in,out] c csilk HTTP 上下文指针，不可为 NULL
- * @param[in] user_id 目标用户主键 ID
- * @param[in] token_version 当前用户的 Token 版本号（来自 users.token_version）
+ * @param[in,out] c csilk HTTP context pointer, must not be NULL
+ * @param[in] user_id target user primary key ID
+ * @param[in] token_version current user's token version (from users.token_version)
  *
- * @return char* 堆分配的 JWT 字符串；若密钥未配置或生成失败则返回 NULL
+ * @return char* heap-allocated JWT string, or NULL if the secret is unset or generation fails
  *
- * @note 内存所有权：返回的字符串由堆内存分配，调用方在不需要时必须调用 free() 释放。
- * @note 线程安全性：线程安全（依赖环境变量只读访问与 csilk 加密库）。
+ * @note Memory ownership: returned string is heap-allocated and must be freed by the caller with free().
+ * @note Thread safety: thread-safe (relies on read-only env access and csilk crypto library).
  */
 char* jwt_generate_token(csilk_ctx_t* c, int64_t user_id, int token_version);
 
 /**
- * @brief 为指定用户与版本号生成指定有效期的 JWT 认证令牌
+ * @brief Generate a JWT auth token with a specified lifetime for a user and version
  *
- * @param[in,out] c csilk HTTP 上下文指针，可为 NULL
- * @param[in] user_id 目标用户主键 ID
- * @param[in] token_version 当前用户的 Token 版本号
- * @param[in] expire_sec 有效期秒数（<=0 时回退为 MF_JWT_DEFAULT_TTL_SEC）
+ * @param[in,out] c csilk HTTP context pointer, may be NULL
+ * @param[in] user_id target user primary key ID
+ * @param[in] token_version current user's token version
+ * @param[in] expire_sec lifetime in seconds (<=0 falls back to MF_JWT_DEFAULT_TTL_SEC)
  *
- * @return char* 堆分配的 JWT 字符串，调用方需 free()
+ * @return char* heap-allocated JWT string, caller must free()
  */
 char*
 jwt_generate_token_with_ttl(csilk_ctx_t* c, int64_t user_id, int token_version, int expire_sec);
 
 /**
- * @brief 生成 2FA 临时受限 JWT 令牌 (type: "2fa_pending")
+ * @brief Generate a restricted 2FA pending JWT (type: "2fa_pending")
  *
- * 仅用于 2FA 验证登录接口 (/api/auth/2fa/verify-login)，有效期短 (默认300秒)，
- * jwt_middleware 将对所有业务路由拦截拒绝该类型令牌。
+ * Only used by the 2FA verify-login endpoint (/api/auth/2fa/verify-login), with a short lifetime (default 300s);
+ * jwt_middleware rejects this token type on all business routes.
  *
- * @param[in,out] c csilk HTTP 上下文指针，可为 NULL
- * @param[in] user_id 目标用户主键 ID
- * @param[in] token_version 当前用户的 Token 版本号
- * @param[in] expire_sec 有效期秒数（<=0 默认为 300）
+ * @param[in,out] c csilk HTTP context pointer, may be NULL
+ * @param[in] user_id target user primary key ID
+ * @param[in] token_version current user's token version
+ * @param[in] expire_sec lifetime in seconds (<=0 defaults to 300)
  *
- * @return char* 堆分配的 JWT 字符串，调用方需 free()
+ * @return char* heap-allocated JWT string, caller must free()
  */
 char* jwt_generate_temp_token(csilk_ctx_t* c, int64_t user_id, int token_version, int expire_sec);
 
 /**
- * @brief 生成 IM 机器人绑定码 JWT (type: "im_bind")
+ * @brief Generate an IM bot binding-code JWT (type: "im_bind")
  *
- * 仅用于 IM 网关 (QQ / 微信个人号) 回调 /api/im/:platform/{bind,chat}。
- * 有效期短 (默认300秒)，jwt_middleware 仅放行该类型令牌访问 /api/im/ 路径，
- * 无法访问其他业务端点。
+ * Only used by IM gateways (QQ / personal WeChat) callbacks /api/im/:platform/{bind,chat}.
+ * Short lifetime (default 300s); jwt_middleware only allows this token type on /api/im/ paths,
+ * and it cannot access other business endpoints.
  *
- * @param[in,out] c csilk HTTP 上下文指针，可为 NULL
- * @param user_id 目标用户 ID
- * @param token_version 用户 Token 版本号
- * @param expire_sec 有效期秒数（<=0 默认为 300）
+ * @param[in,out] c csilk HTTP context pointer, may be NULL
+ * @param user_id target user ID
+ * @param token_version user's token version
+ * @param expire_sec lifetime in seconds (<=0 defaults to 300)
  *
- * @return char* 堆分配的 JWT 字符串，调用方需 free()
+ * @return char* heap-allocated JWT string, caller must free()
  */
 char*
 jwt_generate_im_bind_token(csilk_ctx_t* c, int64_t user_id, int token_version, int expire_sec);
 
 /**
- * @brief 生成绑定到指定 (platform, im_user_id) 的 IM 对话长效 JWT (type: "im_chat")
+ * @brief Generate a long-lived IM chat JWT bound to (platform, im_user_id) (type: "im_chat")
  *
- * 仅放行 /api/im/<platform>/chat 与 /api/im/tasks/<id>，禁止访问 /bind 与管理接口。
+ * Only allows /api/im/<platform>/chat and /api/im/tasks/<id>; forbids /bind and admin endpoints.
  */
 char* jwt_generate_im_chat_token(csilk_ctx_t* c,
                                  int64_t      user_id,
@@ -92,16 +92,16 @@ char* jwt_generate_im_chat_token(csilk_ctx_t* c,
                                  int          expire_sec);
 
 /**
- * @brief 从请求上下文中提取已由 jwt_middleware 校验并挂载的用户 ID
+ * @brief Extract the user ID already validated and attached by jwt_middleware from the request context
  *
- * 从上下文属性 "jwt_payload" 中安全读取 "sub" 声明，且不会销毁或消耗该载荷指针。
+ * Safely reads the "sub" claim from context attribute "jwt_payload" without destroying or consuming the payload pointer.
  *
- * @param[in,out] c csilk HTTP 上下文指针，不可为 NULL
+ * @param[in,out] c csilk HTTP context pointer, must not be NULL
  *
- * @return int64_t 提取的用户 ID
- * @retval >0 用户主键 ID
- * @retval -1 上下文中无 jwt_payload 载荷或用户未通过鉴权
+ * @return int64_t extracted user ID
+ * @retval >0 user primary key ID
+ * @retval -1 no jwt_payload in context or user not authenticated
  *
- * @note 线程安全性：线程安全，仅读取当前请求上下文。
+ * @note Thread safety: thread-safe; reads only the current request context.
  */
 int64_t jwt_get_user_id(csilk_ctx_t* c);

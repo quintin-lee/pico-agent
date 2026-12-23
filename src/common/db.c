@@ -1,9 +1,9 @@
 /**
  * @file db.c
- * @brief 数据库连接池生命周期、迁移执行及驱动适配实现
+ * @brief Database connection pool lifecycle, migration execution and driver adaptation implementation
  *
- * 实现了 SQLite / PostgreSQL 连接池的创建、运行期 WAL 优化设置、
- * 数据库多版本热迁移（Schema Migration 与数据回填）、以及全局连接池单例维护。
+ * Implements SQLite / PostgreSQL connection pool creation, runtime WAL optimization,
+ * multi-version hot database migrations (schema migration and data backfill), and global connection pool singleton maintenance.
  */
 #include "common/db_params.h"
 
@@ -26,36 +26,36 @@
 #endif
 
 /**
- * @brief 内部静态变量：全局数据库连接池单例
+ * @brief Internal static variable: global database connection pool singleton
  */
 static csilk_db_pool_t* g_pool = NULL;
 
 /**
- * @brief 内部静态变量：当前运行的数据库是否为 PostgreSQL (1: PG, 0: SQLite)
+ * @brief Internal static variable: whether the current running database is PostgreSQL (1: PG, 0: SQLite)
  */
 static int g_is_postgres = 0;
 
 /**
- * @brief PostgreSQL 连接池的连接数（csilk#6 多连接池）
+ * @brief Connection count for the PostgreSQL connection pool (csilk#6 multi-pool)
  *
- * csilk_db_pool_new() 等价于 max_conns=1：所有 csilk_db_with_conn() /
- * acquire() 调用者都只能拿到同一条连接，跨线程时被 mutex 串行化。
- * 对 PostgreSQL 请求显式多连接池，使不同线程可各持一条连接。
+ * csilk_db_pool_new() is equivalent to max_conns=1: all csilk_db_with_conn() /
+ * acquire() callers get the same connection, serialized by a mutex across threads.
+ * Request multiple pools explicitly for PostgreSQL so different threads can each hold a connection.
  *
- * 不对 SQLite 启用：文件级写锁本就串行，多连接只在只读时有收益，
- * 且 ":memory:" DSN 下每条连接是彼此独立的库。
+ * Not enabled for SQLite: file-level write locks are already serialized, multiple connections only help for reads,
+ * and with a ":memory:" DSN each connection is an independent database.
  *
- * 注意：这条池解决的是「csilk 公共 API 之间的并发」；当前每个 HTTP 请求
- * 仍由同一 worker 线程串行执行 usecase，故并发收益要到请求级并发或
- * 工具级并行（AI runtime 的 pthread worker）真正触库时才体现。
+ * Note: this pool addresses 'concurrency between csilk common APIs'; each HTTP request currently
+ * runs its usecase serially on the same worker thread, so concurrency benefits only materialize when
+ * request-level concurrency or tool-level parallelism (AI runtime pthread workers) actually hits the DB.
  */
 #define MF_DB_DEFAULT_POOL_CONNS 8
 
 /**
- * @brief 初始化全局数据库连接池
+ * @brief Initialize the global database connection pool
  *
- * @param[out] out_pool 接收连接池指针的地址
- * @return int 0 成功，-1 失败
+ * @param[out] out_pool address to receive the connection pool pointer
+ * @return int 0 on success, -1 on failure
  */
 void
 db_redact_dsn(const char* dsn, char* out, size_t out_sz)
@@ -72,7 +72,7 @@ db_redact_dsn(const char* dsn, char* out, size_t out_sz)
     size_t i = 0;
     size_t n = strlen(dsn);
 
-    /* URL 形式 (postgres://user:pass@host/db 或 postgresql://user:pass@host/db) */
+    /* URL form (postgres://user:pass@host/db or postgresql://user:pass@host/db) */
     const char* scheme = strstr(dsn, "://");
     if (scheme) {
         size_t auth_start = (size_t)(scheme - dsn) + 3;
@@ -82,7 +82,7 @@ db_redact_dsn(const char* dsn, char* out, size_t out_sz)
             at_pos++;
         }
         if (at_pos < n && dsn[at_pos] == '@') {
-            /* 取最前面的 ':' 作为 user:pass 分隔符 */
+            /* Take the first ':' as the user:pass separator */
             size_t colon = auth_start;
             while (colon < at_pos && dsn[colon] != ':') {
                 colon++;
@@ -101,7 +101,7 @@ db_redact_dsn(const char* dsn, char* out, size_t out_sz)
         }
     }
 
-    /* 逐字符扫描 libpq key=value 或 URL query 中的 password=... */
+    /* Scan character by character for password=... in libpq key=value or URL query */
     while (i < n && wi + 1 < out_sz) {
         bool at_boundary = (i == 0 || isspace((unsigned char)dsn[i - 1]) || dsn[i - 1] == '?' ||
                             dsn[i - 1] == '&');
@@ -152,10 +152,11 @@ db_init(csilk_db_pool_t** out_pool)
     csilk_db_init();
 
     /*
-     * 数据库配置完全由环境变量提供 (PICO_AGENT_DB_DRIVER / PICO_AGENT_DB_DSN)。
-     * 历史上曾支持从 config/db.json 读取 setup 写入的 driver/dsn，但会引发
-     * 容器部署时 env 与残留文件优先级冲突 (已初始化的 PG 部署被误判为未初始化)。
-     * 现移除 db.json 读取路径，env 是唯一权威来源；db.json 不再被读写。
+     * Database configuration is supplied entirely by environment variables (PICO_AGENT_DB_DRIVER / PICO_AGENT_DB_DSN).
+     * Historically driver/dsn written to config/db.json by setup were also read, but that caused
+     * precedence conflicts between env and stale files in container deployments (initialized PG deployments
+     * were misdetected as uninitialized). The db.json read path is now removed; env is the sole authoritative source
+     * and db.json is no longer read or written.
      */
     char        drv_buf[64] = {0};
     char        dsn_buf[512] = {0};
@@ -217,7 +218,7 @@ db_init(csilk_db_pool_t** out_pool)
         csilk_db_exec(g_pool,
                       "UPDATE ai_traces SET temperature = 0.0 WHERE typeof(temperature) = 'text';");
 
-        /* 可观测性：打印实际链接的 SQLite 库版本；RETURNING 语法要求 3.35+ */
+        /* Observability: log the actual linked SQLite library version; RETURNING syntax requires 3.35+ */
         CSILK_LOG_I("SQLite version: %s (min required 3.35 for RETURNING; "
                     "older versions will fail on repository files using RETURNING)",
                     sqlite3_libversion());
@@ -305,10 +306,10 @@ db_reconcile_known_migration_checksums(csilk_db_pool_t* pool, const char* dialec
 }
 
 /**
- * @brief 执行数据库迁移（通过正式版本化迁移引擎）
+ * @brief Execute database migrations (via the formal versioned migration engine)
  *
- * @param[in] pool 数据库连接池指针
- * @return int 0 成功，-1 失败
+ * @param[in] pool database connection pool pointer
+ * @return int 0 on success, -1 on failure
  */
 int
 db_run_migrations(csilk_db_pool_t* pool)
@@ -368,7 +369,7 @@ db_heal_migration_checksums(csilk_db_pool_t* pool)
         "SELECT version, name, checksum FROM schema_migrations WHERE version >= 1 "
         "ORDER BY version;");
     if (!rows) {
-        /* 全新库还没有 schema_migrations：无需自愈，交给正常迁移流程。 */
+        /* A brand-new database has no schema_migrations yet: no self-healing needed, leave it to the normal migration flow. */
         printf(
             "[db-wait] schema_migrations unavailable (fresh database); skipping checksum heal.\n");
         free(items);
@@ -441,9 +442,9 @@ db_heal_migration_checksums(csilk_db_pool_t* pool)
 }
 
 /**
- * @brief 获取全局连接池实例指针
+ * @brief Get the global connection pool instance pointer
  *
- * @return csilk_db_pool_t* 连接池指针
+ * @return csilk_db_pool_t* connection pool pointer
  */
 csilk_db_pool_t*
 db_get_pool(void)
@@ -452,9 +453,9 @@ db_get_pool(void)
 }
 
 /**
- * @brief 返回当前是否为 PostgreSQL 数据库模式
+ * @brief Return whether the current database is in PostgreSQL mode
  *
- * @return int 1 为 PG，0 为 SQLite
+ * @return int 1 for PG, 0 for SQLite
  */
 int
 db_is_postgres(void)

@@ -48,7 +48,7 @@ api_ai_memories_vector_test_handler(csilk_ctx_t* c)
         return;
     }
     if (!auth_usecase_is_instance_admin(db_get_pool(), user_id)) {
-        respond_error(c, 1004, "仅实例管理员可测试向量服务配置");
+        respond_error(c, 1004, "Only the instance administrator may test vector service config");
         return;
     }
     csilk_json_t* body = mf_bind_json(c);
@@ -92,7 +92,7 @@ api_ai_memories_vector_reset_collection_handler(csilk_ctx_t* c)
         return;
     }
     if (!auth_usecase_is_instance_admin(db_get_pool(), user_id)) {
-        respond_error(c, 1004, "仅实例管理员可重建向量集合");
+        respond_error(c, 1004, "Only the instance administrator may rebuild the vector collection");
         return;
     }
     csilk_json_t* resp = NULL;
@@ -115,7 +115,7 @@ handle_memory_id_transition(csilk_ctx_t* c, bool is_approve)
     }
     int64_t mem_id = mf_ai_mem_parse_id_strict(csilk_ctx_get_param(c, "id"));
     if (mem_id <= 0) {
-        respond_bad_request(c, "无效的记忆 ID");
+        respond_bad_request(c, "Invalid memory ID");
         return;
     }
     csilk_json_t* resp = NULL;
@@ -153,7 +153,7 @@ api_ai_memories_batch_handler(csilk_ctx_t* c)
     }
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
     const csilk_json_t* ids = csilk_json_get(body, "ids");
@@ -210,7 +210,7 @@ api_ai_memories_import_handler(csilk_ctx_t* c)
     }
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
     const csilk_json_t* arr = csilk_json_is_array(body) ? body : csilk_json_get(body, "memories");
@@ -238,7 +238,7 @@ api_ai_memories_distill_handler(csilk_ctx_t* c)
     }
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_bad_request(c, "请求体必须为 JSON");
+        respond_bad_request(c, "Request body must be JSON");
         return;
     }
     int64_t       sid = db_get_int(body, "session_id");

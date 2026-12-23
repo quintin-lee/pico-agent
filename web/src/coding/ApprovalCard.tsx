@@ -23,9 +23,9 @@ export function ApprovalCard({ request, busy = false, onRespond }: ApprovalCardP
   const [feedback, setFeedback] = useState('');
 
   return (
-    <div className="approval-card" role="alertdialog" aria-label="工具执行审批">
+    <div className="approval-card" role="alertdialog" aria-label="Tool execution approval">
       <div className="approval-head">
-        <span className="approval-badge">需要审批</span>
+        <span className="approval-badge">Approval required</span>
         <strong>{request.tool_name}</strong>
         <span className="muted">{request.reason || request.summary}</span>
       </div>
@@ -35,16 +35,16 @@ export function ApprovalCard({ request, busy = false, onRespond }: ApprovalCardP
         </pre>
       )}
       {request.path && (
-        <div className="approval-path muted-mono">目标文件：{request.path}</div>
+        <div className="approval-path muted-mono">Target file: {request.path}</div>
       )}
       {request.diff_preview && (
-        <DiffViewer diff={request.diff_preview} title="变更预览" defaultOpen />
+        <DiffViewer diff={request.diff_preview} title="Change preview" defaultOpen />
       )}
       <div className="approval-actions">
         <input
           type="text"
           className="approval-feedback"
-          placeholder="拒绝时可选填反馈意见…"
+          placeholder="Optional feedback when rejecting…"
           value={feedback}
           disabled={busy}
           onChange={(e) => setFeedback(e.target.value)}
@@ -55,7 +55,7 @@ export function ApprovalCard({ request, busy = false, onRespond }: ApprovalCardP
           disabled={busy}
           onClick={() => onRespond('allow_once', '')}
         >
-          允许一次
+           Allow once
         </button>
         <button
           type="button"
@@ -63,7 +63,7 @@ export function ApprovalCard({ request, busy = false, onRespond }: ApprovalCardP
           disabled={busy}
           onClick={() => onRespond('allow_session', '')}
         >
-          本会话允许同类
+           Allow similar for this session
         </button>
         <button
           type="button"
@@ -71,7 +71,7 @@ export function ApprovalCard({ request, busy = false, onRespond }: ApprovalCardP
           disabled={busy}
           onClick={() => onRespond('deny', feedback.trim())}
         >
-          拒绝
+           Deny
         </button>
       </div>
     </div>

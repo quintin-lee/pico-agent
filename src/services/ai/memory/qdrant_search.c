@@ -137,12 +137,12 @@ qdrant_search_filtered(const ai_vector_config_t* cfg,
     csilk_json_t* must = csilk_json_array();
     csilk_json_t* must_not = csilk_json_array();
 
-    /* 强租户隔离与仅检索 active 条目，排除情景摘要点 */
+    /* Strong tenant isolation and retrieval of active entries only, excluding episodic summary points */
     qdrant_append_match_int(must, "user_id", user_id);
     qdrant_append_match_str(must, "status", "active");
     qdrant_append_match_str(must_not, "doc_type", "session_summary");
 
-    /* 过滤已过期记忆（兼容无 expires_ts 字段的旧点、0 表示永不过期、以及 >= 当前时间） */
+    /* Filter out expired memories (compatible with legacy points lacking expires_ts; 0 means never expires; >= current time) */
     {
         csilk_json_t* c_exp = csilk_json_object();
         csilk_json_t* exp_should = csilk_json_array();

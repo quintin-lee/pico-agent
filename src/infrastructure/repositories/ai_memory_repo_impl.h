@@ -1,6 +1,6 @@
 /**
  * @file ai_memory_repo_impl.h
- * @brief AI 长期记忆与向量同步 Outbox 仓储接口
+ * @brief AI long-term memory and vector sync Outbox repository interface
  */
 #pragma once
 #include "common/pool_fwd.h"
@@ -15,13 +15,13 @@ extern "C" {
 #endif
 
 /**
- * @brief 列出用户记忆条目（按 pinned DESC, updated_at DESC, id DESC 排序）
+ * @brief List a user's memory entries (ordered by pinned DESC, updated_at DESC, id DESC)
  */
 csilk_json_t* mf_ai_memory_repo_list(
     csilk_db_pool_t* pool, int64_t user_id, bool include_disabled, const char* kind_filter);
 
 /**
- * @brief 扩展列出用户记忆条目（支持状态、来源、过期过滤）
+ * @brief Extended listing of a user's memory entries (supports status, source and expiry filters)
  */
 csilk_json_t* mf_ai_memory_repo_list_ex(csilk_db_pool_t* pool,
                                         int64_t          user_id,
@@ -32,19 +32,19 @@ csilk_json_t* mf_ai_memory_repo_list_ex(csilk_db_pool_t* pool,
                                         const char*      source_filter);
 
 /**
- * @brief 按 ID 查询单条记忆（校验 user_id 归属）
+ * @brief Query a single memory by ID (validating user_id ownership)
  */
 csilk_json_t* mf_ai_memory_repo_get(csilk_db_pool_t* pool, int64_t user_id, int64_t id);
 
 /**
- * @brief 按 (user_id, memory_key) 查询单条记忆
+ * @brief Query a single memory by (user_id, memory_key)
  */
 csilk_json_t* mf_ai_memory_repo_find_by_key(csilk_db_pool_t* pool,
                                             int64_t          user_id,
                                             const char*      memory_key);
 
 /**
- * @brief 创建或按 (user_id, memory_key) 幂等覆盖更新记忆
+ * @brief Create or idempotently overwrite a memory by (user_id, memory_key)
  */
 int mf_ai_memory_repo_upsert(csilk_db_pool_t* pool,
                              int64_t          user_id,
@@ -58,7 +58,7 @@ int mf_ai_memory_repo_upsert(csilk_db_pool_t* pool,
                              int64_t*         out_id);
 
 /**
- * @brief 扩展 Upsert（支持生命周期字段及 pinned < 0 时在冲突更新时保留原值）
+ * @brief Extended upsert (supports lifecycle fields and preserving original value on conflict when pinned < 0)
  */
 int mf_ai_memory_repo_upsert_ex(csilk_db_pool_t* pool,
                                 int64_t          user_id,
@@ -76,7 +76,7 @@ int mf_ai_memory_repo_upsert_ex(csilk_db_pool_t* pool,
                                 int64_t*         out_id);
 
 /**
- * @brief 按 ID 部分或全量更新已有记忆（NULL 参数保持原值，pinned/enabled < 0 保持原值）
+ * @brief Partially or fully update an existing memory by ID (NULL params keep original values, pinned/enabled < 0 keeps original)
  */
 int mf_ai_memory_repo_update(csilk_db_pool_t* pool,
                              int64_t          user_id,
@@ -88,7 +88,7 @@ int mf_ai_memory_repo_update(csilk_db_pool_t* pool,
                              int              enabled);
 
 /**
- * @brief 扩展更新已有记忆（支持锁定、状态、过期时间）
+ * @brief Extended update of an existing memory (supports locking, status and expiry time)
  */
 int mf_ai_memory_repo_update_ex(csilk_db_pool_t* pool,
                                 int64_t          user_id,
@@ -104,12 +104,12 @@ int mf_ai_memory_repo_update_ex(csilk_db_pool_t* pool,
                                 bool             clear_expires_at);
 
 /**
- * @brief 按 ID 删除记忆
+ * @brief Delete a memory by ID
  */
 int mf_ai_memory_repo_delete(csilk_db_pool_t* pool, int64_t user_id, int64_t id);
 
 /**
- * @brief 按 (user_id, memory_key) 删除记忆
+ * @brief Delete a memory by (user_id, memory_key)
  */
 int mf_ai_memory_repo_delete_by_key(csilk_db_pool_t* pool,
                                     int64_t          user_id,
@@ -117,22 +117,22 @@ int mf_ai_memory_repo_delete_by_key(csilk_db_pool_t* pool,
                                     int64_t*         out_deleted_id);
 
 /**
- * @brief 统计用户未归档记忆总条数
+ * @brief Count a user's total unarchived memories
  */
 int64_t mf_ai_memory_repo_count(csilk_db_pool_t* pool, int64_t user_id);
 
 /**
- * @brief 批量累加注入命中次数与最近命中时间
+ * @brief Batch-increment injection hit count and last hit timestamp
  */
 int mf_ai_memory_repo_record_hits(csilk_db_pool_t* pool, int64_t user_id, const int64_t* ids, size_t count);
 
 /**
- * @brief 更新记忆条目的最近向量化模型与维度
+ * @brief Update a memory entry's last vectorization model and dimension
  */
 int mf_ai_memory_repo_mark_embedded(csilk_db_pool_t* pool, int64_t memory_id, const char* model, int dim);
 
 /**
- * @brief 查询用户记忆向量索引统计（总启用数、已向量化数、待同步 Outbox 数）
+ * @brief Query vector index statistics for a user's memories (total enabled, vectorized, pending Outbox)
  */
 int mf_ai_memory_repo_vector_stats(csilk_db_pool_t*    pool,
                                    int64_t  user_id,
@@ -156,7 +156,7 @@ int mf_ai_memory_repo_archive_expired_for_user(
     csilk_db_pool_t* pool, int64_t user_id, int64_t* out_mem_ids, size_t max_rows, size_t* out_cnt);
 
 /**
- * @brief 统计用户各生命周期状态（active / candidate / archived）的记忆条数
+ * @brief Count a user's memories by lifecycle status (active / candidate / archived)
  */
 int mf_ai_memory_repo_status_counts(csilk_db_pool_t*    pool,
                                     int64_t  user_id,
@@ -165,7 +165,7 @@ int mf_ai_memory_repo_status_counts(csilk_db_pool_t*    pool,
                                     int64_t* out_archived);
 
 /**
- * @brief 更新记忆条目的关联业务实体及失效原因标记
+ * @brief Update a memory entry's associated business entity and invalidation reason flag
  */
 int mf_ai_memory_repo_update_link_stale(csilk_db_pool_t*       pool,
                                         int64_t     user_id,
@@ -177,28 +177,28 @@ int mf_ai_memory_repo_update_link_stale(csilk_db_pool_t*       pool,
                                         const char* stale_reason);
 
 /**
- * @brief 写入一条向量同步 Outbox 任务（op: upsert / delete / purge_user）
+ * @brief Enqueue a vector sync Outbox task (op: upsert / delete / purge_user)
  */
 int mf_ai_memory_outbox_enqueue(
     csilk_db_pool_t* pool, int64_t user_id, int64_t memory_id, const char* op, const char* payload_json);
 
 /**
- * @brief 拉取待处理的 Outbox 任务（attempts < 5）
+ * @brief Fetch pending Outbox tasks (attempts < 5)
  */
 csilk_json_t* mf_ai_memory_outbox_fetch_pending(csilk_db_pool_t* pool, int limit);
 
 /**
- * @brief 删除已成功处理的 Outbox 任务
+ * @brief Delete successfully processed Outbox tasks
  */
 int mf_ai_memory_outbox_delete(csilk_db_pool_t* pool, int64_t outbox_id);
 
 /**
- * @brief 记录 Outbox 失败次数与错误信息
+ * @brief Record an Outbox failure count and error info
  */
 int mf_ai_memory_outbox_mark_failed(csilk_db_pool_t* pool, int64_t outbox_id, const char* err_msg);
 
 /**
- * @brief 将用户全部 active 启用记忆重新入队同步向量索引
+ * @brief Re-enqueue all of a user's active enabled memories for vector index sync
  */
 int mf_ai_memory_outbox_enqueue_reindex_user(csilk_db_pool_t* pool, int64_t user_id);
 
@@ -211,23 +211,23 @@ int mf_ai_memory_repo_clear_embedded_all(csilk_db_pool_t* pool);
 csilk_json_t* mf_ai_memory_repo_list_users_with_links(csilk_db_pool_t* pool, int limit);
 
 /**
- * @brief 将记忆归档并记录归档原因与合并目标 ID
+ * @brief Archive a memory and record the archive reason and merge target ID
  */
 int mf_ai_memory_repo_archive_with_meta(
     csilk_db_pool_t* pool, int64_t user_id, int64_t id, const char* archive_reason, int64_t merged_into_id);
 
 /**
- * @brief 清空归档原因与合并目标 ID（恢复激活时调用）
+ * @brief Clear archive reason and merge target ID (called when reactivating)
  */
 int mf_ai_memory_repo_clear_archive_meta(csilk_db_pool_t* pool, int64_t user_id, int64_t id);
 
 /**
- * @brief 累加记忆命中次数（合并从条目热度到主条目时调用）
+ * @brief Increment a memory's hit count (called when merging heat from a duplicate into the primary entry)
  */
 int mf_ai_memory_repo_add_hits(csilk_db_pool_t* pool, int64_t user_id, int64_t id, int64_t delta_hits);
 
 /**
- * @brief 列出存在 active 或 candidate 记忆的用户 ID 列表（供周期衰减与合并巡检）
+ * @brief List user IDs that have active or candidate memories (for periodic decay and merge sweeps)
  */
 csilk_json_t* mf_ai_memory_repo_list_consolidation_users(csilk_db_pool_t* pool, int limit);
 csilk_json_t* mf_ai_memory_repo_list_consolidation_users_after(csilk_db_pool_t*   pool,

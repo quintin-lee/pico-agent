@@ -62,19 +62,19 @@ mf_skill_validate(const mf_skill_t* skill, char* err_buf, size_t err_size)
         if (err_buf && err_size > 0) {
             snprintf(err_buf,
                      err_size,
-                     "技能名称必须为符合规范的 kebab-case (小写字母、数字及单连字符，长度 1-64)");
+                     "Skill name must be a valid kebab-case string (lowercase letters, digits and single hyphens, length 1-64)");
         }
         return -1;
     }
     if (skill->description[0] == '\0') {
         if (err_buf && err_size > 0) {
-            snprintf(err_buf, err_size, "技能描述不能为空");
+            snprintf(err_buf, err_size, "Skill description must not be empty");
         }
         return -1;
     }
     if (mf_skill_validate_exec_path(skill->exec_cfg.path) != 0) {
         if (err_buf && err_size > 0) {
-            snprintf(err_buf, err_size, "非法脚本路径，禁止目录穿越或绝对路径");
+            snprintf(err_buf, err_size, "Invalid script path; directory traversal or absolute paths are forbidden");
         }
         return -1;
     }
@@ -83,7 +83,7 @@ mf_skill_validate(const mf_skill_t* skill, char* err_buf, size_t err_size)
         if (r[0] != '\0') {
             if (strcmp(r, "/") == 0 || strstr(r, "..") != NULL || strpbrk(r, "\r\n") != NULL) {
                 if (err_buf && err_size > 0) {
-                    snprintf(err_buf, err_size, "非法技能工作根目录 exec_root");
+                    snprintf(err_buf, err_size, "Invalid skill working root exec_root");
                 }
                 return -1;
             }
@@ -92,14 +92,14 @@ mf_skill_validate(const mf_skill_t* skill, char* err_buf, size_t err_size)
     if (skill->exec_cfg.timeout_ms != 0 &&
         (skill->exec_cfg.timeout_ms < 100 || skill->exec_cfg.timeout_ms > 60000)) {
         if (err_buf && err_size > 0) {
-            snprintf(err_buf, err_size, "timeout_ms 必须在 100..60000 毫秒范围内");
+            snprintf(err_buf, err_size, "timeout_ms must be in the range 100..60000 milliseconds");
         }
         return -1;
     }
     if (skill->exec_cfg.max_output_bytes != 0 &&
         (skill->exec_cfg.max_output_bytes < 1024 || skill->exec_cfg.max_output_bytes > 1048576)) {
         if (err_buf && err_size > 0) {
-            snprintf(err_buf, err_size, "max_output_bytes 必须在 1024..1048576 字节范围内");
+            snprintf(err_buf, err_size, "max_output_bytes must be in the range 1024..1048576 bytes");
         }
         return -1;
     }

@@ -1,6 +1,6 @@
 /**
  * @file memory_ranker.h
- * @brief 长期记忆词法分词、BM25/IDF 评分与检索短回路判定
+ * @brief Long-term memory lexical tokenization, BM25/IDF scoring and retrieval short-circuit decisions
  */
 #pragma once
 

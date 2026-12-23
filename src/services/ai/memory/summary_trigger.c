@@ -29,7 +29,7 @@ ai_summary_internal_reset_topic_throttle(void)
     pthread_mutex_unlock(&s_topic_throttle_lock);
 }
 
-/* 把 csilk_json_t 消息数组拼成 "role: content\n" 行，供摘要 LLM 阅读。 */
+/* Join a csilk_json_t message array into "role: content\n" lines for the summarization LLM to read. */
 static char*
 build_history_transcript(const csilk_json_t* msgs)
 {
@@ -96,8 +96,8 @@ enqueue_summary_task(csilk_db_pool_t* pool, ai_runtime_context_t* ctx, bool is_t
         return false;
     }
 
-    /* 提前将所需 provider 字段拷贝到栈上并立即释放 cfg 引用计数，
-     * 防止后续多条早期返回路径漏调 ai_config_release(cfg) 导致配置对象与 API Key 泄漏 */
+    /* Copy the needed provider fields to the stack up front and release the cfg reference immediately,
+     * to prevent early-return paths from leaking ai_config_release(cfg) and thus the config object and API key */
     char prov_dname[32] = {0};
     char prov_api_key[512] = {0};
     char prov_base_url[512] = {0};
@@ -161,24 +161,24 @@ enqueue_summary_task(csilk_db_pool_t* pool, ai_runtime_context_t* ctx, bool is_t
         if (is_topic) {
             snprintf(user_prompt,
                      prompt_cap,
-                     "以下是对话记录：\n%s\n\n"
-                     "请用 1~2 句话生成简洁的主题摘要（不超过 120 字），概括讨论主题、"
-                     "关键结论与决策要点，用于日后检索历史会话。",
+                     "Here is the conversation transcript:\n%s\n\n"
+                     "Please generate a concise topic summary in 1~2 sentences (no more than 120 characters), covering the discussion topic,"
+                     "key conclusions and decision points, for later retrieval of past sessions.",
                      transcript);
         } else if (prev && prev[0]) {
             snprintf(user_prompt,
                      prompt_cap,
-                     "以下是历史对话摘要：\n%s\n\n以下是最新的对话记录：\n%s\n\n"
-                     "请综合以上信息，生成一份简洁连贯的整体对话摘要，"
-                     "保留关键事实、用户偏好与决策要点，不超过 500 字。",
+                     "Here is the previous conversation summary:\n%s\n\nHere is the latest conversation transcript:\n%s\n\n"
+                     "Please synthesize the above into a concise, coherent overall conversation summary,"
+                     "preserving key facts, user preferences and decision points, no more than 500 characters.",
                      prev,
                      transcript);
         } else {
             snprintf(user_prompt,
                      prompt_cap,
-                     "以下是对话记录：\n%s\n\n"
-                     "请生成一份简洁连贯的对话摘要，保留关键事实、用户偏好与决策要点，不超过 "
-                     "500 字。",
+                     "Here is the conversation transcript:\n%s\n\n"
+                     "Please generate a concise, coherent conversation summary preserving key facts, user preferences and decision points, no more than "
+                     "500 characters.",
                      transcript);
         }
     }

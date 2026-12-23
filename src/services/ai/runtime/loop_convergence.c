@@ -1,6 +1,6 @@
 /**
  * @file loop_convergence.c
- * @brief AI Runtime 主循环：Agent 循环状态机、预算收敛调用、部分文本持久化。
+ * @brief AI Runtime main loop: Agent loop state machine, budget convergence calls, partial text persistence.
  */
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/runtime/loop.h"
@@ -30,7 +30,7 @@
 #include <time.h>
 
 /* -------------------------------------------------------------------------- */
-/* 预算收敛调用                                                                 */
+/* Budget convergence call                                                                 */
 /* -------------------------------------------------------------------------- */
 
 int
@@ -64,7 +64,7 @@ loop_execute_budget_wrap(csilk_db_pool_t*              pool,
                          void*                         user_data,
                          ai_runtime_status_t*          status)
 {
-    /* 取消已置位时跳过收敛调用，避免在已取消状态下仍发起额外模型请求 */
+    /* Skip the convergence call when cancellation is already set, to avoid making extra model requests in a cancelled state */
     if (!msgs_pptr || !mc_ptr || (ctx->cancel_token && *(ctx->cancel_token))) {
         return false;
     }
@@ -146,7 +146,7 @@ loop_execute_budget_wrap(csilk_db_pool_t*              pool,
     const char* wrap_text =
         (wrap_res.content && wrap_res.content[0]) ? wrap_res.content : bridge->accumulated;
 
-    /* 思考模型在收敛调用时可能仅输出 reasoning_content 而无正文；关闭 thinking 重试一次 */
+    /* Thinking models may output only reasoning_content without body text on the convergence call; retry once with thinking disabled */
     if (wrap_rc == 0 && (!wrap_text || !wrap_text[0]) &&
         !(ctx->cancel_token && *(ctx->cancel_token))) {
         csilk_ai_chat_response_free(&wrap_res);
@@ -398,7 +398,7 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
 {
     ai_runtime_status_t status = {0};
 
-    /* 1. 环境准备 (参数验证、大模型驱动初始化、工具组装、消息准备、链路追踪初始化) */
+    /* 1. Environment setup (argument validation, LLM driver init, tool assembly, message prep, trace init) */
     loop_exec_env_t env;
     status = loop_prepare_env(ctx, cbs, user_data, &env);
     if (status.code != AI_RUNTIME_ERR_OK) {
@@ -417,7 +417,7 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
         .thinking_accumulated_cap = 0,
     };
 
-    /* 工具调用持久化记录 */
+    /* Tool call persistence records */
     csilk_json_t* tc_record = csilk_json_array();
 
     struct timespec start_ts;
@@ -447,11 +447,11 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
     int doom_nudges = 0;
     snprintf(ctx->stats.finish_reason, sizeof(ctx->stats.finish_reason), "stop");
 
-    /* 单次运行内同参工具调用去重表 */
+    /* Same-argument tool call deduplication table within a single run */
     uint64_t seen_hashes[LOOP_DUP_CALL_SLOTS];
     size_t   seen_count = 0;
 
-    /* Agent 循环核心状态机 */
+    /* Agent loop core state machine */
     while (!got_text && ctx->stats.iterations_done < max_turns) {
         struct timespec now_ts;
         clock_gettime(CLOCK_MONOTONIC, &now_ts);
@@ -459,7 +459,7 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
                              (now_ts.tv_nsec - start_ts.tv_nsec) / 1000000;
         ctx->stats.elapsed_ms = elapsed_ms;
 
-        /* A. 轮次前预算与取消检查 */
+        /* A. Pre-turn budget and cancellation checks */
         if (!ai_runtime_limits_check_pre_turn(
                 &ctx->limits, &ctx->stats, ctx->cancel_token, elapsed_ms, &status)) {
             break;
@@ -468,7 +468,7 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
             loop_maybe_compact_mid_turn(ctx, &env, &full_compacts_done, cbs, user_data);
         }
 
-        /* 重置流式累积缓冲区 */
+        /* Reset streaming accumulation buffer */
         if (bridge.accumulated) {
             bridge.accumulated[0] = '\0';
             bridge.accumulated_len = 0;
@@ -478,7 +478,7 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
             bridge.thinking_accumulated_len = 0;
         }
 
-        /* B. 构建大模型调用请求（Responses API 轮内增量续传） */
+        /* B. Build the LLM call request (Responses API in-turn incremental continuation) */
         bool use_delta = (env.is_responses_driver && !ctx->disable_responses_chaining &&
                           env.active_response_id[0] && env.chained_msg_idx > 0 &&
                           env.chained_msg_idx < env.mc);
@@ -536,7 +536,7 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
             env.chained_msg_idx = 0;
         }
 
-        /* 记录精确或估算兜底的 Token 消耗与含缓存折扣费用 */
+        /* Record exact or estimation-fallback token usage and cost with cache discount */
         int est_prompt = ai_res.prompt_tokens;
         int est_cached = ext.cached_tokens;
         int est_completion = ai_res.completion_tokens;
@@ -563,7 +563,7 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
         ai_runtime_limits_record_tokens_ex(
             &ctx->stats, est_prompt, est_cached, est_completion, est_reasoning, step_cost);
 
-        /* 客户端断开或用户主动取消 → 协作取消 */
+        /* Client disconnect or user cancellation -> cooperative cancellation */
         if (loop_is_cancelled(ctx->cancel_token)) {
             ai_runtime_status_set(&status,
                                   AI_RUNTIME_ERR_CANCELLED,
@@ -588,10 +588,10 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
             break;
         }
 
-        /* 触发异步摘要 */
+        /* Trigger async summary */
         ai_summary_maybe_trigger(pool, ctx);
 
-        /* C. 模型输出最终文本（无后续工具调用） */
+        /* C. Model outputs final text (no subsequent tool calls) */
         if (ai_res.tool_call_count == 0) {
             const char* final_text = (ai_res.content && ai_res.content[0])
                                          ? ai_res.content
@@ -642,14 +642,14 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
             break;
         }
 
-        /* D. 处理工具调用（Function Calling） */
+        /* D. Process tool calls (Function Calling) */
         if (!ai_runtime_limits_check_tool_budget(
                 &ctx->limits, &ctx->stats, (int)ai_res.tool_call_count, &status)) {
             csilk_ai_chat_response_free(&ai_res);
             break;
         }
 
-        /* 追加 assistant 消息（包含 tool_calls） */
+        /* Append assistant message (including tool_calls) */
         size_t       n_calls = ai_res.tool_call_count;
         const size_t asst_idx = loop_append_assistant_tool_message(
             &env.msgs, &env.mc, ai_res.content, ai_res.tool_calls, n_calls);
@@ -735,7 +735,7 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
                               max_detail);
     }
 
-    /* 预算/轮数耗尽 → 追加一次无工具收敛调用 */
+    /* Budget/turn limit exhausted -> append one tool-free convergence call */
     if (!got_text && !model_call_failed &&
         (status.code == AI_RUNTIME_ERR_TIMEOUT || status.code == AI_RUNTIME_ERR_TOOL ||
          status.code == AI_RUNTIME_ERR_CONTEXT_OVERFLOW) &&
@@ -761,13 +761,13 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
         }
     }
 
-    /* 被中断/超时轮次的部分 assistant 文本与思考过程持久化 */
+    /* Persist partial assistant text and reasoning from interrupted/timed-out turns */
     if (!got_text && pool && ctx->session_id > 0 &&
         ((bridge.accumulated && bridge.accumulated[0]) ||
          (bridge.thinking_accumulated && bridge.thinking_accumulated[0])) &&
         (status.code != AI_RUNTIME_ERR_MODEL || (bridge.accumulated && bridge.accumulated[0]))) {
         const char* final_text =
-            (bridge.accumulated && bridge.accumulated[0]) ? bridge.accumulated : "[思考已中断]";
+            (bridge.accumulated && bridge.accumulated[0]) ? bridge.accumulated : "[Thinking interrupted]";
         const char* mem_refs_s =
             ctx->metadata ? csilk_json_get_string(ctx->metadata, "_memory_refs_json") : NULL;
         loop_persist_assistant_message(pool,
@@ -782,7 +782,7 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
         got_text = 1;
     }
 
-    /* 链路追踪结算 */
+    /* Trace settlement */
     loop_finalize_trace(env.trace,
                         env.auto_created_trace,
                         pool,
@@ -793,10 +793,10 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
                         &ctx->stats,
                         &status);
 
-    /* 终态通知 */
+    /* Terminal notification */
     loop_notify_final_status(&status, &ctx->stats, cbs, user_data);
 
-    /* 资源清理 */
+    /* Resource cleanup */
     if (bridge.accumulated) {
         free(bridge.accumulated);
     }
@@ -810,6 +810,6 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
 }
 
 /* -------------------------------------------------------------------------- */
-/* 同步执行入口                                                                 */
+/* Synchronous execution entry                                                                 */
 /* -------------------------------------------------------------------------- */
 

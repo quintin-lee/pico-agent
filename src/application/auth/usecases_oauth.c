@@ -3,11 +3,12 @@
 
 #define MF_OAUTH_STATE_TTL_SEC 600
 
-/* OAuth mock 仅在启动期从 PICO_AGENT_TEST_OAUTH_MOCK 环境变量固化一次。
-   禁止在请求路径反复 getenv（原实现在每次 callback 都 getenv，生产误设该变量
-   即可伪造任意 OAuth 用户）。环境变量在进程启动时由测试桩/CI 设定，运行期
-   不再重新读取；测试可在进程内通过 reset 重新固化以模拟不同的启动环境。 */
-static _Atomic int s_oauth_mock_enabled = -1; /* -1 未解析 */
+/* The OAuth mock switch is frozen once at startup from the PICO_AGENT_TEST_OAUTH_MOCK environment variable.
+   Do not call getenv repeatedly on the request path (the old implementation called getenv on every callback,
+   so accidentally setting the variable in production could forge arbitrary OAuth users). The environment variable is
+   set by the test harness/CI at process start and is not re-read at runtime; tests can re-freeze it in-process to
+   simulate different startup environments. */
+static _Atomic int s_oauth_mock_enabled = -1; /* -1 unresolved */
 static int
 oauth_mock_enabled(void)
 {
@@ -68,7 +69,7 @@ auth_usecase_oauth_providers(csilk_db_pool_t*                  pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || !out_data) {
         out_res->code = (!pool) ? 500 : 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "参数错误");
+        snprintf(out_res->message, sizeof(out_res->message), "Invalid parameter");
         return -1;
     }
 
@@ -90,7 +91,7 @@ auth_usecase_oauth_providers(csilk_db_pool_t*                  pool,
                                    0) != 0) {
             csilk_json_free(providers);
             out_res->code = 500;
-            snprintf(out_res->message, sizeof(out_res->message), "生成 GitHub OAuth 状态失败");
+            snprintf(out_res->message, sizeof(out_res->message), "Failed to generate GitHub OAuth state");
             return -1;
         }
 
@@ -140,7 +141,7 @@ auth_usecase_oauth_providers(csilk_db_pool_t*                  pool,
             OPENSSL_cleanse(oidc_client_id, sizeof(oidc_client_id));
             csilk_json_free(providers);
             out_res->code = 500;
-            snprintf(out_res->message, sizeof(out_res->message), "生成 OIDC OAuth 状态失败");
+            snprintf(out_res->message, sizeof(out_res->message), "Failed to generate OIDC OAuth state");
             return -1;
         }
 
@@ -208,13 +209,13 @@ auth_usecase_oauth_callback(csilk_db_pool_t*                       pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || !cmd || !cmd->provider || !cmd->provider[0]) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "OAuth 提供商 (provider) 不能为空");
+        snprintf(out_res->message, sizeof(out_res->message), "OAuth provider must not be empty");
         return -1;
     }
 
     if (!cmd->code || !cmd->code[0]) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "授权码 (code) 不能为空");
+        snprintf(out_res->message, sizeof(out_res->message), "Authorization code must not be empty");
         return -1;
     }
 
@@ -223,7 +224,7 @@ auth_usecase_oauth_callback(csilk_db_pool_t*                       pool,
 
     if (!cmd->state || !cmd->state[0]) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "OAuth state 缺失");
+        snprintf(out_res->message, sizeof(out_res->message), "Missing OAuth state");
         return -1;
     }
 
@@ -235,14 +236,14 @@ auth_usecase_oauth_callback(csilk_db_pool_t*                       pool,
         out_res->code = 1001;
         snprintf(out_res->message,
                  sizeof(out_res->message),
-                 st_rc == -2 ? "OAuth state 已过期" : "OAuth state 无效或已使用");
+                 st_rc == -2 ? "OAuth state expired" : "OAuth state invalid or already used");
         return -1;
     }
 
     char oauth_id_buf[128] = {0};
     char username_buf[128] = {0};
 
-    /* 启动期固化的 OAuth mock 开关，见 oauth_mock_enabled() */
+    /* OAuth mock switch frozen at startup; see oauth_mock_enabled() */
     if (oauth_mock_enabled()) {
         if (strncmp(cmd->code, "mock_code_", 10) == 0) {
             snprintf(oauth_id_buf, sizeof(oauth_id_buf), "sub_%s", cmd->code + 10);
@@ -254,7 +255,7 @@ auth_usecase_oauth_callback(csilk_db_pool_t*                       pool,
             OPENSSL_cleanse(&oauth_state, sizeof(oauth_state));
             out_res->code = 1002;
             snprintf(
-                out_res->message, sizeof(out_res->message), "OAuth 授权置换失败 (Mock 拒识 Code)");
+                out_res->message, sizeof(out_res->message), "OAuth authorization exchange failed (mock rejected code)");
             return -1;
         }
     } else {
@@ -270,7 +271,7 @@ auth_usecase_oauth_callback(csilk_db_pool_t*                       pool,
                 out_res->code = 1002;
                 snprintf(out_res->message,
                          sizeof(out_res->message),
-                         ex_rc == -2 ? "GitHub OAuth 服务端配置未就绪" : "OAuth 授权置换失败");
+                         ex_rc == -2 ? "GitHub OAuth server configuration is not ready" : "OAuth authorization exchange failed");
                 return -1;
             }
         } else if (strcmp(provider_buf, "oidc") == 0) {
@@ -286,15 +287,15 @@ auth_usecase_oauth_callback(csilk_db_pool_t*                       pool,
                 out_res->code = (ex_rc == -3) ? 1001 : 1002;
                 snprintf(out_res->message,
                          sizeof(out_res->message),
-                         ex_rc == -2 ? "OIDC OAuth 服务端配置未就绪"
-                                     : (ex_rc == -3 ? "OIDC nonce 或 ID Token 校验失败"
-                                                    : "OAuth 授权置换失败"));
+                         ex_rc == -2 ? "OIDC OAuth server configuration is not ready"
+                                     : (ex_rc == -3 ? "OIDC nonce or ID Token validation failed"
+                                                    : "OAuth authorization exchange failed"));
                 return -1;
             }
         } else {
             OPENSSL_cleanse(&oauth_state, sizeof(oauth_state));
             out_res->code = 1002;
-            snprintf(out_res->message, sizeof(out_res->message), "不支持的 OAuth 提供商");
+            snprintf(out_res->message, sizeof(out_res->message), "Unsupported OAuth provider");
             return -1;
         }
     }
@@ -310,7 +311,7 @@ auth_usecase_oauth_callback(csilk_db_pool_t*                       pool,
     if (rc == 0) {
         if (oauth_user.disabled) {
             out_res->code = 1004;
-            snprintf(out_res->message, sizeof(out_res->message), "账号已被禁用，请联系管理员");
+            snprintf(out_res->message, sizeof(out_res->message), "Account is disabled; please contact the administrator");
             return -1;
         }
         int is_2fa_active =
@@ -337,7 +338,7 @@ auth_usecase_oauth_callback(csilk_db_pool_t*                       pool,
     } else {
         if (!mf_auth_is_registration_allowed()) {
             out_res->code = 1004;
-            snprintf(out_res->message, sizeof(out_res->message), "当前系统已关闭用户注册");
+            snprintf(out_res->message, sizeof(out_res->message), "User registration is currently disabled");
             return -1;
         }
         mf_user_t check_un = {0};
@@ -355,7 +356,7 @@ auth_usecase_oauth_callback(csilk_db_pool_t*                       pool,
                 0 ||
             user_id <= 0) {
             out_res->code = 1002;
-            snprintf(out_res->message, sizeof(out_res->message), "创建 OAuth 关联用户失败");
+            snprintf(out_res->message, sizeof(out_res->message), "Failed to create linked OAuth user");
             return -1;
         }
 

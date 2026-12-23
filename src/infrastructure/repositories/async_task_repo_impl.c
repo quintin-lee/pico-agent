@@ -86,7 +86,7 @@ mf_async_task_repo_fail_stale(csilk_db_pool_t* pool)
     if (db_tx_scope_begin(pool, "mf_async_fail_stale", &scope) != 0) {
         return -1;
     }
-    const char* params[] = {"服务重启导致后台任务中断", now_str, NULL};
+    const char* params[] = {"Service restart interrupted the background task", now_str, NULL};
     int         rc = csilk_db_exec_param(
         pool,
         "UPDATE async_tasks SET status='failed', error_message=?, completed_at=?, "
@@ -276,7 +276,7 @@ mf_async_task_repo_mark_failed(csilk_db_pool_t* pool, int64_t task_id, const cha
     if (db_tx_scope_begin(pool, "mf_async_task_fail", &scope) != 0) {
         return -1;
     }
-    const char*            err = (error_msg && error_msg[0]) ? error_msg : "任务执行失败";
+    const char*            err = (error_msg && error_msg[0]) ? error_msg : "Task execution failed";
     const csilk_db_param_t params[] = {db_param_text(err),
                                        db_param_text(err),
                                        db_param_text(now_str),

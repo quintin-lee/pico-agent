@@ -1,9 +1,9 @@
 /**
  * @file jwt_middleware.c
- * @brief JWT 身份认证与 Token 状态校验中间件实现
+ * @brief JWT authentication and token state validation middleware implementation
  *
- * 实现了基于 HS256 算法的 JWT 签名解析、时间有效性验证、白名单路由绕过、
- * 以及基于数据库 token_version 字段的 Token 吊销有效性比对。
+ * Implements HS256 JWT signature parsing, time validity checks, whitelist route bypass,
+ * and token revocation checks based on the database token_version field.
  */
 
 #include "middlewares/jwt_middleware.h"
@@ -18,19 +18,19 @@
 #include <time.h>
 
 /**
- * @brief 校验 JWT 载荷中的版本号与数据库中用户的最新 token_version 是否一致
+ * @brief Check whether the version in the JWT payload matches the user's latest token_version in the DB
  *
- * 用于支持用户登出、修改密码或踢出全部会话时的 Token 批量作废。
+ * Supports bulk token invalidation on logout, password change or kicking out all sessions.
  *
- * @param[in,out] c HTTP 请求上下文指针（用于获取上下文中的 jwt_payload）
- * @param[in] user_id 当前请求的用户 ID
+ * @param[in,out] c HTTP request context pointer (to get jwt_payload from context)
+ * @param[in] user_id current request's user ID
  *
- * @return int 状态码
- * @retval 0 版本号一致，Token 有效
- * @retval -1 版本号不匹配、用户不存在或载荷解析失败，Token 已失效
+ * @return int status code
+ * @retval 0 version matches, token valid
+ * @retval -1 version mismatch, user not found or payload parse failure, token invalidated
  *
- * @note 内部函数，优先命中 2 s 进程内缓存，未命中时回退到数据库单行查询。
- *       缓存实现位于 common/token_version_cache.{h,c}；失效为该模块的进程内广播。
+ * @note Internal function; prefers the 2s process-local cache, falling back to a single-row DB query on miss.
+ *       Cache lives in common/token_version_cache.{h,c}; invalidation is process-wide broadcast.
  */
 static int
 jwt_validate_version_num(int64_t user_id, int jwt_version)
@@ -85,7 +85,7 @@ is_im_bind_auth_path(const char* path)
         return false;
     }
     size_t plen = strlen(path);
-    /* 严格匹配单段平台标识: /api/im/<platform>/bind-auth (禁止 '..' 或多段 '/') */
+    /* Strictly match a single-segment platform identifier: /api/im/<platform>/bind-auth (forbid '..' or multiple '/') */
     if (plen <= 18 || strncmp(path, "/api/im/", 8) != 0 ||
         strncmp(path + plen - 10, "/bind-auth", 10) != 0) {
         return false;
@@ -135,15 +135,16 @@ jwt_authenticate_ctx(csilk_ctx_t* c, int64_t* out_user_id)
                 return true;
             }
         }
-        /* P2-A: IM 自助绑定端点 /api/im/{platform}/bind-auth 无 JWT（IM 用户
-         * 未登录），靠限流 + 抢占防护保护。严格校验单段 platform 字符集，防路径穿越。 */
+        /* P2-A: IM self-service binding endpoint /api/im/{platform}/bind-auth has no JWT (IM user is not
+         * logged in), protected by rate limiting + takeover prevention. Strictly validate single-segment platform
+         * character set to prevent path traversal. */
         if (is_im_bind_auth_path(path)) {
             if (out_user_id) {
                 *out_user_id = 0;
             }
             return true;
         }
-        /* 网关内部路由 /api/gateway/ 由各 handler 内 gateway_auth_check() 验证 X-Gateway-Token */
+        /* Internal gateway routes /api/gateway/ are verified by gateway_auth_check() for X-Gateway-Token in each handler */
         if (strncmp(path, "/api/gateway/", 13) == 0 && strstr(path, "..") == NULL) {
             if (out_user_id) {
                 *out_user_id = 0;
@@ -214,8 +215,8 @@ jwt_authenticate_ctx(csilk_ctx_t* c, int64_t* out_user_id)
             return false;
         }
     }
-    /* IM 绑定码 (type=im_bind) 仅放行 /api/im/{platform}/bind、/api/im/{platform}/chat 与
-     * /api/im/tasks/<id>；禁止访问 '..'、/api/im/instances、/api/im/bindings* 与 /api/im/pending-actions*。 */
+    /* IM binding code (type=im_bind) only allows /api/im/{platform}/bind, /api/im/{platform}/chat and
+     * /api/im/tasks/<id>; forbids '..', /api/im/instances, /api/im/bindings* and /api/im/pending-actions*. */
     if (token_type && strcmp(token_type, "im_bind") == 0) {
         if (!path || strncmp(path, "/api/im/", 8) != 0 ||
             strncmp(path, "/api/im/instances", 17) == 0 ||
@@ -229,8 +230,8 @@ jwt_authenticate_ctx(csilk_ctx_t* c, int64_t* out_user_id)
             return false;
         }
     }
-    /* IM 长效对话令牌 (type=im_chat) 严格仅放行 /api/im/{qq,wechat}/{chat,confirm,cancel,pending}
-     * 与 /api/im/tasks/<id>，严禁访问 /bind、/bind-auth 或任何绑定管理接口。 */
+    /* IM long-lived chat token (type=im_chat) strictly allows only /api/im/{qq,wechat}/{chat,confirm,cancel,pending}
+     * and /api/im/tasks/<id>; never allows /bind, /bind-auth or any binding management endpoint. */
     if (token_type && strcmp(token_type, "im_chat") == 0) {
         bool allowed_im_chat =
             (path && strstr(path, "..") == NULL &&
@@ -306,9 +307,9 @@ jwt_authenticate_ctx(csilk_ctx_t* c, int64_t* out_user_id)
 }
 
 /**
- * @brief JWT 身份鉴权中间件入口函数
+ * @brief JWT authentication middleware entry function
  *
- * @param[in,out] c HTTP 上下文对象指针
+ * @param[in,out] c HTTP context object pointer
  */
 void
 jwt_middleware_wrapper(csilk_ctx_t* c)

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# 独立打包 pico-agent Tauri 桌面端。
-# 用法：
-#   ./scripts/build-desktop.sh                          # 自动使用 Tauri CLI 打包当前平台安装包
-#   ./scripts/build-desktop.sh --bundles deb,appimage   # 指定打包格式
-#   ./scripts/build-desktop.sh --api-base https://...   # 固定默认后端地址
-#   ./scripts/build-desktop.sh --binary-only            # 仅编译内嵌前端的 Release 单文件二进制
+# Build the pico-agent Tauri desktop bundle standalone.
+# Usage:
+#   ./scripts/build-desktop.sh                          # Automatically use Tauri CLI to bundle the current platform
+#   ./scripts/build-desktop.sh --bundles deb,appimage   # Specify bundle formats
+#   ./scripts/build-desktop.sh --api-base https://...   # Pin the default backend URL
+#   ./scripts/build-desktop.sh --binary-only            # Only build a Release single-file binary with embedded frontend
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,13 +17,13 @@ API_BASE="${VITE_API_BASE_URL:-}"
 
 usage() {
   cat <<'EOF'
-用法: ./scripts/build-desktop.sh [选项]
+Usage: ./scripts/build-desktop.sh [options]
 
-选项:
-  --bundles <list>   传给 tauri build --bundles（如 deb,appimage,rpm,dmg,msi,nsis,all）
-  --api-base <url>   编译期默认后端地址（等价于设置 VITE_API_BASE_URL）
-  --binary-only      跳过安装包制作，仅编译 Release 可执行文件
-  -h, --help         显示帮助信息
+Options:
+  --bundles <list>   Passed to tauri build --bundles (e.g. deb,appimage,rpm,dmg,msi,nsis,all)
+  --api-base <url>   Compile-time default backend URL (equivalent to setting VITE_API_BASE_URL)
+  --binary-only      Skip bundle creation, only compile the Release executable
+  -h, --help         Show help information
 EOF
 }
 
@@ -31,7 +31,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --bundles)
       if [[ $# -lt 2 || -z "$2" ]]; then
-        echo "错误: --bundles 需要一个参数" >&2
+        echo "Error: --bundles requires an argument" >&2
         exit 1
       fi
       BUNDLES="$2"
@@ -39,7 +39,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --api-base)
       if [[ $# -lt 2 || -z "$2" ]]; then
-        echo "错误: --api-base 需要一个参数" >&2
+        echo "Error: --api-base requires an argument" >&2
         exit 1
       fi
       API_BASE="$2"
@@ -54,7 +54,7 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     *)
-      echo "未知参数: $1" >&2
+      echo "Unknown argument: $1" >&2
       usage >&2
       exit 1
       ;;
@@ -66,7 +66,7 @@ if [[ -n "$API_BASE" ]]; then
 fi
 
 if [[ ! -d "$WEB_DIR/node_modules" ]]; then
-  echo "未检测到 web/node_modules，正在安装前端依赖..."
+  echo "web/node_modules not detected, installing frontend dependencies..."
   if [[ -f "$WEB_DIR/package-lock.json" ]]; then
     npm --prefix "$WEB_DIR" ci
   else
@@ -75,11 +75,11 @@ if [[ ! -d "$WEB_DIR/node_modules" ]]; then
 fi
 
 if [[ "$BINARY_ONLY" -eq 1 ]]; then
-  echo "构建前端静态资源..."
+  echo "Building frontend static assets..."
   npm --prefix "$WEB_DIR" run build
-  echo "编译桌面端 Release 二进制..."
+  echo "Compiling desktop Release binary..."
   cargo build --release --manifest-path "$TAURI_DIR/Cargo.toml"
-  echo "构建完成: $TAURI_DIR/target/release/pico-agent-desktop"
+  echo "Build complete: $TAURI_DIR/target/release/pico-agent-desktop"
   exit 0
 fi
 
@@ -92,12 +92,12 @@ elif command -v tauri >/dev/null 2>&1; then
   TAURI_CMD=(tauri)
 else
   cat >&2 <<'EOF'
-错误: 未检测到 Tauri v2 CLI。
-请先任选其一安装：
+Error: Tauri v2 CLI not detected.
+Please install one of the following first:
   1. cargo install tauri-cli --version "^2"
   2. npm --prefix web install -D @tauri-apps/cli
 
-或仅编译单文件可执行程序（无需安装包）：
+Or just compile a single-file executable (no installer bundle needed):
   ./scripts/build-desktop.sh --binary-only
 EOF
   exit 1
@@ -108,10 +108,10 @@ if [[ -n "$BUNDLES" ]]; then
   BUILD_ARGS+=(--bundles "$BUNDLES")
 fi
 
-echo "使用 ${TAURI_CMD[*]} ${BUILD_ARGS[*]} 打包桌面端..."
+echo "Bundling desktop with ${TAURI_CMD[*]} ${BUILD_ARGS[*]}..."
 (
   cd "$TAURI_DIR"
   "${TAURI_CMD[@]}" "${BUILD_ARGS[@]}"
 )
 
-echo "打包完成，产物目录: $TAURI_DIR/target/release/bundle/"
+echo "Bundling complete, output directory: $TAURI_DIR/target/release/bundle/"

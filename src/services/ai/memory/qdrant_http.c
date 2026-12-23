@@ -20,8 +20,8 @@ typedef struct {
 static qdrant_col_cache_t s_col_cache = {0};
 static pthread_mutex_t    s_col_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Thread_local CURL* tl_qdrant_curl = NULL;
-/* 跨线程原子中止标志：停机路径在主线程 set(true) 后，进行中的 qdrant curl
- * 传输会在下一次 XFERINFO 回调点返回非零从而立即中断（需 NOPROGRESS=0L）。 */
+/* Cross-thread atomic abort flag: after shutdown sets it to true on the main thread, an in-flight qdrant curl
+ * transfer returns non-zero at the next XFERINFO callback and aborts immediately (requires NOPROGRESS=0L). */
 static atomic_bool s_qd_abort = false;
 
 int

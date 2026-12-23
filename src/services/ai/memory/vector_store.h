@@ -1,6 +1,5 @@
 /**
- * @file vector_store.h
- * @brief 外部向量数据库统一抽象接口（支持 Qdrant 与单测 Mock 注入）
+ * @brief Unified external vector database abstract interface (supports Qdrant and unit-test Mock injection)
  */
 #pragma once
 
@@ -82,12 +81,12 @@ typedef struct {
 } mf_vector_store_ops_t;
 
 /**
- * @brief 注册/清除测试用向量库 Mock（传 NULL 恢复真实 Qdrant 适配器）
+ * @brief Register/clear the test vector-store Mock (pass NULL to restore the real Qdrant adapter)
  */
 void mf_vector_store_set_mock(const mf_vector_store_ops_t* mock_ops);
 
 /**
- * @brief 判断向量库配置是否已启用（driver == "qdrant" 且 endpoint 非空）
+ * @brief Check whether vector store config is enabled (driver == "qdrant" and endpoint non-empty)
  */
 bool mf_vector_store_is_enabled(const ai_vector_config_t* cfg);
 

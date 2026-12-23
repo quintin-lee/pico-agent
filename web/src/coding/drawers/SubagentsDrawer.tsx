@@ -76,7 +76,7 @@ export function SubagentsDrawer({
       setSubagentAutoMode(res.auto_mode || mode);
       setRoutePreview(null);
       await refreshSubagents();
-      onToast('success', `自动委派策略已设为 ${res.auto_mode || mode}`);
+      onToast('success', `Auto-delegation policy set to ${res.auto_mode || mode}`);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
     }
@@ -106,7 +106,7 @@ export function SubagentsDrawer({
       setSpawnTask('');
       setRoutePreview(null);
       await refreshSubagents();
-      onToast('success', 'Subagent 已启动');
+      onToast('success', 'Subagent started');
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
     }
@@ -134,7 +134,7 @@ export function SubagentsDrawer({
       await localAgentRpc('subagent/send', { agent_id: agentId, message: msg, wait: false });
       setFollowUpText((prev) => ({ ...prev, [agentId]: '' }));
       await refreshSubagents();
-      onToast('info', `已发送消息给 ${agentId}`);
+      onToast('info', `Message sent to ${agentId}`);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
     }
@@ -178,7 +178,7 @@ export function SubagentsDrawer({
               className="btn-secondary btn-sm"
               onClick={() => void handleCloseSubagent('all')}
             >
-              全部关闭
+               Close all
             </button>
           )}
           <button type="button" className="icon-btn" onClick={onClose}>
@@ -188,28 +188,28 @@ export function SubagentsDrawer({
       </div>
       <div className="wb-drawer-list">
         <div className="wb-drawer-item">
-          <div className="wb-drawer-item-title">自动调用策略</div>
+          <div className="wb-drawer-item-title">Auto-invocation policy</div>
           <div className="wb-drawer-actions" style={{ marginTop: 6 }}>
             <select
               value={subagentAutoMode}
               onChange={(e) => void handleChangeSubagentAutoMode(e.target.value as SubagentAutoMode)}
               style={{ flex: 1 }}
             >
-              <option value="off">off（仅手动调用）</option>
-              <option value="auto">auto（智能自动委派）</option>
-              <option value="aggressive">aggressive（积极委派）</option>
+              <option value="off">off (manual only)</option>
+              <option value="auto">auto (smart auto-delegation)</option>
+              <option value="aggressive">aggressive (proactive delegation)</option>
             </select>
           </div>
           <div className="muted" style={{ marginTop: 4 }}>
-            根据任务复杂度、探索/审查/并行特征与自定义 triggers 自动注入委派建议并推断角色。
+            Automatically inject delegation suggestions and infer roles based on task complexity, exploration/review/parallel characteristics and custom triggers.
           </div>
         </div>
 
         <div className="wb-drawer-item">
-          <div className="wb-drawer-item-title">启动 Subagent</div>
+          <div className="wb-drawer-item-title">Start Subagent</div>
           <div className="wb-drawer-actions" style={{ marginTop: 6 }}>
             <select value={spawnRole} onChange={(e) => setSpawnRole(e.target.value)}>
-              <option value="auto">auto (智能匹配)</option>
+              <option value="auto">auto (smart match)</option>
               {(subagentDefs.length > 0
                 ? subagentDefs
                 : [{ name: 'default' }, { name: 'explorer' }, { name: 'reviewer' }, { name: 'worker' }]
@@ -229,7 +229,7 @@ export function SubagentsDrawer({
           <div className="wb-drawer-actions" style={{ marginTop: 6 }}>
             <input
               type="text"
-              placeholder="输入子任务提示..."
+              placeholder="Enter a subtask prompt..."
               value={spawnTask}
               onChange={(e) => {
                 setSpawnTask(e.target.value);
@@ -246,7 +246,7 @@ export function SubagentsDrawer({
               disabled={!spawnTask.trim()}
               onClick={() => void handlePreviewSubagentRoute()}
             >
-              路由预览
+               Routing preview
             </button>
             <button type="button" className="btn-secondary btn-sm" onClick={() => void handleSpawnSubagent()}>
               Spawn
@@ -255,7 +255,7 @@ export function SubagentsDrawer({
           {routePreview && (
             <div className="muted-mono" style={{ marginTop: 6, fontSize: 12 }}>
               <div>
-                {routePreview.should_delegate ? '建议委派' : '直接执行'} · {routePreview.strategy} · role={routePreview.recommended_role}
+                {routePreview.should_delegate ? 'Suggest delegation' : 'Execute directly'} · {routePreview.strategy} · role={routePreview.recommended_role}
                 {routePreview.secondary_role ? ` + ${routePreview.secondary_role}` : ''} · {routePreview.confidence}%
               </div>
               {routePreview.matched_signals && <div>signals: {routePreview.matched_signals}</div>}
@@ -264,7 +264,7 @@ export function SubagentsDrawer({
           )}
         </div>
 
-        {subagents.length === 0 && <p className="muted">当前无活跃或历史 Subagent</p>}
+        {subagents.length === 0 && <p className="muted">No active or historical Subagents</p>}
         {subagents.map((sa) => (
           <div key={sa.agent_id} className="wb-drawer-item">
             <div className="wb-drawer-item-title">
@@ -284,7 +284,7 @@ export function SubagentsDrawer({
                 className="btn-secondary btn-sm"
                 onClick={() => void handleInspectSubagent(sa.agent_id)}
               >
-                {inspectedAgent?.agent.agent_id === sa.agent_id ? '收起' : '详情'}
+                {inspectedAgent?.agent.agent_id === sa.agent_id ? 'Collapse' : 'Details'}
               </button>
               {sa.status === 'running' && (
                 <button
@@ -292,7 +292,7 @@ export function SubagentsDrawer({
                   className="btn-secondary btn-sm"
                   onClick={() => void handleCancelSubagent(sa.agent_id)}
                 >
-                  取消
+                   Cancel
                 </button>
               )}
               <button
@@ -300,13 +300,13 @@ export function SubagentsDrawer({
                 className="btn-secondary btn-sm"
                 onClick={() => void handleCloseSubagent(sa.agent_id)}
               >
-                关闭
+                 Close
               </button>
             </div>
             <div className="wb-drawer-actions" style={{ marginTop: 6 }}>
               <input
                 type="text"
-                placeholder={sa.status === 'running' ? '中途 steer 指令...' : '追问/下一轮指令...'}
+                placeholder={sa.status === 'running' ? 'Mid-turn steer instruction...' : 'Follow-up / next-turn instruction...'}
                 value={followUpText[sa.agent_id] || ''}
                 onChange={(e) => setFollowUpText((prev) => ({ ...prev, [sa.agent_id]: e.target.value }))}
                 onKeyDown={(e) => {
@@ -319,7 +319,7 @@ export function SubagentsDrawer({
                 className="btn-secondary btn-sm"
                 onClick={() => void handleSendSubagent(sa.agent_id)}
               >
-                发送
+                 Send
               </button>
             </div>
             {inspectedAgent?.agent.agent_id === sa.agent_id && (
@@ -340,14 +340,14 @@ export function SubagentsDrawer({
         ))}
 
         <div className="wb-drawer-item">
-          <div className="wb-drawer-item-title">可用角色定义 ({subagentDefs.length})</div>
+          <div className="wb-drawer-item-title">Available role definitions ({subagentDefs.length})</div>
           {subagentDefs.map((d) => (
             <div key={d.name} style={{ marginTop: 6 }}>
               <div className="muted-mono">
                 {d.name} [{d.source}, {d.mode}, max {d.max_turns}, {d.auto_invoke === false ? 'manual only' : 'auto'}]
               </div>
               <div className="muted">{d.description}</div>
-              {d.when_to_use && <div className="muted" style={{ fontSize: 12 }}>适用: {d.when_to_use}</div>}
+              {d.when_to_use && <div className="muted" style={{ fontSize: 12 }}>Use when: {d.when_to_use}</div>}
               {d.triggers && d.source !== 'builtin' && (
                 <div className="muted-mono" style={{ fontSize: 11 }}>triggers: {d.triggers}</div>
               )}

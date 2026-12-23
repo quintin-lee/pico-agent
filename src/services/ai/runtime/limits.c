@@ -9,7 +9,7 @@ ai_runtime_limits_default(void)
         .timeout_ms = 0,
         .token_budget = 32768,
         .tool_budget = 15,
-        .cost_budget = 0.0, /* 默认不限；调用方按场景显式设置 */
+        .cost_budget = 0.0, /* Unlimited by default; caller sets explicitly per scenario */
     };
 }
 
@@ -160,7 +160,7 @@ ai_runtime_limits_record_subagent_tokens_ex(ai_runtime_stats_t* stats,
     if (!stats) {
         return;
     }
-    /* 子代理累加总消耗，但不覆盖父会话的 last_prompt_tokens / last_cached_tokens 水位 */
+    /* Subagents accumulate total consumption but do not overwrite the parent session's last_prompt_tokens / last_cached_tokens watermark */
     if (prompt_tokens > 0) {
         stats->prompt_tokens += prompt_tokens;
     }

@@ -8,13 +8,13 @@ extern "C" {
 #endif
 
 /**
- * @brief 根据 JSON Schema 对输入参数进行严格类型和必填项校验
+ * @brief Strictly validate input arguments by type and required fields against a JSON Schema
  *
- * @param schema 工具定义的 JSON Schema
- * @param args 待校验的输入参数对象
- * @param err_buf 输出错误信息的缓冲区
- * @param err_sz 缓冲区容量
- * @return int 校验通过返回 0，校验失败返回 -1
+ * @param schema tool definition's JSON Schema
+ * @param args input arguments object to validate
+ * @param err_buf buffer receiving error info
+ * @param err_sz buffer capacity
+ * @return int 0 on pass, -1 on failure
  */
 int ai_tool_validate_args(const csilk_json_t* schema,
                           const csilk_json_t* args,
@@ -22,11 +22,11 @@ int ai_tool_validate_args(const csilk_json_t* schema,
                           size_t              err_sz);
 
 /**
- * @brief 规范化工具输入参数（去除首尾空白、类型转换、注入默认值）
+ * @brief Normalize tool input arguments (trim leading/trailing whitespace, type conversion, inject defaults)
  *
- * @param schema 工具定义的 JSON Schema
- * @param args 原始输入参数
- * @return csilk_json_t* 规范化后的新 JSON 对象（调用方负责释放）
+ * @param schema tool definition's JSON Schema
+ * @param args raw input arguments
+ * @return csilk_json_t* new normalized JSON object (caller frees)
  */
 csilk_json_t* ai_tool_normalize_args(const csilk_json_t* schema, const csilk_json_t* args);
 

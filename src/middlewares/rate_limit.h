@@ -2,49 +2,49 @@
 
 /**
  * @file rate_limit.h
- * @brief 认证相关敏感接口请求频率限制（限流）中间件接口
+ * @brief Rate limiting middleware interface for sensitive authentication endpoints
  *
- * 针对登录、注册、系统初始配置、2FA 验证等关键认证写接口，
- * 提供基于内存滑动窗口环形缓冲区的访问频次控制，防范暴力破解与 DoS 攻击。
+ * Provides in-memory sliding-window ring-buffer access frequency control for critical auth write endpoints
+ * (login, register, system initial setup, 2FA verification, etc.) to prevent brute force and DoS attacks.
  */
 
 #include "csilk/csilk.h"
 
 /**
- * @brief 认证敏感接口限流中间件处理函数
+ * @brief Rate limiting middleware handler for sensitive auth endpoints
  *
- * 拦截请求并对以下路径实施滑动窗口限流：
+ * Intercepts requests and applies a sliding window limit to the following paths:
  *   - /api/auth/login
  *   - /api/auth/register
  *   - /api/system/setup
  *   - /api/auth/2fa/verify-login
  *
- * 限制规则：
- *   - 窗口大小：60 秒 (RATE_LIMIT_WINDOW_SEC)
- *   - 最大允许请求数：10 次 (RATE_LIMIT_MAX_REQS)
- *   - 限制维度：按客户端 IP + 请求 Path 组合统计
+ * Limits:
+ *   - Window size: 60 seconds (RATE_LIMIT_WINDOW_SEC)
+ *   - Maximum allowed requests: 10 (RATE_LIMIT_MAX_REQS)
+ *   - Dimension: client IP + request path combined
  *
- * 超出限制时返回 HTTP 429 Too Many Requests，响应体错误码 1004，并附加 "Retry-After: 60" 响应头。
+ * On exceeding the limit returns HTTP 429 Too Many Requests with body error code 1004 and "Retry-After: 60" header.
  *
- * @param[in,out] c csilk HTTP 上下文指针，不可为 NULL
+ * @param[in,out] c csilk HTTP context pointer, must not be NULL
  *
- * @note 线程安全性：内部使用 pthread_mutex_t 互斥锁保护环形缓冲区，线程安全。
+ * @note Thread safety: uses pthread_mutex_t internally to protect the ring buffer, thread-safe.
  */
 void rate_limit_auth_middleware(csilk_ctx_t* c);
 
 /**
- * @brief MCP 端点 (/mcp) 每用户限流中间件
+ * @brief Per-user rate limiting middleware for the /mcp endpoint
  *
- * 拦截 POST /mcp（streamable-HTTP JSON-RPC 端点），按 user_id（来自 JWT，
- * 中间件注册在 JWT 组之后）实施独立滑动窗口限频，防范单用户 hammering
- * tools/call 触发内置写操作。与 rate_limit_auth_middleware（按 IP+path）
- * 完全隔离：独立环形缓冲区、独立互斥锁、独立上限（120 次/分）。
+ * Intercepts POST /mcp (streamable-HTTP JSON-RPC endpoint) and applies an independent sliding window
+ * limit by user_id (from JWT; this middleware is registered after the JWT group) to prevent a single user
+ * from hammering tools/call to trigger built-in write operations. Completely isolated from
+ * rate_limit_auth_middleware (IP+path): independent ring buffer, mutex and limit (120 req/min).
  *
- * 超出限制时返回 HTTP 429 + JSON-RPC 错误帧（{"jsonrpc","id":0,"error":{code:-32005,...}}），
- * 并附加 "Retry-After: 60" 响应头。
+ * On exceeding the limit returns HTTP 429 + a JSON-RPC error frame ({"jsonrpc","id":0,"error":{code:-32005,...}})
+ * and a "Retry-After: 60" header.
  *
- * @param[in,out] c csilk HTTP 上下文指针，不可为 NULL
+ * @param[in,out] c csilk HTTP context pointer, must not be NULL
  *
- * @note 线程安全性：内部使用 pthread_mutex_t 互斥锁保护环形缓冲区，线程安全。
+ * @note Thread safety: uses pthread_mutex_t internally to protect the ring buffer, thread-safe.
  */
 void mcp_rate_limit_middleware(csilk_ctx_t* c);

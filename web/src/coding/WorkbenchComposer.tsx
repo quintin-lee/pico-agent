@@ -51,7 +51,7 @@ export function WorkbenchComposer({
     void steerLocalTurn(text)
       .then(() => {
         setInput('');
-        onToast('info', '已发送轮中引导');
+        onToast('info', 'In-turn steering sent');
       })
       .catch((err) => onToast('error', err instanceof Error ? err.message : String(err)));
   }
@@ -72,7 +72,7 @@ export function WorkbenchComposer({
         <div className="wb-quick-menu">
           <div className="wb-quick-section">Prompts</div>
           {prompts.length === 0 && (
-            <div className="muted" style={{ padding: '4px 6px' }}>无自定义模板</div>
+            <div className="muted" style={{ padding: '4px 6px' }}>No custom templates</div>
           )}
           {prompts.map((pr) => (
             <button
@@ -90,7 +90,7 @@ export function WorkbenchComposer({
           ))}
           <div className="wb-quick-section">Skills</div>
           {skills.length === 0 && (
-            <div className="muted" style={{ padding: '4px 6px' }}>无本地 SKILL.md</div>
+            <div className="muted" style={{ padding: '4px 6px' }}>No local SKILL.md</div>
           )}
           {skills.map((sk) => (
             <button
@@ -110,7 +110,7 @@ export function WorkbenchComposer({
       )}
       {atFiles.length > 0 && (
         <div className="wb-quick-menu">
-          <div className="wb-quick-section">@file 建议</div>
+          <div className="wb-quick-section">@file suggestions</div>
           {atFiles.map((f) => (
             <button
               key={f}
@@ -131,17 +131,17 @@ export function WorkbenchComposer({
           type="button"
           className="btn-secondary btn-sm"
           disabled={!engineReady}
-          title="插入 Prompt 模板或 Skill"
+          title="Insert a Prompt template or Skill"
           onClick={() => void toggleQuickMenu()}
         >
-          / 模板
+          / Templates
         </button>
         <textarea
           rows={2}
           placeholder={
             running
-              ? '运行中：输入引导指令并点击「引导」在下一工具边界注入…'
-              : '输入编程任务（支持 /prompts:<name>、$skill、@file）…'
+              ? 'Running: enter a steering instruction and click "Steer" to inject it at the next tool boundary…'
+              : 'Enter a coding task (supports /prompts:<name>, $skill, @file)…'
           }
           value={input}
           disabled={!engineReady}
@@ -176,10 +176,10 @@ export function WorkbenchComposer({
               disabled={!input.trim()}
               onClick={handleSteer}
             >
-              引导
+               Steer
             </button>
             <button type="button" className="btn-danger" onClick={onCancel}>
-              停止
+               Stop
             </button>
           </div>
         ) : (
@@ -189,7 +189,7 @@ export function WorkbenchComposer({
             disabled={!engineReady || !input.trim()}
             onClick={handleSubmit}
           >
-            发送
+             Send
           </button>
         )}
       </div>

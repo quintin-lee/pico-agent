@@ -1,26 +1,25 @@
 /**
  * @file security_headers_middleware.c
- * @brief HTTP 基础安全响应头注入中间件实现
+ * @brief HTTP base security response header injection middleware implementation
  *
- * 实现了在响应头中统一写入 X-Frame-Options、X-Content-Type-Options、
- * 和 Referrer-Policy 的逻辑。
+ * Implements uniform writing of X-Frame-Options, X-Content-Type-Options and Referrer-Policy in response headers.
  */
 
 #include "middlewares/security_headers_middleware.h"
 #include "csilk/core/ctx/response.h"
 
 /**
- * @brief 设置全局 HTTP 基础安全响应头
+ * @brief Set global HTTP base security response headers
  *
- * 通过 csilk_app_use() 注册为全局中间件，为每个响应添加：
- *   - X-Frame-Options: DENY          — 防范点击劫持
- *   - X-Content-Type-Options: nosniff — 防范 MIME 类型混淆嗅探
+ * Registered as global middleware via csilk_app_use(), adding to every response:
+ *   - X-Frame-Options: DENY          - prevents clickjacking
+ *   - X-Content-Type-Options: nosniff - prevents MIME-type confusion sniffing
  *   - Referrer-Policy: strict-origin-when-cross-origin
  *
- * 注：Strict-Transport-Security (HSTS) 在此未配置，因为开发环境中可能以纯 HTTP 运行；
- * 生产环境应由前置反向代理（如 Nginx）统一配置 HSTS。
+ * Note: Strict-Transport-Security (HSTS) is not configured here because dev environments may run plain HTTP;
+ * production should configure HSTS uniformly at the front reverse proxy (e.g. Nginx).
  *
- * @param[in,out] c HTTP 请求上下文
+ * @param[in,out] c HTTP request context
  */
 void
 security_headers_middleware(csilk_ctx_t* c)

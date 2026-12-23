@@ -16,7 +16,7 @@ typedef struct {
 } ai_session_context_t;
 
 /**
- * @brief 加载或创建会话上下文
+ * @brief Load or create a session context
  */
 ai_session_context_t* ai_session_load_or_create(csilk_db_pool_t* pool,
                                                 int64_t          user_id,
@@ -25,7 +25,7 @@ ai_session_context_t* ai_session_load_or_create(csilk_db_pool_t* pool,
                                                 const char*      model);
 
 /**
- * @brief 追加一条新消息到会话历史记录
+ * @brief Append a new message to the session history
  */
 int ai_session_append_message(csilk_db_pool_t* pool,
                               int64_t          session_id,
@@ -34,7 +34,7 @@ int ai_session_append_message(csilk_db_pool_t* pool,
                               const char*      model);
 
 /**
- * @brief 释放会话上下文内存
+ * @brief Free session context memory
  */
 void ai_session_context_free(ai_session_context_t* sctx);
 

@@ -1,14 +1,14 @@
 {
-  "_comment": "示例文件（不会被自动加载）。复制为 config/ai_tool_routing.json 生效，或用 PICO_AGENT_AI_TOOL_ROUTING_KEYWORDS 指定其他路径。group 支持分组名或数字位掩码；replace_defaults=true 时仅使用本文件规则。",
+  "_comment": "Sample file (not loaded automatically). Copy to config/ai_tool_routing.json to take effect, or use PICO_AGENT_AI_TOOL_ROUTING_KEYWORDS to specify another path. group accepts a group name or numeric bitmask; when replace_defaults=true only rules from this file are used.",
   "replace_defaults": false,
   "rules": [
     {
       "group": "web_news",
-      "keywords": ["新闻", "天气", "搜索", "查一下", "search", "news"]
+      "keywords": ["news", "weather", "search", "look up", "search", "news"]
     },
     {
       "group": "calc",
-      "keywords": ["计算", "换算", "算一下", "calculate"]
+      "keywords": ["calculate", "convert", "compute", "calculate"]
     }
   ]
 }

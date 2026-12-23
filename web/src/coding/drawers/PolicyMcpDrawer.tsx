@@ -70,7 +70,7 @@ export function PolicyMcpDrawer({
     try {
       const res = await localAgentRpc<{ trust_level?: string }>('config/trust', { trusted });
       onTrustLevelChange(res.trust_level || (trusted ? 'trusted' : 'untrusted'));
-      onToast('success', `工作区已设为 ${trusted ? 'trusted' : 'untrusted'}`);
+      onToast('success', `Workspace set to ${trusted ? 'trusted' : 'untrusted'}`);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
     }
@@ -82,7 +82,7 @@ export function PolicyMcpDrawer({
       setDoctorReport(res);
       onToast(
         res.ok ? 'success' : 'info',
-        res.ok ? 'Doctor 检查正常' : `Doctor 提示: ${res.provider_warning || '请检查配置'}`,
+        res.ok ? 'Doctor check passed' : `Doctor note: ${res.provider_warning || 'Please check configuration'}`,
       );
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
@@ -93,7 +93,7 @@ export function PolicyMcpDrawer({
     setVerbosity(v);
     try {
       await localAgentRpc('config/update', { model_verbosity: v });
-      onToast('success', `Verbosity 已设为 ${v}`);
+      onToast('success', `Verbosity set to ${v}`);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
     }
@@ -103,7 +103,7 @@ export function PolicyMcpDrawer({
     setSandboxNet(enabled);
     try {
       await localAgentRpc('config/update', { sandbox_network_access: enabled });
-      onToast('success', `沙箱默认联网已${enabled ? '启用' : '关闭'}`);
+      onToast('success', `Sandbox network access ${enabled ? 'enabled' : 'disabled'} by default`);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
     }
@@ -113,7 +113,7 @@ export function PolicyMcpDrawer({
     try {
       const res = await localAgentRpc<{ servers?: McpServerInfo[] }>('mcp/remove', { name });
       setMcpServers(res.servers || []);
-      onToast('success', `已移除 MCP ${name}`);
+      onToast('success', `Removed MCP ${name}`);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
     }
@@ -126,7 +126,7 @@ export function PolicyMcpDrawer({
         enabled: !srv.enabled,
       });
       setMcpServers(res.servers || []);
-      onToast('success', `MCP ${srv.name} 已${!srv.enabled ? '启用' : '禁用'}`);
+      onToast('success', `MCP ${srv.name} ${!srv.enabled ? 'enabled' : 'disabled'}`);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
     }
@@ -138,9 +138,9 @@ export function PolicyMcpDrawer({
         name,
       });
       if (res.ok) {
-        onToast('success', `MCP ${name} 连接正常（${res.tool_count} 个工具）`);
+        onToast('success', `MCP ${name} connected (${res.tool_count} tools)`);
       } else {
-        onToast('error', `MCP ${name} 测试失败: ${res.error}`);
+        onToast('error', `MCP ${name} test failed: ${res.error}`);
       }
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
@@ -171,7 +171,7 @@ export function PolicyMcpDrawer({
       });
       setPolicyRules(res.rules || []);
       setNewRulePrefix('');
-      onToast('success', '已保存规则');
+      onToast('success', 'Rules saved');
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
     }
@@ -201,23 +201,23 @@ export function PolicyMcpDrawer({
   return (
     <aside className="wb-diff-drawer">
       <div className="wb-diff-drawer-head">
-        <strong>策略、特性与 MCP</strong>
+        <strong>Policy, Features & MCP</strong>
         <button type="button" className="icon-btn" onClick={onClose}>
           ✕
         </button>
       </div>
       <div className="wb-drawer-list">
         <div className="wb-drawer-item">
-          <div className="wb-drawer-item-title">工作区信任与诊断 ({trustLevel || 'unset'})</div>
+          <div className="wb-drawer-item-title">Workspace trust & diagnostics ({trustLevel || 'unset'})</div>
           <div className="wb-drawer-actions" style={{ marginTop: 6 }}>
             <button type="button" className="btn-secondary btn-sm" onClick={() => void handleSetTrust(true)}>
-              信任
+               Trust
             </button>
             <button type="button" className="btn-secondary btn-sm" onClick={() => void handleSetTrust(false)}>
-              受限
+               Restrict
             </button>
             <button type="button" className="btn-secondary btn-sm" onClick={() => void handleRunDoctor()}>
-              运行 Doctor
+               Run Doctor
             </button>
           </div>
           {doctorReport && (
@@ -228,7 +228,7 @@ export function PolicyMcpDrawer({
         </div>
 
         <div className="wb-drawer-item">
-          <div className="wb-drawer-item-title">特性开关</div>
+          <div className="wb-drawer-item-title">Feature flags</div>
           {features && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 }}>
               {(Object.keys(features) as (keyof FeatureFlags)[]).map((fk) => (
@@ -265,8 +265,8 @@ export function PolicyMcpDrawer({
         </div>
 
         <div className="wb-drawer-item">
-          <div className="wb-drawer-item-title">本地 MCP ({mcpServers.length})</div>
-          {mcpServers.length === 0 && <div className="muted">未配置本地 MCP 服务</div>}
+          <div className="wb-drawer-item-title">Local MCP ({mcpServers.length})</div>
+          {mcpServers.length === 0 && <div className="muted">No local MCP servers configured</div>}
           {mcpServers.map((s) => (
             <div key={s.name} style={{ marginTop: 6 }}>
               <div className="muted-mono">
@@ -274,13 +274,13 @@ export function PolicyMcpDrawer({
               </div>
               <div className="wb-drawer-actions">
                 <button type="button" className="btn-secondary btn-sm" onClick={() => void handleToggleMcp(s)}>
-                  {s.enabled ? '禁用' : '启用'}
+                  {s.enabled ? 'Disabled' : 'Enabled'}
                 </button>
                 <button type="button" className="btn-secondary btn-sm" onClick={() => void handleTestMcp(s.name)}>
-                  测试
+                   Test
                 </button>
                 <button type="button" className="btn-secondary btn-sm" onClick={() => void handleRemoveMcp(s.name)}>
-                  删除
+                   Delete
                 </button>
               </div>
             </div>
@@ -293,12 +293,12 @@ export function PolicyMcpDrawer({
                 void localAgentRpc<{ resources?: McpResourceInfo[] }>('mcp/resources')
                   .then((r) => {
                     setMcpResources(Array.isArray(r.resources) ? r.resources : []);
-                    onToast('success', `已加载 ${(r.resources || []).length} 个 MCP 资源`);
+                    onToast('success', `Loaded ${(r.resources || []).length} MCP resources`);
                   })
                   .catch((e) => onToast('error', e instanceof Error ? e.message : String(e)));
               }}
             >
-              加载 MCP Resources
+               Load MCP Resources
             </button>
           </div>
           {mcpResources.map((res) => (
@@ -309,11 +309,11 @@ export function PolicyMcpDrawer({
         </div>
 
         <div className="wb-drawer-item">
-          <div className="wb-drawer-item-title">ExecPolicy 检查</div>
+          <div className="wb-drawer-item-title">ExecPolicy check</div>
           <div className="wb-drawer-actions" style={{ marginTop: 6 }}>
             <input
               type="text"
-              placeholder="输入命令测试策略"
+              placeholder="Enter a command to test the policy"
               value={checkCmd}
               onChange={(e) => setCheckCmd(e.target.value)}
               onKeyDown={(e) => {
@@ -321,7 +321,7 @@ export function PolicyMcpDrawer({
               }}
             />
             <button type="button" className="btn-secondary btn-sm" onClick={() => void handleCheckCommand()}>
-              检查
+               Check
             </button>
           </div>
           {checkResult && (
@@ -332,7 +332,7 @@ export function PolicyMcpDrawer({
         </div>
 
         <div className="wb-drawer-item">
-          <div className="wb-drawer-item-title">持久化规则 ({policyRules.length})</div>
+          <div className="wb-drawer-item-title">Persistent rules ({policyRules.length})</div>
           <div className="wb-drawer-actions" style={{ marginTop: 6 }}>
             <select
               value={newRuleAction}
@@ -344,12 +344,12 @@ export function PolicyMcpDrawer({
             </select>
             <input
               type="text"
-              placeholder="命令前缀"
+              placeholder="Command prefix"
               value={newRulePrefix}
               onChange={(e) => setNewRulePrefix(e.target.value)}
             />
             <button type="button" className="btn-secondary btn-sm" onClick={() => void handleAddRule()}>
-              添加
+               Add
             </button>
           </div>
           {policyRules.map((r) => (
@@ -362,7 +362,7 @@ export function PolicyMcpDrawer({
                 [{r.action}] {r.prefix}{r.justification ? ` — ${r.justification}` : ''}
               </span>
               <button type="button" className="btn-secondary btn-sm" onClick={() => void handleRemoveRule(r.prefix)}>
-                删除
+                 Delete
               </button>
             </div>
           ))}

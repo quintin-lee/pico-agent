@@ -197,7 +197,7 @@ mf_memory_merge_try_llm_synthesize(const merge_item_t* items,
         explicit_bzero(api_key, sizeof(api_key));
         return false;
     }
-    int w = snprintf(prompt, need, "请将以下同一主题的长期记忆合并为一条精炼记忆：\n");
+    int w = snprintf(prompt, need, "Please merge the following long-term memories on the same topic into one concise memory:\n");
     if (w < 0 || (size_t)w >= need) {
         free(prompt);
         explicit_bzero(api_key, sizeof(api_key));
@@ -208,7 +208,7 @@ mf_memory_merge_try_llm_synthesize(const merge_item_t* items,
         const merge_item_t* it = &items[members[i]];
         w = snprintf(prompt + off,
                      need - off,
-                     "%d. 标题:%s | 内容:%s\n",
+                     "%d. Title: %s | Content: %s\n",
                      i + 1,
                      it->title,
                      it->content);
@@ -238,10 +238,10 @@ mf_memory_merge_try_llm_synthesize(const merge_item_t* items,
     }
     csilk_ai_message_t msgs[2] = {
         {.role = "system",
-         .content = "你是长期记忆整理助手。请把多条相似记忆融合成一条，保留所有关键事实、规"
-                    "则与实体，"
-                    "去除重复表述。仅输出纯 JSON "
-                    "对象：{\"title\":\"<=30字标题\",\"content\":\"<=200字正文\"}。"},
+         .content = "You are a long-term memory organizer. Please fuse several similar memories into one, preserving all key facts, ru"
+                    "les and entities,"
+                    "and removing duplicate phrasing. Output only a pure JSON "
+                    "object: {\"title\":\"<=30 char title\",\"content\":\"<=200 char body\"}."},
         {.role = "user",   .content = prompt                                                  },
     };
     csilk_ai_chat_request_t req = {

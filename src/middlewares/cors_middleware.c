@@ -1,8 +1,8 @@
 /**
  * @file cors_middleware.c
- * @brief 跨域资源共享 (CORS) 中间件与预检请求处理实现
+ * @brief Cross-Origin Resource Sharing (CORS) middleware and preflight request handling implementation
  *
- * 实现了跨域资源共享头部配置、请求来源（Origin）解析与 OPTIONS 预检请求响应逻辑。
+ * Implements CORS header configuration, request Origin parsing and OPTIONS preflight response logic.
  */
 
 #include "middlewares/cors_middleware.h"
@@ -15,20 +15,20 @@ static const char* const MF_CORS_ALLOW_HEADERS =
     "X-Enc-Version,X-Enc-Kid,X-Enc-Key,X-Enc-Ts,X-Enc-Nonce,X-Enc-Query,X-Enc-Orig-Type";
 
 /**
- * @brief 全局 CORS 中间件包装函数
+ * @brief Global CORS middleware wrapper
  *
- * 检查环境配置与请求头以动态构建 csilk_cors_config_t 配置并执行 CORS 处理流程。
+ * Checks environment config and request headers to dynamically build a csilk_cors_config_t and run CORS processing.
  *
- * @param[in,out] c HTTP 请求上下文
+ * @param[in,out] c HTTP request context
  */
 void
 cors_middleware_wrapper(csilk_ctx_t* c)
 {
     csilk_cors_config_t cors = {0};
     const char*         origin = config_env_get("CORS_ORIGIN", NULL, 0, NULL);
-    /* CORS_ORIGIN 已设 → 白名单模式，回显配置的 origin 并允许凭证。
-       未设 → 回 "*" 且禁止凭证（规范禁止 * 与 credentials:true 共存）。
-       绝不在未设时回显请求 Origin——那等于给任意站点开放带凭证跨域。 */
+    /* CORS_ORIGIN set -> whitelist mode, echo the configured origin and allow credentials.
+       Unset -> return "*" and disallow credentials (spec forbids * with credentials:true).
+       Never echo the request Origin when unset - that would open credentialed cross-origin access to arbitrary sites. */
     if (origin && origin[0]) {
         cors.allow_origin = origin;
         cors.allow_credentials = 1;
@@ -43,18 +43,18 @@ cors_middleware_wrapper(csilk_ctx_t* c)
 }
 
 /**
- * @brief 显式 OPTIONS 预检请求处理函数
+ * @brief Explicit OPTIONS preflight request handler
  *
- * 用于路由中显式注册的 OPTIONS 路由节点，完成跨域握手。
+ * Used for OPTIONS route nodes explicitly registered in routes to complete the cross-origin handshake.
  *
- * @param[in,out] c HTTP 请求上下文
+ * @param[in,out] c HTTP request context
  */
 void
 cors_preflight_handler(csilk_ctx_t* c)
 {
     csilk_cors_config_t cors = {0};
     const char*         origin = config_env_get("CORS_ORIGIN", NULL, 0, NULL);
-    /* 与 cors_middleware_wrapper 同一语义：未设 CORS_ORIGIN 时不回显请求 Origin。 */
+    /* Same semantics as cors_middleware_wrapper: do not echo the request Origin when CORS_ORIGIN is unset. */
     if (origin && origin[0]) {
         cors.allow_origin = origin;
         cors.allow_credentials = 1;

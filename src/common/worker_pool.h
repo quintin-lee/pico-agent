@@ -5,76 +5,76 @@
 
 /**
  * @file worker_pool.h
- * @brief 通用工作线程池接口
+ * @brief Generic worker thread pool interface
  *
- * 线程池用于异步执行后台任务（如异步 AI 任务、SSE 流式处理），避免阻塞主事件循环。
- * 任务以 FIFO 队列形式排队，由固定数量的工作线程竞争取出执行。
+ * The pool asynchronously executes background tasks (such as async AI tasks and SSE stream processing)
+ * to avoid blocking the main event loop. Tasks are queued FIFO and executed by a fixed number of competing workers.
  */
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/** 默认队列上限（与 worker 线程池容量保护一致） */
+/** Default queue limit (consistent with worker pool capacity protection) */
 #define SCHEDULER_WORKER_POOL_DEFAULT_MAX_QUEUE 1024U
 
-/** submit 错误码 */
+/** submit error codes */
 #define SCHEDULER_WORKER_POOL_ERR_INVALID  (-1)
 #define SCHEDULER_WORKER_POOL_ERR_SHUTDOWN (-2)
 #define SCHEDULER_WORKER_POOL_ERR_FULL     (-3)
 #define SCHEDULER_WORKER_POOL_ERR_NOMEM    (-4)
 
-/** 任务函数签名：arg 为提交时传入的不透明上下文指针 */
+/** Task function signature: arg is the opaque context pointer passed at submission */
 typedef void (*scheduler_task_func_t)(void* arg);
 
-/** 线程池不透明句柄（具体结构定义在 .c 文件中） */
+/** Opaque thread pool handle (concrete struct defined in the .c file) */
 typedef struct scheduler_worker_pool scheduler_worker_pool_t;
 
 /**
- * @brief 创建线程池并启动工作线程（使用默认队列上限 1024）
+ * @brief Create a thread pool and start worker threads (uses default queue limit 1024)
  *
- * @param num_threads 工作线程数量（<=0 时按默认 3 个处理）
- * @return 线程池句柄；创建或启动失败返回 NULL
+ * @param num_threads number of worker threads (<=0 defaults to 3)
+ * @return thread pool handle, or NULL on creation/startup failure
  */
 scheduler_worker_pool_t* scheduler_worker_pool_create(int num_threads);
 
 /**
- * @brief 创建线程池并显式指定待处理队列上限
+ * @brief Create a thread pool with an explicit pending queue limit
  *
- * @param num_threads    工作线程数量（<=0 时按默认 3 个处理）
- * @param max_queue_size 队列长度上限（0 时按默认 1024 处理）
- * @return 线程池句柄；创建或启动失败返回 NULL
+ * @param num_threads    number of worker threads (<=0 defaults to 3)
+ * @param max_queue_size queue length limit (0 defaults to 1024)
+ * @return thread pool handle, or NULL on creation/startup failure
  */
 scheduler_worker_pool_t* scheduler_worker_pool_create_ex(int num_threads, size_t max_queue_size);
 
 /**
- * @brief 获取当前已排队等待执行的任务数量（线程安全）
+ * @brief Get the number of tasks currently queued waiting to execute (thread-safe)
  */
 size_t scheduler_worker_pool_queued_count(scheduler_worker_pool_t* pool);
 
 /**
- * @brief 获取线程池配置的队列长度上限（线程安全）
+ * @brief Get the configured queue length limit of the pool (thread-safe)
  */
 size_t scheduler_worker_pool_max_queue_size(scheduler_worker_pool_t* pool);
 
 /**
- * @brief 向线程池提交一个异步任务（FIFO 顺序）
+ * @brief Submit an async task to the pool (FIFO order)
  *
- * @param pool 线程池句柄
- * @param func 任务函数
- * @param arg  传给任务函数的不透明参数（生命周期由调用方管理）
- * @return 0 成功入队；<0 参数非法、线程池已关闭、队列已满或内存分配失败
+ * @param pool thread pool handle
+ * @param func task function
+ * @param arg  opaque argument passed to the task function (lifetime managed by caller)
+ * @return 0 enqueued; <0 invalid parameters, pool shut down, queue full or allocation failure
  */
 int
 scheduler_worker_pool_submit(scheduler_worker_pool_t* pool, scheduler_task_func_t func, void* arg);
 
 /**
- * @brief 关闭并销毁线程池
+ * @brief Shut down and destroy the thread pool
  *
- * 设置 shutdown 标志并广播唤醒所有工作线程，等待其处理完已取出的任务后退出，
- * 最后释放队列中尚未执行的任务节点与所有资源。调用后句柄失效。
+ * Sets the shutdown flag and broadcasts to wake all workers, waits for them to finish tasks already dequeued and exit,
+ * then frees unexecuted task nodes in the queue and all resources. The handle is invalid after this call.
  *
- * @param pool 线程池句柄（可传 NULL，无操作）
+ * @param pool thread pool handle (may be NULL, no-op)
  */
 void scheduler_worker_pool_destroy(scheduler_worker_pool_t* pool);
 

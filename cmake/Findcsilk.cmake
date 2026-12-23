@@ -35,7 +35,7 @@ foreach(_mod IN LISTS _csilk_modules)
         HINTS "${CSILK_BUILD_DIR}"
         NO_DEFAULT_PATH)
 endforeach()
-# csilk base 静态库内联了 yyjson 调用，需显式链接其构建产物
+# The csilk base static library inlines yyjson calls, so its build artifact must be linked explicitly
 find_library(CSILK_YYJSON_LIBRARY
     NAMES yyjson
     HINTS "${CSILK_BUILD_DIR}"

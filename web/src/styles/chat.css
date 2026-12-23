@@ -9,7 +9,7 @@
 }
 
 .chat.drag-over::after {
-  content: '松开即可附加图片';
+  content: 'Release to attach image';
   position: absolute;
   inset: 12px;
   border: 2px dashed var(--accent);

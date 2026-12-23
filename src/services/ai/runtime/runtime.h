@@ -13,12 +13,12 @@ extern "C" {
 #endif
 
 /**
- * @brief 初始化 AI 运行时子系统
+ * @brief Initialize the AI runtime subsystem
  */
 void ai_runtime_init(csilk_db_pool_t* pool);
 
 /**
- * @brief 关闭 AI 运行时子系统
+ * @brief Shut down the AI runtime subsystem
  */
 void ai_runtime_shutdown(void);
 

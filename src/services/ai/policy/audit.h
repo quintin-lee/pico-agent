@@ -10,10 +10,10 @@ extern "C" {
 #endif
 
 typedef enum {
-    AI_AUDIT_STAGE_PROPOSAL = 0,     /**< 拟录入与草案生成阶段 */
-    AI_AUDIT_STAGE_CONFIRMATION = 1, /**< 用户显式确认阶段 */
-    AI_AUDIT_STAGE_EXECUTION = 2,    /**< 事务执行阶段 */
-    AI_AUDIT_STAGE_REJECTION = 3     /**< 策略拦截或异常驳回阶段 */
+    AI_AUDIT_STAGE_PROPOSAL = 0,     /**< proposal entry and draft generation phase */
+    AI_AUDIT_STAGE_CONFIRMATION = 1, /**< explicit user confirmation phase */
+    AI_AUDIT_STAGE_EXECUTION = 2,    /**< transaction execution phase */
+    AI_AUDIT_STAGE_REJECTION = 3     /**< policy blocked or exception rejection phase */
 } ai_audit_stage_t;
 
 typedef struct {
@@ -30,17 +30,17 @@ typedef struct {
 } ai_audit_record_t;
 
 /**
- * @brief 记录结构化审计日志（自动过滤敏感密钥/令牌，仅记录参数摘要与指纹）
+ * @brief Record a structured audit log (auto-filters sensitive secrets/tokens, records only parameter digests and fingerprints)
  */
 void ai_audit_log(const ai_audit_record_t* record);
 
 /**
- * @brief 查询内存审计日志列表（用于审计巡检与自动化测试核验）
+ * @brief Query the in-memory audit log list (for audit inspection and automated test verification)
  */
 const ai_audit_record_t* ai_audit_get_recent(size_t* count);
 
 /**
- * @brief 清理内存审计日志缓存（主要供单元测试使用）
+ * @brief Clear the in-memory audit log cache (mainly for unit tests)
  */
 void ai_audit_clear(void);
 

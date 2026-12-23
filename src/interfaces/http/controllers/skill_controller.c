@@ -41,7 +41,7 @@ api_ai_skills_list(csilk_ctx_t* c)
     int           rc = skill_usecase_list_paged(
         db_get_pool(), user_id, category, enabled_only, page, page_size, &data, &total);
 
-    /* 懒加载预置技能：当用户未指定过滤条件且总数为 0 时，自动播种默认技能 */
+    /* Lazy seed of preset skills: when the user specifies no filter and the total is 0, automatically seed default skills */
     if (rc == 0 && total == 0 && (!category || !category[0]) && !enabled_only) {
         if (data) {
             csilk_json_free(data);
@@ -56,7 +56,7 @@ api_ai_skills_list(csilk_ctx_t* c)
         if (data) {
             csilk_json_free(data);
         }
-        respond_error(c, 500, "查询技能列表失败");
+        respond_error(c, 500, "Failed to query skill list");
         return;
     }
     respond_page_ok(c, data, total, page, page_size);
@@ -73,14 +73,14 @@ api_ai_skills_get(csilk_ctx_t* c)
     const char* id_str = csilk_ctx_get_param(c, "id");
     int64_t     id = parse_query_int_strict(id_str, 0);
     if (id <= 0) {
-        respond_error(c, 1002, "无效的技能 ID");
+        respond_error(c, 1002, "Invalid skill ID");
         return;
     }
 
     csilk_json_t* data = NULL;
     int           rc = skill_usecase_get(db_get_pool(), user_id, id, &data);
     if (rc != 0 || !data) {
-        respond_error(c, 1002, "技能不存在");
+        respond_error(c, 1002, "Skill not found");
         return;
     }
     respond_ok(c, data);
@@ -96,7 +96,7 @@ api_ai_skills_create(csilk_ctx_t* c)
 
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_error(c, 1002, "请求体必须为合法 JSON");
+        respond_error(c, 1002, "Request body must be valid JSON");
         return;
     }
 
@@ -104,7 +104,7 @@ api_ai_skills_create(csilk_ctx_t* c)
     const char* desc = body_get_str(body, "description");
     if (!name || !desc) {
         csilk_json_free(body);
-        respond_error(c, 1002, "技能名称与描述为必填项");
+        respond_error(c, 1002, "Skill name and description are required");
         return;
     }
 
@@ -169,7 +169,7 @@ api_ai_skills_create(csilk_ctx_t* c)
     if (dto.exec_cfg.path[0] != '\0') {
         if (!auth_usecase_is_instance_admin(db_get_pool(), user_id)) {
             csilk_json_free(body);
-            respond_forbidden(c, "仅实例管理员有权配置本地脚本进程执行");
+            respond_forbidden(c, "Only the instance administrator may configure local script process execution");
             return;
         }
     }
@@ -178,10 +178,10 @@ api_ai_skills_create(csilk_ctx_t* c)
     int     rc = skill_usecase_create(db_get_pool(), user_id, &dto, &new_id);
     csilk_json_free(body);
     if (rc == 1004) {
-        respond_error(c, 1004, "技能名称已存在");
+        respond_error(c, 1004, "Skill name already exists");
         return;
     } else if (rc != 0) {
-        respond_error(c, 1002, "参数校验失败，请检查名称格式（kebab-case）与路径");
+        respond_error(c, 1002, "Validation failed; check the name format (kebab-case) and path");
         return;
     }
 
@@ -201,20 +201,20 @@ api_ai_skills_update(csilk_ctx_t* c)
     const char* id_str = csilk_ctx_get_param(c, "id");
     int64_t     id = parse_query_int_strict(id_str, 0);
     if (id <= 0) {
-        respond_error(c, 1002, "无效的技能 ID");
+        respond_error(c, 1002, "Invalid skill ID");
         return;
     }
 
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_error(c, 1002, "请求体必须为合法 JSON");
+        respond_error(c, 1002, "Request body must be valid JSON");
         return;
     }
 
     const char* desc = body_get_str(body, "description");
     if (!desc) {
         csilk_json_free(body);
-        respond_error(c, 1002, "技能描述不能为空");
+        respond_error(c, 1002, "Skill description must not be empty");
         return;
     }
 
@@ -277,7 +277,7 @@ api_ai_skills_update(csilk_ctx_t* c)
     if (dto.exec_cfg.path[0] != '\0') {
         if (!auth_usecase_is_instance_admin(db_get_pool(), user_id)) {
             csilk_json_free(body);
-            respond_forbidden(c, "仅实例管理员有权配置本地脚本进程执行");
+            respond_forbidden(c, "Only the instance administrator may configure local script process execution");
             return;
         }
     }
@@ -285,7 +285,7 @@ api_ai_skills_update(csilk_ctx_t* c)
     int rc = skill_usecase_update(db_get_pool(), user_id, id, &dto);
     csilk_json_free(body);
     if (rc != 0) {
-        respond_error(c, 1002, "更新失败，技能不存在或参数非法");
+        respond_error(c, 1002, "Update failed; skill not found or invalid parameters");
         return;
     }
     respond_ok(c, NULL);
@@ -302,13 +302,13 @@ api_ai_skills_delete(csilk_ctx_t* c)
     const char* id_str = csilk_ctx_get_param(c, "id");
     int64_t     id = parse_query_int_strict(id_str, 0);
     if (id <= 0) {
-        respond_error(c, 1002, "无效的技能 ID");
+        respond_error(c, 1002, "Invalid skill ID");
         return;
     }
 
     int rc = skill_usecase_delete(db_get_pool(), user_id, id);
     if (rc != 0) {
-        respond_error(c, 1002, "删除失败");
+        respond_error(c, 1002, "Delete failed");
         return;
     }
     respond_ok(c, NULL);
@@ -325,7 +325,7 @@ api_ai_skills_toggle(csilk_ctx_t* c)
     const char* id_str = csilk_ctx_get_param(c, "id");
     int64_t     id = parse_query_int_strict(id_str, 0);
     if (id <= 0) {
-        respond_error(c, 1002, "无效的技能 ID");
+        respond_error(c, 1002, "Invalid skill ID");
         return;
     }
 
@@ -338,7 +338,7 @@ api_ai_skills_toggle(csilk_ctx_t* c)
 
     int rc = skill_usecase_toggle(db_get_pool(), user_id, id, enabled);
     if (rc != 0) {
-        respond_error(c, 1002, "状态切换失败");
+        respond_error(c, 1002, "Status switch failed");
         return;
     }
     respond_ok(c, NULL);
@@ -371,11 +371,11 @@ skill_test_task_fn(csilk_db_pool_t*   pool,
 {
     skill_test_task_arg_t* targ = (skill_test_task_arg_t*)arg;
     if (!targ || targ->skill_id <= 0) {
-        snprintf(err_buf, err_cap, "参数错误");
+        snprintf(err_buf, err_cap, "Invalid parameter");
         return -1;
     }
 
-    mf_async_task_update_progress(pool, task_id, 20, "正在沙箱执行 L3 技能脚本");
+    mf_async_task_update_progress(pool, task_id, 20, "Executing L3 skill script in sandbox");
 
     csilk_json_t* res = NULL;
     int           rc = skill_usecase_test_execute(pool, user_id, targ->skill_id, targ->args, &res);
@@ -383,7 +383,7 @@ skill_test_task_fn(csilk_db_pool_t*   pool,
         if (res) {
             csilk_json_free(res);
         }
-        snprintf(err_buf, err_cap, "测试执行失败");
+        snprintf(err_buf, err_cap, "Test execution failed");
         return -1;
     }
 
@@ -405,7 +405,7 @@ api_ai_skills_test(csilk_ctx_t* c)
     const char* id_str = csilk_ctx_get_param(c, "id");
     int64_t     id = parse_query_int_strict(id_str, 0);
     if (id <= 0) {
-        respond_error(c, 1002, "无效的技能 ID");
+        respond_error(c, 1002, "Invalid skill ID");
         return;
     }
 
@@ -415,7 +415,7 @@ api_ai_skills_test(csilk_ctx_t* c)
         if (skill_obj) {
             csilk_json_free(skill_obj);
         }
-        respond_error(c, 1002, "测试执行失败");
+        respond_error(c, 1002, "Test execution failed");
         return;
     }
 
@@ -429,7 +429,7 @@ api_ai_skills_test(csilk_ctx_t* c)
         args = body_get_str(body, "arguments");
     }
 
-    /* L2 指令型技能无外部子进程，保持同步快速返回 */
+    /* L2 instruction-type skills have no external child process, keep a fast synchronous return */
     if (!is_l3) {
         csilk_json_t* res = NULL;
         int           rc = skill_usecase_test_execute(pool, user_id, id, args, &res);
@@ -437,20 +437,20 @@ api_ai_skills_test(csilk_ctx_t* c)
             csilk_json_free(body);
         }
         if (rc != 0 || !res) {
-            respond_error(c, 1002, "测试执行失败");
+            respond_error(c, 1002, "Test execution failed");
             return;
         }
         respond_ok(c, res);
         return;
     }
 
-    /* L3 可执行脚本技能走异步任务队列，避免阻塞 HTTP worker */
+    /* L3 executable script skills go through the async task queue to avoid blocking the HTTP worker */
     skill_test_task_arg_t* targ = calloc(1, sizeof(*targ));
     if (!targ) {
         if (body) {
             csilk_json_free(body);
         }
-        respond_error(c, 500, "内存不足");
+        respond_error(c, 500, "Out of memory");
         return;
     }
     targ->skill_id = id;
@@ -469,13 +469,13 @@ api_ai_skills_test(csilk_ctx_t* c)
                                            user_id,
                                            "skill_test",
                                            dedupe_key,
-                                           "正在排队执行技能脚本测试",
+                                           "Queued skill script test execution",
                                            skill_test_task_fn,
                                            targ,
                                            skill_test_task_cleanup,
                                            &deduplicated);
     if (task_id <= 0) {
-        respond_error(c, 1002, "提交异步技能测试任务失败");
+        respond_error(c, 1002, "Failed to submit async skill test task");
         return;
     }
 
@@ -492,14 +492,14 @@ api_ai_skills_import(csilk_ctx_t* c)
 
     csilk_json_t* body = mf_bind_json(c);
     if (!body) {
-        respond_error(c, 1002, "请求体必须为合法 JSON");
+        respond_error(c, 1002, "Request body must be valid JSON");
         return;
     }
 
     const char* content = body_get_str(body, "content");
     if (!content || content[0] == '\0') {
         csilk_json_free(body);
-        respond_error(c, 1002, "SKILL.md 内容不能为空");
+        respond_error(c, 1002, "SKILL.md content must not be empty");
         return;
     }
 
@@ -508,10 +508,10 @@ api_ai_skills_import(csilk_ctx_t* c)
     csilk_json_free(body);
 
     if (rc == 1004) {
-        respond_error(c, 1004, "导入失败：该技能名称已存在");
+        respond_error(c, 1004, "Import failed: skill name already exists");
         return;
     } else if (rc != 0) {
-        respond_error(c, 1002, "导入失败：YAML Frontmatter 格式或必填字段缺失");
+        respond_error(c, 1002, "Import failed: YAML Frontmatter format invalid or required fields missing");
         return;
     }
 
@@ -531,14 +531,14 @@ api_ai_skills_export(csilk_ctx_t* c)
     const char* id_str = csilk_ctx_get_param(c, "id");
     int64_t     id = parse_query_int_strict(id_str, 0);
     if (id <= 0) {
-        respond_error(c, 1002, "无效的技能 ID");
+        respond_error(c, 1002, "Invalid skill ID");
         return;
     }
 
     char* out_md = NULL;
     int   rc = skill_usecase_export_markdown(db_get_pool(), user_id, id, &out_md);
     if (rc != 0 || !out_md) {
-        respond_error(c, 1002, "导出失败，技能不存在");
+        respond_error(c, 1002, "Export failed, skill not found");
         return;
     }
 
@@ -558,7 +558,7 @@ api_ai_skills_reset_defaults(csilk_ctx_t* c)
 
     int rc = skill_usecase_reset_defaults(db_get_pool(), user_id);
     if (rc != 0) {
-        respond_error(c, 1002, "重置预置技能失败");
+        respond_error(c, 1002, "Failed to reset preset skills");
         return;
     }
     respond_ok(c, NULL);

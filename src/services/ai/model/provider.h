@@ -9,71 +9,71 @@ extern "C" {
 #endif
 
 /**
- * @brief 根据 provider id 查询对应的服务商配置
+ * @brief Query the provider configuration corresponding to a provider id
  */
 const ai_provider_t* ai_model_find_provider(const ai_config_t* cfg, const char* provider_id);
 
 /**
- * @brief 规范化并校验显式 AI 驱动名称 ("openai" / "anthropic" / "ollama" / "auto")
- * @return 规范化后的静态字符串指针；"auto" 表示清空旧值、按 provider id / base_url
- *         重新推断；NULL/空串或未知值则返回 NULL
+ * @brief Normalize and validate an explicit AI driver name ("openai" / "anthropic" / "ollama" / "auto")
+ * @return normalized static string pointer; "auto" means clear old value and re-infer from provider id / base_url;
+ *         NULL/empty or unknown value returns NULL
  */
 const char* ai_provider_normalize_driver(const char* driver);
 
 /**
- * @brief 根据 provider_id 与 base_url 解析底层 csilk AI 驱动名称 ("ollama" / "anthropic" / "openai")
+ * @brief Resolve the underlying csilk AI driver name ("ollama" / "anthropic" / "openai") from provider_id and base_url
  */
 const char* ai_model_resolve_driver(const char* provider_id, const char* base_url);
 
 /**
- * @brief 优先使用显式驱动声明（"auto" 等效缺失），否则回退至 provider_id/base_url 推断
+ * @brief Prefer an explicit driver declaration ("auto" equivalent to missing), otherwise fall back to provider_id/base_url inference
  */
 const char* ai_model_resolve_driver_ex(const char* explicit_driver,
                                        const char* provider_id,
                                        const char* base_url);
 
 /**
- * @brief 解析 ai_provider_t 的底层 csilk AI 驱动名称（优先 prov->driver，未设置时回退推断）
+ * @brief Resolve the underlying csilk AI driver name of an ai_provider_t (prefer prov->driver, fall back to inference when unset)
  */
 const char* ai_provider_resolve_driver(const ai_provider_t* provider);
 
 /**
- * @brief 构建指定服务商的聊天补全端点 URL
+ * @brief Build the chat completions endpoint URL for a given provider
  */
 int ai_model_build_chat_url(const ai_provider_t* provider, char* out_url, size_t sz);
 
 /**
- * @brief 测试指定服务商与模型的连通性
+ * @brief Test connectivity to a given provider and model
  */
 int
 ai_model_test_provider(const ai_provider_t* provider, const char* model, char* out_msg, size_t sz);
 
 /**
- * @brief 解析服务商有效 API Key（优先 provider->api_key，支持 ${ENV_VAR} 环境变量引用，
- *        空值或占位符时回退 config_secret_get("AI_API_KEY")）
- * @return 0 成功读取到非空密钥，-1 未配置（调用方使用完须 explicit_bzero 清零 out_buf）
+ * @brief Resolve a provider's effective API key (prefer provider->api_key, supporting ${ENV_VAR} references,
+ *        falling back to config_secret_get("AI_API_KEY") when empty or a placeholder)
+ * @return 0 non-empty key read successfully, -1 unconfigured (caller must explicit_bzero out_buf after use)
  */
 int ai_provider_resolve_api_key(const ai_provider_t* provider, char* out_buf, size_t out_sz);
 
 /**
- * @brief 设置当前进程作为本地运行时（cli/exec/app-server/mcp-server）时的默认 allow_local 策略
+ * @brief Set the default allow_local policy when the current process runs as a local runtime (cli/exec/app-server/mcp-server)
  *
- * 远端 serve 模式不得调用（保持默认 false）。显式环境变量 PICO_AGENT_AI_ALLOW_LOCAL 优先级高于该默认值。
+ * Must not be called in remote serve mode (keeps default false). Explicit env var PICO_AGENT_AI_ALLOW_LOCAL takes precedence.
  */
 void ai_provider_set_local_runtime_default(bool allow_local);
 
 /**
- * @brief 判断当前 AI 驱动是否允许访问回环/内网地址
+ * @brief Check whether the current AI driver is allowed to access loopback/private addresses
  *
- * 优先级：
- *   1. ollama 驱动始终允许；
- *   2. 显式环境变量 PICO_AGENT_AI_ALLOW_LOCAL（"1" 或不区分大小写 "true" -> true，其他非空值如 "0" -> false）；
- *   3. 由 ai_provider_set_local_runtime_default() 设置的本地运行时默认值（默认 false）。
+ * Priority:
+ *   1. ollama driver always allowed;
+ *   2. explicit env var PICO_AGENT_AI_ALLOW_LOCAL ("1" or case-insensitive "true" -> true, other non-empty values like "0" -> false);
+ *   3. local runtime default set by ai_provider_set_local_runtime_default() (default false).
  */
 bool ai_provider_allow_local(const char* driver_name);
 
 /**
- * @brief 判断供应商是否为解析驱动为 ollama 且端点属于本地/内网的模型实例
+ * @brief Check whether a provider is a model instance whose resolved driver is ollama and endpoint is local/internal
  */
 bool ai_provider_is_local_ollama(const ai_provider_t* provider);
 

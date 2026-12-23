@@ -155,7 +155,7 @@ export function Chat({
         });
         onSessionUpdated();
       } catch (err) {
-        onToast('error', err instanceof Error ? err.message : '切换模型失败');
+        onToast('error', err instanceof Error ? err.message : 'Failed to switch model');
       }
     }
   }
@@ -164,24 +164,24 @@ export function Chat({
     const list = Array.from(files);
     const remaining = MAX_IMAGES - images.length;
     if (remaining <= 0) {
-      onToast('error', `单次最多附加 ${MAX_IMAGES} 张图片`);
+      onToast('error', `At most ${MAX_IMAGES} images may be attached per turn`);
       return;
     }
     const next: string[] = [];
     for (const file of list.slice(0, remaining)) {
       if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
-        onToast('error', `不支持的图片格式：${file.name || file.type}`);
+        onToast('error', `Unsupported image format: ${file.name || file.type}`);
         continue;
       }
       if (file.size > MAX_IMAGE_BYTES) {
-        onToast('error', `图片超过 10MB 限制：${file.name}`);
+        onToast('error', `Image exceeds the 10MB limit: ${file.name}`);
         continue;
       }
       try {
         const dataUrl = await readImageAsDataUrl(file);
         next.push(dataUrl);
       } catch {
-        onToast('error', `读取图片失败：${file.name}`);
+        onToast('error', `Failed to read image: ${file.name}`);
       }
     }
     if (next.length > 0) {
@@ -212,7 +212,7 @@ export function Chat({
     if (streaming) return;
     const lastUser = [...messages].reverse().find((m) => m.role === 'user');
     if (!lastUser?.content?.trim()) {
-      onToast('error', '未找到可用于重新生成的用户消息');
+      onToast('error', 'No user message found to regenerate');
       return;
     }
     await runStream({ content: lastUser.content, regenerate: true });
@@ -260,12 +260,12 @@ export function Chat({
             type="button"
             className="icon-btn"
             onClick={onToggleSidebar}
-            aria-label="切换侧栏"
-            title="切换侧栏 (Ctrl+B)"
+            aria-label="Toggle sidebar"
+            title="Toggle sidebar (Ctrl+B)"
           >
             ☰
           </button>
-          <h2 className="chat-title">{session?.title || '新对话'}</h2>
+          <h2 className="chat-title">{session?.title || 'New chat'}</h2>
         </div>
 
         <div className="chat-header-right">
@@ -274,7 +274,7 @@ export function Chat({
               className="model-select"
               value={currentChoice}
               onChange={(e) => void handleModelChange(e.target.value)}
-              aria-label="选择模型"
+              aria-label="Select model"
             >
               {!hasCurrentInList && selectedModel && (
                 <option value={currentChoice}>{selectedModel}</option>
@@ -297,23 +297,23 @@ export function Chat({
             <button
               type="button"
               className="btn-secondary btn-sm"
-              onClick={() => exportSessionMarkdown(session?.title || '新对话', messages)}
-              title="导出为 Markdown"
+              onClick={() => exportSessionMarkdown(session?.title || 'New chat', messages)}
+              title="Export as Markdown"
             >
-              导出
+               Export
             </button>
           )}
         </div>
       </header>
 
       <div className="runner-bar">
-        <span className="muted">本地执行器:</span>
+        <span className="muted">Local executor:</span>
         <select
-          aria-label="选择本地 Runner"
+          aria-label="Select local Runner"
           value={selectedRunnerId}
           onChange={(e) => setSelectedRunnerId(e.target.value)}
         >
-          <option value="">无（仅云端对话）</option>
+          <option value="">None (cloud chat only)</option>
           {runners.map((r) => (
             <option key={r.runner_id} value={r.runner_id}>
               {r.name} · {r.workspace_root} ({r.sandbox_mode})
@@ -325,7 +325,7 @@ export function Chat({
           className="btn-secondary btn-sm"
           onClick={() => void refreshRunners()}
         >
-          刷新
+           Refresh
         </button>
       </div>
 
@@ -336,7 +336,7 @@ export function Chat({
       >
         <div className="messages-inner">
           {loadingHistory ? (
-            <div className="chat-center-hint">正在加载对话历史...</div>
+            <div className="chat-center-hint">Loading conversation history...</div>
           ) : messages.length === 0 ? (
             <div className="welcome-view">
               <div className="welcome-icon" aria-hidden="true">
@@ -355,13 +355,13 @@ export function Chat({
                   <circle cx="46" cy="18" r="3" fill="#c7d2fe" />
                 </svg>
               </div>
-              <h3>有什么可以帮你？</h3>
-              <p className="muted">支持多轮对话、深度思考、工具调用、图片识别与 Web / 桌面端实时同步</p>
+              <h3>How can I help you?</h3>
+              <p className="muted">Supports multi-turn chat, deep thinking, tool calls, image recognition and real-time Web / desktop sync</p>
               <div className="quick-prompts">
                 {[
-                  '帮我总结一段技术方案的关键风险',
-                  '写一个 Rust 异步超时重试示例',
-                  '检查我当前的任务思路有什么遗漏',
+                  'Summarize the key risks of a technical proposal for me',
+                  'Write a Rust async timeout & retry example',
+                  'Check my current task plan for anything missing',
                 ].map((prompt) => (
                   <button
                     key={prompt}
@@ -388,8 +388,8 @@ export function Chat({
                     onClick={() => void loadOlderMessages()}
                   >
                     {loadingMore
-                      ? '加载中...'
-                      : `加载更早消息（还有 ${total - messages.length} 条）`}
+                      ? 'Loading...'
+                      : `Load earlier messages (${total - messages.length} remaining)`}
                   </button>
                 </div>
               )}
@@ -429,9 +429,9 @@ export function Chat({
           type="button"
           className="scroll-bottom-btn"
           onClick={scrollToBottom}
-          aria-label="回到底部"
+          aria-label="Back to bottom"
         >
-          ↓ 回到底部
+          ↓ Back to bottom
         </button>
       )}
 
@@ -457,7 +457,7 @@ export function Chat({
           void respondApproval(pendingApproval.request_id, decision, feedback)
             .then(() => setPendingApproval(null))
             .catch((err) =>
-              onToast('error', err instanceof Error ? err.message : '审批提交失败'),
+              onToast('error', err instanceof Error ? err.message : 'Failed to submit approval'),
             )
             .finally(() => setApprovalBusy(false));
         }}

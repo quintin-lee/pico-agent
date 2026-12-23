@@ -26,7 +26,7 @@ ai_usecase_sessions_list(csilk_db_pool_t*                pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || user_id <= 0 || !out_data || !out_total) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "未授权");
+        snprintf(out_res->message, sizeof(out_res->message), "Unauthorized");
         return -1;
     }
 
@@ -35,7 +35,7 @@ ai_usecase_sessions_list(csilk_db_pool_t*                pool,
         mf_ai_session_list(pool, user_id, page, page_size, &total);
     if (!list) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "查询失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Query failed");
         return -1;
     }
 
@@ -59,7 +59,7 @@ ai_usecase_sessions_sync(csilk_db_pool_t*       pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || user_id <= 0 || !out_data) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "未授权");
+        snprintf(out_res->message, sizeof(out_res->message), "Unauthorized");
         return -1;
     }
     if (since_ts < 0) {
@@ -69,7 +69,7 @@ ai_usecase_sessions_sync(csilk_db_pool_t*       pool,
     csilk_json_t* list = mf_ai_session_list_since(pool, user_id, since_ts, 100);
     if (!list) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "查询失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Query failed");
         return -1;
     }
     *out_data = list;
@@ -92,7 +92,7 @@ ai_usecase_messages_sync(csilk_db_pool_t*       pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || user_id <= 0 || session_id <= 0 || !out_data) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "未授权");
+        snprintf(out_res->message, sizeof(out_res->message), "Unauthorized");
         return -1;
     }
     if (after_id < 0) {
@@ -102,7 +102,7 @@ ai_usecase_messages_sync(csilk_db_pool_t*       pool,
     csilk_json_t* sess = mf_ai_session_get(pool, user_id, session_id);
     if (!sess) {
         out_res->code = 1003;
-        snprintf(out_res->message, sizeof(out_res->message), "会话不存在");
+        snprintf(out_res->message, sizeof(out_res->message), "Session not found");
         return -1;
     }
     csilk_json_free(sess);
@@ -110,7 +110,7 @@ ai_usecase_messages_sync(csilk_db_pool_t*       pool,
     csilk_json_t* list = mf_ai_message_list_after(pool, session_id, after_id, 200);
     if (!list) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "查询会话消息失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to query session messages");
         return -1;
     }
     *out_data = list;
@@ -131,7 +131,7 @@ ai_usecase_sessions_create(csilk_db_pool_t*                          pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || !cmd || cmd->user_id <= 0 || !out_id) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "未授权");
+        snprintf(out_res->message, sizeof(out_res->message), "Unauthorized");
         return -1;
     }
 
@@ -148,7 +148,7 @@ ai_usecase_sessions_create(csilk_db_pool_t*                          pool,
         pool, cmd->user_id, title_buf, cmd->model, cmd->provider);
     if (id <= 0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "创建失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to create");
         return -1;
     }
 
@@ -168,7 +168,7 @@ ai_usecase_sessions_get(
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || user_id <= 0 || id <= 0 || !out_data) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "未授权");
+        snprintf(out_res->message, sizeof(out_res->message), "Unauthorized");
         return -1;
     }
 
@@ -178,7 +178,7 @@ ai_usecase_sessions_get(
             csilk_json_free(r);
         }
         out_res->code = 1003;
-        snprintf(out_res->message, sizeof(out_res->message), "会话不存在");
+        snprintf(out_res->message, sizeof(out_res->message), "Session not found");
         return -1;
     }
 
@@ -190,7 +190,7 @@ ai_usecase_sessions_get(
     csilk_json_free(r);
     if (!obj) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "会话解析失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to parse session");
         return -1;
     }
 
@@ -211,7 +211,7 @@ ai_usecase_sessions_update(csilk_db_pool_t*                          pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || !cmd || cmd->user_id <= 0 || cmd->id <= 0) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "未授权");
+        snprintf(out_res->message, sizeof(out_res->message), "Unauthorized");
         return -1;
     }
 
@@ -219,7 +219,7 @@ ai_usecase_sessions_update(csilk_db_pool_t*                          pool,
         mf_ai_session_update(pool, cmd->user_id, cmd->id, cmd->title, cmd->model);
     if (!ok) {
         out_res->code = 1003;
-        snprintf(out_res->message, sizeof(out_res->message), "会话不存在");
+        snprintf(out_res->message, sizeof(out_res->message), "Session not found");
         return -1;
     }
 
@@ -237,49 +237,50 @@ ai_usecase_sessions_delete(csilk_db_pool_t* pool, int64_t user_id, int64_t id, a
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || user_id <= 0 || id <= 0) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "未授权");
+        snprintf(out_res->message, sizeof(out_res->message), "Unauthorized");
         return -1;
     }
 
     csilk_db_pool_t* p = pool;
 
-    /* 先校验归属：FK 依赖要求子表(ai_traces)先删，而按 session_id 清 trace 必须在
-     * 确认会话属于该用户之后执行，避免用他人会话 id 删掉其 trace */
+    /* Validate ownership first: the FK dependency requires deleting child rows (ai_traces) before the session, and clearing
+     * traces by session_id must happen only after confirming the session belongs to this user, to avoid deleting
+     * another user's traces using their session id */
     csilk_json_t* exist = mf_ai_session_get(p, user_id, id);
     if (!exist) {
         out_res->code = 1003;
-        snprintf(out_res->message, sizeof(out_res->message), "会话不存在");
+        snprintf(out_res->message, sizeof(out_res->message), "Session not found");
         return -1;
     }
     csilk_json_free(exist);
 
-    /* 应用层级联清理附属 trace：旧库 ai_traces.session_id FK 无 ON DELETE 行为
-     * （SQLite 无法 ALTER 约束；PRAGMA foreign_keys=ON 时直接删会话会 FK 失败）；
-     * PG 新库/重放 V018 后已有 ON DELETE CASCADE，此 DELETE 幂等无害。
-     * 必须先删子表再删会话，两步同事务保证不留半清理状态。 */
+    /* Application-level cascade cleanup of associated traces: old databases have no ON DELETE action on the
+     * ai_traces.session_id FK (SQLite cannot ALTER constraints; with PRAGMA foreign_keys=ON deleting a session directly
+     * fails the FK check); new PG databases / replayed V018 already have ON DELETE CASCADE, making this DELETE idempotent.
+     * The child rows must be deleted before the session, with both steps in the same transaction to avoid a half-cleaned state. */
     db_tx_scope_t scope = {0};
     if (db_tx_scope_begin(p, "ai_session_delete", &scope) != 0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "开启数据库事务失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to start database transaction");
         return -1;
     }
     if (mf_ai_trace_repo_delete_by_session(p, user_id, id) != 0) {
         db_tx_scope_rollback(p, &scope);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "删除会话追踪失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to delete session traces");
         return -1;
     }
     int ok = mf_ai_session_delete(p, user_id, id);
     if (!ok) {
         db_tx_scope_rollback(p, &scope);
         out_res->code = 1003;
-        snprintf(out_res->message, sizeof(out_res->message), "会话不存在");
+        snprintf(out_res->message, sizeof(out_res->message), "Session not found");
         return -1;
     }
     if (db_tx_scope_commit(p, &scope) != 0) {
         db_tx_scope_rollback(p, &scope);
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "提交事务失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to commit transaction");
         return -1;
     }
 
@@ -304,14 +305,14 @@ ai_usecase_messages_list(csilk_db_pool_t*                pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || user_id <= 0 || session_id <= 0 || !out_data || !out_total) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "未授权");
+        snprintf(out_res->message, sizeof(out_res->message), "Unauthorized");
         return -1;
     }
 
     csilk_json_t* sess = mf_ai_session_get(pool, user_id, session_id);
     if (!sess) {
         out_res->code = 1003;
-        snprintf(out_res->message, sizeof(out_res->message), "会话不存在");
+        snprintf(out_res->message, sizeof(out_res->message), "Session not found");
         return -1;
     }
     csilk_json_free(sess);
@@ -321,7 +322,7 @@ ai_usecase_messages_list(csilk_db_pool_t*                pool,
         mf_ai_message_list(pool, session_id, page, page_size, &total);
     if (!list) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "查询会话消息失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to query session messages");
         return -1;
     }
 
@@ -341,7 +342,7 @@ ai_usecase_workflows_list(csilk_json_t** out_data, ai_usecase_result_t* out_res)
     memset(out_res, 0, sizeof(*out_res));
     if (!out_data) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "参数错误");
+        snprintf(out_res->message, sizeof(out_res->message), "Invalid parameter");
         return -1;
     }
 
@@ -369,7 +370,7 @@ ai_usecase_trace_list(csilk_db_pool_t*                pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || user_id <= 0 || !out_data || !out_total) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "未授权");
+        snprintf(out_res->message, sizeof(out_res->message), "Unauthorized");
         return -1;
     }
 
@@ -378,7 +379,7 @@ ai_usecase_trace_list(csilk_db_pool_t*                pool,
         mf_ai_trace_list(pool, user_id, page, page_size, provider, model, &total);
     if (!list) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "查询 Trace 失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to query traces");
         return -1;
     }
 
@@ -401,14 +402,14 @@ ai_usecase_trace_stats(csilk_db_pool_t*                pool,
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || user_id <= 0 || !out_data) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "未授权");
+        snprintf(out_res->message, sizeof(out_res->message), "Unauthorized");
         return -1;
     }
 
     csilk_json_t* r = mf_ai_trace_stats(pool, user_id);
     if (!r) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "查询统计失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to query statistics");
         return -1;
     }
 
@@ -418,7 +419,7 @@ ai_usecase_trace_stats(csilk_db_pool_t*                pool,
     csilk_json_add_number(out, "total_tokens", db_get_int(stats, "total_tokens"));
     csilk_json_add_number(out, "avg_latency_ms", db_get_num(stats, "avg_latency_ms"));
     csilk_json_add_number(out, "avg_first_token_ms", db_get_num(stats, "avg_first_token_ms"));
-    /* repo 已聚合但此前被丢弃的字段：前端统计卡与类型定义均期待它们 */
+    /* Fields already aggregated by the repo but previously dropped: both the frontend stats card and type definitions expect them */
     csilk_json_add_number(out, "avg_tokens_per_sec", db_get_num(stats, "avg_tokens_per_sec"));
     csilk_json_add_number(out, "total_cost_usd", db_get_num(stats, "total_cost_usd"));
     csilk_json_free(r);
@@ -439,7 +440,7 @@ ai_usecase_trace_get(
     memset(out_res, 0, sizeof(*out_res));
     if (!pool || user_id <= 0 || id <= 0 || !out_data) {
         out_res->code = 1001;
-        snprintf(out_res->message, sizeof(out_res->message), "未授权");
+        snprintf(out_res->message, sizeof(out_res->message), "Unauthorized");
         return -1;
     }
 
@@ -449,7 +450,7 @@ ai_usecase_trace_get(
             csilk_json_free(r);
         }
         out_res->code = 1003;
-        snprintf(out_res->message, sizeof(out_res->message), "Trace 不存在");
+        snprintf(out_res->message, sizeof(out_res->message), "Trace not found");
         return -1;
     }
 

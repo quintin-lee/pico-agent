@@ -48,7 +48,7 @@ mf_auth_repo_create_refresh_token(csilk_db_pool_t* pool,
 
     const char* safe_name = (device_name && device_name[0]) ? device_name : "";
 
-    /* 同一用户在同一设备重新注册指纹时，先吊销该设备历史未吊销的 Refresh Token */
+    /* When the same user re-registers a fingerprint on the same device, first revoke that device's historical unrevoked Refresh Tokens */
     csilk_json_t* rev_res = csilk_db_query_param_json_typed(
         pool,
         "UPDATE user_refresh_tokens SET revoked_at = ? "
@@ -192,7 +192,7 @@ mf_auth_repo_revoke_all_refresh_tokens(csilk_db_pool_t* pool, int64_t user_id, i
     return 0;
 }
 
-/* ── 跨端登录票据与设备会话（V019） ───────────────────────────────── */
+/* ── Cross-device login tickets and device sessions (V019) ───────────────── */
 
 int
 mf_auth_repo_create_device_ticket(csilk_db_pool_t* pool,

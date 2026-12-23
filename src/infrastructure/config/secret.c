@@ -154,7 +154,7 @@ read_secret_from_file(const char* filepath, char* out, size_t out_size)
     fclose(fp);
     out[n] = '\0';
 
-    /* 去除尾部换行与空白 */
+    /* Strip trailing newlines and whitespace */
     while (n > 0 &&
            (out[n - 1] == '\r' || out[n - 1] == '\n' || out[n - 1] == ' ' || out[n - 1] == '\t')) {
         out[--n] = '\0';
@@ -178,7 +178,7 @@ config_secret_get(const char* key, char* out, size_t out_size)
     init_test_mode_from_env();
     bool is_test = s_test_mode;
 
-    /* 1. 检查内存测试覆盖 (Test Overrides) */
+    /* 1. Check memory test overrides (Test Overrides) */
     for (size_t i = 0; i < s_override_count; i++) {
         if (strcasecmp(s_test_overrides[i].key, key) == 0 ||
             (strncasecmp(key, ENV_PREFIX, ENV_PREFIX_LEN) == 0 &&
@@ -190,7 +190,7 @@ config_secret_get(const char* key, char* out, size_t out_size)
         }
     }
 
-    /* 2. 检查外部 Secret Manager 回调 */
+    /* 2. Check the external Secret Manager callback */
     if (s_secret_manager) {
         if (s_secret_manager(key, target_buf, target_sz) == 0 && target_buf[0] != '\0') {
             pthread_mutex_unlock(&s_secret_lock);
@@ -199,16 +199,16 @@ config_secret_get(const char* key, char* out, size_t out_size)
     }
     pthread_mutex_unlock(&s_secret_lock);
 
-    /* 3. 环境变量提供者 (Environment Provider) */
-    /* 尝试 key 原名 */
+    /* 3. Environment Provider */
+    /* Try the key's original name */
     const char* env_val = getenv(key);
-    /* 尝试带前缀 PICO_AGENT_<KEY> */
+    /* Try the prefixed name PICO_AGENT_<KEY> */
     if (!env_val && strncasecmp(key, ENV_PREFIX, ENV_PREFIX_LEN) != 0) {
         char full_env[128];
         snprintf(full_env, sizeof(full_env), "%s%s", ENV_PREFIX, key);
         env_val = getenv(full_env);
     }
-    /* 若传参本身带 PICO_AGENT_，尝试去掉前缀检索 */
+    /* If the passed parameter already has the PICO_AGENT_ prefix, try stripping it */
     if (!env_val && strncasecmp(key, ENV_PREFIX, ENV_PREFIX_LEN) == 0) {
         env_val = getenv(key + ENV_PREFIX_LEN);
     }
@@ -219,8 +219,8 @@ config_secret_get(const char* key, char* out, size_t out_size)
         goto validate_and_return;
     }
 
-    /* 4. 文件系统 Secret Provider (File Provider) */
-    /* 4a. 检查 <KEY>_FILE 或 PICO_AGENT_<KEY>_FILE 环境变量指定路径 */
+    /* 4. Filesystem Secret Provider (File Provider) */
+    /* 4a. Check <KEY>_FILE or PICO_AGENT_<KEY>_FILE env variable for a path */
     char file_env[128];
     if (strncasecmp(key, ENV_PREFIX, ENV_PREFIX_LEN) == 0) {
         snprintf(file_env, sizeof(file_env), "%s_FILE", key);
@@ -234,7 +234,7 @@ config_secret_get(const char* key, char* out, size_t out_size)
         }
     }
 
-    /* 4b. 检查容器标准挂载路径: /run/secrets/<key_lower> */
+    /* 4b. Check the standard container mount path: /run/secrets/<key_lower> */
     const char* pure_name =
         (strncasecmp(key, ENV_PREFIX, ENV_PREFIX_LEN) == 0) ? (key + ENV_PREFIX_LEN) : key;
     char        lower_name[64];
@@ -251,13 +251,13 @@ config_secret_get(const char* key, char* out, size_t out_size)
         lower_name[klen] = '\0';
 
         char secret_path[256];
-        /* /run/secrets/xxx (Docker / Kubernetes secret 挂载) */
+        /* /run/secrets/xxx (Docker / Kubernetes secret mount) */
         snprintf(secret_path, sizeof(secret_path), "/run/secrets/%s", lower_name);
         if (read_secret_from_file(secret_path, target_buf, target_sz) == 0) {
             goto validate_and_return;
         }
 
-        /* config/secrets/xxx (本地安全目录) */
+        /* config/secrets/xxx (local secure directory) */
         snprintf(secret_path, sizeof(secret_path), "config/secrets/%s", lower_name);
         if (read_secret_from_file(secret_path, target_buf, target_sz) == 0) {
             goto validate_and_return;
@@ -267,7 +267,7 @@ config_secret_get(const char* key, char* out, size_t out_size)
     return NULL;
 
 validate_and_return:
-    /* 5. 生产安全校验：非测试模式严禁使用默认占位弱口令 */
+    /* 5. Production safety check: forbid default placeholder weak secrets outside test mode */
     if (!is_test && contains_forbidden_pattern(target_buf)) {
         fprintf(stderr,
                 "[CRITICAL SECURITY ERROR] Secret '%s' matched forbidden default pattern. "
@@ -291,13 +291,13 @@ config_env_get(const char* key, char* out, size_t out_size, const char* default_
     size_t target_sz = out ? out_size : sizeof(s_tls_env_ring[0]);
     target_buf[0] = '\0';
 
-    /* 先尝试读取 Secret Provider (包括可能配置在文件或外部 Manager 中的情况) */
+    /* First try the Secret Provider (including values configured in files or an external manager) */
     const char* sec = config_secret_get(key, target_buf, target_sz);
     if (sec && sec[0] != '\0') {
         return sec;
     }
 
-    /* 普通环境变量检索 */
+    /* Plain environment variable lookup */
     const char* val = getenv(key);
     if (!val && strncasecmp(key, ENV_PREFIX, ENV_PREFIX_LEN) != 0) {
         char full_env[128];

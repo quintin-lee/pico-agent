@@ -34,7 +34,7 @@ set_stdio_err(char* out_err, size_t err_sz, const char* fmt, ...)
     va_end(ap);
 }
 
-/* PATH 查找：把裸命令名（不含 '/'）解析为可执行绝对路径。成功 0 / 未找到 1 */
+/* PATH lookup: resolve a bare command name (no '/') to an absolute executable path. 0 on success / 1 if not found */
 static int
 resolve_exec_on_path(const char* prog, char* out, size_t out_sz)
 {
@@ -59,13 +59,13 @@ resolve_exec_on_path(const char* prog, char* out, size_t out_sz)
     return 1;
 }
 
-/* 解析 command + args_json → argv 数组（NULL 终止） */
+/* Parse command + args_json -> NULL-terminated argv array */
 static char**
 build_argv(const mf_mcp_server_t* s, size_t* out_argc)
 {
-    /* command 形如 "node /path/script.js"（含空格、无 shell 元字符，rules 已校验）。
-     * 按空白 token 化：argv[0]=可执行文件，余为参数；再追加 args_json。
-     * execve 不做 PATH 查找，故 argv[0] 须解析为绝对路径（resolve_exec）。 */
+    /* command is like "node /path/script.js" (contains spaces, no shell metacharacters, validated by rules).
+     * Tokenize by whitespace: argv[0] = executable, rest are args; then append args_json.
+     * execve does no PATH lookup, so argv[0] must be an absolute path (resolve_exec). */
     char* stack_argv[64];
     int   argc = 0;
     char  cmd_copy[512];
@@ -125,8 +125,8 @@ build_argv(const mf_mcp_server_t* s, size_t* out_argc)
                     s->name[0] ? s->name : "unknown");
     }
 
-    /* execve 对 argv[0] 不做 PATH 查找，须解析为绝对路径，否则 ENOENT。
-       仅当 argv[0] 不含 '/'（裸命令名）时走 PATH 解析。 */
+    /* execve does no PATH lookup on argv[0], must resolve to an absolute path or ENOENT.
+       Only use PATH resolution when argv[0] contains no '/' (bare command name). */
     if (argc > 0 && strchr(stack_argv[0], '/') == NULL) {
         char resolved[512];
         if (resolve_exec_on_path(stack_argv[0], resolved, sizeof(resolved)) == 0) {
@@ -141,10 +141,11 @@ build_argv(const mf_mcp_server_t* s, size_t* out_argc)
         }
     }
 
-    /* 脚本文件（.sh/.js/.py）直接 execve 走 kernel shebang，stdin dup2 后 bash
-       内部 read 会报 "Bad file descriptor" 读不到响应；须显式以解释器前缀拉起。
-       命中后把解释器插入 argv[0]，原 argv[0] 顺移到 argv[1]（仅 STDIO transport
-       会带脚本，HTTP transport 不使用 argv 数组，故此检测无副作用）。 */
+    /* Script files (.sh/.js/.py) directly execve via kernel shebang; after stdin dup2, bash's
+       internal read reports "Bad file descriptor" and cannot read the response; must explicitly invoke
+       with an interpreter prefix. On match, insert the interpreter at argv[0] and shift original argv[0]
+       to argv[1] (only STDIO transport carries scripts; HTTP transport does not use the argv array,
+       so this check has no side effects). */
     if (argc > 0) {
         const char* exec0 = stack_argv[0];
         size_t      ln = strlen(exec0);
@@ -157,7 +158,7 @@ build_argv(const mf_mcp_server_t* s, size_t* out_argc)
             interp = "python3";
         }
         if (interp) {
-            /* execve 不做 PATH 查找，解释器须解析为绝对路径，否则 ENOENT。 */
+            /* execve does no PATH lookup; the interpreter must resolve to an absolute path or ENOENT. */
             char resolved[512];
             if (strchr(interp, '/') == NULL &&
                 resolve_exec_on_path(interp, resolved, sizeof(resolved)) == 0) {
@@ -182,9 +183,9 @@ build_argv(const mf_mcp_server_t* s, size_t* out_argc)
                 shifted[k + 1] = stack_argv[k];
             }
             shifted[argc + 1] = NULL;
-            /* 解释器须为 argv[0]（execve 执行目标），原 argv 顺移到 1..argc。
-               shifted 已排好 [interp, 原0, ...]，整体回填 stack_argv；
-               堆串所有权随之转移到 result 数组，由尾部统一 free。 */
+            /* The interpreter must be argv[0] (execve target), original argv shifted to 1..argc.
+               shifted already arranged [interp, orig0, ...]; copy back into stack_argv;
+               heap-string ownership transfers to the result array and is freed uniformly at the end. */
             for (int k = 0; k < argc + 2; k++) {
                 stack_argv[k] = shifted[k];
             }
@@ -208,7 +209,7 @@ build_argv(const mf_mcp_server_t* s, size_t* out_argc)
     return result;
 }
 
-/* 构造受限脱敏 envp（过滤敏感键，env_json 非空时追加经白名单/黑名单校验的自定义 KEY=VALUE） */
+/* Build a restricted redacted envp (filter sensitive keys, append custom KEY=VALUE validated against allow/deny lists when env_json non-empty) */
 static char**
 build_envp(const mf_mcp_server_t* s, size_t* out_envc, size_t* out_basec)
 {
@@ -238,7 +239,7 @@ build_envp(const mf_mcp_server_t* s, size_t* out_envc, size_t* out_basec)
         }
     }
     if (!has_npm_cache) {
-        /* 自动注入安全可写的 npm 缓存目录，防止容器内无 /home 导致 npx 报 EACCES */
+        /* Automatically inject a safe writable npm cache directory to prevent npx EACCES in containers without /home */
         if (access("/app/data", W_OK) == 0) {
             envp[idx++] = "npm_config_cache=/app/data/.npm";
         } else {
@@ -284,7 +285,7 @@ build_envp(const mf_mcp_server_t* s, size_t* out_envc, size_t* out_basec)
     return envp;
 }
 
-/* 释放 build_envp 返回的 malloc 数组及自定义分配的字符串 */
+/* Free the malloc array returned by build_envp and custom-allocated strings */
 static void
 free_envp(char** envp, size_t base_count, size_t total_count)
 {
@@ -297,7 +298,7 @@ free_envp(char** envp, size_t base_count, size_t total_count)
     free(envp);
 }
 
-/* 向 stdio 子进程写一帧并读回响应帧（换行分帧） */
+/* Write one frame to the stdio child and read back the response frame (newline-framed) */
 static bool
 drain_stderr_nonblocking(mf_mcp_client_t* c)
 {
@@ -564,7 +565,7 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
 {
     const mf_mcp_server_t* s = c->server;
     if (c->read_fd < 0 || c->write_fd < 0) {
-        /* 首次调用：spawn 子进程 */
+        /* First call: spawn the child process */
         size_t argc = 0;
         char** argv = build_argv(s, &argc);
         if (!argv) {
@@ -606,7 +607,7 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
         fcntl(in_pipe[1], F_SETFL, O_NONBLOCK);
         fcntl(out_pipe[0], F_SETFL, O_NONBLOCK);
 
-        /* 在 fork() 前读取环境变量与数字解析，保持子进程 fork-exec 之间仅执行 async-signal-safe 调用 */
+        /* Read env vars and parse numbers before fork() so the fork-exec child only executes async-signal-safe calls */
         struct rlimit rl_fsize = {64ULL * 1024ULL * 1024ULL, 64ULL * 1024ULL * 1024ULL};
         const char*   fsize_mb_str = getenv("PICO_AGENT_MCP_RLIMIT_FSIZE_MB");
         if (fsize_mb_str && fsize_mb_str[0]) {
@@ -650,8 +651,8 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
             return NULL;
         }
         if (pid == 0) {
-            /* 子进程分支：
-               0. 独立进程组与资源限制隔离（纵深防御，避免转储核心与泄漏或残留孙进程） */
+            /* Child branch:
+               0. Separate process group and resource limit isolation (defense in depth, avoids core dumps/leaks or stray grandchildren) */
             (void)setpgid(0, 0);
 
             struct rlimit rl_core = {0, 0};
@@ -671,12 +672,12 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
                 (void)setrlimit(RLIMIT_AS, &rl_as);
             }
 
-            /* 1. 先重定向标准输入/输出/错误描述符 */
+            /* 1. First redirect standard input/output/error descriptors */
             if (dup2(in_pipe[0], STDIN_FILENO) < 0 || dup2(out_pipe[1], STDOUT_FILENO) < 0 ||
                 dup2(err_pipe[1], STDERR_FILENO) < 0) {
                 _exit(127);
             }
-            /* 2. 关闭原始管道端 */
+            /* 2. Close original pipe ends */
             close(in_pipe[0]);
             close(in_pipe[1]);
             close(out_pipe[0]);
@@ -684,7 +685,7 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
             close(err_pipe[0]);
             close(err_pipe[1]);
 
-            /* 3. 清理所有大于 2 的继承描述符，实现严格隔离 */
+            /* 3. Close all inherited descriptors > 2 for strict isolation */
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
             closefrom(3);
 #else
@@ -706,9 +707,9 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
         }
         (void)setpgid(pid, pid);
         c->child_pid = pid;
-        c->read_fd = out_pipe[0]; /* 父读子 stdout */
-        c->write_fd = in_pipe[1]; /* 父写子 stdin */
-        c->err_fd = err_pipe[0];  /* 父读子 stderr */
+        c->read_fd = out_pipe[0]; /* Parent reads child stdout */
+        c->write_fd = in_pipe[1]; /* Parent writes child stdin */
+        c->err_fd = err_pipe[0];  /* Parent reads child stderr */
         close(in_pipe[0]);
         close(out_pipe[1]);
         close(err_pipe[1]);
@@ -720,8 +721,8 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
             free_envp(envp, env_basec, envc);
         }
 
-        /* 超时由调用层（http/curl 的 CURL timeout + bridge 的整体预算）兜底；
-           pipe fd 是普通文件描述符而非 socket，无法设 SO_RCVTIMEO。 */
+        /* Timeout is backed by the caller layer (http/curl CURL timeout + bridge overall budget);
+           pipe fds are ordinary file descriptors, not sockets, so SO_RCVTIMEO cannot be set. */
     }
 
     int     timeout_ms = (c->server && c->server->timeout_ms > 0) ? c->server->timeout_ms : 30000;
@@ -729,7 +730,7 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
     char    expected_id[128] = {0};
     (void)stdio_extract_req_id(request_json, expected_id, sizeof(expected_id));
 
-    /* 写请求帧（带换行），使用预计算长度和单调时钟预算 */
+    /* Write the request frame (with newline), using a precomputed length and monotonic clock budget */
     size_t req_len = strlen(request_json);
     size_t frame_len = req_len + 1;
     char*  frame = malloc(frame_len + 1);
@@ -746,7 +747,7 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
     }
     free(frame);
 
-    /* 读响应帧（4KB 块缓冲读取，memchr 快速内存扫描分帧，双 FD poll + 单调截止时间控制） */
+    /* Read the response frame (4KB block-buffered reads, memchr fast scan for framing, dual-FD poll + monotonic deadline) */
     c->last_error[0] = '\0';
     char* resp = (char*)malloc(MCP_MAX_FRAME_SIZE + MCP_IO_BUFFER_SIZE + 1);
     if (!resp) {
@@ -756,7 +757,7 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
     size_t n = 0;
 
     while (n < MCP_MAX_FRAME_SIZE) {
-        /* 1. 若缓冲区中有未消费数据，在内存中扫描换行符 */
+        /* 1. If the buffer has unconsumed data, scan it in memory for a newline */
         if (c->framer.head < c->framer.tail) {
             char* p = (char*)memchr(
                 c->framer.buf + c->framer.head, '\n', c->framer.tail - c->framer.head);
@@ -777,7 +778,7 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
                 }
                 return resp;
             } else {
-                /* 缓冲区内无换行，全部移入 resp */
+                /* No newline in buffer, move all of it into resp */
                 size_t len = c->framer.tail - c->framer.head;
                 memcpy(resp + n, c->framer.buf + c->framer.head, len);
                 n += len;
@@ -785,7 +786,7 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
             }
         }
 
-        /* 2. 缓冲区已空，执行双路 poll 并块读取 */
+        /* 2. Buffer empty, perform dual-way poll and block read */
         if (c->framer.head == c->framer.tail) {
             if (mcp_stdio_is_cancelled(c)) {
                 set_stdio_err(out_err, err_sz, "mcp_cancelled: MCP stdio call cancelled");
@@ -821,8 +822,8 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
             read_timeout:
                 drain_stderr_nonblocking(c);
                 if (c->last_error[0] != '\0') {
-                    /* 显式精度截断：last_error(1024B) 可能超出调用方 256B 的 out_err，
-                       保留前 100 字节以容纳前缀文案与结尾 NUL，消除 -Wformat-truncation */
+                    /* Explicit precision truncation: last_error(1024B) may exceed the caller's 256B out_err,
+                       keep the first 100 bytes to accommodate prefix text and trailing NUL, eliminating -Wformat-truncation */
                     set_stdio_err(out_err,
                                   err_sz,
                                   "stdio read timed out after %d ms. %.100s",
@@ -871,8 +872,8 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
                         }
                     }
                     if (c->last_error[0] != '\0') {
-                        /* 显式精度截断：last_error(1024B) 可能超出调用方 256B 的 out_err，
-                           最多保留 250 字节以容纳结尾 NUL，消除 -Wformat-truncation */
+                        /* Explicit precision truncation: last_error(1024B) may exceed the caller's 256B out_err,
+                           keep at most 250 bytes to accommodate trailing NUL, eliminating -Wformat-truncation */
                         set_stdio_err(out_err, err_sz, "%.250s", c->last_error);
                     } else {
                         set_stdio_err(out_err, err_sz, "stdio child produced no response");
@@ -895,7 +896,7 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
         }
     }
 
-    /* 超过 1MB 阈值 */
+    /* Exceeds the 1MB threshold */
     c->framer.head = c->framer.tail = 0;
     set_stdio_err(out_err, err_sz, "stdio response frame exceeded 1MB limit");
     free(resp);

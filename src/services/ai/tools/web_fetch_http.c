@@ -14,7 +14,7 @@
 #define DEFAULT_FETCH_TIMEOUT_MS 10000L
 
 /* -------------------------------------------------------------------------- */
-/* curl 内存写缓冲与重定向安全处理                                            */
+/* curl memory write buffer and redirect safety handling                                            */
 /* -------------------------------------------------------------------------- */
 
 typedef struct {
@@ -39,7 +39,7 @@ curl_write_mem_cb(void* ptr, size_t size, size_t nmemb, void* userdata)
         while (new_cap < buf->size + total + 1) {
             new_cap *= 2;
         }
-        /* 限制单次抓取最大 4MB 内存缓冲，防止 OOM */
+        /* Limit a single fetch to 4MB memory buffer to prevent OOM */
         if (new_cap > 4 * 1024 * 1024) {
             new_cap = 4 * 1024 * 1024;
         }
@@ -145,11 +145,11 @@ mf_utf8_truncate(char* str, size_t max_bytes)
         return len;
     }
     size_t cut = max_bytes;
-    /* 回退 UTF-8 续接字节 10xxxxxx (0x80..0xBF) */
+    /* Fall back to UTF-8 continuation byte 10xxxxxx (0x80..0xBF) */
     while (cut > 0 && ((unsigned char)str[cut] & 0xC0) == 0x80) {
         cut--;
     }
-    /* 检查 cut 前面的前导字节是否因截断而导致后续续接字节不足 */
+    /* Check whether the leading byte before cut got truncated, leaving insufficient continuation bytes */
     if (cut > 0) {
         unsigned char lead = (unsigned char)str[cut - 1];
         if ((lead & 0x80) != 0) {
@@ -164,12 +164,13 @@ mf_utf8_truncate(char* str, size_t max_bytes)
 }
 
 /**
- * @brief 带多跳 SSRF 安全校验的 HTTP GET 请求
- * @return 0 成功；-1 网络错误/超时；-2 SSRF 拦截；-3 内存错误；-4 用户取消
+ * @brief HTTP GET request with multi-hop SSRF security checks
+ * @return 0 success; -1 network error/timeout; -2 SSRF blocked; -3 memory error; -4 user cancelled
  */
 
-/* 协作式取消探针：随 curl 进度回调周期触发。cancel_token 由工具上下文传入，
- * 用户点停止后 web_search/fetch_webpage 不再把上游读完（旧实现完全无取消）。 */
+/* Cooperative cancellation probe: triggered periodically with the curl progress callback. cancel_token comes
+ * from the tool context; after the user clicks stop, web_search/fetch_webpage no longer read the upstream to
+ * completion (the old implementation had no cancellation at all). */
 typedef struct {
     const volatile bool* cancel_token;
 } curl_cancel_probe_t;
@@ -185,7 +186,7 @@ curl_cancel_progress_cb(
     curl_cancel_probe_t* probe = (curl_cancel_probe_t*)clientp;
     if ((probe && probe->cancel_token && *(probe->cancel_token)) ||
         mf_sse_async_current_is_closed()) {
-        return 1; /* 非零中止传输（CURLE_ABORTED_BY_CALLBACK） */
+        return 1; /* Non-zero aborts the transfer (CURLE_ABORTED_BY_CALLBACK) */
     }
     return 0;
 }
@@ -216,7 +217,7 @@ mf_web_curl_http_get_ex(const char*          initial_url,
     }
 
     if (!initial_url || !mf_ai_rule_validate_url(initial_url, 4200)) {
-        return -2; /* SSRF 拒绝 */
+        return -2; /* SSRF rejection */
     }
 
     char current_url[4200];
@@ -316,14 +317,14 @@ mf_web_curl_http_get_ex(const char*          initial_url,
 
         if (res == CURLE_ABORTED_BY_CALLBACK) {
             free(body_buf.data);
-            return -4; /* 用户取消 */
+            return -4; /* User cancelled */
         }
         if (res != CURLE_OK) {
             free(body_buf.data);
             return -1;
         }
 
-        /* 检查 3xx 重定向 */
+        /* Check 3xx redirects */
         if (http_code == 301 || http_code == 302 || http_code == 303 || http_code == 307 ||
             http_code == 308) {
             if (hdr_state.location[0] != '\0') {
@@ -333,7 +334,7 @@ mf_web_curl_http_get_ex(const char*          initial_url,
                     strncmp(hdr_state.location, "https://", 8) == 0) {
                     tlen_rc = snprintf(target_url, sizeof(target_url), "%s", hdr_state.location);
                 } else if (hdr_state.location[0] == '/') {
-                    /* 绝对路径拼接 scheme + host */
+                    /* Absolute path concatenates scheme + host */
                     char scheme_host[1024];
                     scheme_host[0] = '\0';
                     const char* p = strstr(current_url, "://");
@@ -351,7 +352,7 @@ mf_web_curl_http_get_ex(const char*          initial_url,
                             target_url, sizeof(target_url), "%s%s", scheme_host, hdr_state.location);
                     }
                 } else if (hdr_state.location[0] == '?') {
-                    /* 查询参数替换 */
+                    /* Query parameter replacement */
                     char base_without_q[2048];
                     strncpy(base_without_q, current_url, sizeof(base_without_q) - 1);
                     base_without_q[sizeof(base_without_q) - 1] = '\0';
@@ -362,7 +363,7 @@ mf_web_curl_http_get_ex(const char*          initial_url,
                     tlen_rc = snprintf(
                         target_url, sizeof(target_url), "%s%s", base_without_q, hdr_state.location);
                 } else {
-                    /* 相对路径拼接当前 URL 所在目录 */
+                    /* Relative path concatenates the current URL's directory */
                     char dir_path[2048];
                     strncpy(dir_path, current_url, sizeof(dir_path) - 1);
                     dir_path[sizeof(dir_path) - 1] = '\0';
@@ -383,22 +384,22 @@ mf_web_curl_http_get_ex(const char*          initial_url,
                     return -1;
                 }
 
-                /* 校验重定向目标 URL 的 SSRF 安全性 */
+                /* Validate SSRF safety of the redirect target URL */
                 if (!mf_ai_rule_validate_url(target_url, 4200)) {
                     free(body_buf.data);
-                    return -2; /* 阻止重定向到内网地址 */
+                    return -2; /* Block redirects to private addresses */
                 }
 
-                /* Bing 重定向丢失 /search 路由自动规范化 */
+                /* Bing redirect missing /search route auto-normalization */
                 mf_bing_normalize_redirect_url(target_url, sizeof(target_url));
 
                 snprintf(current_url, sizeof(current_url), "%s", target_url);
                 free(body_buf.data);
-                continue; /* 进入下一跳请求 */
+                continue; /* Proceed to the next hop request */
             }
         }
 
-        /* 正常响应或终态 */
+        /* Normal response or terminal state */
         if (out_http_code) {
             *out_http_code = http_code;
         }
@@ -416,7 +417,7 @@ mf_web_curl_http_get_ex(const char*          initial_url,
         return 0;
     }
 
-    return -1; /* 超出重定向跳数 */
+    return -1; /* Exceeded redirect hop limit */
 }
 
 int
@@ -441,7 +442,7 @@ mf_web_curl_http_get(const char*          initial_url,
 }
 
 /* -------------------------------------------------------------------------- */
-/* 文本清洗、HTML 标签剥离与实体反转义                                         */
+/* Text sanitization, HTML tag stripping and entity unescaping                                         */
 /* -------------------------------------------------------------------------- */
 
 char*
@@ -512,7 +513,7 @@ mf_web_html_strip_tags(const char* html)
     bool   in_tag = false;
 
     while (i < len) {
-        /* 跳过 <script>, <style>, <nav>, <header>, <footer> */
+        /* Skip <script>, <style>, <nav>, <header>, <footer> */
         if (!in_tag && strncasecmp(html + i, "<script", 7) == 0) {
             const char* end = strcasestr(html + i, "</script>");
             if (end) {
@@ -555,7 +556,7 @@ mf_web_html_strip_tags(const char* html)
         } else if (html[i] == '>') {
             in_tag = false;
             i++;
-            /* 标签结束后若前一个字符不是空格或换行，补一个空格 */
+            /* After a tag ends, insert a space if the previous char is neither space nor newline */
             if (j > 0 && out[j - 1] != ' ' && out[j - 1] != '\n') {
                 out[j++] = ' ';
             }
@@ -565,10 +566,10 @@ mf_web_html_strip_tags(const char* html)
                 c = ' ';
             }
             if (c == ' ' && j > 0 && out[j - 1] == ' ') {
-                continue; /* 压缩多余空格 */
+                continue; /* Collapse excess spaces */
             }
             if (c == '\n' && j > 1 && out[j - 1] == '\n' && out[j - 2] == '\n') {
-                continue; /* 压缩连续空行 */
+                continue; /* Collapse consecutive blank lines */
             }
             out[j++] = c;
         } else {
@@ -583,5 +584,5 @@ mf_web_html_strip_tags(const char* html)
 }
 
 /* -------------------------------------------------------------------------- */
-/* Bing 点击跟踪 URL base64 解码还原                                          */
+/* Bing click-tracking URL base64 decode restoration                                          */
 /* -------------------------------------------------------------------------- */

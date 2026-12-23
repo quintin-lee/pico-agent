@@ -151,7 +151,7 @@ sync_worker_entry(void* arg)
     (void)arg;
     ai_embedding_thread_curl_init();
     mf_vector_store_thread_curl_init();
-    /* 重置线程局部中止开关，确保 worker 启动时传输不会被误中断 */
+    /* Reset the thread-local abort flag to ensure transfers are not mistakenly interrupted when the worker starts */
     ai_embedding_abort_set(false);
     mf_qdrant_thread_abort_set(false);
     while (1) {
@@ -160,8 +160,8 @@ sync_worker_entry(void* arg)
             pthread_cond_wait(&s_pool.not_empty, &s_pool.lock);
         }
         if (s_pool.shutdown) {
-            /* 停机路径：置位线程局部中止开关，使进行中的 curl 传输在
-             * 下一次 XFERINFO 回调点立即终止，避免阻塞在 TIMEOUT_MS 上。 */
+            /* Shutdown path: set the thread-local abort flag so an in-flight curl transfer terminates
+             * immediately at the next XFERINFO callback instead of blocking until TIMEOUT_MS. */
             ai_embedding_abort_set(true);
             mf_qdrant_thread_abort_set(true);
             pthread_mutex_unlock(&s_pool.lock);
@@ -221,7 +221,7 @@ ai_memory_sync_shutdown(void)
         return;
     }
     s_pool.shutdown = true;
-    /* 在通知并 join worker 前先置位跨线程 curl 中止开关，立即唤醒阻塞于 perform 的 HTTP 请求 */
+    /* Set the cross-thread curl abort flag before notifying and joining the worker, immediately waking HTTP requests blocked in perform */
     ai_embedding_abort_set(true);
     mf_qdrant_thread_abort_set(true);
     bool join_w = s_pool.worker_started;

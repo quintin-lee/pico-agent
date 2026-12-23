@@ -26,7 +26,7 @@ base64_val(char c)
 }
 
 /**
- * @brief 解码 Bing /ck/a?u=a1<base64> 形式的真实目标 URL
+ * @brief Decode the real target URL from Bing /ck/a?u=a1<base64> form
  */
 char*
 mf_bing_unpack_url(const char* href)
@@ -45,7 +45,7 @@ mf_bing_unpack_url(const char* href)
     if (!u_start) {
         return strdup(href);
     }
-    u_start += 4; /* 跳过 u=a1 */
+    u_start += 4; /* Skip u=a1 */
 
     const char* u_end = u_start;
     while (*u_end && *u_end != '&' && *u_end != '#') {
@@ -91,7 +91,7 @@ mf_bing_unpack_url(const char* href)
 }
 
 /* -------------------------------------------------------------------------- */
-/* Bing 搜索结果 HTML 解析器                                                   */
+/* Bing search results HTML parser                                                   */
 /* -------------------------------------------------------------------------- */
 
 csilk_json_t*
@@ -113,7 +113,7 @@ mf_bing_html_parse(const char* html, size_t max_results)
         const char* next_li = strstr(li + 18, "<li class=\"b_algo\"");
         cur = next_li ? next_li : (li + strlen(li));
 
-        /* 提取 <h2><a ... href="URL">Title</a></h2> */
+        /* Extract <h2><a ... href="URL">Title</a></h2> */
         const char* h2 = strstr(li, "<h2");
         if (!h2 || (next_li && h2 > next_li)) {
             continue;
@@ -142,7 +142,7 @@ mf_bing_html_parse(const char* html, size_t max_results)
 
         char* canonical_url = mf_bing_unpack_url(raw_href);
 
-        /* 提取标题 */
+        /* Extract title */
         const char* a_content_start = strchr(a, '>');
         if (!a_content_start) {
             free(canonical_url);
@@ -165,7 +165,7 @@ mf_bing_html_parse(const char* html, size_t max_results)
 
         char* clean_title = mf_web_html_strip_tags(raw_title);
 
-        /* 提取摘要：匹配 <div class="b_caption"><p ...> 或 <p class="b_lineclamp */
+        /* Extract snippet: match <div class="b_caption"><p ...> or <p class="b_lineclamp */
         char raw_snippet[2048];
         raw_snippet[0] = '\0';
         const char* cap = strstr(h2, "class=\"b_caption\"");
@@ -176,7 +176,7 @@ mf_bing_html_parse(const char* html, size_t max_results)
             const char* p_start = strchr(cap, '>');
             if (p_start) {
                 p_start++;
-                /* 若有内层 <p>，寻内层 */
+                /* If there is an inner <p>, look for the inner one */
                 const char* inner_p = strstr(cap, "<p");
                 if (inner_p && (!next_li || inner_p < next_li)) {
                     const char* inner_p_start = strchr(inner_p, '>');
@@ -198,7 +198,7 @@ mf_bing_html_parse(const char* html, size_t max_results)
 
         char* clean_snippet = mf_web_html_strip_tags(raw_snippet);
 
-        /* 过滤无效项 */
+        /* Filter out invalid items */
         if (clean_title[0] && canonical_url[0]) {
             csilk_json_t* item = csilk_json_object();
             csilk_json_add_string(item, "title", clean_title);
@@ -217,7 +217,7 @@ mf_bing_html_parse(const char* html, size_t max_results)
 }
 
 /* -------------------------------------------------------------------------- */
-/* DuckDuckGo HTML 搜索结果解析器                                              */
+/* DuckDuckGo HTML search results parser                                              */
 /* -------------------------------------------------------------------------- */
 
 static int
@@ -441,7 +441,7 @@ mf_ddg_html_parse(const char* html, size_t max_results)
 }
 
 /* -------------------------------------------------------------------------- */
-/* Wikipedia OpenSearch 兜底                                                 */
+/* Wikipedia OpenSearch fallback                                                 */
 /* -------------------------------------------------------------------------- */
 
 static bool
@@ -516,7 +516,7 @@ wikipedia_opensearch_lang(const char*          lang,
         return list;
     }
 
-    /* 格式：[query, [titles], [snippets], [urls]] */
+    /* Format: [query, [titles], [snippets], [urls]] */
     if (csilk_json_array_size(root) >= 4) {
         const csilk_json_t* titles = csilk_json_array_get(root, 1);
         const csilk_json_t* snippets = csilk_json_array_get(root, 2);
@@ -560,7 +560,7 @@ wikipedia_opensearch(const char* query, size_t max_results, const volatile bool*
 }
 
 /* -------------------------------------------------------------------------- */
-/* 工具执行入口：web_search                                                    */
+/* Tool execution entry: web_search                                                    */
 /* -------------------------------------------------------------------------- */
 
 static pthread_mutex_t s_ws_cache_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -859,7 +859,7 @@ exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
     const volatile bool* cancel_token = ctx ? ctx->cancel_token : NULL;
     if (cancel_token && *cancel_token) {
         curl_free(encoded_q);
-        return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+        return strdup("{\"error\":\"cancelled\",\"message\":\"The user cancelled this operation\"}");
     }
 
     csilk_json_t* results_arr = NULL;
@@ -872,7 +872,7 @@ exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
         if (cancel_token && *cancel_token) {
             csilk_json_free(results_arr);
             curl_free(encoded_q);
-            return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+            return strdup("{\"error\":\"cancelled\",\"message\":\"The user cancelled this operation\"}");
         }
         if (results_arr && csilk_json_array_size(results_arr) > 0) {
             source = "searxng";
@@ -888,7 +888,7 @@ exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
             if (cancel_token && *cancel_token) {
                 csilk_json_free(results_arr);
                 curl_free(encoded_q);
-                return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+                return strdup("{\"error\":\"cancelled\",\"message\":\"The user cancelled this operation\"}");
             }
             if (results_arr && csilk_json_array_size(results_arr) > 0) {
                 source = "brave";
@@ -917,7 +917,7 @@ exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
             if (rc == -4 || (cancel_token && *cancel_token)) {
                 free(body);
                 curl_free(encoded_q);
-                return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+                return strdup("{\"error\":\"cancelled\",\"message\":\"The user cancelled this operation\"}");
             }
             if (rc == 0 && body && http_code == 200) {
                 results_arr = mf_ddg_html_parse(body, num_results);
@@ -953,7 +953,7 @@ exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
         if (rc == -4 || (cancel_token && *cancel_token)) {
             free(body);
             curl_free(encoded_q);
-            return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+            return strdup("{\"error\":\"cancelled\",\"message\":\"The user cancelled this operation\"}");
         }
         if (rc == 0 && body && http_code == 200) {
             results_arr = mf_bing_html_parse(body, num_results);
@@ -971,7 +971,7 @@ exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
         results_arr = wikipedia_opensearch(query, num_results, cancel_token);
         if (cancel_token && *cancel_token) {
             csilk_json_free(results_arr);
-            return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+            return strdup("{\"error\":\"cancelled\",\"message\":\"The user cancelled this operation\"}");
         }
         if (results_arr && csilk_json_array_size(results_arr) > 0) {
             source = "wikipedia";
@@ -1005,7 +1005,7 @@ exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
 }
 
 /* -------------------------------------------------------------------------- */
-/* 工具执行入口：fetch_webpage                                                 */
+/* Tool execution entry: fetch_webpage                                                 */
 /* -------------------------------------------------------------------------- */
 
 static bool
@@ -1067,7 +1067,7 @@ exec_fetch_webpage(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
         return strdup("{\"error\":\"invalid_parameters\",\"message\":\"url must be non-empty\"}");
     }
 
-    /* 1. SSRF 拦截检查 */
+    /* 1. SSRF block check */
     if (!mf_ai_rule_validate_url(url, 4096)) {
         return strdup("{\"error\":\"forbidden_url\",\"message\":\"Access to local or private "
                       "network addresses is prohibited for security.\"}");
@@ -1084,7 +1084,7 @@ exec_fetch_webpage(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
 
     const volatile bool* cancel_token = ctx ? ctx->cancel_token : NULL;
     if (cancel_token && *cancel_token) {
-        return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+        return strdup("{\"error\":\"cancelled\",\"message\":\"The user cancelled this operation\"}");
     }
 
     char*       content_text = NULL;
@@ -1099,7 +1099,7 @@ exec_fetch_webpage(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
     bool        skip_jina = raw || url_prefers_direct_fetch(url) ||
                      (force_direct_env && strcmp(force_direct_env, "1") == 0);
 
-    /* 2. 主通道（仅 HTML 网页且非 raw/直连模式）：通过 Jina Reader 提取结构化 Markdown */
+    /* 2. Primary channel (HTML pages only, non-raw/direct mode): extract structured Markdown via Jina Reader */
     if (!skip_jina) {
         char   jina_url[4096 + 32];
         int    jlen = snprintf(jina_url, sizeof(jina_url), "https://r.jina.ai/%s", url);
@@ -1122,7 +1122,7 @@ exec_fetch_webpage(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
 
         if (rc == -4 || (cancel_token && *cancel_token)) {
             free(jina_body);
-            return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+            return strdup("{\"error\":\"cancelled\",\"message\":\"The user cancelled this operation\"}");
         }
         if (rc == 0 && jina_body && jina_code == 200 && jina_len > 0) {
             source = "jina";
@@ -1140,13 +1140,13 @@ exec_fetch_webpage(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
                     extracted_title[tlen] = '\0';
                 }
             }
-            content_text = jina_body; /* 移交所有权 */
+            content_text = jina_body; /* Transfer ownership */
         } else {
             free(jina_body);
         }
     }
 
-    /* 3. 直连 / 兜底通道：直接 HTTP GET，按 Content-Type 区分纯文本/JSON/Markdown 与 HTML */
+    /* 3. Direct / fallback channel: direct HTTP GET, distinguish plain text/JSON/Markdown vs HTML by Content-Type */
     if (!content_text) {
         char*  direct_body = NULL;
         size_t direct_len = 0;
@@ -1164,7 +1164,7 @@ exec_fetch_webpage(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
 
         if (direct_rc == -4 || (cancel_token && *cancel_token)) {
             free(direct_body);
-            return strdup("{\"error\":\"cancelled\",\"message\":\"用户已取消本次操作\"}");
+            return strdup("{\"error\":\"cancelled\",\"message\":\"The user cancelled this operation\"}");
         }
         if (direct_rc == -2) {
             free(direct_body);
@@ -1226,7 +1226,7 @@ exec_fetch_webpage(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
         }
     }
 
-    /* 4. Token 预算安全截断（UTF-8 字符边界对齐） */
+    /* 4. Token-budget-safe truncation (aligned to UTF-8 character boundary) */
     bool   truncated = false;
     size_t clen = strlen(content_text);
     if (clen > max_chars) {
@@ -1259,7 +1259,7 @@ exec_fetch_webpage(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
 }
 
 /* -------------------------------------------------------------------------- */
-/* 工具注册                                                                   */
+/* Tool registration                                                                   */
 /* -------------------------------------------------------------------------- */
 
 static const ai_tool_spec_t s_web_search_tool_specs[] = {

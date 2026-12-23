@@ -58,7 +58,7 @@ ai_json_escape_fast(const char* src, size_t src_len, char* dst, size_t dst_cap)
             dst[d++] = '\\';
             dst[d++] = 't';
         } else if (c < 0x20) {
-            /* 控制字符转义为 \u00XX */
+            /* Escape control characters as \u00XX */
             if (d + 6 >= dst_cap) {
                 return -1;
             }
@@ -69,7 +69,7 @@ ai_json_escape_fast(const char* src, size_t src_len, char* dst, size_t dst_cap)
             dst[d++] = hex_digits[(c >> 4) & 0x0F];
             dst[d++] = hex_digits[c & 0x0F];
         } else {
-            /* 普通 ASCII 字符及 UTF-8 高位直接透明拷贝 */
+            /* Copy plain ASCII characters and UTF-8 high bytes transparently */
             if (d + 1 >= dst_cap) {
                 return -1;
             }

@@ -170,7 +170,7 @@ export function useChatStream({
         }
       });
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : '加载历史消息失败');
+      onToast('error', err instanceof Error ? err.message : 'Failed to load history messages');
     } finally {
       setLoadingMore(false);
     }
@@ -199,7 +199,7 @@ export function useChatStream({
     // Lazily create a session when sending from the empty welcome view.
     if (!targetSessionId) {
       try {
-        const title = (content || '图片分析').slice(0, 30);
+        const title = (content || 'Image analysis').slice(0, 30);
         const created = await api<{ id: number }>('/api/ai/sessions', {
           method: 'POST',
           body: JSON.stringify({
@@ -250,7 +250,7 @@ export function useChatStream({
           id: tempUserId,
           session_id: targetSessionId!,
           role: 'user',
-          content: content || '请分析这张图片的内容并给出说明。',
+          content: content || 'Please analyze the content of this image and provide a description.',
           created_at: '',
           _clientKey: userKey,
         });
@@ -276,7 +276,7 @@ export function useChatStream({
 
     const payload: Record<string, unknown> = {
       session_id: targetSessionId,
-      content: content || '请分析这张图片的内容并给出说明。',
+      content: content || 'Please analyze the content of this image and provide a description.',
       enable_thinking: enableThinking,
     };
     if (selectedModel) payload.model = selectedModel;
@@ -438,7 +438,7 @@ export function useChatStream({
           onSessionUpdated();
         } else if (frame.event === 'error') {
           const errObj = parseJsonSafe<{ message?: string }>(frame.data);
-          setError(errObj?.message || frame.data || 'AI 请求失败');
+          setError(errObj?.message || frame.data || 'AI request failed');
           setMessages((prev) =>
             prev.filter(
               (m) =>

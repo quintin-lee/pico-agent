@@ -35,7 +35,7 @@ redact_ratio_only_vision_text(const char* text)
     if (!text) {
         return NULL;
     }
-    static const char kMask[] = "[已脱敏]";
+    static const char kMask[] = "[REDACTED]";
     size_t            mlen = strlen(kMask);
     size_t            slen = strlen(text);
     size_t            cap = slen * 2 + 32;
@@ -46,7 +46,7 @@ redact_ratio_only_vision_text(const char* text)
 
     size_t i = 0, o = 0;
     while (i < slen) {
-        /* 1. 货币符号/币种前缀 + 数值（如 ¥123.45 / $5,000 / CNY 800） */
+        /* 1. Currency symbols/currency prefixes + numbers (e.g. ¥123.45 / $5,000 / CNY 800) */
         size_t cpre = match_currency_prefix(text + i);
         if (cpre > 0) {
             size_t j = i + cpre;
@@ -74,7 +74,7 @@ redact_ratio_only_vision_text(const char* text)
             }
         }
 
-        /* 2. 整数、小数或带单位(元/万元/亿/股/份/手)金额（排除日期 YYYY-MM-DD、时间 HH:MM 与百分比 XX.X%） */
+        /* 2. Integers, decimals or amounts with units (yuan/10k yuan/100M yuan/shares/lots) (excluding dates YYYY-MM-DD, times HH:MM and percentages XX.X%) */
         if (isdigit((unsigned char)text[i])) {
             bool prev_date_or_time =
                 (i > 0 && (text[i - 1] == '/' || text[i - 1] == ':')) ||
@@ -93,7 +93,7 @@ redact_ratio_only_vision_text(const char* text)
                     (j < slen && (text[j] == '-' || text[j] == '/' || text[j] == ':'));
                 if (!is_pct && !next_date_or_time) {
                     static const char* const k_units[] = {
-                        "万元", "亿元", "元", "万", "亿", "股", "份", "手", "笔", NULL};
+                        "10k yuan", "100M yuan", "yuan", "10k", "100M", "shares", "units", "lots", "entries", NULL};
                     size_t end = j;
                     for (int u = 0; k_units[u]; u++) {
                         size_t ulen = strlen(k_units[u]);

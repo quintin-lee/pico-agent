@@ -982,8 +982,8 @@ test_commit2_coding_fixes(void)
     char* vreq = ai_vision_build_request_json_coding("openai", "gpt-4o", "Check UI bug", &img, 1, NULL);
     assert(vreq != NULL);
     assert(strstr(vreq, "software engineering agent") != NULL);
-    assert(strstr(vreq, "个人财务") == NULL);
-    assert(strstr(vreq, "消费票据") == NULL);
+    assert(strstr(vreq, "Personal finance") == NULL);
+    assert(strstr(vreq, "Expense receipts") == NULL);
     free(vreq);
 
     /* 3. MCP custom env allows explicit credentials while blocking injection keys */
@@ -1070,7 +1070,7 @@ test_commit3_toml_and_subagents(void)
     snprintf(toml_path, sizeof(toml_path), "%s/sample.toml", tmp_home);
     write_text(toml_path,
                "big_num = 1_000_000\n"
-               "uni = \"hi \\u4e2d\"\n"
+               "uni = \"hi \\u00e9\"\n"
                "developer_instructions = \"\"\"\n"
                "Line one\n"
                "Line two\n"
@@ -1094,7 +1094,7 @@ test_commit3_toml_and_subagents(void)
     assert(doc != NULL);
     assert(csilk_json_as_int64(csilk_json_get(doc, "big_num"), 0) == 1000000);
     const char* uni = csilk_json_get_string(doc, "uni");
-    assert(uni != NULL && strcmp(uni, "hi 中") == 0);
+    assert(uni != NULL && strcmp(uni, "hi \xc3\xa9") == 0);
     const char* dev = csilk_json_get_string(doc, "developer_instructions");
     assert(dev != NULL && strstr(dev, "Line one\nLine two") != NULL);
     const csilk_json_t* rules = csilk_json_get_array(doc, "rules");

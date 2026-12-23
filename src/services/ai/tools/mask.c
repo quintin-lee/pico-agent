@@ -8,10 +8,10 @@
 #include <strings.h>
 
 /* --------------------------------------------------------------------------
- * 键名策略
+ * Key name policy
  * -------------------------------------------------------------------------- */
 
-/* 身份键：从回灌 LLM 的结果中丢弃 */
+/* Identity keys: dropped from results fed back to the LLM */
 #include "mask_internal.h"
 
 static bool
@@ -124,7 +124,7 @@ scan_array_ratio_total(const csilk_json_t* arr, bool* out_should_inject)
 }
 
 /* --------------------------------------------------------------------------
- * 金额量化：1 位有效数字（数量级化）
+ * Amount quantization: 1 significant digit (order of magnitude)
  * -------------------------------------------------------------------------- */
 
 static double
@@ -140,10 +140,10 @@ quantize_amount(double v)
 }
 
 /* --------------------------------------------------------------------------
- * PII 文本脱敏（等长掩码）
+ * PII text redaction (equal-length masking)
  * -------------------------------------------------------------------------- */
 
-/* 邮箱：保留 local part 首字符，其余（含 @ 后域名）掩码 */
+/* Email: keep first char of local part, mask the rest (including domain after @) */
 static void
 mask_emails(char* s, size_t len)
 {
@@ -151,16 +151,16 @@ mask_emails(char* s, size_t len)
         if (s[i] != '@') {
             continue;
         }
-        /* 向前回溯 local part */
+        /* Walk backwards over the local part */
         size_t j = i;
         while (j > 0 && (isalnum((unsigned char)s[j - 1]) || s[j - 1] == '.' || s[j - 1] == '_' ||
                          s[j - 1] == '%' || s[j - 1] == '+' || s[j - 1] == '-')) {
             --j;
         }
         if (i - j < 2) {
-            continue; /* 至少 2 个字符才判定为邮箱 */
+            continue; /* Require at least 2 characters to classify as an email */
         }
-        /* @ 后首字符须为字母数字 */
+        /* First character after '@' must be alphanumeric */
         if (i + 1 < len && !isalnum((unsigned char)s[i + 1])) {
             continue;
         }
@@ -170,7 +170,7 @@ mask_emails(char* s, size_t len)
     }
 }
 
-/* 数字串：银行卡 / 手机 / 身份证（等长掩码，保留长度） */
+/* Digit strings: bank card / phone / ID card (equal-length masking, preserves length) */
 static void
 mask_digit_runs(char* s, size_t len)
 {
@@ -180,7 +180,7 @@ mask_digit_runs(char* s, size_t len)
             ++i;
             continue;
         }
-        /* 收集数字组：允许空格 / 短横作组间分隔，小数点不作为分隔 */
+        /* Collect digit groups: allow space / hyphen as group separators, decimal point is not a separator */
         size_t start = i;
         int    groups[8];
         int    group_count = 0;
@@ -198,7 +198,7 @@ mask_digit_runs(char* s, size_t len)
                 }
                 ++group_count;
             }
-            /* 组间分隔符：仅当其后紧跟数字组时才算分隔 */
+            /* Group separator: only counts when followed immediately by a digit group */
             if (i < len && (s[i] == ' ' || s[i] == '-') && i + 1 < len &&
                 isdigit((unsigned char)s[i + 1])) {
                 ++i;
@@ -211,7 +211,7 @@ mask_digit_runs(char* s, size_t len)
         int    g = group_count;
         size_t d = (size_t)digits;
 
-        /* 判定（优先级：身份证 > 手机 > 银行卡） */
+        /* Classification (priority: ID card > phone > bank card) */
         bool has_x = false;
         if (i < len && (s[i] == 'X' || s[i] == 'x')) {
             has_x = true;
@@ -246,7 +246,7 @@ mask_digit_runs(char* s, size_t len)
                 keep_head = 0;
                 keep_tail = 4;
             }
-            int visible = (int)d + (is_id && has_x ? 1 : 0); /* 可被掩码的字符数 */
+            int visible = (int)d + (is_id && has_x ? 1 : 0); /* Number of characters that can be masked */
             int lo = keep_head;
             int hi = visible - keep_tail;
             if (hi < lo) {
@@ -266,7 +266,7 @@ mask_digit_runs(char* s, size_t len)
                 }
             }
             if (has_x && is_id) {
-                ++i; /* X/x 属于号码一部分 */
+                ++i; /* X/x is part of the number */
             }
         }
         if (i == start) {
@@ -296,7 +296,7 @@ ai_mask_pii_text(const char* in, char* out, size_t out_len)
 }
 
 /* --------------------------------------------------------------------------
- * JSON 重建树
+ * JSON reconstruction tree
  * -------------------------------------------------------------------------- */
 
 static void
@@ -333,7 +333,7 @@ attach_node(csilk_json_t* dst, const char* key, csilk_json_t* child)
     }
 }
 
-/* 字符串节点：ADR-006 字符串金额在量化模式下量化；opaque 键保留原值；否则 PII 脱敏 */
+/* String nodes: ADR-006 string amounts quantized in quantization mode; opaque keys keep original value; otherwise PII redacted */
 static csilk_json_t*
 mask_string_node(const csilk_json_t* v, const char* key, ai_privacy_mode_t mode, bool* changed)
 {
@@ -378,13 +378,13 @@ mask_string_node(const csilk_json_t* v, const char* key, ai_privacy_mode_t mode,
         free(buf);
         return out;
     }
-    /* opaque 键：在目标文档内新建字符串节点（值拷贝）。
-     * 注意：绝不能用 csilk_json_copy(v) —— v 属于源文档 parsed，跨文档挂接会破坏
-     * yyjson 内部结构导致 serialize 失败。mask_node 先于 free(parsed) 执行，s 仍有效。 */
+    /* Opaque keys: create a new string node in the target document (value copy).
+     * Note: never use csilk_json_copy(v) - v belongs to the source document parsed, and cross-document
+     * mounting corrupts yyjson internals causing serialize failure. mask_node runs before free(parsed), so s is still valid. */
     return csilk_json_string_new(s ? s : "");
 }
 
-/* 数值节点：金额模式且为金额键则量化 */
+/* Number nodes: quantized in amount mode when the key is an amount key */
 static csilk_json_t*
 mask_number_node(const csilk_json_t* v, const char* key, bool amounts, bool* changed)
 {
@@ -420,9 +420,9 @@ mask_node(const csilk_json_t* v, const char* key, ai_privacy_mode_t mode, bool* 
                 *changed = true;
                 continue;
             }
-            /* k 是源文档 v 的借用指针（csilk add_* 不深拷键，序列化前依赖其存活）。
-             * 直接借用、不 strdup/不 free；mask_json_or_text 保证在 free(parsed) 前
-             * 完成 serialize，键名在此期间始终有效。 */
+            /* k is a borrowed pointer to the source document's v (csilk add_* does not deep-copy keys and relies on their
+             * liveness until serialization). Borrow directly without strdup/free; mask_json_or_text guarantees
+             * serialization completes before free(parsed), so key names remain valid throughout. */
             csilk_json_t* masked_child = mask_node(child, k, mode, changed);
             if (!masked_child) {
                 csilk_json_free(out);
@@ -469,12 +469,12 @@ mask_node(const csilk_json_t* v, const char* key, ai_privacy_mode_t mode, bool* 
     if (csilk_json_is_bool(v)) {
         return csilk_json_bool(csilk_json_bool_value(v));
     }
-    /* null / 其他 */
+    /* null / other */
     return csilk_json_null();
 }
 
 /* --------------------------------------------------------------------------
- * 对外接口
+ * Public interfaces
  * -------------------------------------------------------------------------- */
 
 ai_privacy_mode_t
@@ -582,8 +582,8 @@ mask_json_or_text(const char* raw, ai_privacy_mode_t mode)
             csilk_json_free(parsed);
             return NULL;
         }
-        /* 序列化必须在 free(parsed) 之前完成：out 的键借用 parsed 的内存，
-         * 提前释放会让键名悬空、serialize 返回 NULL。 */
+        /* Serialization must complete before free(parsed): out's keys borrow parsed memory,
+         * freeing early leaves key names dangling and serialize returns NULL. */
         size_t len = 0;
         char*  out = csilk_json_serialize(masked, &len);
         csilk_json_free(masked);
@@ -591,14 +591,14 @@ mask_json_or_text(const char* raw, ai_privacy_mode_t mode)
         if (!out) {
             return NULL;
         }
-        /* 未产生任何变化 → 返回逐字节一致副本，避免下游 JSON 比较漂移 */
+        /* No changes made -> return a byte-identical copy to avoid downstream JSON comparison drift */
         if (!changed) {
             free(out);
             return strdup(raw);
         }
         return out;
     }
-    /* 非 JSON（纯文本 / MCP 原始返回）→ 整体 PII 脱敏 */
+    /* Non-JSON (plain text / MCP raw return) -> full PII redaction */
     size_t len = strlen(raw);
     char*  out = (char*)malloc(len + 1);
     if (!out) {

@@ -1,6 +1,6 @@
 /**
  * @file key_manager.c
- * @brief RSA 密钥对生命周期管理、双槽平滑轮换与非对称加解密实现
+ * @brief RSA key pair lifecycle management, dual-slot smooth rotation and asymmetric encrypt/decrypt implementation
  */
 
 #include "infrastructure/config/key_manager.h"

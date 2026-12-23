@@ -103,9 +103,9 @@ export function readImageAsDataUrl(file: File): Promise<string> {
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') resolve(reader.result);
-      else reject(new Error('读取图片失败'));
+      else reject(new Error('Failed to read image'));
     };
-    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.onerror = () => reject(new Error('Failed to read image'));
     reader.readAsDataURL(file);
   });
 }
@@ -121,12 +121,12 @@ export function decodeModelChoice(val: string): { provider: string; model: strin
 }
 
 export function exportSessionMarkdown(title: string, messages: Message[]) {
-  const lines: string[] = [`# ${title || '新对话'}`, ''];
+  const lines: string[] = [`# ${title || 'New chat'}`, ''];
   for (const m of messages) {
-    lines.push(m.role === 'user' ? '## 我' : `## 助手${m.model ? ` (${m.model})` : ''}`);
+    lines.push(m.role === 'user' ? '## Me' : `## Assistant${m.model ? ` (${m.model})` : ''}`);
     lines.push('');
     if (m.thinking_content) {
-      lines.push('<details><summary>思考过程</summary>', '', m.thinking_content, '', '</details>', '');
+      lines.push('<details><summary>Reasoning process</summary>', '', m.thinking_content, '', '</details>', '');
     }
     lines.push(m.content || '', '');
   }

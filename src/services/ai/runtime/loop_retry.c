@@ -1,6 +1,6 @@
 /**
  * @file loop_retry.c
- * @brief AI Runtime 错误分类、重试退避、取消睡眠与全局 AIMD LLM 并发闸门。
+ * @brief AI Runtime error classification, retry backoff, cancellable sleep and global AIMD LLM concurrency gate.
  */
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/runtime/loop.h"
@@ -295,7 +295,7 @@ loop_sleep_cancelable_ms(long delay_ms, volatile bool* cancel_token)
 
 
 /* -------------------------------------------------------------------------- */
-/* 全局 LLM 并发闸门与自适应过载冷却（AIMD）                                    */
+/* Global LLM concurrency gate and adaptive overload cooldown (AIMD)                                    */
 /* -------------------------------------------------------------------------- */
 
 static pthread_mutex_t s_llm_gate_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -458,7 +458,7 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
     int rc = loop_invoke_chat_gated(env, ai_inst, req, out_res, ext, cancel_tok);
     int overflow_attempts = 0;
     for (int attempt = 0; rc != 0 && attempt < max_retries; attempt++) {
-        /* 任何重试均失效 Responses API 增量链路，回退全量消息 */
+        /* Any retry invalidates the Responses API incremental chain and falls back to full messages */
         if (env) {
             env->active_response_id[0] = '\0';
             env->chained_msg_idx = 0;
@@ -561,6 +561,6 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
 }
 
 /* -------------------------------------------------------------------------- */
-/* 主 Agent 循环                                                                */
+/* Main Agent loop                                                                */
 /* -------------------------------------------------------------------------- */
 

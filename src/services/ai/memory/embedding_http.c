@@ -14,8 +14,8 @@ static ai_embedding_test_fn_t s_test_fn = NULL;
 static void*                  s_test_ud = NULL;
 static _Thread_local CURL*    tl_emb_curl = NULL;
 
-/* 跨线程原子中止开关：停机路径在其他线程 set(true) 后，进行中的 embedding
- * curl 传输会在下一次 XFERINFO 回调点返回非零从而立即中断（需 NOPROGRESS=0L）。 */
+/* Cross-thread atomic abort switch: after shutdown sets it to true on another thread, an in-flight embedding
+ * curl transfer returns non-zero at the next XFERINFO callback and aborts immediately (requires NOPROGRESS=0L). */
 static atomic_bool s_emb_abort = false;
 
 void
@@ -151,7 +151,7 @@ perform_embedding_http(const ai_embedding_endpoint_t* ep,
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, conn_ms);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, total_ms);
 
-    /* 进度回调必须显式关闭 NOPROGRESS，配合跨线程原子中止标志实现停机即时中断 */
+    /* Progress callback must explicitly turn off NOPROGRESS, working together with the cross-thread atomic abort flag for immediate shutdown interruption */
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, mf_curl_abort_xferinfo_cb);
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &s_emb_abort);

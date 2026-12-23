@@ -1,6 +1,6 @@
 /**
  * @file memory_distill_internal.h
- * @brief memory_distill 内部共享辅助函数（UTF-8 安全截断与候选记忆落库）
+ * @brief Shared internal helpers for memory_distill (UTF-8-safe truncation and candidate memory persistence)
  */
 #pragma once
 #include "common/pool_fwd.h"

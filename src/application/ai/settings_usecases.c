@@ -49,7 +49,7 @@ ai_usecase_models_list(csilk_json_t** out_data, ai_usecase_result_t* out_res)
     memset(out_res, 0, sizeof(*out_res));
     if (!out_data) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "参数错误");
+        snprintf(out_res->message, sizeof(out_res->message), "Invalid parameter");
         return -1;
     }
 
@@ -89,7 +89,7 @@ ai_usecase_settings_get(csilk_json_t** out_data, ai_usecase_result_t* out_res)
     memset(out_res, 0, sizeof(*out_res));
     if (!out_data) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "参数错误");
+        snprintf(out_res->message, sizeof(out_res->message), "Invalid parameter");
         return -1;
     }
 
@@ -151,7 +151,7 @@ ai_usecase_settings_update_locked(csilk_db_pool_t* pool, const csilk_json_t* bod
     memset(out_res, 0, sizeof(*out_res));
     if (!body) {
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "请求体必须为 JSON");
+        snprintf(out_res->message, sizeof(out_res->message), "Request body must be JSON");
         return -1;
     }
 
@@ -176,7 +176,7 @@ ai_usecase_settings_update_locked(csilk_db_pool_t* pool, const csilk_json_t* bod
             if (!new_provs) {
                 ai_config_free(&cfg);
                 out_res->code = 500;
-                snprintf(out_res->message, sizeof(out_res->message), "内存不足");
+                snprintf(out_res->message, sizeof(out_res->message), "Out of memory");
                 return -1;
             }
             for (int i = 0; i < pc; i++) {
@@ -233,15 +233,15 @@ ai_usecase_settings_update_locked(csilk_db_pool_t* pool, const csilk_json_t* bod
                         new_provs[i].api_key[_copy_len] = '\0';
                     }
                 }
-                /* 区分“字段缺失”(JSON 中无 driver 键) 与“显式值"(包括空串/"auto"/已知驱动)
-                 * - 缺失：继承旧驱动（避免前端表单未提交时误覆盖）
-                 * - 显式 ""或 "auto"：清空，运行时按 provider id / base_url 重新推断
-                 * - 显式已知驱动 (openai/anthropic/ollama)：存储规范化值
-                 * - 显式未知驱动：报错拒绝 */
+                /* Distinguish a 'missing field' (no driver key in JSON) from an 'explicit value' (including empty string / "auto" / known driver)
+                 * - Missing: inherit the previous driver (avoid accidental overwrite when the frontend form omits it)
+                 * - Explicit "" or "auto": clear, re-infer at runtime from provider id / base_url
+                 * - Explicit known driver (openai/anthropic/ollama): store the normalized value
+                 * - Explicit unknown driver: reject with an error */
                 const csilk_json_t* drv_field = csilk_json_get(p, "driver");
                 const char* in_drv = csilk_json_get_string(p, "driver");
                 if (drv_field && csilk_json_is_string(drv_field)) {
-                    /* 显式携带 driver 字段（含空串） */
+                    /* Explicitly include the driver field (including empty string) */
                     if (in_drv && in_drv[0]) {
                         const char* norm_drv = ai_provider_normalize_driver(in_drv);
                         if (!norm_drv) {
@@ -259,11 +259,11 @@ ai_usecase_settings_update_locked(csilk_db_pool_t* pool, const csilk_json_t* bod
                             out_res->code = 1002;
                             snprintf(out_res->message,
                                      sizeof(out_res->message),
-                                     "不支持的 AI 驱动类型");
+                                     "Unsupported AI driver type");
                             return -1;
                         }
                         if (strcmp(norm_drv, "auto") == 0) {
-                            /* 显式 "auto"：清空旧驱动值 */
+                            /* Explicit "auto": clear the old driver value */
                             new_provs[i].driver[0] = '\0';
                         } else {
                             snprintf(new_provs[i].driver,
@@ -272,11 +272,11 @@ ai_usecase_settings_update_locked(csilk_db_pool_t* pool, const csilk_json_t* bod
                                      norm_drv);
                         }
                     } else {
-                        /* 显式空串：清空旧驱动值 */
+                        /* Explicit empty string: clear the old driver value */
                         new_provs[i].driver[0] = '\0';
                     }
                 } else {
-                    /* 字段缺失：继承旧驱动 */
+                    /* Field missing: inherit the old driver */
                     ai_provider_t* old_drv_p = ai_config_find_provider(&cfg, pid);
                     if (old_drv_p && old_drv_p->driver[0]) {
                         snprintf(new_provs[i].driver,
@@ -318,7 +318,7 @@ ai_usecase_settings_update_locked(csilk_db_pool_t* pool, const csilk_json_t* bod
                         out_res->code = 1002;
                         snprintf(out_res->message,
                                  sizeof(out_res->message),
-                                 "非法或受限的 AI Base URL");
+                                 "Invalid or restricted AI Base URL");
                         return -1;
                     }
                 }
@@ -327,7 +327,7 @@ ai_usecase_settings_update_locked(csilk_db_pool_t* pool, const csilk_json_t* bod
                         sizeof(new_provs[i].base_url) - 1);
                 parse_string_array(
                     csilk_json_get(p, "models"), &new_provs[i].models, &new_provs[i].model_count);
-                /* 价格字段透传：body 有值用 body，未携带时继承旧配置（避免被清零） */
+                /* Pass through price fields: use body value when present, otherwise inherit old config (avoid zeroing out) */
                 {
                     const csilk_json_t* body_pi = csilk_json_get(p, "price_input");
                     const csilk_json_t* body_po = csilk_json_get(p, "price_output");
@@ -411,7 +411,7 @@ ai_usecase_settings_update_locked(csilk_db_pool_t* pool, const csilk_json_t* bod
             out_res->code = 1002;
             snprintf(out_res->message,
                      sizeof(out_res->message),
-                     "无效的 privacy_mode，允许值为 full / quantized / ratio_only");
+                     "Invalid privacy_mode; allowed values: full / quantized / ratio_only");
             return -1;
         }
         snprintf(cfg.privacy_mode, sizeof(cfg.privacy_mode), "%s", pm);
@@ -423,7 +423,7 @@ ai_usecase_settings_update_locked(csilk_db_pool_t* pool, const csilk_json_t* bod
     if (mf_memory_usecase_vector_settings_apply(&cfg, body, vec_err, sizeof(vec_err)) != 0) {
         ai_config_free(&cfg);
         out_res->code = 1002;
-        snprintf(out_res->message, sizeof(out_res->message), "%s", vec_err[0] ? vec_err : "vector 配置无效");
+        snprintf(out_res->message, sizeof(out_res->message), "%s", vec_err[0] ? vec_err : "Invalid vector configuration");
         return -1;
     }
 
@@ -476,7 +476,7 @@ ai_usecase_settings_update_locked(csilk_db_pool_t* pool, const csilk_json_t* bod
 
     if (db_save_ok != 0 && file_save_ok != 0) {
         out_res->code = 500;
-        snprintf(out_res->message, sizeof(out_res->message), "保存配置失败");
+        snprintf(out_res->message, sizeof(out_res->message), "Failed to save configuration");
         return -1;
     }
 

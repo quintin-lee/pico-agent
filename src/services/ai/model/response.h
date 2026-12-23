@@ -23,14 +23,14 @@ typedef struct {
 } ai_model_response_t;
 
 /**
- * @brief 解析大模型完整的 Chat Completion 响应报文
- * @param json_str 模型返回的原始 JSON 响应
- * @return 构造好的响应对象（通过 ai_model_response_free 释放）
+ * @brief Parse the LLM's complete Chat Completion response message
+ * @param json_str raw JSON response returned by the model
+ * @return constructed response object (release via ai_model_response_free)
  */
 ai_model_response_t* ai_model_parse_response(const char* json_str);
 
 /**
- * @brief 释放响应对象
+ * @brief Free a response object
  */
 void ai_model_response_free(ai_model_response_t* resp);
 
