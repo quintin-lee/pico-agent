@@ -884,6 +884,138 @@ parse_agent_def_file(const char*            path,
 }
 
 static void
+json_array_or_str_to_csv(const csilk_json_t* node, char* out, size_t cap)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (!node) {
+        return;
+    }
+    if (csilk_json_is_string(node)) {
+        const char* s = csilk_json_string_value(node);
+        if (s) {
+            snprintf(out, cap, "%s", s);
+        }
+        return;
+    }
+    if (csilk_json_is_array(node)) {
+        size_t pos = 0;
+        size_t n = csilk_json_array_size(node);
+        for (size_t i = 0; i < n && pos + 2 < cap; i++) {
+            const char* s = csilk_json_string_value(csilk_json_array_get(node, i));
+            if (!s || !s[0]) {
+                continue;
+            }
+            if (pos > 0) {
+                out[pos++] = ',';
+            }
+            size_t take = strlen(s);
+            if (take > cap - 1 - pos) {
+                take = cap - 1 - pos;
+            }
+            memcpy(out + pos, s, take);
+            pos += take;
+            out[pos] = '\0';
+        }
+    }
+}
+
+static bool
+parse_agent_toml_file(const char*            path,
+                      const char*            source,
+                      bool                   workspace_restricted,
+                      coding_subagent_def_t* out)
+{
+    csilk_json_t* doc = pico_coding_toml_parse_file(path);
+    if (!doc || !csilk_json_is_object(doc)) {
+        csilk_json_free(doc);
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    snprintf(out->source, sizeof(out->source), "%s", source ? source : "workspace");
+    snprintf(out->path, sizeof(out->path), "%s", path);
+    out->auto_invoke = true;
+
+    const char* name = csilk_json_get_string(doc, "name");
+    if (name && name[0]) {
+        snprintf(out->name, sizeof(out->name), "%s", name);
+    } else {
+        const char* base = strrchr(path, '/');
+        base = base ? (base + 1) : path;
+        size_t bl = strlen(base);
+        if (bl > 5 && strcasecmp(base + bl - 5, ".toml") == 0) {
+            bl -= 5;
+        }
+        if (bl >= sizeof(out->name)) {
+            bl = sizeof(out->name) - 1;
+        }
+        memcpy(out->name, base, bl);
+        out->name[bl] = '\0';
+    }
+    const char* desc = csilk_json_get_string(doc, "description");
+    if (desc) {
+        snprintf(out->description, sizeof(out->description), "%s", desc);
+    }
+    const char* wtu = csilk_json_get_string(doc, "when_to_use");
+    if (wtu) {
+        snprintf(out->when_to_use, sizeof(out->when_to_use), "%s", wtu);
+    }
+    json_array_or_str_to_csv(csilk_json_get(doc, "triggers"), out->triggers, sizeof(out->triggers));
+    const csilk_json_t* ai_node = csilk_json_get(doc, "auto_invoke");
+    if (ai_node && csilk_json_is_bool(ai_node)) {
+        out->auto_invoke = csilk_json_bool_value(ai_node);
+    }
+    const char* sp = csilk_json_get_string(doc, "developer_instructions");
+    if (!sp || !sp[0]) {
+        sp = csilk_json_get_string(doc, "instructions");
+    }
+    if (!sp || !sp[0]) {
+        sp = csilk_json_get_string(doc, "system_prompt");
+    }
+    if (sp && sp[0]) {
+        snprintf(out->system_prompt, sizeof(out->system_prompt), "%s", sp);
+    }
+    const char* model = csilk_json_get_string(doc, "model");
+    if (model && model[0]) {
+        snprintf(out->model, sizeof(out->model), "%s", model);
+    }
+    const char* eff = csilk_json_get_string(doc, "model_reasoning_effort");
+    if (!eff || !eff[0]) {
+        eff = csilk_json_get_string(doc, "reasoning_effort");
+    }
+    if (eff && eff[0]) {
+        snprintf(out->reasoning_effort, sizeof(out->reasoning_effort), "%s", eff);
+    }
+    const char* mode_s = csilk_json_get_string(doc, "sandbox_mode");
+    if (!mode_s || !mode_s[0]) {
+        mode_s = csilk_json_get_string(doc, "mode");
+    }
+    if (mode_s && mode_s[0]) {
+        out->mode = ai_sandbox_mode_from_string(mode_s);
+        out->has_mode = true;
+    }
+    const csilk_json_t* mt = csilk_json_get(doc, "max_turns");
+    if (mt && csilk_json_is_number(mt)) {
+        int v = (int)csilk_json_as_int64(mt, 0);
+        if (v >= 1 && v <= 50) {
+            out->max_turns = v;
+        }
+    }
+    json_array_or_str_to_csv(csilk_json_get(doc, "tools"), out->tools, sizeof(out->tools));
+    json_array_or_str_to_csv(
+        csilk_json_get(doc, "disallowed_tools"), out->disallowed_tools, sizeof(out->disallowed_tools));
+
+    if (workspace_restricted) {
+        out->mode = AI_SANDBOX_READ_ONLY;
+        out->has_mode = true;
+    }
+    csilk_json_free(doc);
+    return is_valid_agent_name(out->name);
+}
+
+static void
 scan_agents_dir(const char*            dir_path,
                 const char*            source,
                 bool                   workspace_restricted,
@@ -907,7 +1039,9 @@ scan_agents_dir(const char*            dir_path,
             continue;
         }
         size_t fl = strlen(fn);
-        if (fl < 4 || strcasecmp(fn + fl - 3, ".md") != 0) {
+        bool is_md = (fl >= 4 && strcasecmp(fn + fl - 3, ".md") == 0);
+        bool is_toml = (fl >= 6 && strcasecmp(fn + fl - 5, ".toml") == 0);
+        if (!is_md && !is_toml) {
             continue;
         }
         snprintf(names[nfiles++], sizeof(names[0]), "%s", fn);
@@ -919,7 +1053,7 @@ scan_agents_dir(const char*            dir_path,
             if (strcmp(names[i], names[j]) > 0) {
                 char tmp[256];
                 memcpy(tmp, names[i], sizeof(tmp));
-                memcpy(names[i], names[j], sizeof(tmp));
+                memcpy(names[i], names[j], sizeof(names[j]));
                 memcpy(names[j], tmp, sizeof(tmp));
             }
         }
@@ -930,8 +1064,12 @@ scan_agents_dir(const char*            dir_path,
         if (snprintf(fp, sizeof(fp), "%s/%s", dir_path, names[i]) >= (int)sizeof(fp)) {
             continue;
         }
+        size_t fl = strlen(names[i]);
+        bool   is_toml = (fl >= 6 && strcasecmp(names[i] + fl - 5, ".toml") == 0);
         coding_subagent_def_t def;
-        if (parse_agent_def_file(fp, source, workspace_restricted, &def)) {
+        bool parsed = is_toml ? parse_agent_toml_file(fp, source, workspace_restricted, &def)
+                              : parse_agent_def_file(fp, source, workspace_restricted, &def);
+        if (parsed) {
             if (!def_exists(out, *count, def.name)) {
                 out[(*count)++] = def;
             }
@@ -2421,6 +2559,12 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
     s->updated_at = s->started_at;
 
     s->history = csilk_json_array();
+    if (s->system_prompt[0]) {
+        csilk_json_t* smsg = csilk_json_object();
+        csilk_json_add_string(smsg, "role", "system");
+        csilk_json_add_string(smsg, "content", s->system_prompt);
+        csilk_json_array_append(s->history, smsg);
+    }
     if (opts->fork_context && opts->parent_messages && csilk_json_is_array(opts->parent_messages)) {
         size_t total = csilk_json_array_size(opts->parent_messages);
         size_t start = (total > SA_MAX_FORK_MSGS) ? (total - SA_MAX_FORK_MSGS) : 0;
@@ -2444,20 +2588,10 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
         }
     }
 
-    size_t plen = strlen(opts->task) + strlen(s->system_prompt) + 32;
-    char*  prompt = (char*)malloc(plen);
-    if (!prompt) {
-        slot_free_contents_locked(s);
-        pthread_mutex_unlock(&s_sub_lock);
-        set_err(err_buf, err_cap, "out of memory");
-        return -1;
-    }
-    snprintf(prompt, plen, "%s\n\n%s", s->system_prompt, opts->task);
     csilk_json_t* umsg = csilk_json_object();
     csilk_json_add_string(umsg, "role", "user");
-    csilk_json_add_string(umsg, "content", prompt);
+    csilk_json_add_string(umsg, "content", opts->task);
     csilk_json_array_append(s->history, umsg);
-    free(prompt);
 
     slot_snapshot_info_locked(s, &spawned_info);
     pthread_mutex_unlock(&s_sub_lock);

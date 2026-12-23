@@ -2873,7 +2873,10 @@ subagent_info_to_json(const coding_subagent_info_t* info, const char* summary)
     csilk_json_add_number(o, "turns_completed", (double)info->turns_completed);
     csilk_json_add_number(o, "iterations", (double)info->iterations_done);
     csilk_json_add_number(o, "tool_calls", (double)info->tool_calls_count);
+    csilk_json_add_number(o, "prompt_tokens", (double)info->prompt_tokens);
+    csilk_json_add_number(o, "completion_tokens", (double)info->completion_tokens);
     csilk_json_add_number(o, "total_tokens", (double)info->total_tokens);
+    csilk_json_add_number(o, "cost_usd", info->total_cost);
     if (info->downgraded) {
         csilk_json_add_bool(o, "downgraded", true);
     }

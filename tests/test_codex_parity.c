@@ -5,6 +5,7 @@
 #include "services/ai/coding/coding_context.h"
 #include "services/ai/coding/coding_hooks.h"
 #include "services/ai/coding/coding_sandbox.h"
+#include "services/ai/coding/coding_subagent.h"
 #include "services/ai/coding/coding_types.h"
 #include "services/ai/model/vision.h"
 #include "services/ai/policy/permission.h"
@@ -1039,6 +1040,129 @@ test_commit2_coding_fixes(void)
     printf("  [PASS] Commit 2 coding fixes (prompts, vision, MCP env, compact roles, prompt cache)\n");
 }
 
+static void
+test_commit3_toml_and_subagents(void)
+{
+    char home_tmpl[] = "/tmp/pico-c3-home-XXXXXX";
+    char ws_tmpl[] = "/tmp/pico-c3-ws-XXXXXX";
+    char* tmp_home = mkdtemp(home_tmpl);
+    char* tmp_ws = mkdtemp(ws_tmpl);
+    assert(tmp_home != NULL && tmp_ws != NULL);
+
+    /* 1. TOML [[array_of_tables]], multiline strings, numeric underscores, \uXXXX escapes */
+    char toml_path[600];
+    snprintf(toml_path, sizeof(toml_path), "%s/sample.toml", tmp_home);
+    write_text(toml_path,
+               "big_num = 1_000_000\n"
+               "uni = \"hi \\u4e2d\"\n"
+               "developer_instructions = \"\"\"\n"
+               "Line one\n"
+               "Line two\n"
+               "\"\"\"\n"
+               "\n"
+               "[[rules]]\n"
+               "name = \"r1\"\n"
+               "enabled = true\n"
+               "\n"
+               "[[rules]]\n"
+               "name = \"r2\"\n"
+               "enabled = false\n"
+               "\n"
+               "[[skills.config]]\n"
+               "path = \"a\"\n"
+               "\n"
+               "[[skills.config]]\n"
+               "path = \"b\"\n");
+
+    csilk_json_t* doc = pico_coding_toml_parse_file(toml_path);
+    assert(doc != NULL);
+    assert(csilk_json_as_int64(csilk_json_get(doc, "big_num"), 0) == 1000000);
+    const char* uni = csilk_json_get_string(doc, "uni");
+    assert(uni != NULL && strcmp(uni, "hi 中") == 0);
+    const char* dev = csilk_json_get_string(doc, "developer_instructions");
+    assert(dev != NULL && strstr(dev, "Line one\nLine two") != NULL);
+    const csilk_json_t* rules = csilk_json_get_array(doc, "rules");
+    assert(rules != NULL && csilk_json_array_size(rules) == 2);
+    assert(strcmp(csilk_json_get_string(csilk_json_array_get(rules, 0), "name"), "r1") == 0);
+    assert(strcmp(csilk_json_get_string(csilk_json_array_get(rules, 1), "name"), "r2") == 0);
+    const csilk_json_t* sk = csilk_json_get_object(doc, "skills");
+    const csilk_json_t* sk_cfg = sk ? csilk_json_get_array(sk, "config") : NULL;
+    assert(sk_cfg != NULL && csilk_json_array_size(sk_cfg) == 2);
+    assert(strcmp(csilk_json_get_string(csilk_json_array_get(sk_cfg, 1), "path"), "b") == 0);
+    csilk_json_free(doc);
+
+    /* 2. .codex/agents TOML subagent definition discovery & trust clamping */
+    const char* prev_home = getenv("PICO_AGENT_HOME");
+    char prev_home_buf[PATH_MAX] = {0};
+    if (prev_home) {
+        snprintf(prev_home_buf, sizeof(prev_home_buf), "%s", prev_home);
+    }
+    setenv("PICO_AGENT_HOME", tmp_home, 1);
+
+    char codex_dir[600], agents_dir[640], agent_toml[700];
+    snprintf(codex_dir, sizeof(codex_dir), "%s/.codex", tmp_ws);
+    snprintf(agents_dir, sizeof(agents_dir), "%s/agents", codex_dir);
+    snprintf(agent_toml, sizeof(agent_toml), "%s/reviewer_custom.toml", agents_dir);
+    assert(mkdir(codex_dir, 0755) == 0);
+    assert(mkdir(agents_dir, 0755) == 0);
+    write_text(agent_toml,
+               "name = \"reviewer_custom\"\n"
+               "description = \"Custom TOML reviewer\"\n"
+               "sandbox_mode = \"workspace-write\"\n"
+               "model = \"gpt-5\"\n"
+               "model_reasoning_effort = \"high\"\n"
+               "max_turns = 8\n"
+               "triggers = [\"audit\", \"toml-review\"]\n"
+               "developer_instructions = \"\"\"\n"
+               "Inspect code strictly for safety.\n"
+               "\"\"\"\n");
+
+    coding_subagent_def_t defs[16];
+    size_t nd = coding_subagent_discover_defs(tmp_ws, defs, 16);
+    bool found_untrusted = false;
+    for (size_t i = 0; i < nd; i++) {
+        if (strcmp(defs[i].name, "reviewer_custom") == 0) {
+            found_untrusted = true;
+            assert(defs[i].mode == AI_SANDBOX_READ_ONLY); /* clamped because workspace is unset/restricted */
+            assert(strcmp(defs[i].model, "gpt-5") == 0);
+            assert(strcmp(defs[i].reasoning_effort, "high") == 0);
+            assert(defs[i].max_turns == 8);
+            assert(strstr(defs[i].system_prompt, "Inspect code strictly") != NULL);
+            assert(strstr(defs[i].triggers, "toml-review") != NULL);
+        }
+    }
+    assert(found_untrusted);
+
+    /* Trust workspace -> sandbox_mode workspace-write preserved */
+    char terr[256] = {0};
+    assert(pico_coding_config_set_trust(tmp_ws, true, terr, sizeof(terr)) == 0);
+    nd = coding_subagent_discover_defs(tmp_ws, defs, 16);
+    bool found_trusted = false;
+    for (size_t i = 0; i < nd; i++) {
+        if (strcmp(defs[i].name, "reviewer_custom") == 0) {
+            found_trusted = true;
+            assert(defs[i].mode == AI_SANDBOX_WORKSPACE_WRITE);
+        }
+    }
+    assert(found_trusted);
+
+    if (prev_home_buf[0]) {
+        setenv("PICO_AGENT_HOME", prev_home_buf, 1);
+    } else {
+        unsetenv("PICO_AGENT_HOME");
+    }
+    char cfg_json[600];
+    snprintf(cfg_json, sizeof(cfg_json), "%s/config.json", tmp_home);
+    unlink(cfg_json);
+    unlink(agent_toml);
+    rmdir(agents_dir);
+    rmdir(codex_dir);
+    unlink(toml_path);
+    rmdir(tmp_ws);
+    rmdir(tmp_home);
+    printf("  [PASS] Commit 3 TOML array-of-tables/multiline/escapes & .codex/agents/*.toml\n");
+}
+
 int
 main(void)
 {
@@ -1060,6 +1184,7 @@ main(void)
     test_git_session_meta_and_context();
     test_commit1_security_hardening();
     test_commit2_coding_fixes();
+    test_commit3_toml_and_subagents();
     printf("ALL CODEX PARITY PHASE 1, 2 & 3 TESTS PASSED.\n");
     return 0;
 }

@@ -156,7 +156,8 @@ pico_local_runtime_init(const char* explicit_config_path, char* err_buf, size_t 
         char auth_model[128] = {0};
         bool loaded_auth = false;
         if (!env_key || !env_key[0]) {
-            if (pico_coding_auth_load(NULL,
+            const char* pref_prov = getenv("AI_PROVIDER");
+            if (pico_coding_auth_load((pref_prov && pref_prov[0]) ? pref_prov : NULL,
                                       auth_prov,
                                       sizeof(auth_prov),
                                       auth_key,

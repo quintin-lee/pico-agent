@@ -1131,6 +1131,36 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
 
         if (executed) {
             ai_runtime_limits_record_tool_call(&ctx->stats, 1);
+            if ((strcmp(tc->name, "delegate_task") == 0 || strcmp(tc->name, "wait_agent") == 0) &&
+                result_str && result_str[0]) {
+                csilk_json_t* sres = csilk_json_parse(result_str);
+                if (sres && csilk_json_is_object(sres)) {
+                    const csilk_json_t* agents_arr = csilk_json_get_array(sres, "agents");
+                    if (agents_arr && csilk_json_is_array(agents_arr)) {
+                        size_t an = csilk_json_array_size(agents_arr);
+                        for (size_t ai = 0; ai < an; ai++) {
+                            const csilk_json_t* ag = csilk_json_array_get(agents_arr, ai);
+                            if (!ag || !csilk_json_is_object(ag)) {
+                                continue;
+                            }
+                            int pt = (int)csilk_json_as_int64(csilk_json_get(ag, "prompt_tokens"), 0);
+                            int ct = (int)csilk_json_as_int64(csilk_json_get(ag, "completion_tokens"), 0);
+                            double cu = csilk_json_number_value(csilk_json_get(ag, "cost_usd"));
+                            if (pt > 0 || ct > 0 || cu > 0.0) {
+                                ai_runtime_limits_record_tokens(&ctx->stats, pt, ct, cu);
+                            }
+                        }
+                    } else {
+                        int pt = (int)csilk_json_as_int64(csilk_json_get(sres, "prompt_tokens"), 0);
+                        int ct = (int)csilk_json_as_int64(csilk_json_get(sres, "completion_tokens"), 0);
+                        double cu = csilk_json_number_value(csilk_json_get(sres, "cost_usd"));
+                        if (pt > 0 || ct > 0 || cu > 0.0) {
+                            ai_runtime_limits_record_tokens(&ctx->stats, pt, ct, cu);
+                        }
+                    }
+                }
+                csilk_json_free(sres);
+            }
             if (ctx->enable_coding_tools) {
                 coding_hooks_run_post_tool(ctx->workspace_root,
                                            tc->name,

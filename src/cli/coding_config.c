@@ -875,6 +875,57 @@ toml_skip_ws_nl_comments(const char** pp)
     *pp = p;
 }
 
+static size_t
+toml_encode_utf8(unsigned int cp, char* out, size_t rem)
+{
+    if (cp <= 0x7F && rem >= 1) {
+        out[0] = (char)cp;
+        return 1;
+    }
+    if (cp <= 0x7FF && rem >= 2) {
+        out[0] = (char)(0xC0 | (cp >> 6));
+        out[1] = (char)(0x80 | (cp & 0x3F));
+        return 2;
+    }
+    if (cp <= 0xFFFF && rem >= 3) {
+        out[0] = (char)(0xE0 | (cp >> 12));
+        out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (cp & 0x3F));
+        return 3;
+    }
+    if (cp <= 0x10FFFF && rem >= 4) {
+        out[0] = (char)(0xF0 | (cp >> 18));
+        out[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        out[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[3] = (char)(0x80 | (cp & 0x3F));
+        return 4;
+    }
+    return 0;
+}
+
+static bool
+toml_parse_hex_digits(const char** pp, int digits, unsigned int* out)
+{
+    unsigned int v = 0;
+    const char*  p = *pp;
+    for (int i = 0; i < digits; i++) {
+        char c = p[i];
+        v <<= 4;
+        if (c >= '0' && c <= '9') {
+            v |= (unsigned int)(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            v |= (unsigned int)(c - 'a' + 10);
+        } else if (c >= 'A' && c <= 'F') {
+            v |= (unsigned int)(c - 'A' + 10);
+        } else {
+            return false;
+        }
+    }
+    *pp = p + digits;
+    *out = v;
+    return true;
+}
+
 static bool
 toml_parse_string(const char** pp, char* out, size_t cap)
 {
@@ -883,18 +934,67 @@ toml_parse_string(const char** pp, char* out, size_t cap)
     if (*p != '"' && *p != '\'') {
         return false;
     }
-    char   q = *p++;
+    char q = *p;
+    bool is_multi = (p[0] == q && p[1] == q && p[2] == q);
+    p += is_multi ? 3 : 1;
+    if (is_multi) {
+        if (*p == '\r' && p[1] == '\n') {
+            p += 2;
+        } else if (*p == '\n') {
+            p++;
+        }
+    }
     size_t pos = 0;
-    while (*p && *p != q) {
+    while (*p) {
+        if (is_multi) {
+            if (p[0] == q && p[1] == q && p[2] == q) {
+                p += 3;
+                if (out && cap > 0) {
+                    out[pos] = '\0';
+                }
+                *pp = p;
+                return true;
+            }
+        } else if (*p == q) {
+            p++;
+            if (out && cap > 0) {
+                out[pos] = '\0';
+            }
+            *pp = p;
+            return true;
+        }
         char ch = *p++;
         if (q == '"' && ch == '\\' && *p) {
             char esc = *p++;
+            if (is_multi && (esc == '\n' || (esc == '\r' && *p == '\n'))) {
+                if (esc == '\r') {
+                    p++;
+                }
+                while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+                    p++;
+                }
+                continue;
+            }
             if (esc == 'n') {
                 ch = '\n';
             } else if (esc == 't') {
                 ch = '\t';
             } else if (esc == 'r') {
                 ch = '\r';
+            } else if (esc == 'b') {
+                ch = '\b';
+            } else if (esc == 'f') {
+                ch = '\f';
+            } else if (esc == 'u' || esc == 'U') {
+                unsigned int cp = 0;
+                int          nd = (esc == 'u') ? 4 : 8;
+                if (toml_parse_hex_digits(&p, nd, &cp)) {
+                    if (out && pos + 1 < cap) {
+                        pos += toml_encode_utf8(cp, out + pos, cap - 1 - pos);
+                    }
+                    continue;
+                }
+                ch = esc;
             } else {
                 ch = esc;
             }
@@ -903,15 +1003,7 @@ toml_parse_string(const char** pp, char* out, size_t cap)
             out[pos++] = ch;
         }
     }
-    if (*p != q) {
-        return false;
-    }
-    p++;
-    if (out && cap > 0) {
-        out[pos] = '\0';
-    }
-    *pp = p;
-    return true;
+    return false;
 }
 
 static bool
@@ -979,12 +1071,19 @@ toml_parse_value(const char** pp, int depth)
     toml_skip_ws(pp);
     const char* p = *pp;
     if (*p == '"' || *p == '\'') {
-        char buf[4096];
-        if (!toml_parse_string(&p, buf, sizeof(buf))) {
+        char* buf = (char*)malloc(16384);
+        if (!buf) {
+            return NULL;
+        }
+        bool ok = toml_parse_string(&p, buf, 16384);
+        if (!ok) {
+            free(buf);
             return NULL;
         }
         *pp = p;
-        return csilk_json_string_new(buf);
+        csilk_json_t* snode = csilk_json_string_new(buf);
+        free(buf);
+        return snode;
     }
     if (*p == '[') {
         p++;
@@ -1051,11 +1150,33 @@ toml_parse_value(const char** pp, int depth)
         *pp = p + 5;
         return csilk_json_bool(false);
     }
-    char*  endptr = NULL;
-    double dval = strtod(p, &endptr);
-    if (endptr && endptr != p) {
-        *pp = endptr;
-        return csilk_json_number(dval);
+    /* Support TOML numeric underscores (e.g. 1_000_000 -> 1000000) */
+    if (*p == '-' || *p == '+' || isdigit((unsigned char)*p)) {
+        char        nbuf[128];
+        size_t      npos = 0;
+        const char* np = p;
+        bool        valid_num = true;
+        while (*np && (isalnum((unsigned char)*np) || *np == '_' || *np == '.' ||
+                       *np == '-' || *np == '+')) {
+            if (*np == '_') {
+                np++;
+                continue;
+            }
+            if (npos + 1 >= sizeof(nbuf)) {
+                valid_num = false;
+                break;
+            }
+            nbuf[npos++] = *np++;
+        }
+        nbuf[npos] = '\0';
+        if (valid_num && npos > 0) {
+            char*  endptr = NULL;
+            double dval = strtod(nbuf, &endptr);
+            if (endptr && *endptr == '\0') {
+                *pp = np;
+                return csilk_json_number(dval);
+            }
+        }
     }
     /* Bare word fallback */
     const char* s = p;
@@ -1121,17 +1242,13 @@ pico_coding_toml_parse_file(const char* path)
             if (is_arr_tbl) {
                 p++;
             }
-            csilk_json_t* tbl = root;
-            while (*p && *p != ']' && *p != '\n') {
-                char seg[PATH_MAX];
-                if (!toml_parse_key_segment(&p, seg, sizeof(seg))) {
+            char   t_segs[6][PATH_MAX];
+            size_t t_cnt = 0;
+            while (*p && *p != ']' && *p != '\n' && t_cnt < 6) {
+                if (!toml_parse_key_segment(&p, t_segs[t_cnt], sizeof(t_segs[0]))) {
                     break;
                 }
-                tbl = toml_ensure_child_object(tbl, seg);
-                if (!tbl) {
-                    tbl = root;
-                    break;
-                }
+                t_cnt++;
                 toml_skip_ws(&p);
                 if (*p == '.') {
                     p++;
@@ -1142,7 +1259,44 @@ pico_coding_toml_parse_file(const char* path)
             while (*p && *p != '\n') {
                 p++;
             }
-            cur_tbl = is_arr_tbl ? root : tbl;
+            if (t_cnt == 0) {
+                cur_tbl = root;
+                continue;
+            }
+            csilk_json_t* tbl = root;
+            for (size_t si = 0; si + 1 < t_cnt && tbl; si++) {
+                csilk_json_t* existing = csilk_json_get(tbl, t_segs[si]);
+                if (existing && csilk_json_is_array(existing) &&
+                    csilk_json_array_size(existing) > 0) {
+                    tbl = csilk_json_array_get(existing, csilk_json_array_size(existing) - 1);
+                } else {
+                    tbl = toml_ensure_child_object(tbl, t_segs[si]);
+                }
+            }
+            if (!tbl) {
+                cur_tbl = root;
+            } else if (is_arr_tbl) {
+                const char*   leaf = t_segs[t_cnt - 1];
+                csilk_json_t* arr = csilk_json_get(tbl, leaf);
+                if (!arr || !csilk_json_is_array(arr)) {
+                    csilk_json_t* new_arr = csilk_json_array();
+                    toml_set_object_value(tbl, leaf, new_arr);
+                    arr = csilk_json_get(tbl, leaf);
+                }
+                csilk_json_t* item = csilk_json_object();
+                if (arr && item) {
+                    csilk_json_array_append(arr, item);
+                    cur_tbl = csilk_json_array_get(arr, csilk_json_array_size(arr) - 1);
+                } else {
+                    csilk_json_free(item);
+                    cur_tbl = root;
+                }
+            } else {
+                cur_tbl = toml_ensure_child_object(tbl, t_segs[t_cnt - 1]);
+                if (!cur_tbl) {
+                    cur_tbl = root;
+                }
+            }
             continue;
         }
 
@@ -2400,52 +2554,70 @@ pico_coding_auth_load(const char* provider_override,
     if (out_model && model_cap > 0) out_model[0] = '\0';
 
     char auth_path[PATH_MAX];
-    if (resolve_auth_path(auth_path, sizeof(auth_path), false, NULL, 0) != 0) {
-        return -1;
-    }
-    csilk_json_t* doc = read_json_file(auth_path);
-    if (!doc || !csilk_json_is_object(doc)) {
+    if (resolve_auth_path(auth_path, sizeof(auth_path), false, NULL, 0) == 0) {
+        csilk_json_t* doc = read_json_file(auth_path);
+        if (doc && csilk_json_is_object(doc)) {
+            const csilk_json_t* provs = csilk_json_get_object(doc, "providers");
+            if (provs && csilk_json_is_object(provs)) {
+                const char* pick = (provider_override && provider_override[0])
+                                       ? provider_override
+                                       : csilk_json_get_string(doc, "default_provider");
+                const csilk_json_t* entry =
+                    (pick && pick[0]) ? csilk_json_get_object(provs, pick) : NULL;
+                if (!entry && (!provider_override || !provider_override[0]) &&
+                    csilk_json_object_size(provs) > 0) {
+                    pick = csilk_json_object_key(provs, 0);
+                    entry = csilk_json_object_val(provs, 0);
+                }
+                const char* key =
+                    (entry && csilk_json_is_object(entry)) ? csilk_json_get_string(entry, "api_key") : NULL;
+                if (key && key[0]) {
+                    if (out_provider && prov_cap > 0) {
+                        snprintf(out_provider, prov_cap, "%s", pick ? pick : "openai");
+                    }
+                    if (out_api_key && key_cap > 0) {
+                        snprintf(out_api_key, key_cap, "%s", key);
+                    }
+                    const char* bu = csilk_json_get_string(entry, "base_url");
+                    if (out_base_url && url_cap > 0 && bu) {
+                        snprintf(out_base_url, url_cap, "%s", bu);
+                    }
+                    const char* md = csilk_json_get_string(entry, "model");
+                    if (out_model && model_cap > 0 && md) {
+                        snprintf(out_model, model_cap, "%s", md);
+                    }
+                    csilk_json_free(doc);
+                    return 0;
+                }
+            }
+        }
         csilk_json_free(doc);
-        return -1;
     }
-    const csilk_json_t* provs = csilk_json_get_object(doc, "providers");
-    if (!provs || !csilk_json_is_object(provs)) {
-        csilk_json_free(doc);
-        return -1;
+
+    /* Fallback to ~/.codex/auth.json when PICO_AGENT_HOME is unset */
+    if (!getenv("PICO_AGENT_HOME") &&
+        (!provider_override || !provider_override[0] || strcasecmp(provider_override, "openai") == 0)) {
+        const char* home = getenv("HOME");
+        char        codex_auth[PATH_MAX];
+        if (home && home[0] &&
+            snprintf(codex_auth, sizeof(codex_auth), "%s/.codex/auth.json", home) <
+                (int)sizeof(codex_auth)) {
+            csilk_json_t* cdoc = read_json_file(codex_auth);
+            const char*   ckey = cdoc ? csilk_json_get_string(cdoc, "OPENAI_API_KEY") : NULL;
+            if (ckey && ckey[0]) {
+                if (out_provider && prov_cap > 0) {
+                    snprintf(out_provider, prov_cap, "openai");
+                }
+                if (out_api_key && key_cap > 0) {
+                    snprintf(out_api_key, key_cap, "%s", ckey);
+                }
+                csilk_json_free(cdoc);
+                return 0;
+            }
+            csilk_json_free(cdoc);
+        }
     }
-    const char* pick = (provider_override && provider_override[0])
-                           ? provider_override
-                           : csilk_json_get_string(doc, "default_provider");
-    const csilk_json_t* entry = (pick && pick[0]) ? csilk_json_get_object(provs, pick) : NULL;
-    if (!entry && csilk_json_object_size(provs) > 0) {
-        pick = csilk_json_object_key(provs, 0);
-        entry = csilk_json_object_val(provs, 0);
-    }
-    if (!entry || !csilk_json_is_object(entry)) {
-        csilk_json_free(doc);
-        return -1;
-    }
-    const char* key = csilk_json_get_string(entry, "api_key");
-    if (!key || !key[0]) {
-        csilk_json_free(doc);
-        return -1;
-    }
-    if (out_provider && prov_cap > 0) {
-        snprintf(out_provider, prov_cap, "%s", pick ? pick : "openai");
-    }
-    if (out_api_key && key_cap > 0) {
-        snprintf(out_api_key, key_cap, "%s", key);
-    }
-    const char* bu = csilk_json_get_string(entry, "base_url");
-    if (out_base_url && url_cap > 0 && bu) {
-        snprintf(out_base_url, url_cap, "%s", bu);
-    }
-    const char* md = csilk_json_get_string(entry, "model");
-    if (out_model && model_cap > 0 && md) {
-        snprintf(out_model, model_cap, "%s", md);
-    }
-    csilk_json_free(doc);
-    return 0;
+    return -1;
 }
 
 int
