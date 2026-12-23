@@ -1,6 +1,11 @@
 #include "cli/coding_tui_priv.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
+#include <time.h>
+#include <unistd.h>
 
 void*
 tui_turn_worker(void* arg)
@@ -308,6 +313,7 @@ tui_turn_worker(void* arg)
         .on_error = tui_on_error,
         .on_retry = tui_on_retry,
         .on_done = tui_on_done,
+        .on_approval_request = tui_on_approval_request,
     };
 
     ai_runtime_status_t status = ai_runtime_execute_stream(NULL, &rctx, &cbs, app);
@@ -625,7 +631,7 @@ tui_compact_worker(void* arg)
     return NULL;
 }
 
-static void
+void
 tui_start_turn(tui_app_t* app, const char* prompt)
 {
     tui_join_previous_worker(app);
@@ -658,9 +664,8 @@ tui_start_turn(tui_app_t* app, const char* prompt)
     tui_wake(app);
 }
 
-static bool tui_is_running(tui_app_t* app);
 
-static void
+void
 tui_retry_last_failed_turn(tui_app_t* app)
 {
     if (tui_is_running(app)) {
@@ -700,7 +705,7 @@ tui_retry_last_failed_turn(tui_app_t* app)
     }
 }
 
-static void
+void
 tui_start_shell(tui_app_t* app, const char* cmd)
 {
     tui_join_previous_worker(app);
@@ -732,6 +737,40 @@ tui_start_shell(tui_app_t* app, const char* cmd)
         app->entries[idx].done = true;
         app->entries[idx].is_err = true;
         sb_append(&app->entries[idx].text, "failed to spawn shell thread");
+    }
+    app->dirty = true;
+    pthread_mutex_unlock(&app->state_lock);
+    tui_wake(app);
+}
+
+void
+tui_start_compact(tui_app_t* app, const char* focus)
+{
+    if (tui_is_running(app)) {
+        tui_add_system_msg(app, "Cannot /compact while a task is running.");
+        return;
+    }
+    tui_join_previous_worker(app);
+    pthread_mutex_lock(&app->state_lock);
+    if (app->turn_running) {
+        pthread_mutex_unlock(&app->state_lock);
+        tui_add_system_msg(app, "Cannot /compact while a task is running.");
+        return;
+    }
+    snprintf(app->compact_focus, sizeof(app->compact_focus), "%s", focus ? focus : "");
+    app->turn_cancel = false;
+    app->turn_running = true;
+    app->shell_mode = false;
+    app->compact_mode = true;
+    app->turn_start_sec = time(NULL);
+    app->turn_started_ms = tui_monotonic_ms();
+    snprintf(app->active_status_text, sizeof(app->active_status_text), "Compacting context");
+    if (pthread_create(&app->turn_thread, NULL, tui_compact_worker, app) == 0) {
+        app->turn_thread_valid = true;
+    } else {
+        app->turn_running = false;
+        app->compact_mode = false;
+        tui_add_entry_locked(app, ENTRY_ERROR, "Error", "Failed to spawn compact worker thread");
     }
     app->dirty = true;
     pthread_mutex_unlock(&app->state_lock);

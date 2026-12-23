@@ -1,6 +1,9 @@
 #include "cli/coding_tui_priv.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static tui_entry_t*
 tui_find_tool_entry_locked(tui_app_t* app, const char* call_id, const char* name)
@@ -425,14 +428,6 @@ tui_on_steer_poll(char* out_msg, size_t cap, void* udata)
     return got;
 }
 
-int
-tui_apply_mouse_scroll_seq(bool enabled)
-{
-    const char* seq = enabled ? "\x1b[?1000h\x1b[?1006h"
-                              : "\x1b[?1000l\x1b[?1006l\x1b[?1007h";
-    ssize_t     r = write(STDOUT_FILENO, seq, strlen(seq));
-    (void)r;
-}
 
 void
 tui_on_retry(int attempt, int max_retries, int delay_ms, const char* reason, void* udata)
@@ -520,4 +515,39 @@ tui_on_done(const ai_runtime_stats_t* stats, void* udata)
     app->dirty = true;
     pthread_mutex_unlock(&app->state_lock);
     tui_wake(app);
+}
+
+void
+tui_on_subagent_event(const char*                   event_type,
+                      const coding_subagent_info_t* info,
+                      const char*                   detail,
+                      void*                         udata)
+{
+    tui_app_t* app = (tui_app_t*)udata;
+    if (!app || !event_type || !info) {
+        return;
+    }
+    if (strcmp(event_type, "tool_call") == 0 || strcmp(event_type, "started") == 0 ||
+        strcmp(event_type, "completed") == 0 || strcmp(event_type, "failed") == 0 ||
+        strcmp(event_type, "cancelled") == 0 || strcmp(event_type, "steered") == 0) {
+        pthread_mutex_lock(&app->state_lock);
+        if (strcmp(event_type, "tool_call") == 0) {
+            snprintf(app->active_status_text,
+                     sizeof(app->active_status_text),
+                     "subagent %s/%s -> %s",
+                     info->agent_id,
+                     info->role,
+                     detail && detail[0] ? detail : "tool");
+        } else {
+            snprintf(app->active_status_text,
+                     sizeof(app->active_status_text),
+                     "subagent %s/%s %s",
+                     info->agent_id,
+                     info->role,
+                     event_type);
+        }
+        app->dirty = true;
+        pthread_mutex_unlock(&app->state_lock);
+        tui_wake(app);
+    }
 }

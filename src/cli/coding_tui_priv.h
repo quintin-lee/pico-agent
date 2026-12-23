@@ -332,8 +332,6 @@ typedef struct {
     size_t            modal_cap;
 } tui_app_t;
 
-extern void tui_app_init(tui_app_t* app);
-extern void tui_app_free(tui_app_t* app);
 extern void tui_wake(tui_app_t* app);
 extern size_t tui_add_entry_locked(tui_app_t* app, entry_kind_t kind, const char* title, const char* text);
 extern void tui_add_system_msg(tui_app_t* app, const char* text);
@@ -368,6 +366,18 @@ extern void tui_sigwinch_handler(int sig);
 extern void tui_sigcont_handler(int sig);
 extern void tui_fatal_sig_handler(int sig);
 
+/* ── Additional helpers & lines ───────────────────────────────────────── */
+
+extern void vl_push_wrapped(vlines_t* vl, const char* prefix, const char* style, const char* text, int max_cols);
+extern void vl_push_wrapped_styled(vlines_t* vl, const char* prefix, const char* prefix_style, const char* styled_text, int max_cols);
+extern bool tui_is_running(tui_app_t* app);
+extern const char* tui_sandbox_backend_label(const tui_app_t* app);
+extern void tui_push_history(tui_app_t* app, const char* line);
+extern bool tui_shell_escape_single_quoted(const char* src, char* out, size_t cap);
+extern void tui_apply_mouse_scroll_seq(bool enabled);
+extern void tui_enter_raw_screen(bool enable_mouse_scroll);
+extern void tui_update_winsize(tui_app_t* app);
+
 /* ── Runtime callbacks ────────────────────────────────────────────────── */
 
 extern void tui_on_text_chunk(const char* chunk, void* udata);
@@ -377,6 +387,7 @@ extern void tui_on_tool_result(const char* id, const char* name, const char* res
 extern void tui_on_tool_output_chunk(const char* call_id, const char* stream, const char* chunk, void* udata);
 extern void tui_on_file_diff(const char* call_id, const char* path, const char* diff_text, void* udata);
 extern void tui_on_plan_update(const char* call_id, const char* plan_json, void* udata);
+extern void tui_on_subagent_event(const char* event_type, const coding_subagent_info_t* info, const char* detail, void* udata);
 extern int tui_on_approval_request(const ai_approval_request_t* req, ai_approval_decision_t* out_decision, char* out_feedback, size_t feedback_cap, void* udata);
 extern int tui_on_user_input_request(const char* call_id, const char* questions_json, char* out_answers_json, size_t answers_cap, void* udata);
 extern bool tui_on_steer_poll(char* out_msg, size_t cap, void* udata);
@@ -389,40 +400,129 @@ extern void tui_on_done(const ai_runtime_stats_t* stats, void* udata);
 
 extern void* tui_turn_worker(void* arg);
 extern void* tui_shell_worker(void* arg);
+extern void tui_start_turn(tui_app_t* app, const char* prompt);
+extern void tui_retry_last_failed_turn(tui_app_t* app);
+extern void tui_start_shell(tui_app_t* app, const char* cmd);
+extern void tui_start_compact(tui_app_t* app, const char* focus);
+
+/* ── Modals ───────────────────────────────────────────────────────────── */
+
+extern void tui_modal_close(tui_app_t* app);
+extern int tui_modal_filtered_indices(const tui_app_t* app, int* out_idx, int max_out);
+extern void tui_modal_open_models(tui_app_t* app);
+extern void tui_modal_open_resume(tui_app_t* app);
+extern void tui_modal_open_approvals(tui_app_t* app);
+extern void tui_modal_open_effort(tui_app_t* app);
+extern void tui_modal_open_hist_search(tui_app_t* app);
+extern void tui_modal_open_skills(tui_app_t* app);
+extern void tui_modal_open_mcp(tui_app_t* app);
+extern void tui_modal_open_personality(tui_app_t* app);
+extern void tui_modal_open_theme(tui_app_t* app);
+extern void tui_modal_open_statusline(tui_app_t* app);
+extern void tui_modal_open_find(tui_app_t* app);
+extern void tui_modal_open_features(tui_app_t* app);
+extern void tui_toggle_feature_item(tui_app_t* app, const char* feat, int keep_sel);
+extern void tui_modal_open_prompts(tui_app_t* app);
+extern void tui_modal_open_rewind(tui_app_t* app);
+extern void tui_derive_exec_rule_prefix(const char* command, char* out, size_t cap);
+extern void tui_reload_exec_policy_from_disk(tui_app_t* app);
+extern void tui_modal_apply_selected(tui_app_t* app);
 
 /* ── Slash commands ───────────────────────────────────────────────────── */
 
+extern bool is_exact_slash_cmd(const char* line);
+extern void tui_request_cancel_active(tui_app_t* app, bool add_notice);
 extern void tui_handle_slash(tui_app_t* app, const char* line);
+extern bool tui_handle_slash_ops(tui_app_t* app, const char* line);
+extern void tui_submit_input(tui_app_t* app);
 
 /* ── Rendering ────────────────────────────────────────────────────────── */
 
-extern void tui_render(tui_app_t* app);
-extern void tui_render_header(tui_app_t* app);
-extern void tui_render_footer(tui_app_t* app);
-extern void tui_render_transcript(tui_app_t* app);
-extern void tui_render_input(tui_app_t* app);
-extern void tui_render_popups(tui_app_t* app);
-extern void tui_render_modals(tui_app_t* app);
+extern void tui_render_banner_card(vlines_t* vl, const tui_app_t* app, int max_cols);
+extern void tui_render_diff_lines(vlines_t* vl, const char* title, const char* diff, int max_cols, bool expand);
+extern void tui_render_plan_lines(vlines_t* vl, const char* plan_json, int max_cols);
+extern void tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols);
+extern void tui_render_frame(tui_app_t* app);
 
-/* ── Input editing ────────────────────────────────────────────────────── */
+/* ── Input events, editing & dispatch ─────────────────────────────────── */
 
-extern void tui_input_init(tui_app_t* app);
-extern void tui_input_free(tui_app_t* app);
-extern void tui_input_handle_key(tui_app_t* app, int ch);
-extern void tui_input_process_bytes(tui_app_t* app);
-extern void tui_input_insert_text(tui_app_t* app, const char* text, size_t len);
-extern void tui_input_backspace(tui_app_t* app);
-extern void tui_input_delete(tui_app_t* app);
-extern void tui_input_move_left(tui_app_t* app);
-extern void tui_input_move_right(tui_app_t* app);
-extern void tui_input_home(tui_app_t* app);
-extern void tui_input_end(tui_app_t* app);
-extern void tui_input_history_up(tui_app_t* app);
-extern void tui_input_history_down(tui_app_t* app);
-extern void tui_input_complete(tui_app_t* app);
-extern void tui_input_submit(tui_app_t* app);
-extern void tui_input_clear(tui_app_t* app);
-extern bool tui_input_escape_pending(const tui_app_t* app);
+typedef enum {
+    EV_NONE = 0,
+    EV_CHAR,
+    EV_ENTER,
+    EV_NEWLINE,
+    EV_TAB,
+    EV_SHIFT_TAB,
+    EV_BACKSPACE,
+    EV_DELETE,
+    EV_ESC,
+    EV_UP,
+    EV_DOWN,
+    EV_LEFT,
+    EV_RIGHT,
+    EV_WORD_LEFT,
+    EV_WORD_RIGHT,
+    EV_DELETE_WORD_LEFT,
+    EV_DELETE_WORD_RIGHT,
+    EV_ALT_UP,
+    EV_ALT_DOWN,
+    EV_SCROLL_UP_LINE,
+    EV_SCROLL_DOWN_LINE,
+    EV_HOME,
+    EV_END,
+    EV_PGUP,
+    EV_PGDN,
+    EV_CTRL_A,
+    EV_CTRL_B,
+    EV_CTRL_C,
+    EV_CTRL_D,
+    EV_CTRL_E,
+    EV_CTRL_F,
+    EV_CTRL_G,
+    EV_CTRL_K,
+    EV_CTRL_L,
+    EV_CTRL_N,
+    EV_CTRL_O,
+    EV_CTRL_P,
+    EV_CTRL_R,
+    EV_CTRL_T,
+    EV_CTRL_U,
+    EV_CTRL_W,
+    EV_CTRL_Z,
+    EV_ALT_M,
+    EV_ALT_R,
+    EV_ALT_V,
+    EV_MOUSE_WHEEL_UP,
+    EV_MOUSE_WHEEL_DOWN,
+    EV_MOUSE_OTHER,
+    EV_PASTE_START,
+    EV_PASTE_END,
+    EV_UNKNOWN_SEQ
+} tui_ev_kind_t;
+
+typedef struct {
+    tui_ev_kind_t kind;
+    char          utf8[8];
+    size_t        utf8_len;
+} tui_event_t;
+
+extern void tui_insert_bytes(tui_app_t* app, const char* bytes, size_t n);
+extern void tui_delete_prev_char(tui_app_t* app);
+extern void tui_delete_curr_char(tui_app_t* app);
+extern void tui_resolve_approval(tui_app_t* app, ai_approval_decision_t dec, const char* feedback);
+extern void tui_scroll_by(tui_app_t* app, int delta);
+extern void tui_history_move(tui_app_t* app, int dir);
+extern bool tui_move_cursor_vertical(tui_app_t* app, int dir);
+extern void tui_accept_popup(tui_app_t* app);
+extern int64_t elapsed_ms_since(const struct timespec* since);
+extern size_t tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* ev, bool flush_esc);
+extern void tui_move_word_left(tui_app_t* app);
+extern void tui_move_word_right(tui_app_t* app);
+extern void tui_delete_next_word(tui_app_t* app);
+extern void tui_open_external_editor(tui_app_t* app);
+extern void tui_suspend_to_shell(tui_app_t* app);
+extern void tui_process_in_buf(tui_app_t* app, bool flush_esc);
+extern void tui_handle_input_buf(tui_app_t* app, const char* buf, size_t n);
 
 /* ── Entry point ──────────────────────────────────────────────────────── */
 

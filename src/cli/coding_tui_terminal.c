@@ -1,6 +1,9 @@
 #include "cli/coding_tui_priv.h"
 
 #include <signal.h>
+#include <fcntl.h>
+#include <string.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 struct termios        g_orig_termios;
@@ -61,4 +64,68 @@ tui_fatal_sig_handler(int sig)
 {
     g_fatal_sig = sig;
     tui_wake_from_signal();
+}
+
+void
+tui_apply_mouse_scroll_seq(bool enabled)
+{
+    const char* seq = enabled ? "\x1b[?1000h\x1b[?1006h"
+                              : "\x1b[?1000l\x1b[?1006l\x1b[?1007h";
+    ssize_t     r = write(STDOUT_FILENO, seq, strlen(seq));
+    (void)r;
+}
+
+void
+tui_enter_raw_screen(bool enable_mouse_scroll)
+{
+    struct termios raw = g_orig_termios;
+    raw.c_iflag &= ~(unsigned long)(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
+    raw.c_oflag &= ~(unsigned long)OPOST;
+    raw.c_lflag &= ~(unsigned long)(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
+    raw.c_cflag &= ~(unsigned long)(CSIZE | PARENB);
+    raw.c_cflag |= CS8;
+    raw.c_cc[VMIN] = 0;
+    raw.c_cc[VTIME] = 0;
+
+    if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) == 0) {
+        g_term_raw_active = 1;
+        int saved_err = dup(STDERR_FILENO);
+        if (saved_err >= 0) {
+            int ffl = fcntl(saved_err, F_GETFD, 0);
+            if (ffl >= 0) {
+                (void)fcntl(saved_err, F_SETFD, ffl | FD_CLOEXEC);
+            }
+            int devnull = open("/dev/null", O_WRONLY | O_CLOEXEC);
+            if (devnull >= 0) {
+                if (dup2(devnull, STDERR_FILENO) == 0) {
+                    g_orig_stderr_fd = saved_err;
+                } else {
+                    close(saved_err);
+                }
+                close(devnull);
+            } else {
+                close(saved_err);
+            }
+        }
+        const char* enter = enable_mouse_scroll
+                                ? "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h"
+                                : "\x1b[?1049h\x1b[?2004h\x1b[?1007h";
+        ssize_t     r = write(STDOUT_FILENO, enter, strlen(enter));
+        (void)r;
+    }
+}
+
+void
+tui_update_winsize(tui_app_t* app)
+{
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0 && ws.ws_col > 0) {
+        app->rows = ws.ws_row;
+        app->cols = ws.ws_col;
+    } else {
+        app->rows = 24;
+        app->cols = 80;
+    }
+    app->dirty = true;
 }

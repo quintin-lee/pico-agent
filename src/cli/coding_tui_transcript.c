@@ -7,7 +7,7 @@ const slash_cmd_t k_slash_cmds[] = {
     {"/effort", "Select reasoning effort (auto|low|med|high)"},
     {"/model", "Interactive model picker (or /model <name>)"},
     {"/provider ", "Override active provider id"},
-    {"/review", "Review current git diff (/review )"},
+    {"/review", "Review current git diff (/review <ref>)"},
     {"/cwd ", "Switch workspace directory"},
     {"/sandbox ", "read-only | workspace-write | danger-full-access"},
     {"/approval ", "untrusted | on-request | on-failure | never"},

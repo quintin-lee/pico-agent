@@ -1,65 +1,11 @@
 #include "cli/coding_tui_priv.h"
 
+#include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-void
-tui_app_init(tui_app_t* app)
-{
-    memset(app, 0, sizeof(*app));
-    app->wake_pipe[0] = -1;
-    app->wake_pipe[1] = -1;
-    if (pipe(app->wake_pipe) != 0) {
-        app->wake_pipe[0] = -1;
-        app->wake_pipe[1] = -1;
-    }
-    pthread_mutex_init(&app->state_lock, NULL);
-    pthread_cond_init(&app->approval_cond, NULL);
-    pthread_cond_init(&app->user_input_cond, NULL);
-    app->dirty = true;
-    app->turn_cancel = false;
-}
-
-void
-tui_app_free(tui_app_t* app)
-{
-    if (!app) {
-        return;
-    }
-    for (size_t i = 0; i < app->entry_count; i++) {
-        sb_free(&app->entries[i].text);
-        sb_free(&app->entries[i].output);
-    }
-    free(app->entries);
-    sb_free(&app->input);
-    sb_free(&app->paste_buf);
-    sb_free(&app->hist_draft);
-    sb_free(&app->active_prompt);
-    sb_free(&app->active_display_prompt);
-    sb_free(&app->active_shell_cmd);
-    sb_free(&app->queued_prompt);
-    sb_free(&app->steer_prompt);
-    sb_free(&app->feedback_input);
-    sb_free(&app->ui_custom_input);
-    sb_free(&app->modal_filter);
-    free(app->modal_items);
-    for (int i = 0; i < app->pasted_count && i < 8; i++) {
-        free(app->pasted_chunks[i]);
-    }
-    for (int i = 0; i < app->at_cache_count; i++) {
-        free(app->at_cache_items[i]);
-    }
-    if (app->wake_pipe[0] >= 0) {
-        close(app->wake_pipe[0]);
-    }
-    if (app->wake_pipe[1] >= 0) {
-        close(app->wake_pipe[1]);
-    }
-    pthread_mutex_destroy(&app->state_lock);
-    pthread_cond_destroy(&app->approval_cond);
-    pthread_cond_destroy(&app->user_input_cond);
-    memset(app, 0, sizeof(*app));
-}
+#include <time.h>
+#include <unistd.h>
 
 void
 tui_wake(tui_app_t* app)
@@ -566,4 +512,83 @@ tui_monotonic_ms(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+const char*
+tui_sandbox_backend_label(const tui_app_t* app)
+{
+    if (!app) {
+        return "direct";
+    }
+    if (app->sandbox == AI_SANDBOX_DANGER_FULL_ACCESS) {
+        return "danger-full-access";
+    }
+    if (app->bwrap_ok) {
+        return "bwrap";
+    }
+    if (app->landlock_ok) {
+        return "landlock";
+    }
+    return "direct";
+}
+
+void
+tui_push_history(tui_app_t* app, const char* line)
+{
+    if (!line || !line[0]) {
+        return;
+    }
+    if (app->hist_count > 0 && strcmp(app->input_hist[app->hist_count - 1], line) == 0) {
+        return;
+    }
+    if (app->hist_count >= TUI_MAX_INPUT_HIST) {
+        free(app->input_hist[0]);
+        memmove(&app->input_hist[0],
+                &app->input_hist[1],
+                (size_t)(TUI_MAX_INPUT_HIST - 1) * sizeof(char*));
+        app->hist_count--;
+    }
+    app->input_hist[app->hist_count++] = strdup(line);
+    if (!app->history_disabled) {
+        (void)pico_cli_history_append(line);
+    }
+}
+
+bool
+tui_is_running(tui_app_t* app)
+{
+    pthread_mutex_lock(&app->state_lock);
+    bool r = app->turn_running;
+    pthread_mutex_unlock(&app->state_lock);
+    return r;
+}
+
+bool
+tui_shell_escape_single_quoted(const char* src, char* out, size_t cap)
+{
+    if (!src || !out || cap < 3) {
+        return false;
+    }
+    size_t pos = 0;
+    out[pos++] = '\'';
+    for (const char* p = src; *p; p++) {
+        if (*p == '\'') {
+            if (pos + 4 >= cap) {
+                return false;
+            }
+            memcpy(out + pos, "'\\''", 4);
+            pos += 4;
+        } else {
+            if (pos + 1 >= cap) {
+                return false;
+            }
+            out[pos++] = *p;
+        }
+    }
+    if (pos + 2 > cap) {
+        return false;
+    }
+    out[pos++] = '\'';
+    out[pos] = '\0';
+    return true;
 }
