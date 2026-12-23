@@ -368,10 +368,35 @@ validate_config_layer_strict(const csilk_json_t* obj,
 }
 
 static void
+record_active_layer(pico_coding_config_t* cfg, const char* type, const char* path)
+{
+    if (!cfg || !path || !path[0]) {
+        return;
+    }
+    for (size_t i = 0; i < cfg->active_layer_count; i++) {
+        if (strcmp(cfg->active_layer_paths[i], path) == 0) {
+            return;
+        }
+    }
+    if (cfg->active_layer_count < AI_MAX_CFG_LAYERS) {
+        size_t idx = cfg->active_layer_count++;
+        snprintf(cfg->active_layer_types[idx],
+                 sizeof(cfg->active_layer_types[idx]),
+                 "%s",
+                 type ? type : "user");
+        snprintf(cfg->active_layer_paths[idx],
+                 sizeof(cfg->active_layer_paths[idx]),
+                 "%s",
+                 path);
+    }
+}
+
+static void
 apply_json_layer_ex(const csilk_json_t*   obj,
                     pico_coding_config_t* cfg,
                     bool                  restricted,
-                    bool                  ignore_rules)
+                    bool                  ignore_rules,
+                    pico_cfg_origin_t     origin)
 {
     if (!obj || !csilk_json_is_object(obj) || !cfg) {
         return;
@@ -382,10 +407,12 @@ apply_json_layer_ex(const csilk_json_t*   obj,
     }
     if (s && s[0]) {
         snprintf(cfg->provider, sizeof(cfg->provider), "%s", s);
+        cfg->origin_provider = origin;
     }
     s = csilk_json_get_string(obj, "model");
     if (s && s[0]) {
         snprintf(cfg->model, sizeof(cfg->model), "%s", s);
+        cfg->origin_model = origin;
     }
     s = csilk_json_get_string(obj, "reasoning_effort");
     if (!s || !s[0]) {
@@ -396,6 +423,7 @@ apply_json_layer_ex(const csilk_json_t*   obj,
     }
     if (s && s[0]) {
         snprintf(cfg->reasoning_effort, sizeof(cfg->reasoning_effort), "%s", s);
+        cfg->origin_reasoning_effort = origin;
     }
     s = csilk_json_get_string(obj, "sandbox_mode");
     if (!s || !s[0]) {
@@ -408,6 +436,7 @@ apply_json_layer_ex(const csilk_json_t*   obj,
         } else {
             cfg->has_sandbox = true;
             cfg->sandbox = next_sb;
+            cfg->origin_sandbox = origin;
         }
     }
     s = csilk_json_get_string(obj, "approval_policy");
@@ -421,6 +450,7 @@ apply_json_layer_ex(const csilk_json_t*   obj,
         } else {
             cfg->has_approval = true;
             cfg->approval = next_ap;
+            cfg->origin_approval = origin;
         }
     }
     const csilk_json_t* mt = csilk_json_get(obj, "max_turns");
@@ -428,6 +458,7 @@ apply_json_layer_ex(const csilk_json_t*   obj,
         int v = (int)csilk_json_as_int64(mt, 0);
         if (v > 0 && v <= AI_CODING_MAX_TURNS_LIMIT) {
             cfg->max_turns = v;
+            cfg->origin_max_turns = origin;
         }
     }
     const csilk_json_t* cw = csilk_json_get(obj, "context_window");
@@ -454,6 +485,7 @@ apply_json_layer_ex(const csilk_json_t*   obj,
                      sizeof(cfg->web_search_mode),
                      "%s",
                      cfg->web_search ? "live" : "disabled");
+            cfg->origin_web_search = origin;
         } else if (csilk_json_is_string(ws)) {
             const char* wms = csilk_json_string_value(ws);
             if (wms && (strcasecmp(wms, "live") == 0 || strcasecmp(wms, "cached") == 0)) {
@@ -463,11 +495,13 @@ apply_json_layer_ex(const csilk_json_t*   obj,
                          sizeof(cfg->web_search_mode),
                          "%s",
                          strcasecmp(wms, "cached") == 0 ? "cached" : "live");
+                cfg->origin_web_search = origin;
             } else if (wms && (strcasecmp(wms, "disabled") == 0 || strcasecmp(wms, "off") == 0 ||
                                strcasecmp(wms, "false") == 0)) {
                 cfg->has_web_search = true;
                 cfg->web_search = false;
                 snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "disabled");
+                cfg->origin_web_search = origin;
             }
         }
     }
@@ -577,6 +611,7 @@ apply_json_layer_ex(const csilk_json_t*   obj,
         } else {
             cfg->has_sandbox_network = true;
             cfg->sandbox_network_access = bv;
+            cfg->origin_sandbox_network = origin;
         }
     }
     const csilk_json_t* sww = csilk_json_get_object(obj, "sandbox_workspace_write");
@@ -605,6 +640,7 @@ apply_json_layer_ex(const csilk_json_t*   obj,
             } else {
                 cfg->has_sandbox_network = true;
                 cfg->sandbox_network_access = bv;
+                cfg->origin_sandbox_network = origin;
             }
         }
     }
@@ -735,6 +771,7 @@ apply_json_layer_ex(const csilk_json_t*   obj,
         } else {
             snprintf(cfg->personality, sizeof(cfg->personality), "pragmatic");
         }
+        cfg->origin_personality = origin;
     }
     s = csilk_json_get_string(obj, "developer_instructions");
     if (s) {
@@ -889,6 +926,7 @@ apply_json_layer_ex(const csilk_json_t*   obj,
                        strcmp(cfg->web_search_mode, "disabled") == 0) {
                 snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "live");
             }
+            cfg->origin_web_search = origin;
         }
         fv = csilk_json_get(feats, "hooks");
         if (fv && csilk_json_is_bool(fv)) {
@@ -1113,13 +1151,16 @@ pico_coding_config_load_ex(const char*                           workspace_root,
     }
 
     if (codex_user_toml) {
-        apply_json_layer_ex(codex_user_toml, out, false, eff_opts.ignore_rules);
+        record_active_layer(out, "user", p_codex_user);
+        apply_json_layer_ex(codex_user_toml, out, false, eff_opts.ignore_rules, PICO_CFG_ORIGIN_USER);
     }
     if (user_toml) {
-        apply_json_layer_ex(user_toml, out, false, eff_opts.ignore_rules);
+        record_active_layer(out, "user", p_user_toml);
+        apply_json_layer_ex(user_toml, out, false, eff_opts.ignore_rules, PICO_CFG_ORIGIN_USER);
     }
     if (user_doc) {
-        apply_json_layer_ex(user_doc, out, false, eff_opts.ignore_rules);
+        record_active_layer(out, "user", p_user_doc);
+        apply_json_layer_ex(user_doc, out, false, eff_opts.ignore_rules, PICO_CFG_ORIGIN_USER);
     }
 
     bool ws_restricted = false;
@@ -1153,13 +1194,16 @@ pico_coding_config_load_ex(const char*                           workspace_root,
     }
 
     if (ws_codex_toml) {
-        apply_json_layer_ex(ws_codex_toml, out, ws_restricted, eff_opts.ignore_rules);
+        record_active_layer(out, "workspace", p_ws_codex);
+        apply_json_layer_ex(ws_codex_toml, out, ws_restricted, eff_opts.ignore_rules, PICO_CFG_ORIGIN_WORKSPACE);
     }
     if (ws_toml) {
-        apply_json_layer_ex(ws_toml, out, ws_restricted, eff_opts.ignore_rules);
+        record_active_layer(out, "workspace", p_ws_toml);
+        apply_json_layer_ex(ws_toml, out, ws_restricted, eff_opts.ignore_rules, PICO_CFG_ORIGIN_WORKSPACE);
     }
     if (ws_doc) {
-        apply_json_layer_ex(ws_doc, out, ws_restricted, eff_opts.ignore_rules);
+        record_active_layer(out, "workspace", p_ws_doc);
+        apply_json_layer_ex(ws_doc, out, ws_restricted, eff_opts.ignore_rules, PICO_CFG_ORIGIN_WORKSPACE);
     }
 
     const char* active_profile =
@@ -1177,7 +1221,7 @@ pico_coding_config_load_ex(const char*                           workspace_root,
             const csilk_json_t* prof =
                 profiles ? csilk_json_get_object(profiles, active_profile) : NULL;
             if (prof) {
-                apply_json_layer_ex(prof, out, prestr[pi], eff_opts.ignore_rules);
+                apply_json_layer_ex(prof, out, prestr[pi], eff_opts.ignore_rules, PICO_CFG_ORIGIN_PROFILE);
             }
         }
     }
@@ -1214,6 +1258,25 @@ pico_coding_config_load_ex(const char*                           workspace_root,
                 (int)sizeof(ws_pico_rules)) {
                 load_rules_dir_into_cfg(out, ws_pico_rules, ws_restricted);
             }
+        }
+    }
+
+    {
+        pico_config_requirements_t* reqs =
+            (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+        if (reqs) {
+            if (pico_coding_requirements_load(reqs, eff_opts.strict, err_buf, err_cap) != 0) {
+                rc = -1;
+                free(reqs);
+                goto cleanup;
+            }
+            if (reqs->loaded) {
+                if (pico_coding_requirements_enforce_config(
+                        reqs, out, eff_opts.strict, err_buf, err_cap) != 0) {
+                    rc = -1;
+                }
+            }
+            free(reqs);
         }
     }
 

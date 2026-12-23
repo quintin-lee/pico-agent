@@ -557,6 +557,81 @@ coding_cli_apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_codi
             ai_web_search_set_mode("disabled");
         }
     }
+    /* Re-enforce administrator requirements after CLI flags and -c overrides */
+    {
+        pico_config_requirements_t* reqs =
+            (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+        if (reqs) {
+            if (pico_coding_requirements_load(reqs, opts->strict_config, cfg_err, sizeof(cfg_err)) != 0) {
+                fprintf(stderr, "Config error: %s\n", cfg_err[0] ? cfg_err : "invalid requirements");
+                free(reqs);
+                return -1;
+            }
+            if (reqs->loaded) {
+                if (!pico_coding_requirements_allows_sandbox(reqs, opts->sandbox)) {
+                    if (opts->has_sandbox) {
+                        fprintf(stderr,
+                                "Config error: sandbox mode '%s' is disallowed by requirements (%s)\n",
+                                ai_sandbox_mode_to_string(opts->sandbox),
+                                reqs->source_path);
+                        free(reqs);
+                        return -1;
+                    }
+                    opts->sandbox = pico_coding_requirements_clamp_sandbox(reqs, opts->sandbox, NULL);
+                }
+                if (!pico_coding_requirements_allows_approval(reqs, opts->approval)) {
+                    if (opts->has_approval) {
+                        fprintf(stderr,
+                                "Config error: approval policy '%s' is disallowed by requirements (%s)\n",
+                                ai_approval_policy_to_string(opts->approval),
+                                reqs->source_path);
+                        free(reqs);
+                        return -1;
+                    }
+                    opts->approval = pico_coding_requirements_clamp_approval(reqs, opts->approval, NULL);
+                }
+                const char* cur_ws_mode = opts->enable_web_search
+                                              ? (strcmp(out_cfg->web_search_mode, "cached") == 0
+                                                     ? "cached"
+                                                     : "live")
+                                              : "disabled";
+                if (!pico_coding_requirements_allows_web_search(reqs, cur_ws_mode)) {
+                    if (opts->has_web_search) {
+                        fprintf(stderr,
+                                "Config error: web_search mode '%s' is disallowed by requirements (%s)\n",
+                                cur_ws_mode,
+                                reqs->source_path);
+                        free(reqs);
+                        return -1;
+                    }
+                    char clamped_ws[16] = {0};
+                    pico_coding_requirements_clamp_web_search(
+                        reqs, cur_ws_mode, clamped_ws, sizeof(clamped_ws), NULL);
+                    snprintf(out_cfg->web_search_mode, sizeof(out_cfg->web_search_mode), "%s", clamped_ws);
+                    out_cfg->has_web_search = true;
+                    out_cfg->web_search = (strcmp(clamped_ws, "disabled") != 0);
+                    opts->enable_web_search = out_cfg->web_search;
+                    ai_web_search_set_mode(clamped_ws);
+                }
+                if (out_cfg->has_sandbox_network &&
+                    !pico_coding_requirements_allows_sandbox_network(
+                        reqs, out_cfg->sandbox_network_access)) {
+                    if (out_cfg->origin_sandbox_network == PICO_CFG_ORIGIN_CLI) {
+                        fprintf(stderr,
+                                "Config error: sandbox_network_access=true is disallowed by requirements (%s)\n",
+                                reqs->source_path);
+                        free(reqs);
+                        return -1;
+                    }
+                    out_cfg->sandbox_network_access = false;
+                    coding_sandbox_set_default_network_access(false);
+                }
+                (void)pico_coding_requirements_enforce_config(reqs, out_cfg, false, NULL, 0);
+                coding_exec_policy_set_rules(out_cfg->exec_rules, out_cfg->exec_rule_count);
+            }
+            free(reqs);
+        }
+    }
     for (size_t i = 0;
          i < out_cfg->extra_writable_dir_count &&
          opts->extra_writable_dir_count < AI_MAX_EXTRA_WRITABLE_DIRS;

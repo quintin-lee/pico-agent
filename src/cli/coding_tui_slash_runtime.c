@@ -381,6 +381,9 @@ tui_handle_slash_runtime(tui_app_t* app, const char* line)
                   lopts.strict ? "yes" : "no",
                   lopts.ignore_user_config ? "yes" : "no",
                   lopts.ignore_rules ? "yes" : "no");
+        if (cfg.requirements_enforced) {
+            sb_printf(&b, "Reqs:      enforced (%s)\n", cfg.requirements_path);
+        }
         sb_append(&b, "Config layers:\n");
         const char* env_ph = getenv("PICO_AGENT_HOME");
         const char* home = getenv("HOME");

@@ -1,4 +1,5 @@
 #include "cli/coding_tui_priv.h"
+#include "cli/coding_config.h"
 #include "services/ai/ai_tools.h"
 #include "services/ai/coding/coding_local_mcp.h"
 #include "services/ai/coding/coding_skills.h"
@@ -445,7 +446,27 @@ tui_handle_slash_web_and_tools(tui_app_t* app, const char* line)
         }
         if (arg[0] == '\0') {
             pthread_mutex_lock(&app->state_lock);
-            app->enable_web_search = !app->enable_web_search;
+            bool want_on = !app->enable_web_search;
+            pthread_mutex_unlock(&app->state_lock);
+            if (want_on) {
+                pico_config_requirements_t* reqs =
+                    (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+                if (reqs && pico_coding_requirements_load(reqs, false, NULL, 0) == 0 &&
+                    reqs->loaded && !pico_coding_requirements_allows_web_search(reqs, "live")) {
+                    char emsg[256];
+                    snprintf(emsg,
+                             sizeof(emsg),
+                             "Web search mode 'live' is disallowed by requirements (%.160s)",
+                             reqs->source_path);
+                    free(reqs);
+                    tui_add_error_msg(app, emsg);
+                    free(arg);
+                    return true;
+                }
+                free(reqs);
+            }
+            pthread_mutex_lock(&app->state_lock);
+            app->enable_web_search = want_on;
             bool on = app->enable_web_search;
             pthread_mutex_unlock(&app->state_lock);
             ai_web_search_set_mode(on ? "live" : "disabled");
@@ -453,6 +474,24 @@ tui_handle_slash_web_and_tools(tui_app_t* app, const char* line)
                                on ? "Web search: ON (live — web_search + fetch_webpage enabled)"
                                   : "Web search: OFF");
         } else if (strcmp(arg, "on") == 0) {
+            const char* target_wm =
+                (strcmp(ai_web_search_get_mode(), "disabled") == 0) ? "live" : ai_web_search_get_mode();
+            pico_config_requirements_t* reqs =
+                (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+            if (reqs && pico_coding_requirements_load(reqs, false, NULL, 0) == 0 &&
+                reqs->loaded && !pico_coding_requirements_allows_web_search(reqs, target_wm)) {
+                char emsg[256];
+                snprintf(emsg,
+                         sizeof(emsg),
+                         "Web search mode '%s' is disallowed by requirements (%.160s)",
+                         target_wm,
+                         reqs->source_path);
+                free(reqs);
+                tui_add_error_msg(app, emsg);
+                free(arg);
+                return true;
+            }
+            free(reqs);
             pthread_mutex_lock(&app->state_lock);
             app->enable_web_search = true;
             pthread_mutex_unlock(&app->state_lock);
@@ -466,18 +505,63 @@ tui_handle_slash_web_and_tools(tui_app_t* app, const char* line)
                      ai_web_search_get_mode());
             tui_add_system_msg(app, msg);
         } else if (strcmp(arg, "off") == 0 || strcmp(arg, "disabled") == 0) {
+            pico_config_requirements_t* reqs =
+                (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+            if (reqs && pico_coding_requirements_load(reqs, false, NULL, 0) == 0 &&
+                reqs->loaded && !pico_coding_requirements_allows_web_search(reqs, "disabled")) {
+                char emsg[256];
+                snprintf(emsg,
+                         sizeof(emsg),
+                         "Web search mode 'disabled' is disallowed by requirements (%.160s)",
+                         reqs->source_path);
+                free(reqs);
+                tui_add_error_msg(app, emsg);
+                free(arg);
+                return true;
+            }
+            free(reqs);
             pthread_mutex_lock(&app->state_lock);
             app->enable_web_search = false;
             pthread_mutex_unlock(&app->state_lock);
             ai_web_search_set_mode("disabled");
             tui_add_system_msg(app, "Web search: OFF");
         } else if (strcmp(arg, "live") == 0) {
+            pico_config_requirements_t* reqs =
+                (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+            if (reqs && pico_coding_requirements_load(reqs, false, NULL, 0) == 0 &&
+                reqs->loaded && !pico_coding_requirements_allows_web_search(reqs, "live")) {
+                char emsg[256];
+                snprintf(emsg,
+                         sizeof(emsg),
+                         "Web search mode 'live' is disallowed by requirements (%.160s)",
+                         reqs->source_path);
+                free(reqs);
+                tui_add_error_msg(app, emsg);
+                free(arg);
+                return true;
+            }
+            free(reqs);
             pthread_mutex_lock(&app->state_lock);
             app->enable_web_search = true;
             pthread_mutex_unlock(&app->state_lock);
             ai_web_search_set_mode("live");
             tui_add_system_msg(app, "Web search: ON (live — web_search + fetch_webpage enabled)");
         } else if (strcmp(arg, "cached") == 0) {
+            pico_config_requirements_t* reqs =
+                (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+            if (reqs && pico_coding_requirements_load(reqs, false, NULL, 0) == 0 &&
+                reqs->loaded && !pico_coding_requirements_allows_web_search(reqs, "cached")) {
+                char emsg[256];
+                snprintf(emsg,
+                         sizeof(emsg),
+                         "Web search mode 'cached' is disallowed by requirements (%.160s)",
+                         reqs->source_path);
+                free(reqs);
+                tui_add_error_msg(app, emsg);
+                free(arg);
+                return true;
+            }
+            free(reqs);
             pthread_mutex_lock(&app->state_lock);
             app->enable_web_search = true;
             pthread_mutex_unlock(&app->state_lock);

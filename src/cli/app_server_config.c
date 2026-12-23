@@ -228,11 +228,18 @@ app_srv_handle_config_read(app_server_t* srv, const csilk_json_t* id_node, const
 
     csilk_json_t* origins = csilk_json_object();
     if (!exclude_origins) {
-        const char* keys[6] = {"model", "provider", "sandbox_mode", "approval_policy", "reasoning_effort", "max_turns"};
-        for (int ki = 0; ki < 6; ki++) {
+        const char* keys[9] = {
+            "model", "provider", "sandbox_mode", "approval_policy",
+            "reasoning_effort", "max_turns", "web_search", "personality",
+            "sandbox_network_access"};
+        pico_cfg_origin_t korig[9] = {
+            cfg_copy.origin_model, cfg_copy.origin_provider, cfg_copy.origin_sandbox,
+            cfg_copy.origin_approval, cfg_copy.origin_reasoning_effort, cfg_copy.origin_max_turns,
+            cfg_copy.origin_web_search, cfg_copy.origin_personality, cfg_copy.origin_sandbox_network};
+        for (int ki = 0; ki < 9; ki++) {
             csilk_json_t* oe = csilk_json_object();
             csilk_json_t* onm = csilk_json_object();
-            csilk_json_add_string(onm, "type", "user");
+            csilk_json_add_string(onm, "type", pico_cfg_origin_to_string(korig[ki]));
             csilk_json_add_object(oe, "name", onm);
             csilk_json_add_string(oe, "version", "v2");
             csilk_json_add_object(origins, keys[ki], oe);
@@ -241,13 +248,27 @@ app_srv_handle_config_read(app_server_t* srv, const csilk_json_t* id_node, const
     csilk_json_add_object(res, "origins", origins);
     if (include_layers) {
         csilk_json_t* layers = csilk_json_array();
-        csilk_json_t* ul = csilk_json_object();
-        csilk_json_t* unm = csilk_json_object();
-        csilk_json_add_string(unm, "type", "user");
-        csilk_json_add_object(ul, "name", unm);
-        csilk_json_add_string(ul, "version", "v2");
-        csilk_json_add_object(ul, "config", v2_cfg_layer);
-        csilk_json_array_append(layers, ul);
+        if (cfg_copy.active_layer_count > 0) {
+            for (size_t li = 0; li < cfg_copy.active_layer_count; li++) {
+                csilk_json_t* ul = csilk_json_object();
+                csilk_json_t* unm = csilk_json_object();
+                csilk_json_add_string(unm, "type", cfg_copy.active_layer_types[li]);
+                csilk_json_add_string(unm, "path", cfg_copy.active_layer_paths[li]);
+                csilk_json_add_object(ul, "name", unm);
+                csilk_json_add_string(ul, "version", "v2");
+                csilk_json_add_object(ul, "config", csilk_json_copy(v2_cfg_layer));
+                csilk_json_array_append(layers, ul);
+            }
+            csilk_json_free(v2_cfg_layer);
+        } else {
+            csilk_json_t* ul = csilk_json_object();
+            csilk_json_t* unm = csilk_json_object();
+            csilk_json_add_string(unm, "type", "default");
+            csilk_json_add_object(ul, "name", unm);
+            csilk_json_add_string(ul, "version", "v2");
+            csilk_json_add_object(ul, "config", v2_cfg_layer);
+            csilk_json_array_append(layers, ul);
+        }
         csilk_json_add_array(res, "layers", layers);
     } else {
         csilk_json_add_null(res, "layers");
@@ -479,7 +500,20 @@ void
 app_srv_handle_config_requirements_read(app_server_t* srv, const csilk_json_t* id_node)
 {
     csilk_json_t* res = csilk_json_object();
-    csilk_json_add_null(res, "requirements");
+    pico_config_requirements_t* reqs =
+        (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+    csilk_json_t* req_json = NULL;
+    if (reqs) {
+        if (pico_coding_requirements_load(reqs, false, NULL, 0) == 0 && reqs->loaded) {
+            req_json = pico_coding_requirements_to_json(reqs);
+        }
+        free(reqs);
+    }
+    if (req_json) {
+        csilk_json_add_object(res, "requirements", req_json);
+    } else {
+        csilk_json_add_null(res, "requirements");
+    }
     csilk_json_add_bool(res, "supportsIndependentSpeedModes", false);
     app_srv_send_result_with_id(srv, id_node, res);
 }
@@ -490,6 +524,74 @@ app_srv_handle_config_update(app_server_t* srv, const csilk_json_t* id_node, con
     if (!params || !csilk_json_is_object(params)) {
         app_srv_send_error_with_id(srv, id_node, -32602, "params object required");
         return;
+    }
+    /* Validate requested mutations against enterprise requirements before taking lock */
+    {
+        pico_config_requirements_t* reqs =
+            (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+        if (reqs) {
+            if (pico_coding_requirements_load(reqs, false, NULL, 0) == 0 && reqs->loaded) {
+                const char* req_sb = csilk_json_get_string(params, "sandbox_mode");
+                if (req_sb && req_sb[0]) {
+                    ai_sandbox_mode_t m = ai_sandbox_mode_from_string(req_sb);
+                    if (!pico_coding_requirements_allows_sandbox(reqs, m)) {
+                        char emsg[256];
+                        snprintf(emsg,
+                                 sizeof(emsg),
+                                 "sandbox_mode '%s' is disallowed by requirements (%.160s)",
+                                 ai_sandbox_mode_to_string(m),
+                                 reqs->source_path);
+                        free(reqs);
+                        app_srv_send_error_with_id(srv, id_node, -32003, emsg);
+                        return;
+                    }
+                }
+                const char* req_ap = csilk_json_get_string(params, "approval_policy");
+                if (req_ap && req_ap[0]) {
+                    ai_approval_policy_t p = ai_approval_policy_from_string(req_ap);
+                    if (!pico_coding_requirements_allows_approval(reqs, p)) {
+                        char emsg[256];
+                        snprintf(emsg,
+                                 sizeof(emsg),
+                                 "approval_policy '%s' is disallowed by requirements (%.160s)",
+                                 ai_approval_policy_to_string(p),
+                                 reqs->source_path);
+                        free(reqs);
+                        app_srv_send_error_with_id(srv, id_node, -32003, emsg);
+                        return;
+                    }
+                }
+                const csilk_json_t* req_ws = csilk_json_get(params, "web_search");
+                if (req_ws && csilk_json_is_bool(req_ws)) {
+                    const char* target_wm = csilk_json_bool_value(req_ws) ? "live" : "disabled";
+                    if (!pico_coding_requirements_allows_web_search(reqs, target_wm)) {
+                        char emsg[256];
+                        snprintf(emsg,
+                                 sizeof(emsg),
+                                 "web_search mode '%s' is disallowed by requirements (%.160s)",
+                                 target_wm,
+                                 reqs->source_path);
+                        free(reqs);
+                        app_srv_send_error_with_id(srv, id_node, -32003, emsg);
+                        return;
+                    }
+                }
+                const csilk_json_t* req_sna = csilk_json_get(params, "sandbox_network_access");
+                if (req_sna && csilk_json_is_bool(req_sna) &&
+                    !pico_coding_requirements_allows_sandbox_network(
+                        reqs, csilk_json_bool_value(req_sna))) {
+                    char emsg[256];
+                    snprintf(emsg,
+                             sizeof(emsg),
+                             "sandbox_network_access=true is disallowed by requirements (%.160s)",
+                             reqs->source_path);
+                    free(reqs);
+                    app_srv_send_error_with_id(srv, id_node, -32003, emsg);
+                    return;
+                }
+            }
+            free(reqs);
+        }
     }
     pthread_mutex_lock(&srv->state_lock);
     const char* s = csilk_json_get_string(params, "sandbox_mode");

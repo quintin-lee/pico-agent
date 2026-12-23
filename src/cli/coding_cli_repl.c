@@ -81,8 +81,20 @@ run_interactive_with_opts(cli_opts_t* opts)
         return 1;
     }
     if (!opts->has_web_search && !cfg.has_web_search) {
-        opts->enable_web_search = true;
-        ai_web_search_set_mode("live");
+        bool allow_default_live = true;
+        pico_config_requirements_t* reqs =
+            (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+        if (reqs) {
+            if (pico_coding_requirements_load(reqs, false, NULL, 0) == 0 && reqs->loaded &&
+                !pico_coding_requirements_allows_web_search(reqs, "live")) {
+                allow_default_live = false;
+            }
+            free(reqs);
+        }
+        if (allow_default_live) {
+            opts->enable_web_search = true;
+            ai_web_search_set_mode("live");
+        }
     }
 
     if (!opts->plain && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {

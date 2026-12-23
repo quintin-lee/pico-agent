@@ -1,4 +1,5 @@
 #include "cli/coding_tui_priv.h"
+#include "cli/coding_config.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -411,29 +412,45 @@ tui_update_popup(tui_app_t* app, int* out_indices, int* out_count)
 void
 tui_cycle_mode(tui_app_t* app)
 {
+    pico_config_requirements_t* reqs =
+        (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+    bool has_reqs = (reqs && pico_coding_requirements_load(reqs, false, NULL, 0) == 0 && reqs->loaded);
+
     pthread_mutex_lock(&app->state_lock);
-    if (app->sandbox == AI_SANDBOX_READ_ONLY) {
-        app->sandbox = AI_SANDBOX_WORKSPACE_WRITE;
-        app->approval = AI_APPROVAL_ON_REQUEST;
-        app->plan_mode = false;
-    } else if (app->approval != AI_APPROVAL_NEVER) {
-        app->sandbox = AI_SANDBOX_WORKSPACE_WRITE;
-        app->approval = AI_APPROVAL_NEVER;
-        app->plan_mode = false;
-    } else {
-        app->sandbox = AI_SANDBOX_READ_ONLY;
-        app->approval = AI_APPROVAL_ON_REQUEST;
-        app->plan_mode = true;
+    int cur = (app->sandbox == AI_SANDBOX_READ_ONLY)
+                  ? 2
+                  : (app->approval == AI_APPROVAL_NEVER ? 1 : 0);
+    /* Order: 0=EDIT (workspace-write+on-request), 1=AUTO (workspace-write+never), 2=PLAN (read-only+on-request) */
+    const ai_sandbox_mode_t    m_sb[3] = {AI_SANDBOX_WORKSPACE_WRITE, AI_SANDBOX_WORKSPACE_WRITE, AI_SANDBOX_READ_ONLY};
+    const ai_approval_policy_t m_ap[3] = {AI_APPROVAL_ON_REQUEST, AI_APPROVAL_NEVER, AI_APPROVAL_ON_REQUEST};
+    const bool                 m_pl[3] = {false, false, true};
+    const char*                m_lbl[3] = {
+        "Mode switched to EDIT (workspace-write + on-request)",
+        "Mode switched to AUTO (workspace-write + never)",
+        "Mode switched to PLAN (read-only + on-request)"};
+
+    int next = -1;
+    for (int step = 1; step <= 3; step++) {
+        int cand = (cur + step) % 3;
+        if (!has_reqs ||
+            (pico_coding_requirements_allows_sandbox(reqs, m_sb[cand]) &&
+             pico_coding_requirements_allows_approval(reqs, m_ap[cand]))) {
+            next = cand;
+            break;
+        }
     }
-    const char* label = (app->sandbox == AI_SANDBOX_READ_ONLY)
-                            ? "Mode switched to PLAN (read-only + on-request)"
-                            : (app->approval == AI_APPROVAL_NEVER
-                                   ? "Mode switched to AUTO (workspace-write + never)"
-                                   : "Mode switched to EDIT (workspace-write + on-request)");
-    tui_add_entry_locked(app, ENTRY_SYSTEM, "", label);
+    if (next < 0) {
+        tui_add_entry_locked(app, ENTRY_SYSTEM, "", "No alternate mode permitted by administrator requirements.");
+    } else {
+        app->sandbox = m_sb[next];
+        app->approval = m_ap[next];
+        app->plan_mode = m_pl[next];
+        tui_add_entry_locked(app, ENTRY_SYSTEM, "", m_lbl[next]);
+    }
     app->scroll_offset = 0;
     app->dirty = true;
     pthread_mutex_unlock(&app->state_lock);
+    free(reqs);
 }
 
 void

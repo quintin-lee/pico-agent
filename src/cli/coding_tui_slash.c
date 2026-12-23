@@ -151,25 +151,52 @@ tui_handle_slash(tui_app_t* app, const char* line)
     }
     if (strncmp(line, "/mode ", 6) == 0) {
         const char* m = line + 6;
-        pthread_mutex_lock(&app->state_lock);
+        ai_sandbox_mode_t    want_sb = AI_SANDBOX_WORKSPACE_WRITE;
+        ai_approval_policy_t want_ap = AI_APPROVAL_ON_REQUEST;
+        bool                 want_plan = false;
+        const char*          label = NULL;
         if (strcmp(m, "plan") == 0) {
-            app->sandbox = AI_SANDBOX_READ_ONLY;
-            app->approval = AI_APPROVAL_ON_REQUEST;
-            app->plan_mode = true;
-            tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Mode set to PLAN (read-only + on-request)");
+            want_sb = AI_SANDBOX_READ_ONLY;
+            want_ap = AI_APPROVAL_ON_REQUEST;
+            want_plan = true;
+            label = "Mode set to PLAN (read-only + on-request)";
         } else if (strcmp(m, "edit") == 0) {
-            app->sandbox = AI_SANDBOX_WORKSPACE_WRITE;
-            app->approval = AI_APPROVAL_ON_REQUEST;
-            app->plan_mode = false;
-            tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Mode set to EDIT (workspace-write + on-request)");
+            want_sb = AI_SANDBOX_WORKSPACE_WRITE;
+            want_ap = AI_APPROVAL_ON_REQUEST;
+            want_plan = false;
+            label = "Mode set to EDIT (workspace-write + on-request)";
         } else if (strcmp(m, "auto") == 0 || strcmp(m, "yolo") == 0) {
-            app->sandbox = AI_SANDBOX_WORKSPACE_WRITE;
-            app->approval = AI_APPROVAL_NEVER;
-            app->plan_mode = false;
-            tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Mode set to AUTO (workspace-write + never)");
-        } else {
-            tui_add_entry_locked(app, ENTRY_ERROR, "Error", "Unknown mode (expected: plan | edit | auto)");
+            want_sb = AI_SANDBOX_WORKSPACE_WRITE;
+            want_ap = AI_APPROVAL_NEVER;
+            want_plan = false;
+            label = "Mode set to AUTO (workspace-write + never)";
         }
+        if (!label) {
+            tui_add_error_msg(app, "Unknown mode (expected: plan | edit | auto)");
+            return;
+        }
+        pico_config_requirements_t* reqs =
+            (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+        if (reqs && pico_coding_requirements_load(reqs, false, NULL, 0) == 0 && reqs->loaded) {
+            if (!pico_coding_requirements_allows_sandbox(reqs, want_sb) ||
+                !pico_coding_requirements_allows_approval(reqs, want_ap)) {
+                char msg[256];
+                snprintf(msg,
+                         sizeof(msg),
+                         "Mode '%s' is disallowed by requirements (%.160s)",
+                         m,
+                         reqs->source_path);
+                free(reqs);
+                tui_add_error_msg(app, msg);
+                return;
+            }
+        }
+        free(reqs);
+        pthread_mutex_lock(&app->state_lock);
+        app->sandbox = want_sb;
+        app->approval = want_ap;
+        app->plan_mode = want_plan;
+        tui_add_entry_locked(app, ENTRY_SYSTEM, "", label);
         app->scroll_offset = 0;
         pthread_mutex_unlock(&app->state_lock);
         return;
@@ -269,6 +296,21 @@ tui_handle_slash(tui_app_t* app, const char* line)
                 app, "Invalid sandbox mode (expected: read-only | workspace-write | danger-full-access)");
             return;
         }
+        pico_config_requirements_t* reqs =
+            (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+        if (reqs && pico_coding_requirements_load(reqs, false, NULL, 0) == 0 && reqs->loaded &&
+            !pico_coding_requirements_allows_sandbox(reqs, m)) {
+            char msg[256];
+            snprintf(msg,
+                     sizeof(msg),
+                     "Sandbox mode '%s' is disallowed by requirements (%.160s)",
+                     ai_sandbox_mode_to_string(m),
+                     reqs->source_path);
+            free(reqs);
+            tui_add_error_msg(app, msg);
+            return;
+        }
+        free(reqs);
         pthread_mutex_lock(&app->state_lock);
         app->sandbox = m;
         pthread_mutex_unlock(&app->state_lock);
@@ -295,6 +337,21 @@ tui_handle_slash(tui_app_t* app, const char* line)
                 app, "Invalid approval policy (expected: untrusted | on-request | on-failure | never)");
             return;
         }
+        pico_config_requirements_t* reqs =
+            (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+        if (reqs && pico_coding_requirements_load(reqs, false, NULL, 0) == 0 && reqs->loaded &&
+            !pico_coding_requirements_allows_approval(reqs, p)) {
+            char msg[256];
+            snprintf(msg,
+                     sizeof(msg),
+                     "Approval policy '%s' is disallowed by requirements (%.160s)",
+                     ai_approval_policy_to_string(p),
+                     reqs->source_path);
+            free(reqs);
+            tui_add_error_msg(app, msg);
+            return;
+        }
+        free(reqs);
         pthread_mutex_lock(&app->state_lock);
         app->approval = p;
         pthread_mutex_unlock(&app->state_lock);

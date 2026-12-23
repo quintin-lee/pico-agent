@@ -12,6 +12,34 @@ extern "C" {
 #endif
 
 #define AI_MAX_DOC_FALLBACK_NAMES 8
+#define AI_MAX_CFG_LAYERS         8
+
+typedef enum {
+    PICO_CFG_ORIGIN_DEFAULT = 0,
+    PICO_CFG_ORIGIN_USER = 1,
+    PICO_CFG_ORIGIN_WORKSPACE = 2,
+    PICO_CFG_ORIGIN_PROFILE = 3,
+    PICO_CFG_ORIGIN_CLI = 4,
+    PICO_CFG_ORIGIN_REQUIREMENTS = 5
+} pico_cfg_origin_t;
+
+typedef struct {
+    bool                  loaded;
+    char                  source_path[PATH_MAX];
+    bool                  has_allowed_approval_policies;
+    bool                  allowed_approval[4]; /* indexed by ai_approval_policy_t */
+    bool                  has_allowed_sandbox_modes;
+    bool                  allowed_sandbox[3];  /* indexed by ai_sandbox_mode_t */
+    bool                  has_allowed_web_search_modes;
+    bool                  allow_web_disabled;
+    bool                  allow_web_cached;
+    bool                  allow_web_live;
+    bool                  has_allow_sandbox_network;
+    bool                  allow_sandbox_network;
+    char                  enforce_residency[32];
+    ai_exec_policy_rule_t rules[AI_MAX_EXEC_POLICY_RULES];
+    size_t                rule_count;
+} pico_config_requirements_t;
 
 typedef struct {
     char                  provider[64];
@@ -82,6 +110,20 @@ typedef struct {
     size_t                extra_writable_dir_count;
     ai_exec_policy_rule_t exec_rules[AI_MAX_EXEC_POLICY_RULES];
     size_t                exec_rule_count;
+    pico_cfg_origin_t     origin_model;
+    pico_cfg_origin_t     origin_provider;
+    pico_cfg_origin_t     origin_sandbox;
+    pico_cfg_origin_t     origin_approval;
+    pico_cfg_origin_t     origin_reasoning_effort;
+    pico_cfg_origin_t     origin_max_turns;
+    pico_cfg_origin_t     origin_web_search;
+    pico_cfg_origin_t     origin_personality;
+    pico_cfg_origin_t     origin_sandbox_network;
+    char                  active_layer_paths[AI_MAX_CFG_LAYERS][PATH_MAX];
+    char                  active_layer_types[AI_MAX_CFG_LAYERS][24];
+    size_t                active_layer_count;
+    bool                  requirements_enforced;
+    char                  requirements_path[PATH_MAX];
 } pico_coding_config_t;
 
 typedef struct {
@@ -92,6 +134,37 @@ typedef struct {
 
 void pico_coding_config_set_default_load_opts(const pico_coding_config_load_opts_t* opts);
 void pico_coding_config_get_default_load_opts(pico_coding_config_load_opts_t* out);
+
+const char*          pico_cfg_origin_to_string(pico_cfg_origin_t origin);
+int                  pico_coding_requirements_load(pico_config_requirements_t* out,
+                                                   bool                        strict,
+                                                   char*                       err_buf,
+                                                   size_t                      err_cap);
+bool                 pico_coding_requirements_allows_sandbox(const pico_config_requirements_t* req,
+                                                             ai_sandbox_mode_t                 mode);
+bool                 pico_coding_requirements_allows_approval(const pico_config_requirements_t* req,
+                                                              ai_approval_policy_t              pol);
+bool                 pico_coding_requirements_allows_web_search(const pico_config_requirements_t* req,
+                                                                const char*                       mode);
+bool                 pico_coding_requirements_allows_sandbox_network(const pico_config_requirements_t* req,
+                                                                     bool                              allow_net);
+ai_sandbox_mode_t    pico_coding_requirements_clamp_sandbox(const pico_config_requirements_t* req,
+                                                            ai_sandbox_mode_t                 requested,
+                                                            bool*                             out_clamped);
+ai_approval_policy_t pico_coding_requirements_clamp_approval(const pico_config_requirements_t* req,
+                                                             ai_approval_policy_t              requested,
+                                                             bool*                             out_clamped);
+void                 pico_coding_requirements_clamp_web_search(const pico_config_requirements_t* req,
+                                                               const char*                       requested,
+                                                               char*                             out_mode,
+                                                               size_t                            cap,
+                                                               bool*                             out_clamped);
+int                  pico_coding_requirements_enforce_config(const pico_config_requirements_t* req,
+                                                             pico_coding_config_t*             cfg,
+                                                             bool                              reject_violations,
+                                                             char*                             err_buf,
+                                                             size_t                            err_cap);
+csilk_json_t*        pico_coding_requirements_to_json(const pico_config_requirements_t* req);
 
 /**
  * @brief Parse a Codex-compatible TOML subset file into a csilk_json_t object tree.

@@ -463,6 +463,57 @@ pico_app_server_run(int argc, char** argv)
     srv.sandbox = has_sb ? sandbox : (srv.coding_cfg.has_sandbox ? srv.coding_cfg.sandbox : sandbox);
     srv.approval = has_ap ? approval : (srv.coding_cfg.has_approval ? srv.coding_cfg.approval : approval);
     srv.enable_web_search = srv.coding_cfg.has_web_search ? srv.coding_cfg.web_search : false;
+    {
+        pico_config_requirements_t* reqs =
+            (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+        if (reqs) {
+            if (pico_coding_requirements_load(reqs, strict_config, err_buf, sizeof(err_buf)) != 0) {
+                fprintf(stderr, "app-server: requirements error: %s\n", err_buf[0] ? err_buf : "invalid requirements");
+                free(reqs);
+                pico_local_runtime_shutdown();
+                return 1;
+            }
+            if (reqs->loaded) {
+                if (!pico_coding_requirements_allows_sandbox(reqs, srv.sandbox)) {
+                    if (has_sb) {
+                        fprintf(stderr,
+                                "app-server: sandbox mode '%s' is disallowed by requirements (%s)\n",
+                                ai_sandbox_mode_to_string(srv.sandbox),
+                                reqs->source_path);
+                        free(reqs);
+                        pico_local_runtime_shutdown();
+                        return 1;
+                    }
+                    srv.sandbox = pico_coding_requirements_clamp_sandbox(reqs, srv.sandbox, NULL);
+                }
+                if (!pico_coding_requirements_allows_approval(reqs, srv.approval)) {
+                    if (has_ap) {
+                        fprintf(stderr,
+                                "app-server: approval policy '%s' is disallowed by requirements (%s)\n",
+                                ai_approval_policy_to_string(srv.approval),
+                                reqs->source_path);
+                        free(reqs);
+                        pico_local_runtime_shutdown();
+                        return 1;
+                    }
+                    srv.approval = pico_coding_requirements_clamp_approval(reqs, srv.approval, NULL);
+                }
+                const char* ws_m = srv.enable_web_search
+                                       ? (strcmp(srv.coding_cfg.web_search_mode, "cached") == 0
+                                              ? "cached"
+                                              : "live")
+                                       : "disabled";
+                if (!pico_coding_requirements_allows_web_search(reqs, ws_m)) {
+                    char next_wm[16] = {0};
+                    pico_coding_requirements_clamp_web_search(reqs, ws_m, next_wm, sizeof(next_wm), NULL);
+                    snprintf(srv.coding_cfg.web_search_mode, sizeof(srv.coding_cfg.web_search_mode), "%s", next_wm);
+                    srv.enable_web_search = (strcmp(next_wm, "disabled") != 0);
+                    ai_web_search_set_mode(next_wm);
+                }
+            }
+            free(reqs);
+        }
+    }
     pico_undo_stack_init(&srv.undo_stack);
     for (size_t i = 0; i < srv.coding_cfg.extra_writable_dir_count && srv.extra_writable_dir_count < AI_MAX_EXTRA_WRITABLE_DIRS; i++) {
         snprintf(srv.extra_writable_dirs[srv.extra_writable_dir_count++], PATH_MAX, "%s", srv.coding_cfg.extra_writable_dirs[i]);

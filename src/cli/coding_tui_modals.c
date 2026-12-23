@@ -187,7 +187,15 @@ tui_modal_open_approvals(tui_app_t* app)
     tui_modal_close(app);
     app->modal_kind = MODAL_APPROVALS;
     app->modal_filterable = false;
-    snprintf(app->modal_title, sizeof(app->modal_title), "Approval & Sandbox Preset");
+    pico_config_requirements_t* reqs =
+        (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+    bool has_reqs = (reqs && pico_coding_requirements_load(reqs, false, NULL, 0) == 0 && reqs->loaded);
+    if (has_reqs) {
+        snprintf(app->modal_title, sizeof(app->modal_title), "Approval & Sandbox (admin policy active)");
+    } else {
+        snprintf(app->modal_title, sizeof(app->modal_title), "Approval & Sandbox Preset");
+    }
+    free(reqs);
     tui_modal_push(app,
                    "PLAN (Read-only)",
                    "sandbox=read-only, approval=on-request",
@@ -819,26 +827,53 @@ tui_modal_apply_selected(tui_app_t* app)
             pthread_mutex_unlock(&app->state_lock);
         }
     } else if (kind == MODAL_APPROVALS) {
-        pthread_mutex_lock(&app->state_lock);
+        ai_sandbox_mode_t    want_sb = AI_SANDBOX_WORKSPACE_WRITE;
+        ai_approval_policy_t want_ap = AI_APPROVAL_ON_REQUEST;
+        const char*          label = NULL;
         if (strcmp(sel.value, "plan") == 0) {
-            app->sandbox = AI_SANDBOX_READ_ONLY;
-            app->approval = AI_APPROVAL_ON_REQUEST;
-            tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Preset set to PLAN (read-only + on-request)");
+            want_sb = AI_SANDBOX_READ_ONLY;
+            want_ap = AI_APPROVAL_ON_REQUEST;
+            label = "Preset set to PLAN (read-only + on-request)";
         } else if (strcmp(sel.value, "edit") == 0) {
-            app->sandbox = AI_SANDBOX_WORKSPACE_WRITE;
-            app->approval = AI_APPROVAL_ON_REQUEST;
-            tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Preset set to EDIT (workspace-write + on-request)");
+            want_sb = AI_SANDBOX_WORKSPACE_WRITE;
+            want_ap = AI_APPROVAL_ON_REQUEST;
+            label = "Preset set to EDIT (workspace-write + on-request)";
         } else if (strcmp(sel.value, "auto") == 0) {
-            app->sandbox = AI_SANDBOX_WORKSPACE_WRITE;
-            app->approval = AI_APPROVAL_NEVER;
-            tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Preset set to AUTO (workspace-write + never)");
+            want_sb = AI_SANDBOX_WORKSPACE_WRITE;
+            want_ap = AI_APPROVAL_NEVER;
+            label = "Preset set to AUTO (workspace-write + never)";
         } else if (strcmp(sel.value, "danger") == 0) {
-            app->sandbox = AI_SANDBOX_DANGER_FULL_ACCESS;
-            app->approval = AI_APPROVAL_NEVER;
-            tui_add_entry_locked(app, ENTRY_SYSTEM, "", "Preset set to FULL ACCESS (danger-full-access + never)");
+            want_sb = AI_SANDBOX_DANGER_FULL_ACCESS;
+            want_ap = AI_APPROVAL_NEVER;
+            label = "Preset set to FULL ACCESS (danger-full-access + never)";
         }
-        app->scroll_offset = 0;
-        pthread_mutex_unlock(&app->state_lock);
+        if (label) {
+            pico_config_requirements_t* reqs =
+                (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+            bool blocked = false;
+            char bmsg[256] = {0};
+            if (reqs && pico_coding_requirements_load(reqs, false, NULL, 0) == 0 && reqs->loaded &&
+                (!pico_coding_requirements_allows_sandbox(reqs, want_sb) ||
+                 !pico_coding_requirements_allows_approval(reqs, want_ap))) {
+                blocked = true;
+                snprintf(bmsg,
+                         sizeof(bmsg),
+                         "Preset '%.24s' is disallowed by requirements (%.160s)",
+                         sel.value,
+                         reqs->source_path);
+            }
+            free(reqs);
+            pthread_mutex_lock(&app->state_lock);
+            if (blocked) {
+                tui_add_entry_locked(app, ENTRY_ERROR, "Error", bmsg);
+            } else {
+                app->sandbox = want_sb;
+                app->approval = want_ap;
+                tui_add_entry_locked(app, ENTRY_SYSTEM, "", label);
+            }
+            app->scroll_offset = 0;
+            pthread_mutex_unlock(&app->state_lock);
+        }
     } else if (kind == MODAL_EFFORT) {
         char msg[96];
         pthread_mutex_lock(&app->state_lock);

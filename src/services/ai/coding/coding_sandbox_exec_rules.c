@@ -125,34 +125,16 @@ rules_filename_cmp(const void* a, const void* b)
 }
 
 size_t
-coding_exec_policy_parse_rules_file(const char*            path,
+coding_exec_policy_parse_rules_text(const char*            text,
                                     ai_exec_policy_rule_t* out_rules,
                                     size_t                 max_rules)
 {
-    if (!path || !path[0] || !out_rules || max_rules == 0) {
+    if (!text || !text[0] || !out_rules || max_rules == 0) {
         return 0;
     }
-    FILE* fp = fopen(path, "rb");
-    if (!fp) {
-        return 0;
-    }
-    struct stat st;
-    if (fstat(fileno(fp), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
-        st.st_size > 512 * 1024) {
-        fclose(fp);
-        return 0;
-    }
-    char* buf = (char*)malloc((size_t)st.st_size + 1);
-    if (!buf) {
-        fclose(fp);
-        return 0;
-    }
-    size_t nread = fread(buf, 1, (size_t)st.st_size, fp);
-    fclose(fp);
-    buf[nread] = '\0';
 
     size_t      added = 0;
-    const char* p = buf;
+    const char* p = text;
     while (*p && added < max_rules) {
         rules_skip_ws_and_comments(&p);
         if (!*p) {
@@ -328,6 +310,37 @@ coding_exec_policy_parse_rules_file(const char*            path,
         }
     }
 
+    return added;
+}
+
+size_t
+coding_exec_policy_parse_rules_file(const char*            path,
+                                    ai_exec_policy_rule_t* out_rules,
+                                    size_t                 max_rules)
+{
+    if (!path || !path[0] || !out_rules || max_rules == 0) {
+        return 0;
+    }
+    FILE* fp = fopen(path, "rb");
+    if (!fp) {
+        return 0;
+    }
+    struct stat st;
+    if (fstat(fileno(fp), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+        st.st_size > 512 * 1024) {
+        fclose(fp);
+        return 0;
+    }
+    char* buf = (char*)malloc((size_t)st.st_size + 1);
+    if (!buf) {
+        fclose(fp);
+        return 0;
+    }
+    size_t nread = fread(buf, 1, (size_t)st.st_size, fp);
+    fclose(fp);
+    buf[nread] = '\0';
+
+    size_t added = coding_exec_policy_parse_rules_text(buf, out_rules, max_rules);
     free(buf);
     return added;
 }

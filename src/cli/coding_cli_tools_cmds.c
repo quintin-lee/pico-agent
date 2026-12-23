@@ -512,6 +512,8 @@ pico_cli_run_doctor(int argc, char** argv)
         csilk_json_add_bool(o, "provider_ready", prov_ready);
         csilk_json_add_string(o, "provider_warning", pwarn);
         csilk_json_add_string(o, "trust_level", cfg.workspace_trust_level);
+        csilk_json_add_bool(o, "requirements_loaded", cfg.requirements_enforced);
+        csilk_json_add_string(o, "requirements_path", cfg.requirements_path);
         csilk_json_add_string(o, "sandbox_mode", ai_sandbox_mode_to_string(sb));
         csilk_json_add_string(o, "approval_policy", ai_approval_policy_to_string(ap));
         csilk_json_add_string(o, "personality", pers);
@@ -559,6 +561,9 @@ pico_cli_run_doctor(int argc, char** argv)
         printf("  approval:      %s (trust=%s)\n",
                ai_approval_policy_to_string(ap),
                cfg.workspace_trust_level);
+        if (cfg.requirements_enforced) {
+            printf("  requirements:  %s\n", cfg.requirements_path);
+        }
         printf("  ripgrep (rg):  %s\n", rg_ok ? "yes" : "no");
         printf("  provider:      %s / %s (ctx=%d, %s)\n",
                (prov[0] ? prov : (cfg.provider[0] ? cfg.provider : "none")),

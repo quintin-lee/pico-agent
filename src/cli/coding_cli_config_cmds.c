@@ -460,6 +460,16 @@ pico_cli_run_config(int argc, char** argv)
         csilk_json_add_int(o, "context_window", cfg.context_window > 0 ? cfg.context_window : 128000);
         csilk_json_add_int(o, "exec_policy_rules", (int64_t)cfg.exec_rule_count);
         csilk_json_add_string(o, "trust_level", cfg.workspace_trust_level[0] ? cfg.workspace_trust_level : "unset");
+        csilk_json_add_bool(o, "requirements_enforced", cfg.requirements_enforced);
+        csilk_json_add_string(o, "requirements_path", cfg.requirements_path);
+        csilk_json_t* larr = csilk_json_array();
+        for (size_t li = 0; li < cfg.active_layer_count; li++) {
+            csilk_json_t* lo = csilk_json_object();
+            csilk_json_add_string(lo, "type", cfg.active_layer_types[li]);
+            csilk_json_add_string(lo, "path", cfg.active_layer_paths[li]);
+            csilk_json_array_append(larr, lo);
+        }
+        csilk_json_add_array(o, "layers", larr);
         csilk_json_add_int(o, "instruction_files", (int64_t)inst_cnt);
         csilk_json_add_int(o, "skills", (int64_t)skill_cnt);
         csilk_json_add_int(o, "mcp_servers", (int64_t)mcp_cnt);
@@ -497,6 +507,14 @@ pico_cli_run_config(int argc, char** argv)
     printf("  context_window:    %d\n", cfg.context_window > 0 ? cfg.context_window : 128000);
     printf("  exec_policy_rules: %zu\n", cfg.exec_rule_count);
     printf("  trust_level:       %s\n", cfg.workspace_trust_level[0] ? cfg.workspace_trust_level : "unset");
+    printf("  requirements:      %s%s%s\n",
+           cfg.requirements_enforced ? "enforced (" : "none",
+           cfg.requirements_enforced ? cfg.requirements_path : "",
+           cfg.requirements_enforced ? ")" : "");
+    printf("  layers:            %zu\n", cfg.active_layer_count);
+    for (size_t li = 0; li < cfg.active_layer_count; li++) {
+        printf("    - [%s] %s\n", cfg.active_layer_types[li], cfg.active_layer_paths[li]);
+    }
     printf("  instruction_files: %zu\n", inst_cnt);
     printf("  skills:            %zu\n", skill_cnt);
     printf("  mcp_servers:       %zu\n", mcp_cnt);

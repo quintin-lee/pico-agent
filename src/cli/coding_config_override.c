@@ -32,10 +32,12 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
 
     if (strcmp(key, "model") == 0) {
         snprintf(cfg->model, sizeof(cfg->model), "%s", val);
+        cfg->origin_model = PICO_CFG_ORIGIN_CLI;
         return 0;
     }
     if (strcmp(key, "provider") == 0) {
         snprintf(cfg->provider, sizeof(cfg->provider), "%s", val);
+        cfg->origin_provider = PICO_CFG_ORIGIN_CLI;
         return 0;
     }
     if (strcmp(key, "reasoning_effort") == 0 || strcmp(key, "effort") == 0) {
@@ -44,16 +46,19 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
             return -1;
         }
         snprintf(cfg->reasoning_effort, sizeof(cfg->reasoning_effort), "%s", val);
+        cfg->origin_reasoning_effort = PICO_CFG_ORIGIN_CLI;
         return 0;
     }
     if (strcmp(key, "sandbox") == 0 || strcmp(key, "sandbox_mode") == 0) {
         cfg->has_sandbox = true;
         cfg->sandbox = ai_sandbox_mode_from_string(val);
+        cfg->origin_sandbox = PICO_CFG_ORIGIN_CLI;
         return 0;
     }
     if (strcmp(key, "approval") == 0 || strcmp(key, "approval_policy") == 0) {
         cfg->has_approval = true;
         cfg->approval = ai_approval_policy_from_string(val);
+        cfg->origin_approval = PICO_CFG_ORIGIN_CLI;
         return 0;
     }
     if (strcmp(key, "max_turns") == 0) {
@@ -62,6 +67,7 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
             return -1;
         }
         cfg->max_turns = v;
+        cfg->origin_max_turns = PICO_CFG_ORIGIN_CLI;
         return 0;
     }
     if (strcmp(key, "context_window") == 0) {
@@ -101,12 +107,14 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
                 strcmp(cfg->web_search_mode, "disabled") == 0) {
                 snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "live");
             }
+            cfg->origin_web_search = PICO_CFG_ORIGIN_CLI;
             return 0;
         }
         if (strcasecmp(val, "cached") == 0) {
             cfg->has_web_search = true;
             cfg->web_search = true;
             snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "cached");
+            cfg->origin_web_search = PICO_CFG_ORIGIN_CLI;
             return 0;
         }
         if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0 ||
@@ -114,6 +122,7 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
             cfg->has_web_search = true;
             cfg->web_search = false;
             snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "disabled");
+            cfg->origin_web_search = PICO_CFG_ORIGIN_CLI;
             return 0;
         }
         return -1;
@@ -187,12 +196,14 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
                      sizeof(cfg->web_search_mode),
                      "%s",
                      strcasecmp(val, "cached") == 0 ? "cached" : "live");
+            cfg->origin_web_search = PICO_CFG_ORIGIN_CLI;
             return 0;
         }
         if (strcasecmp(val, "disabled") == 0 || strcasecmp(val, "off") == 0) {
             cfg->has_web_search = true;
             cfg->web_search = false;
             snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "disabled");
+            cfg->origin_web_search = PICO_CFG_ORIGIN_CLI;
             return 0;
         }
         return -1;
@@ -218,11 +229,13 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
         if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0) {
             cfg->has_sandbox_network = true;
             cfg->sandbox_network_access = true;
+            cfg->origin_sandbox_network = PICO_CFG_ORIGIN_CLI;
             return 0;
         }
         if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0) {
             cfg->has_sandbox_network = true;
             cfg->sandbox_network_access = false;
+            cfg->origin_sandbox_network = PICO_CFG_ORIGIN_CLI;
             return 0;
         }
         return -1;
@@ -304,6 +317,7 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
             return -1;
         }
         snprintf(cfg->personality, sizeof(cfg->personality), "%s", val);
+        cfg->origin_personality = PICO_CFG_ORIGIN_CLI;
         return 0;
     }
     if (strcmp(key, "developer_instructions") == 0) {
@@ -379,6 +393,7 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
                        strcmp(cfg->web_search_mode, "disabled") == 0) {
                 snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "live");
             }
+            cfg->origin_web_search = PICO_CFG_ORIGIN_CLI;
             return 0;
         }
         if (strcmp(fn, "hooks") == 0) {
