@@ -340,6 +340,46 @@ main(void)
     csilk_json_free(forked_hist);
     csilk_json_free(src_hist);
 
+    /* 8b. Same-second session tie-breaking prefers updated_at_ms, then file mtime_ns */
+    {
+        const char*             ws_tie = "/tmp/pico-tie-ws";
+        csilk_json_t*           tie_hist = csilk_json_array();
+        pico_cli_session_meta_t meta_a;
+        pico_cli_session_meta_t meta_a_loaded;
+        pico_cli_session_meta_t meta_b;
+        pico_cli_session_meta_t meta_c;
+        char                    latest_id[64] = {0};
+
+        memset(&meta_a, 0, sizeof(meta_a));
+        snprintf(meta_a.id, sizeof(meta_a.id), "20261223-120000-ffff");
+        snprintf(meta_a.workspace_root, sizeof(meta_a.workspace_root), "%s", ws_tie);
+        assert(pico_cli_session_save(&meta_a, tie_hist) == 0);
+        assert(pico_cli_session_load(meta_a.id, &meta_a_loaded, NULL) == 0);
+        assert(meta_a_loaded.updated_at_ms > 0);
+
+        usleep(5000);
+        memset(&meta_b, 0, sizeof(meta_b));
+        snprintf(meta_b.id, sizeof(meta_b.id), "20261223-120000-0001");
+        snprintf(meta_b.workspace_root, sizeof(meta_b.workspace_root), "%s", ws_tie);
+        meta_b.updated_at = meta_a_loaded.updated_at;
+        meta_b.updated_at_ms = meta_a_loaded.updated_at_ms + 5;
+        assert(pico_cli_session_save(&meta_b, tie_hist) == 0);
+        assert(pico_cli_session_find_latest(ws_tie, latest_id, sizeof(latest_id)) == 0);
+        assert(strcmp(latest_id, "20261223-120000-0001") == 0);
+
+        usleep(5000);
+        memset(&meta_c, 0, sizeof(meta_c));
+        snprintf(meta_c.id, sizeof(meta_c.id), "20261223-120000-0000");
+        snprintf(meta_c.workspace_root, sizeof(meta_c.workspace_root), "%s", ws_tie);
+        meta_c.updated_at = meta_a_loaded.updated_at;
+        meta_c.updated_at_ms = meta_b.updated_at_ms;
+        assert(pico_cli_session_save(&meta_c, tie_hist) == 0);
+        assert(pico_cli_session_find_latest(ws_tie, latest_id, sizeof(latest_id)) == 0);
+        assert(strcmp(latest_id, "20261223-120000-0000") == 0);
+
+        csilk_json_free(tie_hist);
+    }
+
     /* 9. Real JSON Schema validation for exec --output-schema */
     csilk_json_t* schema = csilk_json_parse(
         "{\"type\":\"object\",\"required\":[\"status\",\"count\"],\"additionalProperties\":false,"

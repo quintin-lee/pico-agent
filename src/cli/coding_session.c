@@ -422,10 +422,25 @@ pico_cli_session_save(const pico_cli_session_meta_t* meta, const csilk_json_t* h
     }
     csilk_json_add_string(root, "sandbox", ai_sandbox_mode_to_string(meta->sandbox));
     csilk_json_add_string(root, "approval", ai_approval_policy_to_string(meta->approval));
-    int64_t ts = meta->updated_at > 0 ? meta->updated_at : (int64_t)time(NULL);
+    struct timespec now_ts = {0};
+    clock_gettime(CLOCK_REALTIME, &now_ts);
+    int64_t now_sec = (int64_t)now_ts.tv_sec;
+    int64_t now_ms = now_sec * 1000LL + (int64_t)(now_ts.tv_nsec / 1000000L);
+    int64_t ts = meta->updated_at > 0 ? meta->updated_at : now_sec;
+    int64_t ts_ms = meta->updated_at_ms;
+    if (ts_ms <= 0) {
+        if (ts == now_sec) {
+            ts_ms = now_ms;
+        } else if (ts == now_sec - 1) {
+            ts_ms = ts * 1000LL + 999LL;
+        } else {
+            ts_ms = ts * 1000LL;
+        }
+    }
     int64_t cts = meta->created_at > 0 ? meta->created_at : ts;
     csilk_json_add_number(root, "created_at", (double)cts);
     csilk_json_add_number(root, "updated_at", (double)ts);
+    csilk_json_add_number(root, "updated_at_ms", (double)ts_ms);
     csilk_json_add_number(root, "message_count", (double)msg_count);
     csilk_json_add_number(root, "total_tokens", (double)meta->total_tokens);
     csilk_json_add_number(root, "compact_count", (double)meta->compact_count);
@@ -552,6 +567,7 @@ parse_session_meta(const csilk_json_t* root, pico_cli_session_meta_t* out_meta)
     s = csilk_json_get_string(root, "approval");
     out_meta->approval = s ? ai_approval_policy_from_string(s) : AI_APPROVAL_ON_REQUEST;
     out_meta->updated_at = db_get_int(root, "updated_at");
+    out_meta->updated_at_ms = db_get_int(root, "updated_at_ms");
     out_meta->created_at = db_get_int(root, "created_at");
     if (out_meta->created_at <= 0) {
         out_meta->created_at = out_meta->updated_at;
@@ -654,6 +670,7 @@ pico_cli_session_fork(const char*              src_id_or_prefix,
     pico_cli_session_generate_id(meta.id, sizeof(meta.id));
     snprintf(meta.forked_from, sizeof(meta.forked_from), "%s", src_id_copy);
     meta.updated_at = (int64_t)time(NULL);
+    meta.updated_at_ms = 0;
     meta.created_at = meta.updated_at;
     int rc = pico_cli_session_save(&meta, hist);
     if (rc != 0) {
@@ -695,6 +712,7 @@ pico_cli_session_rename(const char* id_or_prefix, const char* new_title)
     }
     snprintf(meta.title, sizeof(meta.title), "%s", new_title);
     meta.updated_at = (int64_t)time(NULL);
+    meta.updated_at_ms = 0;
     int rc = pico_cli_session_save(&meta, hist);
     csilk_json_free(hist);
     return rc;
@@ -730,15 +748,26 @@ pico_cli_compact_history(csilk_json_t** history_ptr,
     return rc;
 }
 
+typedef struct {
+    pico_cli_session_meta_t meta;
+    int64_t                 mtime_ns;
+} session_list_entry_t;
+
 static int
-cmp_session_desc(const void* a, const void* b)
+cmp_session_entry_desc(const void* a, const void* b)
 {
-    const pico_cli_session_meta_t* sa = (const pico_cli_session_meta_t*)a;
-    const pico_cli_session_meta_t* sb = (const pico_cli_session_meta_t*)b;
-    if (sa->updated_at != sb->updated_at) {
-        return (sb->updated_at > sa->updated_at) ? 1 : -1;
+    const session_list_entry_t* sa = (const session_list_entry_t*)a;
+    const session_list_entry_t* sb = (const session_list_entry_t*)b;
+    if (sa->meta.updated_at != sb->meta.updated_at) {
+        return (sb->meta.updated_at > sa->meta.updated_at) ? 1 : -1;
     }
-    return strcmp(sb->id, sa->id);
+    if (sa->meta.updated_at_ms != sb->meta.updated_at_ms) {
+        return (sb->meta.updated_at_ms > sa->meta.updated_at_ms) ? 1 : -1;
+    }
+    if (sa->mtime_ns != sb->mtime_ns) {
+        return (sb->mtime_ns > sa->mtime_ns) ? 1 : -1;
+    }
+    return strcmp(sb->meta.id, sa->meta.id);
 }
 
 int
@@ -758,10 +787,10 @@ pico_cli_session_list(const char*              workspace_root_filter,
         return 0;
     }
 
-    size_t                   all_cap = 32;
-    size_t                   all_cnt = 0;
-    pico_cli_session_meta_t* all =
-        (pico_cli_session_meta_t*)calloc(all_cap, sizeof(pico_cli_session_meta_t));
+    size_t                all_cap = 32;
+    size_t                all_cnt = 0;
+    session_list_entry_t* all =
+        (session_list_entry_t*)calloc(all_cap, sizeof(session_list_entry_t));
     if (!all) {
         closedir(d);
         return 0;
@@ -776,6 +805,11 @@ pico_cli_session_list(const char*              workspace_root_filter,
         char full[PATH_MAX];
         if (snprintf(full, sizeof(full), "%s/%s", dir, ent->d_name) >= (int)sizeof(full)) {
             continue;
+        }
+        struct stat fst;
+        int64_t     mtime_ns = 0;
+        if (stat(full, &fst) == 0) {
+            mtime_ns = (int64_t)fst.st_mtim.tv_sec * 1000000000LL + (int64_t)fst.st_mtim.tv_nsec;
         }
         size_t raw_len = 0;
         char*  raw = read_file_limited(full, 16 * 1024 * 1024, &raw_len, NULL);
@@ -800,22 +834,24 @@ pico_cli_session_list(const char*              workspace_root_filter,
         }
         if (all_cnt >= all_cap) {
             size_t ncap = all_cap * 2;
-            pico_cli_session_meta_t* na = (pico_cli_session_meta_t*)realloc(
-                all, ncap * sizeof(pico_cli_session_meta_t));
+            session_list_entry_t* na = (session_list_entry_t*)realloc(
+                all, ncap * sizeof(session_list_entry_t));
             if (!na) {
                 break;
             }
             all = na;
             all_cap = ncap;
         }
-        all[all_cnt++] = meta;
+        all[all_cnt].meta = meta;
+        all[all_cnt].mtime_ns = mtime_ns;
+        all_cnt++;
     }
     closedir(d);
 
-    qsort(all, all_cnt, sizeof(pico_cli_session_meta_t), cmp_session_desc);
+    qsort(all, all_cnt, sizeof(session_list_entry_t), cmp_session_entry_desc);
     size_t take = (all_cnt < max_items) ? all_cnt : max_items;
     for (size_t i = 0; i < take; i++) {
-        out_items[i] = all[i];
+        out_items[i] = all[i].meta;
     }
     free(all);
     return (int)take;

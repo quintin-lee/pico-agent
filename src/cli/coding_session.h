@@ -31,6 +31,7 @@ typedef struct {
     ai_approval_policy_t approval;
     int64_t              created_at;
     int64_t              updated_at;
+    int64_t              updated_at_ms;
     int                  message_count;
     int                  total_tokens;
     int                  compact_count;
