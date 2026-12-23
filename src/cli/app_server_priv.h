@@ -5,6 +5,8 @@
 #include "cli/coding_session.h"
 #include "services/ai/coding/coding_subagent.h"
 #include "services/ai/coding/coding_types.h"
+#include "services/ai/model/vision.h"
+#include "services/ai/runtime/loop.h"
 
 #include <limits.h>
 #include <pthread.h>
@@ -62,6 +64,29 @@ struct app_server_s {
 };
 
 
+typedef struct {
+    app_server_t* srv;
+    char          session_id[64];
+    char*         prompt;
+    char          image_paths[AI_VISION_MAX_IMAGES][PATH_MAX];
+    size_t        image_count;
+    char          provider[64];
+    char          model[128];
+    char          reasoning_effort[16];
+    bool          enable_thinking;
+    bool          enable_web_search;
+    bool          had_patch_success;
+    char          workspace_root[PATH_MAX];
+    char          extra_writable_dirs[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX];
+    size_t        extra_writable_dir_count;
+    ai_sandbox_mode_t    sandbox;
+    ai_approval_policy_t approval;
+    char*         accumulated;
+    size_t        acc_len;
+    size_t        acc_cap;
+} app_srv_turn_job_t;
+
+void app_srv_fill_turn_callbacks(ai_runtime_callbacks_t* out_cbs);
 void app_srv_send_notification(app_server_t* srv, const char* method, csilk_json_t* params);
 void app_srv_send_result_with_id(app_server_t* srv, const csilk_json_t* id_node, csilk_json_t* result);
 void app_srv_send_error_with_id(app_server_t* srv, const csilk_json_t* id_node, int code, const char* message);
