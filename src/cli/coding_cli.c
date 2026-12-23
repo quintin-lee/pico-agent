@@ -107,8 +107,6 @@ pico_local_runtime_init(const char* explicit_config_path, char* err_buf, size_t 
         if (env_cfg && file_readable(env_cfg)) {
             snprintf(resolved_cfg, sizeof(resolved_cfg), "%s", env_cfg);
             explicit_cfg = true;
-        } else if (file_readable("config/ai.json")) {
-            snprintf(resolved_cfg, sizeof(resolved_cfg), "config/ai.json");
         } else {
             const char* home = getenv("HOME");
             if (home && home[0]) {
@@ -118,6 +116,9 @@ pico_local_runtime_init(const char* explicit_config_path, char* err_buf, size_t 
                     file_readable(candidate)) {
                     snprintf(resolved_cfg, sizeof(resolved_cfg), "%s", candidate);
                 }
+            }
+            if (!resolved_cfg[0] && file_readable("config/ai.json")) {
+                snprintf(resolved_cfg, sizeof(resolved_cfg), "config/ai.json");
             }
             if (!resolved_cfg[0]) {
                 char exe_path[PATH_MAX];

@@ -281,6 +281,27 @@ main(void)
     unsetenv("AI_API_KEY");
     assert(ai_provider_resolve_api_key(&placeholder_prov, resolved_key, sizeof(resolved_key)) != 0);
 
+    /* 7b. ${ENV_VAR} provider api_key resolves from environment without fallback */
+    ai_config_t envkey_cfg;
+    const char* envkey_json =
+        "{\"default_provider\":\"gateway\",\"default_model\":\"gpt-test\","
+        "\"providers\":[{\"id\":\"gateway\",\"name\":\"Gateway\",\"driver\":\"openai\","
+        "\"api_key\":\"${GATEWAY_API_KEY}\",\"base_url\":\"https://ai.quintin.top/v1\","
+        "\"models\":[\"gpt-test\"]}]}";
+    assert(ai_config_load_json(envkey_json, &envkey_cfg) == 0);
+    ai_provider_t* envkey_prov = ai_config_default_provider(&envkey_cfg);
+    assert(envkey_prov != NULL);
+    unsetenv("GATEWAY_API_KEY");
+    setenv("AI_API_KEY", "sk-unrelated-fallback-must-not-be-used", 1);
+    char envkey_resolved[128] = {0};
+    assert(ai_provider_resolve_api_key(envkey_prov, envkey_resolved, sizeof(envkey_resolved)) != 0);
+    setenv("GATEWAY_API_KEY", "sk-gateway-env-ref-test", 1);
+    assert(ai_provider_resolve_api_key(envkey_prov, envkey_resolved, sizeof(envkey_resolved)) == 0);
+    assert(strcmp(envkey_resolved, "sk-gateway-env-ref-test") == 0);
+    unsetenv("GATEWAY_API_KEY");
+    unsetenv("AI_API_KEY");
+    ai_config_free(&envkey_cfg);
+
     /* 8. Session fork & offline compact_history fallback */
     pico_cli_session_meta_t src_meta;
     memset(&src_meta, 0, sizeof(src_meta));
@@ -448,9 +469,68 @@ main(void)
     assert(strstr(rsum, "lines.txt:L2-L3") != NULL && strstr(rsum, "lines.txt:L4") != NULL);
     free(rexp);
 
+    /* 13. User-level ~/.pico-agent/ai.json takes precedence over cwd config/ai.json */
+    char user_home_tmpl[] = "/tmp/pico-vibe-home-XXXXXX";
+    char* user_home = mkdtemp(user_home_tmpl);
+    assert(user_home != NULL);
+    char user_cwd_tmpl[] = "/tmp/pico-vibe-cwd-XXXXXX";
+    char* user_cwd = mkdtemp(user_cwd_tmpl);
+    assert(user_cwd != NULL);
+    char user_dir[512];
+    char user_cfg[600];
+    char user_cwd_dir[512];
+    char user_cwd_cfg[600];
+    snprintf(user_dir, sizeof(user_dir), "%s/.pico-agent", user_home);
+    snprintf(user_cfg, sizeof(user_cfg), "%s/ai.json", user_dir);
+    snprintf(user_cwd_dir, sizeof(user_cwd_dir), "%s/config", user_cwd);
+    snprintf(user_cwd_cfg, sizeof(user_cwd_cfg), "%s/ai.json", user_cwd_dir);
+    assert(mkdir(user_dir, 0700) == 0);
+    assert(mkdir(user_cwd_dir, 0755) == 0);
+    const char* user_json =
+        "{\"default_provider\":\"ollama\",\"default_model\":\"user-model\","
+        "\"providers\":[{\"id\":\"ollama\",\"name\":\"Ollama\",\"driver\":\"ollama\","
+        "\"base_url\":\"http://127.0.0.1:11434/v1\",\"models\":[\"user-model\"]}]}";
+    const char* cwd_json =
+        "{\"default_provider\":\"ollama\",\"default_model\":\"cwd-model\","
+        "\"providers\":[{\"id\":\"ollama\",\"name\":\"Ollama\",\"driver\":\"ollama\","
+        "\"base_url\":\"http://127.0.0.1:11434/v1\",\"models\":[\"cwd-model\"]}]}";
+    write_file(user_cfg, user_json, strlen(user_json));
+    write_file(user_cwd_cfg, cwd_json, strlen(cwd_json));
+    char old_cwd[512];
+    assert(getcwd(old_cwd, sizeof(old_cwd)) != NULL);
+    char saved_home[512] = {0};
+    const char* old_home = getenv("HOME");
+    if (old_home && old_home[0]) {
+        snprintf(saved_home, sizeof(saved_home), "%s", old_home);
+    }
+    char saved_ai_config[512] = {0};
+    const char* old_ai_config = getenv("AI_CONFIG");
+    if (old_ai_config && old_ai_config[0]) {
+        snprintf(saved_ai_config, sizeof(saved_ai_config), "%s", old_ai_config);
+    }
+    unsetenv("AI_CONFIG");
+    setenv("HOME", user_home, 1);
+    assert(chdir(user_cwd) == 0);
+    char init_err[256] = {0};
+    assert(pico_local_runtime_init(NULL, init_err, sizeof(init_err)) == 0);
+    const char* selected_cfg = getenv("AI_CONFIG");
+    assert(selected_cfg != NULL && strstr(selected_cfg, "/.pico-agent/ai.json") != NULL);
+    pico_local_runtime_shutdown();
+    assert(chdir(old_cwd) == 0);
+    if (saved_home[0]) {
+        setenv("HOME", saved_home, 1);
+    } else {
+        unsetenv("HOME");
+    }
+    if (saved_ai_config[0]) {
+        setenv("AI_CONFIG", saved_ai_config, 1);
+    } else {
+        unsetenv("AI_CONFIG");
+    }
+
     /* Cleanup */
     char cmd[600];
-    snprintf(cmd, sizeof(cmd), "rm -rf %s %s", ws, sess_dir);
+    snprintf(cmd, sizeof(cmd), "rm -rf %s %s %s %s", ws, sess_dir, user_home, user_cwd);
     int ignored = system(cmd);
     (void)ignored;
 

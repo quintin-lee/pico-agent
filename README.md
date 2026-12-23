@@ -289,7 +289,7 @@ Linux desktop builds require WebKitGTK 4.1 and related development libraries (e.
 | `RSA_KEY_PATH` | Server | RSA private key path (auto-generated when unset) | — |
 | `CORS_ORIGIN` | Server | Comma-separated allowed CORS origins (empty = wildcard) | `*` |
 | `AI_CONFIG` | Server | Path to AI provider configuration file | `config/ai.json` |
-| `AI_API_KEY` | Server / CLI | Fallback API key when `config/ai.json` is empty or holds a placeholder | — |
+| `AI_API_KEY` | Server / CLI | Fallback API key when provider `api_key` is empty or holds a placeholder | — |
 | `AI_API_ENDPOINT` / `OPENAI_BASE_URL` | CLI / TUI | Endpoint override when using the default placeholder config | — |
 | `AI_MODEL` | CLI / TUI | Model override when using the default placeholder config | — |
 | `PICO_AGENT_HOME` | CLI / TUI | Home directory for `config.toml`/`config.json`, `auth.json`, `mcp.json`, `AGENTS.md`, `skills/`, `prompts/` | `~/.pico-agent` |
@@ -301,6 +301,7 @@ Linux desktop builds require WebKitGTK 4.1 and related development libraries (e.
 
 ### Configuration Files
 
+- `~/.pico-agent/ai.json` — user-level model provider configuration (CLI/TUI discovery order: `--config` > `AI_CONFIG` > `~/.pico-agent/ai.json` > `config/ai.json` > binary-adjacent config). Provider `api_key` accepts `${ENV_VAR}` references, e.g. `"api_key": "${GATEWAY_API_KEY}"`; an unset referenced variable fails instead of falling back to `AI_API_KEY`.
 - `config/ai.json` — model providers, default provider/model, context window size, system prompt, privacy mode, and optional Qdrant vector store settings.
 - `config/ai_tool_routing.sample.json` — sample tool routing rules.
 - `~/.pico-agent/` (or `$PICO_AGENT_HOME`) — local coding config (`config.toml` / `config.json`), credentials (`auth.json`), MCP definitions (`mcp.json`), global instructions (`AGENTS.md`), skills (`skills/`), prompt templates (`prompts/`), and sessions (`sessions/`).

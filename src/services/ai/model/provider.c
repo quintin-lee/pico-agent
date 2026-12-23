@@ -147,6 +147,34 @@ ai_model_test_provider(const ai_provider_t* provider, const char* model, char* o
     return 0;
 }
 
+static bool
+extract_env_ref_name(const char* value, char* out, size_t out_sz)
+{
+    if (!value || !out || out_sz < 2 || value[0] != '$' || value[1] != '{') {
+        return false;
+    }
+    const char* start = value + 2;
+    const char* end = strchr(start, '}');
+    if (!end || end == start || end[1] != '\0') {
+        return false;
+    }
+    size_t len = (size_t)(end - start);
+    if (len >= out_sz) {
+        return false;
+    }
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)start[i];
+        bool          alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+        bool          digit = (c >= '0' && c <= '9');
+        if (!(alpha || (i > 0 && digit))) {
+            return false;
+        }
+    }
+    memcpy(out, start, len);
+    out[len] = '\0';
+    return true;
+}
+
 int
 ai_provider_resolve_api_key(const ai_provider_t* provider, char* out_buf, size_t out_sz)
 {
@@ -159,6 +187,18 @@ ai_provider_resolve_api_key(const ai_provider_t* provider, char* out_buf, size_t
     }
     if (provider->api_key[0] != '\0' &&
         strcmp(provider->api_key, "REPLACE_WITH_YOUR_API_KEY") != 0) {
+        char env_name[128];
+        if (extract_env_ref_name(provider->api_key, env_name, sizeof(env_name))) {
+            const char* sec = config_secret_get(env_name, out_buf, out_sz);
+            if (sec && sec[0] != '\0') {
+                if (sec != out_buf) {
+                    snprintf(out_buf, out_sz, "%s", sec);
+                }
+                return 0;
+            }
+            explicit_bzero(out_buf, out_sz);
+            return -1;
+        }
         snprintf(out_buf, out_sz, "%s", provider->api_key);
         return (out_buf[0] != '\0') ? 0 : -1;
     }
