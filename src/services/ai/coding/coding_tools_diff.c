@@ -1,26 +1,4 @@
-/* coding_tools_diff.c — diff/patch engine extracted from coding_tools.c.
- *
- * Contains:
- *   - tbuf_t / tb_append / tb_append_n / tb_free   (dynamic string buffer)
- *   - line_vec_t / split_lines / lv_* / join_lines (line vectors)
- *   - buffer_looks_binary, strip_trailing_cr
- *   - simple unified-diff preview (coding_diff_generate_simple)
- *   - fuzzy line matching + hunk location
- *     (normalize_line_fuzzy, lines_equal_level, match_lines_at,
- *      find_anchor_line, find_hunk_position, coding_diff_apply_unified_internal)
- *   - coding_diff_replace_substring_internal
- *   - make_relative_display
- *   - File I/O helpers (should_skip_dir, read_entire_file,
- *     ensure_parent_dirs, write_file_atomic)
- *   - Codex multi-file patch types + executor (codex_file_op_t,
- *     coding_apply_codex_patch)
- *   - coding_run_apply_patch_verify
- *   - coding_rc_now_ms (monotonic-clock milliseconds)
- *
- * Public entry points are declared in coding_tools_diff.h;
- * coding_tools.c is the only translation unit that includes that header.
- */
-#include "services/ai/coding/coding_tools_diff.h"
+#include "services/ai/coding/coding_tools_diff_priv.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -29,13 +7,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai/tools/tool_helpers.h"
-
-#define DIFF_PREVIEW_MAX_BYTES 12288
 
 void
 tb_append_n(tbuf_t* b, const char* s, size_t n)
@@ -184,13 +161,8 @@ write_file_atomic(const char* path, const char* content, size_t len)
     return 0;
 }
 
-typedef struct {
-    char** lines;
-    size_t count;
-} line_vec_t;
-
-static void
-lv_free(line_vec_t* lv)
+void
+coding_diff_lv_free(coding_diff_line_vec_t* lv)
 {
     if (!lv) {
         return;
@@ -203,8 +175,8 @@ lv_free(line_vec_t* lv)
     lv->count = 0;
 }
 
-static bool
-lv_push(line_vec_t* lv, const char* s, size_t len)
+bool
+coding_diff_lv_push(coding_diff_line_vec_t* lv, const char* s, size_t len)
 {
     char** nl = (char**)realloc(lv->lines, sizeof(char*) * (lv->count + 1));
     if (!nl) {
@@ -223,10 +195,10 @@ lv_push(line_vec_t* lv, const char* s, size_t len)
     return true;
 }
 
-static line_vec_t
-split_lines(const char* text, bool* had_trailing_nl)
+coding_diff_line_vec_t
+coding_diff_split_lines(const char* text, bool* had_trailing_nl)
 {
-    line_vec_t lv = {0};
+    coding_diff_line_vec_t lv = {0};
     if (had_trailing_nl) {
         *had_trailing_nl = false;
     }
@@ -241,10 +213,10 @@ split_lines(const char* text, bool* had_trailing_nl)
     while (*p) {
         const char* nl = strchr(p, '\n');
         if (nl) {
-            lv_push(&lv, p, (size_t)(nl - p));
+            coding_diff_lv_push(&lv, p, (size_t)(nl - p));
             p = nl + 1;
         } else {
-            lv_push(&lv, p, strlen(p));
+            coding_diff_lv_push(&lv, p, strlen(p));
             break;
         }
     }
@@ -262,7 +234,7 @@ buffer_looks_binary(const char* buf, size_t len)
 }
 
 static void
-strip_trailing_cr(line_vec_t* lv)
+strip_trailing_cr(coding_diff_line_vec_t* lv)
 {
     if (!lv) {
         return;
@@ -277,7 +249,7 @@ strip_trailing_cr(line_vec_t* lv)
 }
 
 static char*
-join_lines_ex(const line_vec_t* lv, bool trailing_nl, bool use_crlf, size_t* out_len)
+join_lines_ex(const coding_diff_line_vec_t* lv, bool trailing_nl, bool use_crlf, size_t* out_len)
 {
     tbuf_t b = {0};
     for (size_t i = 0; i < lv->count; i++) {
@@ -296,8 +268,8 @@ join_lines_ex(const line_vec_t* lv, bool trailing_nl, bool use_crlf, size_t* out
     return b.data ? b.data : strdup("");
 }
 
-static char*
-join_lines(const line_vec_t* lv, bool trailing_nl, size_t* out_len)
+char*
+coding_diff_join_lines(const coding_diff_line_vec_t* lv, bool trailing_nl, size_t* out_len)
 {
     return join_lines_ex(lv, trailing_nl, false, out_len);
 }
@@ -309,8 +281,8 @@ coding_diff_generate_simple(const char* path,
                      int*        out_added,
                      int*        out_removed)
 {
-    line_vec_t ol = split_lines(old_text, NULL);
-    line_vec_t nl = split_lines(new_text, NULL);
+    coding_diff_line_vec_t ol = coding_diff_split_lines(old_text, NULL);
+    coding_diff_line_vec_t nl = coding_diff_split_lines(new_text, NULL);
     tbuf_t     diff = {0};
     char       hdr[PATH_MAX * 2 + 64];
     snprintf(hdr, sizeof(hdr), "--- a/%s\n+++ b/%s\n", path, path);
@@ -339,8 +311,8 @@ coding_diff_generate_simple(const char* path,
     }
 
     if (removed == 0 && added == 0) {
-        lv_free(&ol);
-        lv_free(&nl);
+        coding_diff_lv_free(&ol);
+        coding_diff_lv_free(&nl);
         free(diff.data);
         return strdup("");
     }
@@ -357,29 +329,29 @@ coding_diff_generate_simple(const char* path,
              (new_end + ctx_after) - ctx_start);
     tb_append(&diff, hunk);
 
-    for (size_t i = ctx_start; i < prefix && diff.len < DIFF_PREVIEW_MAX_BYTES; i++) {
+    for (size_t i = ctx_start; i < prefix && diff.len < CODING_DIFF_PREVIEW_MAX_BYTES; i++) {
         tb_append_n(&diff, " ", 1);
         tb_append(&diff, ol.lines[i]);
         tb_append_n(&diff, "\n", 1);
     }
-    for (size_t i = prefix; i < old_end && diff.len < DIFF_PREVIEW_MAX_BYTES; i++) {
+    for (size_t i = prefix; i < old_end && diff.len < CODING_DIFF_PREVIEW_MAX_BYTES; i++) {
         tb_append_n(&diff, "-", 1);
         tb_append(&diff, ol.lines[i]);
         tb_append_n(&diff, "\n", 1);
     }
-    for (size_t i = prefix; i < new_end && diff.len < DIFF_PREVIEW_MAX_BYTES; i++) {
+    for (size_t i = prefix; i < new_end && diff.len < CODING_DIFF_PREVIEW_MAX_BYTES; i++) {
         tb_append_n(&diff, "+", 1);
         tb_append(&diff, nl.lines[i]);
         tb_append_n(&diff, "\n", 1);
     }
-    for (size_t i = 0; i < ctx_after && diff.len < DIFF_PREVIEW_MAX_BYTES; i++) {
+    for (size_t i = 0; i < ctx_after && diff.len < CODING_DIFF_PREVIEW_MAX_BYTES; i++) {
         tb_append_n(&diff, " ", 1);
         tb_append(&diff, ol.lines[old_end + i]);
         tb_append_n(&diff, "\n", 1);
     }
 
-    lv_free(&ol);
-    lv_free(&nl);
+    coding_diff_lv_free(&ol);
+    coding_diff_lv_free(&nl);
     return diff.data ? diff.data : strdup("");
 }
 
@@ -453,7 +425,7 @@ lines_equal_level(const char* a, const char* b, int level)
 }
 
 static bool
-match_lines_at(const line_vec_t* orig, size_t at, const line_vec_t* expected, int level)
+match_lines_at(const coding_diff_line_vec_t* orig, size_t at, const coding_diff_line_vec_t* expected, int level)
 {
     if (at + expected->count > orig->count) {
         return false;
@@ -467,7 +439,7 @@ match_lines_at(const line_vec_t* orig, size_t at, const line_vec_t* expected, in
 }
 
 static bool
-find_anchor_line(const line_vec_t* orig, size_t min_idx, const char* anchor, size_t* out_idx)
+find_anchor_line(const coding_diff_line_vec_t* orig, size_t min_idx, const char* anchor, size_t* out_idx)
 {
     if (!orig || !anchor || !anchor[0] || min_idx >= orig->count) {
         return false;
@@ -494,11 +466,11 @@ find_anchor_line(const line_vec_t* orig, size_t min_idx, const char* anchor, siz
 }
 
 static bool
-find_hunk_position(const line_vec_t* orig,
+find_hunk_position(const coding_diff_line_vec_t* orig,
                    size_t            min_idx,
                    size_t            hint_idx,
                    bool              has_hint,
-                   const line_vec_t* expected,
+                   const coding_diff_line_vec_t* expected,
                    size_t*           out_pos)
 {
     if (expected->count == 0) {
@@ -560,9 +532,9 @@ coding_diff_apply_unified_internal(const char* old_text,
 {
     bool       had_crlf = (old_text && strstr(old_text, "\r\n") != NULL);
     bool       trailing_nl = false;
-    line_vec_t orig = split_lines(old_text, &trailing_nl);
-    line_vec_t out = {0};
-    line_vec_t pl = split_lines(patch, NULL);
+    coding_diff_line_vec_t orig = coding_diff_split_lines(old_text, &trailing_nl);
+    coding_diff_line_vec_t out = {0};
+    coding_diff_line_vec_t pl = coding_diff_split_lines(patch, NULL);
     strip_trailing_cr(&orig);
     strip_trailing_cr(&pl);
 
@@ -614,16 +586,16 @@ coding_diff_apply_unified_internal(const char* old_text,
             }
         } else {
             snprintf(err_buf, err_cap, "invalid hunk header: %.100s", line);
-            lv_free(&orig);
-            lv_free(&out);
-            lv_free(&pl);
+            coding_diff_lv_free(&orig);
+            coding_diff_lv_free(&out);
+            coding_diff_lv_free(&pl);
             return -1;
         }
 
         hunk_count++;
         pi++;
         size_t     hunk_start_pi = pi;
-        line_vec_t expected = {0};
+        coding_diff_line_vec_t expected = {0};
         while (pi < pl.count) {
             const char* hl = pl.lines[pi];
             if (strncmp(hl, "@@", 2) == 0 || strncmp(hl, "diff --git ", 11) == 0 ||
@@ -639,7 +611,7 @@ coding_diff_apply_unified_internal(const char* old_text,
                 continue;
             }
             if (hl[0] == ' ' || hl[0] == '-') {
-                lv_push(&expected, hl + 1, strlen(hl + 1));
+                coding_diff_lv_push(&expected, hl + 1, strlen(hl + 1));
             } else if (hl[0] == '+') {
                 /* insertion only */
             } else if (hl[0] == '\0' && pi + 1 == pl.count) {
@@ -659,16 +631,16 @@ coding_diff_apply_unified_internal(const char* old_text,
             } else {
                 snprintf(err_buf, err_cap, "patch context mismatch for hunk %d", hunk_count);
             }
-            lv_free(&expected);
-            lv_free(&orig);
-            lv_free(&out);
-            lv_free(&pl);
+            coding_diff_lv_free(&expected);
+            coding_diff_lv_free(&orig);
+            coding_diff_lv_free(&out);
+            coding_diff_lv_free(&pl);
             return -1;
         }
-        lv_free(&expected);
+        coding_diff_lv_free(&expected);
 
         while (orig_idx < target_idx) {
-            lv_push(&out, orig.lines[orig_idx], strlen(orig.lines[orig_idx]));
+            coding_diff_lv_push(&out, orig.lines[orig_idx], strlen(orig.lines[orig_idx]));
             orig_idx++;
         }
 
@@ -679,37 +651,37 @@ coding_diff_apply_unified_internal(const char* old_text,
             }
             if (hl[0] == ' ') {
                 if (orig_idx < orig.count) {
-                    lv_push(&out, orig.lines[orig_idx], strlen(orig.lines[orig_idx]));
+                    coding_diff_lv_push(&out, orig.lines[orig_idx], strlen(orig.lines[orig_idx]));
                 } else {
-                    lv_push(&out, hl + 1, strlen(hl + 1));
+                    coding_diff_lv_push(&out, hl + 1, strlen(hl + 1));
                 }
                 orig_idx++;
             } else if (hl[0] == '-') {
                 orig_idx++;
             } else if (hl[0] == '+') {
-                lv_push(&out, hl + 1, strlen(hl + 1));
+                coding_diff_lv_push(&out, hl + 1, strlen(hl + 1));
             }
         }
     }
 
     if (hunk_count == 0) {
         snprintf(err_buf, err_cap, "patch contains no @@ unified diff hunks");
-        lv_free(&orig);
-        lv_free(&out);
-        lv_free(&pl);
+        coding_diff_lv_free(&orig);
+        coding_diff_lv_free(&out);
+        coding_diff_lv_free(&pl);
         return -1;
     }
 
     while (orig_idx < orig.count) {
-        lv_push(&out, orig.lines[orig_idx], strlen(orig.lines[orig_idx]));
+        coding_diff_lv_push(&out, orig.lines[orig_idx], strlen(orig.lines[orig_idx]));
         orig_idx++;
     }
 
     bool keep_nl = trailing_nl || (out.count > 0 && strchr(patch, '\n') != NULL);
     *out_new_text = join_lines_ex(&out, keep_nl, had_crlf, out_new_len);
-    lv_free(&orig);
-    lv_free(&out);
-    lv_free(&pl);
+    coding_diff_lv_free(&orig);
+    coding_diff_lv_free(&out);
+    coding_diff_lv_free(&pl);
     return 0;
 }
 
@@ -773,458 +745,6 @@ make_relative_display(const char* workspace_root, const char* resolved)
     return resolved;
 }
 
-typedef enum {
-    CODEX_OP_ADD = 1,
-    CODEX_OP_DELETE = 2,
-    CODEX_OP_UPDATE = 3,
-} codex_op_kind_t;
-
-typedef struct {
-    codex_op_kind_t kind;
-    char*           path;
-    char*           move_to;
-    char            resolved[PATH_MAX];
-    char            move_resolved[PATH_MAX];
-    bool            has_move;
-    line_vec_t      body;
-    char*           orig_content;
-    char*           new_content;
-    size_t          new_len;
-    char*           diff;
-    int             added;
-    int             removed;
-    bool            failed;
-    char            error[512];
-} codex_file_op_t;
-
-void
-coding_run_apply_patch_verify(const ai_tool_context_t* ctx,
-                       const char*              verify_cmd,
-                       int                      timeout_ms,
-                       csilk_json_t*            res)
-{
-    if (!ctx || !verify_cmd || !verify_cmd[0] || !res) {
-        return;
-    }
-    if (timeout_ms <= 0) {
-        timeout_ms = 60000;
-    }
-    if (timeout_ms > 180000) {
-        timeout_ms = 180000;
-    }
-    bool allow_net = coding_sandbox_get_default_network_access();
-    int64_t t0 = coding_rc_now_ms();
-    coding_shell_result_t sres;
-    coding_shell_run_ex(ctx->workspace_root,
-                        (const char* const*)ctx->extra_writable_dirs,
-                        ctx->extra_writable_dir_count,
-                        NULL,
-                        verify_cmd,
-                        ctx->sandbox_mode,
-                        allow_net,
-                        timeout_ms,
-                        ctx->cancel_token,
-                        NULL,
-                        NULL,
-                        &sres);
-    int64_t dt = coding_rc_now_ms() - t0;
-    bool ok = (!sres.timed_out && !sres.cancelled && sres.exit_code == 0);
-    csilk_json_t* vo = csilk_json_object();
-    csilk_json_add_string(vo, "command", verify_cmd);
-    csilk_json_add_bool(vo, "ok", ok);
-    csilk_json_add_number(vo, "exit_code", (double)sres.exit_code);
-    csilk_json_add_bool(vo, "timed_out", sres.timed_out);
-    csilk_json_add_bool(vo, "cancelled", sres.cancelled);
-    csilk_json_add_number(vo, "duration_ms", (double)dt);
-    csilk_json_add_string(vo, "stdout", sres.stdout_buf ? sres.stdout_buf : "");
-    csilk_json_add_string(vo, "stderr", sres.stderr_buf ? sres.stderr_buf : "");
-    if (sres.log_path[0]) {
-        csilk_json_add_string(vo, "log_path", sres.log_path);
-    }
-    coding_shell_result_free(&sres);
-    csilk_json_add_object(res, "verify", vo);
-}
-
-static void
-codex_ops_free(codex_file_op_t* ops, size_t count)
-{
-    for (size_t i = 0; i < count; i++) {
-        free(ops[i].path);
-        free(ops[i].move_to);
-        lv_free(&ops[i].body);
-        free(ops[i].orig_content);
-        free(ops[i].new_content);
-        free(ops[i].diff);
-    }
-    free(ops);
-}
-
-char*
-coding_apply_codex_patch(const ai_tool_context_t* ctx,
-                  const char*              patch,
-                  bool                     dry_run,
-                  bool                     best_effort,
-                  const char*              verify_cmd,
-                  int                      verify_timeout_ms)
-{
-    bool       allow_git_write = (ctx->sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS);
-    line_vec_t pl = split_lines(patch, NULL);
-    size_t     pi = 0;
-
-    while (pi < pl.count && strcmp(pl.lines[pi], "*** Begin Patch") != 0) {
-        pi++;
-    }
-    if (pi >= pl.count) {
-        lv_free(&pl);
-        return ai_tool_json_error("missing *** Begin Patch marker", 0);
-    }
-    pi++;
-
-    codex_file_op_t* ops = NULL;
-    size_t           op_count = 0;
-    size_t           op_cap = 0;
-    bool             saw_end = false;
-    char             err_buf[512] = {0};
-
-    while (pi < pl.count) {
-        const char* line = pl.lines[pi];
-        if (strcmp(line, "*** End Patch") == 0) {
-            saw_end = true;
-            break;
-        }
-        codex_op_kind_t kind = 0;
-        const char*     fpath = NULL;
-        if (strncmp(line, "*** Add File: ", 14) == 0) {
-            kind = CODEX_OP_ADD;
-            fpath = line + 14;
-        } else if (strncmp(line, "*** Delete File: ", 17) == 0) {
-            kind = CODEX_OP_DELETE;
-            fpath = line + 17;
-        } else if (strncmp(line, "*** Update File: ", 17) == 0) {
-            kind = CODEX_OP_UPDATE;
-            fpath = line + 17;
-        } else {
-            pi++;
-            continue;
-        }
-        if (!fpath || !fpath[0]) {
-            snprintf(err_buf, sizeof(err_buf), "empty path in patch directive: %.120s", line);
-            lv_free(&pl);
-            codex_ops_free(ops, op_count);
-            return ai_tool_json_error(err_buf, 0);
-        }
-        if (op_count == op_cap) {
-            size_t           ncap = op_cap == 0 ? 4 : op_cap * 2;
-            codex_file_op_t* nops = (codex_file_op_t*)realloc(ops, ncap * sizeof(*ops));
-            if (!nops) {
-                lv_free(&pl);
-                codex_ops_free(ops, op_count);
-                return ai_tool_json_error("out of memory parsing patch", 0);
-            }
-            ops = nops;
-            op_cap = ncap;
-        }
-        codex_file_op_t* op = &ops[op_count++];
-        memset(op, 0, sizeof(*op));
-        op->kind = kind;
-        op->path = strdup(fpath);
-        pi++;
-
-        if (kind == CODEX_OP_UPDATE && pi < pl.count &&
-            strncmp(pl.lines[pi], "*** Move to: ", 13) == 0) {
-            const char* dst = pl.lines[pi] + 13;
-            if (dst[0]) {
-                op->move_to = strdup(dst);
-                op->has_move = true;
-            }
-            pi++;
-        }
-        while (pi < pl.count) {
-            const char* bl = pl.lines[pi];
-            if (strncmp(bl, "*** Add File: ", 14) == 0 ||
-                strncmp(bl, "*** Delete File: ", 17) == 0 ||
-                strncmp(bl, "*** Update File: ", 17) == 0 ||
-                strcmp(bl, "*** End Patch") == 0) {
-                break;
-            }
-            if (kind == CODEX_OP_ADD || kind == CODEX_OP_UPDATE) {
-                lv_push(&op->body, bl, strlen(bl));
-            }
-            pi++;
-        }
-    }
-    lv_free(&pl);
-
-    if (!saw_end) {
-        codex_ops_free(ops, op_count);
-        return ai_tool_json_error("missing *** End Patch marker", 0);
-    }
-    if (op_count == 0) {
-        codex_ops_free(ops, op_count);
-        return ai_tool_json_error("patch contains no file operations", 0);
-    }
-
-    /* Phase A: validate paths and compute new contents in memory before touching disk */
-    for (size_t i = 0; i < op_count; i++) {
-        codex_file_op_t* op = &ops[i];
-        err_buf[0] = '\0';
-        if (coding_resolve_path_ex(ctx->workspace_root,
-                                   (const char* const*)ctx->extra_writable_dirs,
-                                   ctx->extra_writable_dir_count,
-                                   op->path,
-                                   true,
-                                   false,
-                                   allow_git_write,
-                                   op->resolved,
-                                   sizeof(op->resolved),
-                                   err_buf,
-                                   sizeof(err_buf)) != 0) {
-            if (best_effort) {
-                op->failed = true;
-                snprintf(op->error, sizeof(op->error), "%s", err_buf[0] ? err_buf : "invalid write path");
-                continue;
-            }
-            codex_ops_free(ops, op_count);
-            return ai_tool_json_error(err_buf[0] ? err_buf : "invalid write path", 0);
-        }
-        if (op->has_move) {
-            if (coding_resolve_path_ex(ctx->workspace_root,
-                                       (const char* const*)ctx->extra_writable_dirs,
-                                       ctx->extra_writable_dir_count,
-                                       op->move_to,
-                                       true,
-                                       false,
-                                       allow_git_write,
-                                       op->move_resolved,
-                                       sizeof(op->move_resolved),
-                                       err_buf,
-                                       sizeof(err_buf)) != 0) {
-                if (best_effort) {
-                    op->failed = true;
-                    snprintf(op->error, sizeof(op->error), "%s", err_buf[0] ? err_buf : "invalid move target path");
-                    continue;
-                }
-                codex_ops_free(ops, op_count);
-                return ai_tool_json_error(err_buf[0] ? err_buf : "invalid move target path", 0);
-            }
-        }
-
-        const char* disp = make_relative_display(
-            ctx->workspace_root, op->has_move ? op->move_resolved : op->resolved);
-
-        if (op->kind == CODEX_OP_ADD) {
-            line_vec_t added_lines = {0};
-            for (size_t bi = 0; bi < op->body.count; bi++) {
-                const char* bl = op->body.lines[bi];
-                if (bl[0] == '+') {
-                    lv_push(&added_lines, bl + 1, strlen(bl + 1));
-                } else {
-                    lv_push(&added_lines, bl, strlen(bl));
-                }
-            }
-            op->orig_content = (access(op->resolved, F_OK) == 0)
-                                   ? read_entire_file(op->resolved, 8 * 1024 * 1024, NULL)
-                                   : strdup("");
-            if (!op->orig_content) {
-                op->orig_content = strdup("");
-            }
-            op->new_content = join_lines(&added_lines, added_lines.count > 0, &op->new_len);
-            lv_free(&added_lines);
-            op->diff = coding_diff_generate_simple(
-                disp, op->orig_content, op->new_content, &op->added, &op->removed);
-        } else if (op->kind == CODEX_OP_DELETE) {
-            if (access(op->resolved, F_OK) != 0) {
-                snprintf(err_buf, sizeof(err_buf), "delete target does not exist: %.200s", op->path);
-                if (best_effort) {
-                    op->failed = true;
-                    snprintf(op->error, sizeof(op->error), "%s", err_buf);
-                    continue;
-                }
-                codex_ops_free(ops, op_count);
-                return ai_tool_json_error(err_buf, 0);
-            }
-            op->orig_content = read_entire_file(op->resolved, 8 * 1024 * 1024, NULL);
-            if (!op->orig_content) {
-                snprintf(err_buf, sizeof(err_buf), "failed to read delete target: %.200s", op->path);
-                if (best_effort) {
-                    op->failed = true;
-                    snprintf(op->error, sizeof(op->error), "%s", err_buf);
-                    continue;
-                }
-                codex_ops_free(ops, op_count);
-                return ai_tool_json_error(err_buf, 0);
-            }
-            op->new_content = strdup("");
-            op->new_len = 0;
-            op->diff = coding_diff_generate_simple(disp, op->orig_content, "", &op->added, &op->removed);
-        } else if (op->kind == CODEX_OP_UPDATE) {
-            if (access(op->resolved, F_OK) != 0) {
-                snprintf(err_buf, sizeof(err_buf), "update target does not exist: %.200s", op->path);
-                if (best_effort) {
-                    op->failed = true;
-                    snprintf(op->error, sizeof(op->error), "%s", err_buf);
-                    continue;
-                }
-                codex_ops_free(ops, op_count);
-                return ai_tool_json_error(err_buf, 0);
-            }
-            size_t orig_len = 0;
-            op->orig_content = read_entire_file(op->resolved, 8 * 1024 * 1024, &orig_len);
-            if (!op->orig_content) {
-                snprintf(err_buf, sizeof(err_buf), "failed to read update target: %.200s", op->path);
-                if (best_effort) {
-                    op->failed = true;
-                    snprintf(op->error, sizeof(op->error), "%s", err_buf);
-                    continue;
-                }
-                codex_ops_free(ops, op_count);
-                return ai_tool_json_error(err_buf, 0);
-            }
-            if (buffer_looks_binary(op->orig_content, orig_len)) {
-                snprintf(err_buf, sizeof(err_buf), "binary file cannot be patched as text: %.200s", op->path);
-                if (best_effort) {
-                    op->failed = true;
-                    snprintf(op->error, sizeof(op->error), "%s", err_buf);
-                    continue;
-                }
-                codex_ops_free(ops, op_count);
-                return ai_tool_json_error(err_buf, 0);
-            }
-            char* body_text = join_lines(&op->body, op->body.count > 0, NULL);
-            int   prc = coding_diff_apply_unified_internal(op->orig_content,
-                                               body_text,
-                                               &op->new_content,
-                                               &op->new_len,
-                                               err_buf,
-                                               sizeof(err_buf));
-            free(body_text);
-            if (prc != 0) {
-                if (best_effort) {
-                    op->failed = true;
-                    snprintf(op->error, sizeof(op->error), "%s", err_buf[0] ? err_buf : "patch failed");
-                    continue;
-                }
-                char msg[600];
-                snprintf(msg,
-                         sizeof(msg),
-                         "%.180s: %.360s",
-                         op->path,
-                         err_buf[0] ? err_buf : "patch failed");
-                codex_ops_free(ops, op_count);
-                return ai_tool_json_error(msg, 0);
-            }
-            op->diff = coding_diff_generate_simple(
-                disp, op->orig_content, op->new_content, &op->added, &op->removed);
-        }
-    }
-
-    /* Phase B: commit validated operations (or report preview if dry_run) */
-    csilk_json_t* files_arr = csilk_json_array();
-    csilk_json_t* applied_arr = csilk_json_array();
-    csilk_json_t* failed_arr = csilk_json_array();
-    tbuf_t        all_diff = {0};
-    int           total_added = 0;
-    int           total_removed = 0;
-    int           applied_count = 0;
-    int           failed_count = 0;
-
-    for (size_t i = 0; i < op_count; i++) {
-        codex_file_op_t* op = &ops[i];
-        if (op->failed) {
-            csilk_json_t* fo = csilk_json_object();
-            csilk_json_add_string(fo, "path", op->path ? op->path : "");
-            csilk_json_add_string(fo, "error", op->error[0] ? op->error : "patch failed");
-            csilk_json_array_append(failed_arr, fo);
-            failed_count++;
-            continue;
-        }
-        const char* dest = op->has_move ? op->move_resolved : op->resolved;
-        const char* disp = make_relative_display(ctx->workspace_root, dest);
-        if (!dry_run) {
-            if (op->kind == CODEX_OP_DELETE) {
-                if (unlink(op->resolved) != 0) {
-                    snprintf(err_buf, sizeof(err_buf), "failed to delete file: %.200s", op->path);
-                    if (best_effort) {
-                        csilk_json_t* fo = csilk_json_object();
-                        csilk_json_add_string(fo, "path", disp);
-                        csilk_json_add_string(fo, "error", err_buf);
-                        csilk_json_array_append(failed_arr, fo);
-                        failed_count++;
-                        continue;
-                    }
-                    csilk_json_free(files_arr);
-                    csilk_json_free(applied_arr);
-                    csilk_json_free(failed_arr);
-                    free(all_diff.data);
-                    codex_ops_free(ops, op_count);
-                    return ai_tool_json_error(err_buf, 0);
-                }
-            } else {
-                if (ensure_parent_dirs(dest) != 0 ||
-                    write_file_atomic(dest, op->new_content, op->new_len) != 0) {
-                    snprintf(err_buf, sizeof(err_buf), "failed to write file: %.200s", disp);
-                    if (best_effort) {
-                        csilk_json_t* fo = csilk_json_object();
-                        csilk_json_add_string(fo, "path", disp);
-                        csilk_json_add_string(fo, "error", err_buf);
-                        csilk_json_array_append(failed_arr, fo);
-                        failed_count++;
-                        continue;
-                    }
-                    csilk_json_free(files_arr);
-                    csilk_json_free(applied_arr);
-                    csilk_json_free(failed_arr);
-                    free(all_diff.data);
-                    codex_ops_free(ops, op_count);
-                    return ai_tool_json_error(err_buf, 0);
-                }
-                if (op->has_move && strcmp(op->resolved, op->move_resolved) != 0) {
-                    (void)unlink(op->resolved);
-                }
-            }
-        }
-        csilk_json_array_append(files_arr, csilk_json_string_new(disp));
-        csilk_json_array_append(applied_arr, csilk_json_string_new(disp));
-        applied_count++;
-        total_added += op->added;
-        total_removed += op->removed;
-        if (op->diff && op->diff[0]) {
-            if (!dry_run && ctx->on_file_diff) {
-                ctx->on_file_diff(ctx->tool_call_id, disp, op->diff, ctx->callback_udata);
-            }
-            if (all_diff.len < DIFF_PREVIEW_MAX_BYTES) {
-                tb_append(&all_diff, op->diff);
-            }
-        }
-    }
-
-    codex_ops_free(ops, op_count);
-
-    csilk_json_t* res = csilk_json_object();
-    csilk_json_add_bool(res, "ok", failed_count == 0);
-    if (dry_run) {
-        csilk_json_add_bool(res, "dry_run", true);
-    }
-    if (best_effort) {
-        csilk_json_add_bool(res, "best_effort", true);
-    }
-    csilk_json_add_array(res, "files", files_arr);
-    csilk_json_add_array(res, "applied_files", applied_arr);
-    if (best_effort || failed_count > 0) {
-        csilk_json_add_array(res, "failed_files", failed_arr);
-    } else {
-        csilk_json_free(failed_arr);
-    }
-    csilk_json_add_number(res, "lines_added", (double)total_added);
-    csilk_json_add_number(res, "lines_removed", (double)total_removed);
-    csilk_json_add_string(res, "diff", all_diff.data ? all_diff.data : "");
-    free(all_diff.data);
-    if (!dry_run && verify_cmd && verify_cmd[0] && applied_count > 0 &&
-        !(ctx->cancel_token && *ctx->cancel_token)) {
-        coding_run_apply_patch_verify(ctx, verify_cmd, verify_timeout_ms, res);
-    }
-    return ai_tool_json_serialize_free(res);
-}
 
 int64_t
 coding_rc_now_ms(void)
