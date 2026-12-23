@@ -1,6 +1,7 @@
 #pragma once
 
 #include <limits.h>
+#include <stdbool.h>
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -10,6 +11,10 @@ extern "C" {
 typedef struct {
     char name[128];
     char description[512];
+    char display_name[128];
+    char short_description[256];
+    char default_prompt[512];
+    bool allow_implicit_invocation;
     char path[PATH_MAX];
     char source[32]; /* "workspace" or "user" */
 } coding_skill_meta_t;

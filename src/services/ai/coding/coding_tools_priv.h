@@ -31,6 +31,7 @@ char* coding_tool_exec_resume_agent(const ai_tool_t* tool, const ai_tool_context
 char* coding_tool_exec_spawn_agents_on_csv(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);
 char* coding_tool_exec_request_user_input(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);
 char* coding_tool_exec_list_mcp_resources(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);
+char* coding_tool_exec_list_mcp_resource_templates(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);
 char* coding_tool_exec_read_mcp_resource(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);
 char* coding_tool_exec_file_outline(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);
 char* coding_tool_exec_save_memory(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);

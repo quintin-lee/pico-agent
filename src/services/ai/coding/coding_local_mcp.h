@@ -199,6 +199,14 @@ char* coding_local_mcp_list_resources(const char* workspace_root,
                                       size_t      err_cap);
 
 /**
+ * @brief List MCP resource templates across all enabled local MCP servers (or one filtered server).
+ */
+char* coding_local_mcp_list_resource_templates(const char* workspace_root,
+                                               const char* server_filter,
+                                               char*       err_buf,
+                                               size_t      err_cap);
+
+/**
  * @brief Read a single MCP resource URI from a named local MCP server.
  */
 char* coding_local_mcp_read_resource(const char* workspace_root,

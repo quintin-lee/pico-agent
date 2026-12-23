@@ -199,6 +199,10 @@ app_srv_handle_skills_list(app_server_t* srv, const csilk_json_t* id_node)
         csilk_json_t* o = csilk_json_object();
         csilk_json_add_string(o, "name", items[i].name);
         csilk_json_add_string(o, "description", items[i].description);
+        csilk_json_add_string(o, "display_name", items[i].display_name);
+        csilk_json_add_string(o, "short_description", items[i].short_description);
+        csilk_json_add_string(o, "default_prompt", items[i].default_prompt);
+        csilk_json_add_bool(o, "allow_implicit_invocation", items[i].allow_implicit_invocation);
         csilk_json_add_string(o, "source", items[i].source);
         csilk_json_add_string(o, "path", items[i].path);
         csilk_json_array_append(arr, o);

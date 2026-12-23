@@ -104,6 +104,8 @@ char* mf_mcp_client_request(mf_mcp_client_t*    c,
 
 char* mf_mcp_client_list_resources(mf_mcp_client_t* c, char* out_err, size_t err_sz);
 
+char* mf_mcp_client_list_resource_templates(mf_mcp_client_t* c, char* out_err, size_t err_sz);
+
 char* mf_mcp_client_read_resource(mf_mcp_client_t* c,
                                   const char*      uri,
                                   char*            out_err,

@@ -213,7 +213,7 @@ pico_local_runtime_shutdown(void)
 void
 coding_cli_print_exec_usage(void)
 {
-    printf("Usage: pico-agent exec [resume --last|<id>] [options] <prompt>\n"
+    printf("Usage: pico-agent exec [resume --last|<id> | review ...] [options] <prompt>\n"
            "Options:\n"
            "  -C, --cd, --cwd <dir>  Workspace directory (default: .)\n"
            "  --add-dir <dir>        Add extra writable directory (repeatable)\n"

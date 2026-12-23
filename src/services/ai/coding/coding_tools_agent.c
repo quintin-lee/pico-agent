@@ -762,6 +762,22 @@ coding_tool_exec_list_mcp_resources(const ai_tool_t*         tool,
 }
 
 char*
+coding_tool_exec_list_mcp_resource_templates(const ai_tool_t*         tool,
+                                             const ai_tool_context_t* ctx,
+                                             const csilk_json_t*      args)
+{
+    (void)tool;
+    const char* server = args ? csilk_json_get_string(args, "server") : NULL;
+    char        err_buf[256] = {0};
+    char*       res = coding_local_mcp_list_resource_templates(
+        ctx ? ctx->workspace_root : NULL, server, err_buf, sizeof(err_buf));
+    if (!res) {
+        return ai_tool_json_error(err_buf[0] ? err_buf : "failed to list MCP resource templates", 0);
+    }
+    return res;
+}
+
+char*
 coding_tool_exec_read_mcp_resource(const ai_tool_t*         tool,
                        const ai_tool_context_t* ctx,
                        const csilk_json_t*      args)

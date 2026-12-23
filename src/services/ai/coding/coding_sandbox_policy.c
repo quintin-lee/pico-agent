@@ -100,6 +100,7 @@ coding_exec_policy_evaluate(const char*                  tool_name,
         strcmp(tool_name, "close_agent") == 0 ||
         strcmp(tool_name, "request_user_input") == 0 ||
         strcmp(tool_name, "list_mcp_resources") == 0 ||
+        strcmp(tool_name, "list_mcp_resource_templates") == 0 ||
         strcmp(tool_name, "read_mcp_resource") == 0) {
         out->is_safe_readonly = true;
         return;

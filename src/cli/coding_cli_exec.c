@@ -301,6 +301,9 @@ pico_cli_validate_json_schema(const char*         text,
 int
 pico_cli_run_exec(int argc, char** argv)
 {
+    if (argc > 0 && strcmp(argv[0], "review") == 0) {
+        return pico_cli_run_review(argc - 1, argv + 1);
+    }
     bool is_exec_resume = false;
     if (argc > 0 && strcmp(argv[0], "resume") == 0) {
         is_exec_resume = true;

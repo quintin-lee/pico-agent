@@ -62,6 +62,7 @@ ai_tool_coding_is_coding_tool(const char* tool_name)
            strcmp(tool_name, "update_plan") == 0 ||
            strcmp(tool_name, "request_user_input") == 0 ||
            strcmp(tool_name, "list_mcp_resources") == 0 ||
+           strcmp(tool_name, "list_mcp_resource_templates") == 0 ||
            strcmp(tool_name, "read_mcp_resource") == 0 ||
            strcmp(tool_name, "save_memory") == 0 ||
            strcmp(tool_name, "list_memories") == 0 ||
@@ -795,6 +796,22 @@ ai_tool_coding_register_all(void)
             .is_coding_tool = true,
             .parallel_safe = true,
             .execute = coding_tool_exec_list_mcp_resources,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "server", "string", "Optional local MCP server name filter");
+        ai_tool_t t = {
+            .name = "list_mcp_resource_templates",
+            .description = "List URI resource templates exposed by enabled local MCP servers.",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_READ_ONLY,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = true,
+            .execute = coding_tool_exec_list_mcp_resource_templates,
         };
         ai_tool_register(&t);
     }

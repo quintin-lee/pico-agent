@@ -100,12 +100,97 @@ read_file_capped(const char* path, size_t max_bytes)
 }
 
 static void
+strip_yaml_comment_inplace(char* s)
+{
+    if (!s) {
+        return;
+    }
+    char quote = '\0';
+    for (char* p = s; *p; p++) {
+        if (quote) {
+            if (*p == '\\' && p[1] && quote == '"') {
+                p++;
+                continue;
+            }
+            if (*p == quote) {
+                quote = '\0';
+            }
+        } else if (*p == '"' || *p == '\'') {
+            quote = *p;
+        } else if (*p == '#' && (p == s || isspace((unsigned char)p[-1]))) {
+            *p = '\0';
+            break;
+        }
+    }
+}
+
+static void
+parse_skill_openai_yaml(const char* skill_dir, coding_skill_meta_t* meta)
+{
+    if (!skill_dir || !skill_dir[0] || !meta) {
+        return;
+    }
+    char ypath[PATH_MAX];
+    if (snprintf(ypath, sizeof(ypath), "%s/agents/openai.yaml", skill_dir) >= (int)sizeof(ypath)) {
+        return;
+    }
+    char* content = read_file_capped(ypath, 16384);
+    if (!content) {
+        return;
+    }
+    char* p = content;
+    while (p && *p) {
+        char* nl = strchr(p, '\n');
+        if (nl) {
+            *nl = '\0';
+        }
+        size_t llen = strlen(p);
+        if (llen > 0 && p[llen - 1] == '\r') {
+            p[--llen] = '\0';
+        }
+        strip_yaml_comment_inplace(p);
+        char* line = p;
+        while (*line && isspace((unsigned char)*line)) {
+            line++;
+        }
+        if (strncmp(line, "display_name:", 13) == 0) {
+            char* val = trim_inplace(line + 13);
+            if (val[0]) {
+                snprintf(meta->display_name, sizeof(meta->display_name), "%.127s", val);
+            }
+        } else if (strncmp(line, "short_description:", 18) == 0) {
+            char* val = trim_inplace(line + 18);
+            if (val[0]) {
+                snprintf(meta->short_description, sizeof(meta->short_description), "%.255s", val);
+            }
+        } else if (strncmp(line, "default_prompt:", 15) == 0) {
+            char* val = trim_inplace(line + 15);
+            if (val[0]) {
+                snprintf(meta->default_prompt, sizeof(meta->default_prompt), "%.511s", val);
+            }
+        } else if (strncmp(line, "allow_implicit_invocation:", 26) == 0) {
+            char* val = trim_inplace(line + 26);
+            if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 ||
+                strcasecmp(val, "no") == 0) {
+                meta->allow_implicit_invocation = false;
+            } else if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 ||
+                       strcasecmp(val, "yes") == 0) {
+                meta->allow_implicit_invocation = true;
+            }
+        }
+        p = nl ? (nl + 1) : NULL;
+    }
+    free(content);
+}
+
+static void
 parse_skill_frontmatter(const char*          content,
                         const char*          dir_name,
                         coding_skill_meta_t* meta)
 {
     snprintf(meta->name, sizeof(meta->name), "%.127s", dir_name ? dir_name : "");
     meta->description[0] = '\0';
+    meta->allow_implicit_invocation = true;
     if (!content || !content[0]) {
         return;
     }
@@ -220,6 +305,11 @@ scan_skills_dir(const char*          base_dir,
         free(content);
         if (!meta.name[0] || skill_name_exists(out, *count, meta.name)) {
             continue;
+        }
+        char skill_dir[PATH_MAX];
+        if (snprintf(skill_dir, sizeof(skill_dir), "%s/%s", base_dir, ent->d_name) <
+            (int)sizeof(skill_dir)) {
+            parse_skill_openai_yaml(skill_dir, &meta);
         }
         snprintf(meta.path, sizeof(meta.path), "%s", skill_md);
         snprintf(meta.source, sizeof(meta.source), "%s", source ? source : "user");
@@ -428,21 +518,31 @@ coding_skills_build_l1_prompt(const char* workspace_root)
         return NULL;
     }
     sk_buf_t sb = {0};
-    sk_buf_append(&sb,
-                  "\n\n[AVAILABLE LOCAL SKILLS]\n"
-                  "When a task matches any skill below (or the user mentions `$skill-name`), "
-                  "call `use_skill` with `skill_name` to load its full instructions:\n");
+    size_t   emitted = 0;
     for (size_t i = 0; i < n; i++) {
+        if (!items[i].allow_implicit_invocation) {
+            continue;
+        }
+        if (emitted == 0) {
+            sk_buf_append(&sb,
+                          "\n\n[AVAILABLE LOCAL SKILLS]\n"
+                          "When a task matches any skill below (or the user mentions `$skill-name`), "
+                          "call `use_skill` with `skill_name` to load its full instructions:\n");
+        }
+        const char* desc = items[i].short_description[0]
+                               ? items[i].short_description
+                               : (items[i].description[0] ? items[i].description : "Local SKILL.md");
         char line[768];
         snprintf(line,
                  sizeof(line),
                  "- %.127s [%.31s]: %.511s\n",
                  items[i].name,
                  items[i].source,
-                 items[i].description[0] ? items[i].description : "Local SKILL.md");
+                 desc);
         sk_buf_append(&sb, line);
+        emitted++;
     }
-    return sb.data;
+    return emitted > 0 ? sb.data : NULL;
 }
 
 static bool

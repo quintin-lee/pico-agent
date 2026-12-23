@@ -13,6 +13,12 @@ tui_handle_slash_runtime(tui_app_t* app, const char* line)
     if (!app || !line) {
         return false;
     }
+    if (strcmp(line, "/clean") == 0) {
+        coding_bg_proc_stop_all();
+        coding_subagent_close("all", NULL, 0);
+        tui_add_system_msg(app, "Stopped all background processes and closed all subagents.");
+        return true;
+    }
     if (strcmp(line, "/ps") == 0 || strncmp(line, "/ps ", 4) == 0) {
         if (strncmp(line, "/ps stop ", 9) == 0) {
             const char* target = line + 9;

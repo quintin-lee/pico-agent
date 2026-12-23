@@ -61,7 +61,7 @@ init_builtin_defs(coding_subagent_def_t* builtins, size_t* out_count)
     builtins[n].max_turns = CODING_SUBAGENT_DEFAULT_MAX_TURNS;
     snprintf(builtins[n].tools,
              sizeof(builtins[n].tools),
-             "read_file,list_dir,find_files,search_files,file_outline,view_image,list_mcp_resources,read_mcp_resource");
+             "read_file,list_dir,find_files,search_files,file_outline,view_image,list_mcp_resources,list_mcp_resource_templates,read_mcp_resource");
     snprintf(builtins[n].system_prompt,
              sizeof(builtins[n].system_prompt),
              "Explorer subagent (read-only): quickly map relevant files, symbols, call paths, and concrete line numbers. Do not edit files.");
@@ -85,7 +85,7 @@ init_builtin_defs(coding_subagent_def_t* builtins, size_t* out_count)
     builtins[n].max_turns = CODING_SUBAGENT_DEFAULT_MAX_TURNS;
     snprintf(builtins[n].tools,
              sizeof(builtins[n].tools),
-             "read_file,list_dir,find_files,search_files,file_outline,shell_exec,shell_command,exec_command,write_stdin,run_checks,list_mcp_resources,read_mcp_resource");
+             "read_file,list_dir,find_files,search_files,file_outline,shell_exec,shell_command,exec_command,write_stdin,run_checks,list_mcp_resources,list_mcp_resource_templates,read_mcp_resource");
     snprintf(builtins[n].system_prompt,
              sizeof(builtins[n].system_prompt),
              "Reviewer subagent (read-only): inspect code and diff for bugs, security risks, edge cases, and regressions. Report findings ordered by severity with file:line references.");

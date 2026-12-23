@@ -117,13 +117,13 @@ tui_handle_slash_ops(tui_app_t* app, const char* line)
         tui_modal_open_prompts(app);
         return true;
     }
-    if (strncmp(line, "/rename ", 8) == 0) {
-        const char* title = line + 8;
+    if (strncmp(line, "/rename ", 8) == 0 || strncmp(line, "/title ", 7) == 0) {
+        const char* title = (strncmp(line, "/title ", 7) == 0) ? (line + 7) : (line + 8);
         while (*title == ' ') {
             title++;
         }
         if (!title[0]) {
-            tui_add_error_msg(app, "Usage: /rename <title>");
+            tui_add_error_msg(app, "Usage: /rename <title> (or /title <title>)");
             return true;
         }
         char msg[192];
