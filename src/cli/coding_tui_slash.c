@@ -189,6 +189,9 @@ tui_handle_slash(tui_app_t* app, const char* line)
         app->has_active_asst = false;
         app->has_active_think = false;
         app->active_plan_summary[0] = '\0';
+        app->turn_plan_active = false;
+        app->has_running_subagents = false;
+        app->turn_ignored_sa_count = 0;
         csilk_json_free(app->history);
         app->history = csilk_json_array();
         ai_approval_session_cache_clear(&app->approval_cache);

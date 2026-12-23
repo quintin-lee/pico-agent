@@ -331,7 +331,7 @@ pico_tui_run(const pico_tui_options_t* opts)
                 tui_process_in_buf(&app, true);
             }
             pthread_mutex_lock(&app.state_lock);
-            if (app.turn_running) {
+            if (app.turn_running || app.has_running_subagents) {
                 app.spinner_idx = (app.spinner_idx + 1) % 10;
                 app.dirty = true;
             }

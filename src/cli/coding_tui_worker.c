@@ -415,6 +415,9 @@ tui_turn_worker(void* arg)
     app->has_active_asst = false;
     app->has_active_think = false;
     app->active_plan_summary[0] = '\0';
+    if (!app->has_running_subagents) {
+        app->turn_plan_active = false;
+    }
     app->dirty = true;
     pthread_mutex_unlock(&app->state_lock);
 
@@ -642,10 +645,23 @@ void
 tui_start_turn(tui_app_t* app, const char* prompt)
 {
     tui_join_previous_worker(app);
+    /* Snapshot subagents before locking state_lock to preserve lock ordering */
+    coding_subagent_info_t pre_sa[CODING_SUBAGENT_MAX_SLOTS];
+    size_t                 pre_sa_n = coding_subagent_list(pre_sa, CODING_SUBAGENT_MAX_SLOTS);
     pthread_mutex_lock(&app->state_lock);
     if (app->turn_running) {
         pthread_mutex_unlock(&app->state_lock);
         return;
+    }
+    app->turn_plan_active = false;
+    app->turn_ignored_sa_count = 0;
+    for (size_t si = 0; si < pre_sa_n && app->turn_ignored_sa_count < CODING_SUBAGENT_MAX_SLOTS; si++) {
+        if (pre_sa[si].status != CODING_SUBAGENT_RUNNING && pre_sa[si].agent_id[0]) {
+            size_t id_len = strnlen(pre_sa[si].agent_id, sizeof(app->turn_ignored_sa_ids[0]) - 1);
+            memcpy(app->turn_ignored_sa_ids[app->turn_ignored_sa_count], pre_sa[si].agent_id, id_len);
+            app->turn_ignored_sa_ids[app->turn_ignored_sa_count][id_len] = '\0';
+            app->turn_ignored_sa_count++;
+        }
     }
     sb_clear(&app->active_prompt);
     sb_append(&app->active_prompt, prompt);

@@ -831,6 +831,67 @@ def start_mock_server(state: MockLLMState) -> tuple[ThreadingHTTPServer, str]:
                 emit(b"data: [DONE]\n\n")
                 return
 
+            if scenario == "pinned_plan_subagent_dock":
+                all_user = " ".join(
+                    (m.get("content") or "")
+                    for m in msgs
+                    if m.get("role") == "user"
+                )
+                if "DOCK_CHILD_WORK" in all_user:
+                    time.sleep(0.45)
+                    emit(make_sse_chunk({"content": "DOCK_CHILD_DONE"}))
+                    emit(make_sse_chunk({}, finish="stop", usage={"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10}))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                if len(tool_msgs) == 0:
+                    plan_args = json.dumps({
+                        "explanation": "Dock tracking",
+                        "plan": [
+                            {"step": "Init scan", "status": "completed"},
+                            {"step": "Run explorer", "status": "in_progress"},
+                            {"step": "Summarize", "status": "pending"},
+                        ],
+                    })
+                    sa_args = json.dumps({"task": "DOCK_CHILD_WORK", "role": "explorer", "background": True})
+                    emit(make_sse_chunk({
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_dock_plan_1",
+                                "type": "function",
+                                "function": {"name": "update_plan", "arguments": plan_args},
+                            },
+                            {
+                                "index": 1,
+                                "id": "call_dock_sa_1",
+                                "type": "function",
+                                "function": {"name": "spawn_agent", "arguments": sa_args},
+                            },
+                        ]
+                    }))
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                if len(tool_msgs) == 2:
+                    emit(make_sse_chunk({
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_dock_wait_1",
+                            "type": "function",
+                            "function": {
+                                "name": "wait_agent",
+                                "arguments": json.dumps({"wait_all": True, "timeout_ms": 5000}),
+                            },
+                        }]
+                    }))
+                    emit(make_sse_chunk({}, finish="tool_calls"))
+                    emit(b"data: [DONE]\n\n")
+                    return
+                emit(make_sse_chunk({"content": "PINNED_DOCK_TASK_COMPLETE"}))
+                emit(make_sse_chunk({}, finish="stop", usage={"prompt_tokens": 8, "completion_tokens": 8, "total_tokens": 16}))
+                emit(b"data: [DONE]\n\n")
+                return
+
             if scenario == "scroll_long_output":
                 if not tool_msgs:
                     cmd = "python3 -c \"print('\\n'.join(f'TOOL_LINE_{i:03d}' for i in range(1, 61)))\""
@@ -1726,6 +1787,32 @@ def main() -> int:
             rc24, _ = s.close_wait()
             assert rc24 == 0
             print("[PASS] 24. /agents defs, spawn_agent + wait_agent, and /agents list")
+
+            # ----------------------------------------------------------------
+            # 25. Pinned Plan + Subagent dock above status bar while active, hidden when done
+            # ----------------------------------------------------------------
+            state.set_scenario("pinned_plan_subagent_dock")
+            s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env, rows=24, cols=80)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            p25 = s.mark()
+            s.write(b"run plan with subagent dock\r")
+            s.wait_for("PINNED_DOCK_TASK_COMPLETE", timeout=15, start_pos=p25)
+            s.wait_for("● AUTO", timeout=5, start_pos=p25)
+            raw25 = s.raw.decode("utf-8", errors="replace")
+            plain25 = strip_ansi(raw25)
+            assert "Plan (1/3)" in plain25, "Pinned Plan dock header missing during run"
+            assert "Subagents (" in plain25, "Pinned Subagent dock header missing during run"
+            check_sync_frames(raw25, 24, 80)
+            frames25 = re.findall(r"\x1b\[\?2026h(.*?)\x1b\[\?2026l", raw25, flags=re.S)
+            assert frames25, "Expected synchronized frames in scenario 25"
+            last_plain25 = strip_ansi(frames25[-1])
+            assert "├─ Subagents" not in last_plain25 and "╭─ Subagents" not in last_plain25, (
+                f"Subagent dock should hide after task finishes:\n{last_plain25[-800:]!r}"
+            )
+            s.write(b"/exit\r")
+            rc25, _ = s.close_wait()
+            assert rc25 == 0
+            print("[PASS] 25. Pinned Plan + Subagent dock shown while active and hidden when done")
 
         print("ALL E2E PTY + MOCK-LLM TUI TESTS PASSED.")
         return 0

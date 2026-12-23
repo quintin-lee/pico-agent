@@ -138,6 +138,10 @@ tui_render_frame(tui_app_t* app)
 {
     static const char* const k_spin[] = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"};
 
+    /* Snapshot subagents before locking state_lock to preserve lock ordering */
+    coding_subagent_info_t sa_infos[CODING_SUBAGENT_MAX_SLOTS];
+    size_t                 sa_count = coding_subagent_list(sa_infos, CODING_SUBAGENT_MAX_SLOTS);
+
     pthread_mutex_lock(&app->state_lock);
     int                   rows = app->rows > 0 ? (app->rows < 4 ? 4 : app->rows) : 24;
     int                   cols = app->cols > 0 ? (app->cols < 16 ? 16 : app->cols) : 80;
@@ -319,7 +323,51 @@ tui_render_frame(tui_app_t* app)
             hint_vis = 0;
         }
     }
-    int view_rows = rem_for_view_and_overlays - ap_vis - hint_vis;
+
+    /* Pinned Plan + Subagent dock above working status bar */
+    vlines_t dock_lines = {0};
+    bool     dock_shows_plan = false;
+    bool     has_running_sa = false;
+    int      dock_vis = 0;
+    if (!ap_pending && !ui_pending && app->modal_kind == MODAL_NONE &&
+        pkind == POPUP_NONE && ap_vis == 0 && hint_vis == 0) {
+        int rem_vd = rem_for_view_and_overlays;
+        int min_view_for_dock = (rem_vd >= 10) ? 6 : (rem_vd >= 5 ? 3 : 2);
+        int max_dock = rem_vd - min_view_for_dock;
+        int cap_dock = (rem_vd >= 16) ? 11 : (rem_vd / 2);
+        if (max_dock > cap_dock) {
+            max_dock = cap_dock;
+        }
+        if (max_dock < 0) {
+            max_dock = 0;
+        }
+        tui_render_build_dock_lines_locked(app,
+                                           sa_infos,
+                                           sa_count,
+                                           &dock_lines,
+                                           cols,
+                                           max_dock,
+                                           spin,
+                                           &dock_shows_plan,
+                                           &has_running_sa);
+        dock_vis = (int)dock_lines.count;
+        if (dock_vis > max_dock) {
+            dock_vis = max_dock;
+        }
+    } else {
+        for (size_t si = 0; si < sa_count; si++) {
+            if (sa_infos[si].status == CODING_SUBAGENT_RUNNING) {
+                has_running_sa = true;
+                break;
+            }
+        }
+    }
+    app->has_running_subagents = has_running_sa;
+    if (!running && !has_running_sa) {
+        app->turn_plan_active = false;
+    }
+
+    int view_rows = rem_for_view_and_overlays - ap_vis - hint_vis - dock_vis;
     if (view_rows < 0) {
         view_rows = 0;
     }
@@ -474,6 +522,12 @@ tui_render_frame(tui_app_t* app)
         }
     }
 
+    /* Pinned Plan + Subagent dock rows directly above working status bar */
+    for (int i = 0; i < dock_vis && cur_row <= rows; i++) {
+        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
+        sb_append(&frame, dock_lines.items[i].text ? dock_lines.items[i].text : "");
+    }
+
     /* Live working status row above composer */
     if (status_vis && cur_row <= rows) {
         sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
@@ -482,7 +536,7 @@ tui_render_frame(tui_app_t* app)
             elapsed = 0;
         }
         char sline[320];
-        if (app->active_plan_summary[0]) {
+        if (!dock_shows_plan && app->active_plan_summary[0]) {
             snprintf(sline,
                      sizeof(sline),
                      "  %s %s · %.96s (%lds · esc to interrupt)",
@@ -684,4 +738,5 @@ tui_render_frame(tui_app_t* app)
     sb_free(&frame);
     vl_free(&vl);
     vl_free(&ap_lines);
+    vl_free(&dock_lines);
 }

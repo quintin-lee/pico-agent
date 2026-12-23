@@ -1,6 +1,7 @@
 #include "cli/coding_cli.h"
 #include "cli/coding_config.h"
 #include "cli/coding_session.h"
+#include "cli/coding_tui_priv.h"
 #include "services/ai/model/provider.h"
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/tools/registry.h"
@@ -595,6 +596,98 @@ main(void)
         setenv("AI_CONFIG", saved_ai_config, 1);
     } else {
         unsetenv("AI_CONFIG");
+    }
+
+    /* 14. Pinned Plan + Subagent dock renderer */
+    {
+        tui_app_t* dapp = (tui_app_t*)calloc(1, sizeof(tui_app_t));
+        assert(dapp != NULL);
+        dapp->turn_running = true;
+        dapp->turn_plan_active = true;
+        snprintf(dapp->active_plan_json,
+                 sizeof(dapp->active_plan_json),
+                 "{\"explanation\":\"Analyze repo\",\"plan\":["
+                 "{\"step\":\"Read layout\",\"status\":\"completed\"},"
+                 "{\"step\":\"Explore backend\",\"status\":\"in_progress\"},"
+                 "{\"step\":\"Explore frontend\",\"status\":\"pending\"},"
+                 "{\"step\":\"Write report\",\"status\":\"pending\"}]}");
+
+        coding_subagent_info_t sa[5];
+        memset(sa, 0, sizeof(sa));
+        snprintf(sa[0].agent_id, sizeof(sa[0].agent_id), "sa-1");
+        snprintf(sa[0].role, sizeof(sa[0].role), "explorer");
+        snprintf(sa[0].current_tool, sizeof(sa[0].current_tool), "read_file");
+        sa[0].status = CODING_SUBAGENT_RUNNING;
+        sa[0].tool_calls_count = 2;
+        snprintf(sa[1].agent_id, sizeof(sa[1].agent_id), "sa-2");
+        snprintf(sa[1].role, sizeof(sa[1].role), "explorer");
+        sa[1].status = CODING_SUBAGENT_RUNNING;
+        snprintf(sa[2].agent_id, sizeof(sa[2].agent_id), "sa-3");
+        snprintf(sa[2].role, sizeof(sa[2].role), "explorer");
+        sa[2].status = CODING_SUBAGENT_RUNNING;
+        snprintf(sa[3].agent_id, sizeof(sa[3].agent_id), "sa-4");
+        snprintf(sa[3].role, sizeof(sa[3].role), "explorer");
+        sa[3].status = CODING_SUBAGENT_COMPLETED;
+        /* Prior-turn finished subagent should be ignored */
+        snprintf(sa[4].agent_id, sizeof(sa[4].agent_id), "sa-old");
+        snprintf(sa[4].role, sizeof(sa[4].role), "worker");
+        sa[4].status = CODING_SUBAGENT_COMPLETED;
+        snprintf(dapp->turn_ignored_sa_ids[0], sizeof(dapp->turn_ignored_sa_ids[0]), "sa-old");
+        dapp->turn_ignored_sa_count = 1;
+
+        vlines_t dl = {0};
+        bool     shows_plan = false;
+        bool     has_run = false;
+        tui_render_build_dock_lines_locked(dapp, sa, 5, &dl, 80, 12, 0, &shows_plan, &has_run);
+        assert(shows_plan && has_run);
+        assert(dl.count >= 6 && dl.count <= 12);
+        bool saw_plan = false;
+        bool saw_sa = false;
+        bool saw_bot = false;
+        bool saw_old = false;
+        for (size_t i = 0; i < dl.count; i++) {
+            if (strstr(dl.items[i].text, "Plan (1/4)") != NULL) {
+                saw_plan = true;
+            }
+            if (strstr(dl.items[i].text, "Subagents (3 running · 1 done)") != NULL) {
+                saw_sa = true;
+            }
+            if (strstr(dl.items[i].text, "╰─") != NULL) {
+                saw_bot = true;
+            }
+            if (strstr(dl.items[i].text, "sa-old") != NULL) {
+                saw_old = true;
+            }
+        }
+        assert(saw_plan && saw_sa && saw_bot && !saw_old);
+        vl_free(&dl);
+
+        /* Compact 2-row fallback */
+        shows_plan = false;
+        has_run = false;
+        tui_render_build_dock_lines_locked(dapp, sa, 5, &dl, 80, 2, 1, &shows_plan, &has_run);
+        assert(shows_plan && has_run);
+        assert(dl.count == 2);
+        assert(strstr(dl.items[0].text, "▸ ") != NULL && strstr(dl.items[0].text, "Plan (1/4)") != NULL);
+        assert(strstr(dl.items[1].text, "▸ ") != NULL && strstr(dl.items[1].text, "Subagents") != NULL);
+        vl_free(&dl);
+
+        /* Narrow width (cols = 40) */
+        tui_render_build_dock_lines_locked(dapp, sa, 5, &dl, 40, 8, 2, &shows_plan, &has_run);
+        assert(dl.count > 0 && dl.count <= 8);
+        vl_free(&dl);
+
+        /* Task finished -> dock hides completely */
+        dapp->turn_running = false;
+        sa[0].status = CODING_SUBAGENT_COMPLETED;
+        sa[1].status = CODING_SUBAGENT_COMPLETED;
+        sa[2].status = CODING_SUBAGENT_COMPLETED;
+        shows_plan = true;
+        has_run = true;
+        tui_render_build_dock_lines_locked(dapp, sa, 5, &dl, 80, 12, 0, &shows_plan, &has_run);
+        assert(dl.count == 0 && !shows_plan && !has_run);
+        vl_free(&dl);
+        free(dapp);
     }
 
     /* Cleanup */

@@ -234,6 +234,7 @@ tui_on_plan_update(const char* call_id, const char* plan_json, void* udata)
     pthread_mutex_lock(&app->state_lock);
     if (plan_json && plan_json[0]) {
         snprintf(app->active_plan_json, sizeof(app->active_plan_json), "%s", plan_json);
+        app->turn_plan_active = true;
     }
     if (summary[0]) {
         snprintf(app->active_plan_summary, sizeof(app->active_plan_summary), "%s", summary);
@@ -552,6 +553,21 @@ tui_on_subagent_event(const char*                   event_type,
         strcmp(event_type, "completed") == 0 || strcmp(event_type, "failed") == 0 ||
         strcmp(event_type, "cancelled") == 0 || strcmp(event_type, "steered") == 0) {
         pthread_mutex_lock(&app->state_lock);
+        if (strcmp(event_type, "started") == 0 || strcmp(event_type, "steered") == 0 ||
+            strcmp(event_type, "tool_call") == 0) {
+            app->has_running_subagents = true;
+            for (size_t k = 0; k < app->turn_ignored_sa_count; k++) {
+                if (strcmp(app->turn_ignored_sa_ids[k], info->agent_id) == 0) {
+                    if (k + 1 < app->turn_ignored_sa_count) {
+                        memmove(&app->turn_ignored_sa_ids[k],
+                                &app->turn_ignored_sa_ids[k + 1],
+                                (app->turn_ignored_sa_count - k - 1) * sizeof(app->turn_ignored_sa_ids[0]));
+                    }
+                    app->turn_ignored_sa_count--;
+                    break;
+                }
+            }
+        }
         if (strcmp(event_type, "tool_call") == 0) {
             snprintf(app->active_status_text,
                      sizeof(app->active_status_text),

@@ -606,6 +606,9 @@ tui_handle_slash_ops(tui_app_t* app, const char* line)
             app->compact_count = loaded.compact_count;
             app->last_prompt_tokens = loaded.last_prompt_tokens;
             app->active_plan_json[0] = '\0';
+            app->turn_plan_active = false;
+            app->has_running_subagents = false;
+            app->turn_ignored_sa_count = 0;
             app->session_cost = loaded.total_cost;
             pico_undo_stack_clear(&app->undo_stack);
             tui_rebuild_transcript_from_history_locked(app);

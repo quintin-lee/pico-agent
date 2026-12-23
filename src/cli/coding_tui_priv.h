@@ -218,6 +218,10 @@ typedef struct {
     bool          shell_mode;
     bool          compact_mode;
     char          compact_focus[512];
+    bool          turn_plan_active;
+    bool          has_running_subagents;
+    char          turn_ignored_sa_ids[CODING_SUBAGENT_MAX_SLOTS][32];
+    size_t        turn_ignored_sa_count;
     char          active_plan_json[4096];
     bool          turn_had_patch_success;
     bool          last_turn_was_cancelled;
@@ -465,6 +469,15 @@ extern void tui_render_build_transcript_lines_locked(tui_app_t* app,
                                                      int        cols,
                                                      bool       show_think,
                                                      bool       expand);
+extern void tui_render_build_dock_lines_locked(const tui_app_t*              app,
+                                               const coding_subagent_info_t* sa_infos,
+                                               size_t                        sa_count,
+                                               vlines_t*                     dock_lines,
+                                               int                           cols,
+                                               int                           max_rows,
+                                               int                           spinner_idx,
+                                               bool*                         out_shows_plan,
+                                               bool*                         out_has_running_sa);
 extern void tui_render_frame(tui_app_t* app);
 
 /* ── Input events, editing & dispatch ─────────────────────────────────── */
