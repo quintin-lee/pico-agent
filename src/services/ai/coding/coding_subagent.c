@@ -2735,12 +2735,26 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
     if (found_def && def.disallowed_tools[0]) {
         snprintf(s->disallowed_tools, sizeof(s->disallowed_tools), "%s", def.disallowed_tools);
     }
-    snprintf(s->system_prompt,
-             sizeof(s->system_prompt),
-             "%s",
-             def.system_prompt[0]
-                 ? def.system_prompt
-                 : "Focused delegated sub-task (return a concise, factual report with concrete file paths and line numbers):");
+static const char* k_subagent_fast_discipline =
+    "\n\n[SUBAGENT TOOL DISCIPLINE]\n"
+    "- Prefer `file_outline` and `search_files` (`output_mode: \"files_with_matches\"` or `\"count\"`) before reading large files; batch parallel ranged `read_file` (`ranges`) calls instead of sequential paging.\n"
+    "- When multiple checks are needed, batch them in `run_checks` (`output_mode: \"compact\"`); when edits are allowed, pair `apply_patch` with inline `verify` when practical.\n"
+    "- Return concise, factual text-only findings with concrete `file:line` references; never dump raw file or log walls.\n";
+
+    const char* base_sp = def.system_prompt[0]
+                              ? def.system_prompt
+                              : "Focused delegated sub-task (return a concise, factual report with concrete file paths and line numbers):";
+    size_t disc_len = strlen(k_subagent_fast_discipline);
+    size_t max_base = (sizeof(s->system_prompt) > disc_len + 1)
+                          ? (sizeof(s->system_prompt) - disc_len - 1)
+                          : 0;
+    size_t base_len = strlen(base_sp);
+    if (base_len > max_base) {
+        base_len = max_base;
+    }
+    memcpy(s->system_prompt, base_sp, base_len);
+    memcpy(s->system_prompt + base_len, k_subagent_fast_discipline, disc_len);
+    s->system_prompt[base_len + disc_len] = '\0';
     s->enable_web_search = opts->enable_web_search;
     s->downgraded = downgraded;
     s->auto_routed_role = auto_routed;

@@ -8,8 +8,9 @@ extern "C" {
 
 /**
  * @brief Register all built-in coding tools (read_file, list_dir, search_files,
- *        apply_patch, shell_exec). All are tagged is_coding_tool=true so they are
- *        excluded from default remote HTTP chat definitions.
+ *        find_files, file_outline, apply_patch, shell_exec, run_checks, etc.).
+ *        All are tagged is_coding_tool=true so they are excluded from default
+ *        remote HTTP chat definitions.
  */
 void ai_tool_coding_register_all(void);
 

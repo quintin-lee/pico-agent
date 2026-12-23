@@ -1,5 +1,6 @@
 #include "services/ai/coding/coding_context.h"
 #include "services/ai/coding/coding_sandbox.h"
+#include "services/ai/coding/coding_subagent.h"
 #include "services/ai/coding/coding_tools.h"
 #include "services/ai/policy/permission.h"
 #include "services/ai/policy/risk.h"
@@ -557,11 +558,24 @@ test_p2a_apply_patch_verify_and_best_effort(const char* ws)
     printf("[PASS] test_p2a_apply_patch_verify_and_best_effort\n");
 }
 
+static void
+test_p2b_subagent_discipline(const char* ws)
+{
+    coding_subagent_def_t def;
+    assert(coding_subagent_find_def(ws, "explorer", &def));
+    assert(strstr(def.tools, "file_outline") != NULL);
+
+    assert(coding_subagent_find_def(ws, "reviewer", &def));
+    assert(strstr(def.tools, "file_outline") != NULL);
+    assert(strstr(def.tools, "run_checks") != NULL);
+
+    printf("[PASS] test_p2b_subagent_discipline\n");
+}
+
 int
 main(void)
 {
     ai_tool_registry_init();
-    ai_tool_coding_register_all();
 
     char tmpl[] = "/tmp/pico-fast-tools-XXXXXX";
     char* ws = mkdtemp(tmpl);
@@ -573,6 +587,7 @@ main(void)
     test_p1a_file_outline_and_ranges(ws);
     test_p1b_run_checks(ws);
     test_p2a_apply_patch_verify_and_best_effort(ws);
+    test_p2b_subagent_discipline(ws);
 
     char rm_cmd[512];
     snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf '%s'", ws);
