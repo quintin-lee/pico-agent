@@ -174,6 +174,47 @@ with tempfile.TemporaryDirectory(prefix="pico-app-srv-") as td:
     mrm_res = rpc(36, "mcp/remove", {"name": "wb_demo"})
     assert mrm_res["ok"] is True and not any(s["name"] == "wb_demo" for s in mrm_res["servers"]), mrm_res
 
+    # Commit 7: Non-blocking async RPC during slow command/exec
+    proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 43, "method": "command/exec", "params": {"command": "sleep 0.6 && echo slow-done"}}) + "\n")
+    proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 44, "method": "sandbox/status", "params": {}}) + "\n")
+    proc.stdin.flush()
+    r1 = json.loads(proc.stdout.readline())
+    r2 = json.loads(proc.stdout.readline())
+    assert r1.get("id") == 44 and r2.get("id") == 43, f"expected non-blocking order [44, 43], got [{r1.get('id')}, {r2.get('id')}]"
+    assert r2.get("result", {}).get("exit_code") == 0 and "slow-done" in r2.get("result", {}).get("stdout", ""), r2
+
+    # Commit 7: Codex v2 aliases & >20KB prompt without 16KB cap
+    ts_res = rpc(45, "thread/start")
+    assert ts_res.get("ok") is True and "threadId" in ts_res and "session_id" in ts_res, ts_res
+    tl_res = rpc(46, "thread/list")
+    assert isinstance(tl_res.get("sessions"), list), tl_res
+    trb_res = rpc(47, "thread/rollback", {"numTurns": 1})
+    assert "restored" in trb_res, trb_res
+    tcs_res = rpc(48, "thread/compact/start", {"use_llm": False})
+    assert "message_count" in tcs_res, tcs_res
+
+    big_prompt = "A" * 24576
+    proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 49, "method": "turn/start", "params": {"prompt": big_prompt}}) + "\n")
+    proc.stdin.flush()
+    # Read until we receive id 49 response (ignore async notifications)
+    acc49 = None
+    for _ in range(10):
+        m = json.loads(proc.stdout.readline())
+        if m.get("id") == 49:
+            acc49 = m
+            break
+    assert acc49 is not None and acc49.get("result", {}).get("accepted") is True, acc49
+
+    proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 50, "method": "turn/interrupt", "params": {}}) + "\n")
+    proc.stdin.flush()
+    int50 = None
+    for _ in range(20):
+        m = json.loads(proc.stdout.readline())
+        if m.get("id") == 50:
+            int50 = m
+            break
+    assert int50 is not None and int50.get("result", {}).get("cancelled") is True, int50
+
     shut_res = rpc(28, "shutdown")
     assert shut_res["ok"] is True
 
