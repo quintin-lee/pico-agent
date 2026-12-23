@@ -11,7 +11,7 @@
 #include <stdlib.h>
 
 static const char* const MF_CORS_ALLOW_HEADERS =
-    "Content-Type,Authorization,X-CSRF-Token,X-Ledger-Id,Idempotency-Key,If-Match,"
+    "Content-Type,Authorization,X-CSRF-Token,Idempotency-Key,If-Match,"
     "X-Enc-Version,X-Enc-Kid,X-Enc-Key,X-Enc-Ts,X-Enc-Nonce,X-Enc-Query,X-Enc-Orig-Type";
 
 /**

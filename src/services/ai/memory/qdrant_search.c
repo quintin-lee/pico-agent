@@ -88,7 +88,6 @@ qdrant_execute_search_query(const ai_vector_config_t* cfg,
                     snprintf(
                         out_hits[cnt].memory_key, sizeof(out_hits[cnt].memory_key), "%s", mk);
                 }
-                out_hits[cnt].ledger_id = db_get_int(pl, "ledger_id");
                 out_hits[cnt].session_id = db_get_int(pl, "session_id");
             }
             cnt++;
@@ -104,7 +103,6 @@ qdrant_search_filtered(const ai_vector_config_t* cfg,
                        const float*              vec,
                        size_t                    dim,
                        int64_t                   user_id,
-                       int64_t                   ledger_id,
                        int                       limit,
                        float                     min_score,
                        mf_vector_hit_t*          out_hits,
@@ -143,18 +141,6 @@ qdrant_search_filtered(const ai_vector_config_t* cfg,
     qdrant_append_match_int(must, "user_id", user_id);
     qdrant_append_match_str(must, "status", "active");
     qdrant_append_match_str(must_not, "doc_type", "session_summary");
-
-    if (ledger_id > 0) {
-        csilk_json_t* c_lid = csilk_json_object();
-        csilk_json_t* m_lid = csilk_json_object();
-        csilk_json_t* any_arr = csilk_json_array();
-        csilk_json_array_append(any_arr, csilk_json_int(0));
-        csilk_json_array_append(any_arr, csilk_json_int(ledger_id));
-        csilk_json_add_array(m_lid, "any", any_arr);
-        csilk_json_add_string(c_lid, "key", "ledger_id");
-        csilk_json_add_object(c_lid, "match", m_lid);
-        csilk_json_array_append(must, c_lid);
-    }
 
     /* 过滤已过期记忆（兼容无 expires_ts 字段的旧点、0 表示永不过期、以及 >= 当前时间） */
     {

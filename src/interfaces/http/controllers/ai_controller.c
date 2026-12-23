@@ -247,24 +247,13 @@ ai_message_mark_action_executed(csilk_db_pool_t* pool, int64_t user_id, const ch
 }
 
 /**
- * @brief 用户确认执行 AI 拟录入的记账/转账动作
+ * @brief 用户确认执行 AI 拟提交的写操作
  *
- * 请求体：{action_type: "daily_expense"|"transfer", draft_token, ...confirm 参数}
- * （confirm_proposed_expense: amount/type/date/category_id/asset_id/note；
- *   confirm_proposed_transfer: amount/from_asset_id/to_asset_id/date/note）
- *
+ * 请求体：{action_type, draft_token, ...confirm 参数}
  * 动作经统一工具调度（policy + audit + HMAC 令牌验签）执行：
  * - 令牌由 propose_* 工具在用户会话内签发（300s TTL、绑定参数哈希）；
- * - 参数与令牌不符 / 令牌过期 / 重放 → 拒绝，不落账。
+ * - 参数与令牌不符 / 令牌过期 / 重放 → 拒绝。
  */
-bool
-ai_confirm_has_explicit_ledger(const char* lid_header, const char* lid_query, int64_t body_lid)
-{
-    int64_t h_lid = (lid_header && lid_header[0]) ? parse_query_int_strict(lid_header, 0) : 0;
-    int64_t q_lid = (lid_query && lid_query[0]) ? parse_query_int_strict(lid_query, 0) : 0;
-    return (h_lid > 0) || (q_lid > 0) || (body_lid > 0);
-}
-
 void
 api_ai_action_confirm_handler(csilk_ctx_t* c)
 {
@@ -312,13 +301,6 @@ api_ai_action_confirm_handler(csilk_ctx_t* c)
         }
         csilk_json_free(sess_chk);
     }
-    const char* lid_header = csilk_ctx_get_header(c, "X-Ledger-Id");
-    const char* lid_query = csilk_ctx_get_query(c, "ledger_id");
-    int64_t     body_lid = db_get_int(body, "ledger_id");
-    bool    has_explicit_ledger = ai_confirm_has_explicit_ledger(lid_header, lid_query, body_lid);
-    /* pico-agent: 无账本概念，ledger_id 恒为 0，恒允许访问 */
-    int64_t ledger_id = 0;
-    (void)body_lid;
     csilk_json_t*      args = csilk_json_object();
     ai_tool_context_t* ctx = ai_tool_context_create(pool, user_id, session_id, NULL);
     if (!ctx) {
@@ -326,12 +308,6 @@ api_ai_action_confirm_handler(csilk_ctx_t* c)
         csilk_json_free(args);
         respond_error(c, 500, "确认执行失败");
         return;
-    }
-    if (ledger_id > 0) {
-        csilk_json_add_int(ctx->metadata, "ledger_id", ledger_id);
-        if (has_explicit_ledger) {
-            csilk_json_add_bool(ctx->metadata, "ledger_id_explicit", true);
-        }
     }
     size_t bsize = csilk_json_object_size(body);
     for (size_t i = 0; i < bsize; i++) {
@@ -375,10 +351,6 @@ api_ai_action_confirm_batch_handler(csilk_ctx_t* c)
         return;
     }
 
-    /* pico-agent: 无账本概念，ledger_id 恒为 0 */
-    int64_t ledger_id = 0;
-    (void)ledger_id;
-
     {
         ai_privacy_mode_t cfg_m = AI_PRIVACY_FULL;
         ai_config_t*      acfg = ai_config_acquire();
@@ -390,7 +362,7 @@ api_ai_action_confirm_batch_handler(csilk_ctx_t* c)
             ai_privacy_mode_effective(ai_privacy_mode_from_env(), cfg_m, AI_PRIVACY_FULL);
         if (eff_m == AI_PRIVACY_RATIO_ONLY) {
             respond_error(
-                c, 1004, "当前已开启 AI 纯比例隐私模式（ratio_only），已禁止执行批量资金写入");
+                c, 1004, "当前已开启 AI 纯比例隐私模式（ratio_only），已禁止执行批量写入");
             return;
         }
     }
@@ -400,10 +372,6 @@ api_ai_action_confirm_batch_handler(csilk_ctx_t* c)
         respond_bad_request(c, "请求体必须为 JSON");
         return;
     }
-
-    int64_t body_lid = db_get_int(body, "ledger_id");
-    /* pico-agent: 无账本概念，跳过角色校验 */
-    (void)body_lid;
 
     const char* draft_token = csilk_json_get_string(body, "draft_token");
     if (!draft_token || !draft_token[0]) {
@@ -422,7 +390,6 @@ api_ai_action_confirm_batch_handler(csilk_ctx_t* c)
         return;
     }
 
-    int64_t effective_ledger_id = (body_lid > 0) ? body_lid : ledger_id;
     int64_t session_id = db_get_int(body, "session_id");
     if (session_id > 0) {
         csilk_json_t*       sess_chk = NULL;
@@ -471,13 +438,11 @@ api_ai_action_confirm_batch_handler(csilk_ctx_t* c)
     csilk_json_t* out_data = NULL;
     int           code = 0;
     char          err_buf[256] = {0};
-    /* pico-agent: batch actions 按 ledger 执行为 stub，恒拒绝 */
     int           rc = -1;
     snprintf(err_buf, sizeof(err_buf), "batch actions 未实现");
     (void)db_get_pool;
     (void)user_id;
     (void)session_id;
-    (void)effective_ledger_id;
     (void)actions;
     (void)token_buf;
     (void)out_data;
@@ -791,7 +756,7 @@ register_ai_routes(csilk_app_t* app)
                        NULL,
                        NULL,
                        "Confirm AI proposed action",
-                       "Verify the draft token and execute the confirmed ledger write");
+                       "Verify the draft token and execute the confirmed action");
     csilk_app_post_ext(
         app,
         "/api/ai/actions/confirm-batch",
@@ -799,19 +764,19 @@ register_ai_routes(csilk_app_t* app)
         NULL,
         NULL,
         "Confirm AI proposed batch actions",
-        "Verify the composite batch draft token and execute multi-action ledger writes atomically");
+        "Verify the composite batch draft token and execute multi-action writes atomically");
     csilk_app_get_ext(app,
                       "/api/ai/workflows",
                       api_ai_workflows_list_handler,
                       NULL,
                       NULL,
                       "List AI workflows",
-                      "Returns preset financial workflows");
+                      "Returns registered workflows");
     csilk_app_post_ext(app,
                        "/api/ai/workflows/run",
                        api_ai_workflows_run_handler,
                        NULL,
                        NULL,
                        "Run AI workflow (SSE)",
-                       "Streaming financial workflow execution");
+                       "Streaming workflow execution");
 }

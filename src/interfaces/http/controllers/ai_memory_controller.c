@@ -10,16 +10,6 @@ api_ai_memories_list_handler(csilk_ctx_t* c)
         return;
     }
 
-    const char* q_lid = csilk_ctx_get_query(c, "ledger_id");
-    int64_t     ledger_id = 0;
-    if (q_lid && q_lid[0]) {
-        ledger_id = mf_ai_mem_parse_id_strict(q_lid);
-        if (ledger_id < 0) {
-            respond_bad_request(c, "无效的 ledger_id");
-            return;
-        }
-    }
-
     const char* kind = csilk_ctx_get_query(c, "kind");
     const char* status = csilk_ctx_get_query(c, "status");
     const char* source = csilk_ctx_get_query(c, "source");
@@ -33,7 +23,6 @@ api_ai_memories_list_handler(csilk_ctx_t* c)
     char          msg[256] = {0};
     if (mf_memory_usecase_list(db_get_pool(),
                                user_id,
-                               ledger_id,
                                kind,
                                status,
                                source,
@@ -65,7 +54,6 @@ api_ai_memories_create_handler(csilk_ctx_t* c)
 
     mf_memory_save_cmd_t cmd = {0};
     cmd.user_id = user_id;
-    cmd.ledger_id = db_get_int(body, "ledger_id");
     cmd.kind = csilk_json_get_string(body, "kind");
     cmd.memory_key = csilk_json_get_string(body, "memory_key");
     cmd.title = csilk_json_get_string(body, "title");
@@ -119,7 +107,6 @@ api_ai_memories_update_handler(csilk_ctx_t* c)
     mf_memory_update_cmd_t cmd = {0};
     cmd.user_id = user_id;
     cmd.id = mem_id;
-    cmd.ledger_id = csilk_json_get(body, "ledger_id") ? db_get_int(body, "ledger_id") : -1;
     cmd.kind = csilk_json_get_string(body, "kind");
     cmd.title =
         csilk_json_get(body, "title")
@@ -212,14 +199,14 @@ register_ai_memory_routes(csilk_app_t* app)
                       NULL,
                       NULL,
                       "List AI user memories",
-                      "Returns persisted user financial memories (global + ledger)");
+                      "Returns persisted user memories");
     csilk_app_post_ext(app,
                        "/api/ai/memories",
                        api_ai_memories_create_handler,
                        NULL,
                        NULL,
                        "Create or upsert AI user memory",
-                       "Creates or idempotently updates a long-term financial memory");
+                       "Creates or idempotently updates a long-term memory");
     csilk_app_post_ext(app,
                        "/api/ai/memories/batch",
                        api_ai_memories_batch_handler,
@@ -325,8 +312,4 @@ register_ai_memory_routes(csilk_app_t* app)
                          NULL,
                          "Delete AI user memory",
                          "Deletes a saved memory entry");
-
-/* pico-agent: 预算相关路由已移除（无金融域耦合） */
-
-
 }

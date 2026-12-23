@@ -28,7 +28,7 @@ typedef enum {
 } mf_enc_mode_t;
 
 /**
- * @brief 初始化服务端 RSA-2048 密钥对（支持 MINEFOLIO_RSA_KEY_PATH 持久化加载）
+ * @brief 初始化服务端 RSA-2048 密钥对（支持 PICO_AGENT_RSA_KEY_PATH 持久化加载）
  * @return int 0 成功，-1 失败
  */
 int auth_key_init(void);
@@ -41,7 +41,7 @@ int auth_key_init(void);
 int auth_key_rotate(int grace_sec);
 
 /**
- * @brief 读取当前全接口加密策略模式（MINEFOLIO_API_ENCRYPTION=off|optional|required）
+ * @brief 读取当前全接口加密策略模式（PICO_AGENT_API_ENCRYPTION=off|optional|required）
  */
 mf_enc_mode_t auth_key_get_enc_mode(void);
 

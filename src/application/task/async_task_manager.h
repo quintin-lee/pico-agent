@@ -23,7 +23,6 @@ extern "C" {
 typedef int (*mf_async_task_fn_t)(csilk_db_pool_t*   pool,
                                   int64_t task_id,
                                   int64_t user_id,
-                                  int64_t ledger_id,
                                   void*   arg,
                                   char**  out_result_json,
                                   char*   err_buf,
@@ -44,7 +43,6 @@ void mf_async_task_manager_shutdown(void);
  */
 int64_t mf_async_task_submit(csilk_db_pool_t*                      pool,
                              int64_t                    user_id,
-                             int64_t                    ledger_id,
                              const char*                task_type,
                              const char*                dedupe_key,
                              const char*                initial_message,
@@ -69,7 +67,7 @@ csilk_json_t* mf_async_task_list_paged(csilk_db_pool_t*       pool,
                                        int64_t*    out_total);
 
 /**
- * @brief Write standard Minefolio async submission envelope { task_id, task_type, status, deduplicated }.
+ * @brief Write standard pico-agent async submission envelope { task_id, task_type, status, deduplicated }.
  */
 void mf_async_task_respond_submitted(
     csilk_ctx_t* c, int64_t task_id, const char* task_type, bool deduplicated, csilk_json_t* extra);

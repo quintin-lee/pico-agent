@@ -37,11 +37,6 @@ mf_memory_usecase_update(csilk_db_pool_t*                         pool,
         mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "invalid linked_entity_type");
         return -1;
     }
-    if (cmd->ledger_id > 0 && mf_mem_check_ledger_perm(pool, cmd->user_id, cmd->ledger_id, true) != 0) {
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1004, "Forbidden: editor permission required");
-        return -1;
-    }
-
     char        clean_title[200];
     const char* title_arg = NULL;
     if (cmd->title) {
@@ -64,17 +59,6 @@ mf_memory_usecase_update(csilk_db_pool_t*                         pool,
         mf_mem_set_err_out(out_code, out_msg, msg_sz, 1003, "记忆条目不存在或无权限");
         return -1;
     }
-    if (cmd->ledger_id >= 0 && cmd->ledger_id != db_get_int(cur, "ledger_id")) {
-        const char*   mk = csilk_json_get_string(cur, "memory_key");
-        csilk_json_t* dup = mf_ai_memory_repo_find_by_key(pool, cmd->user_id, cmd->ledger_id, mk);
-        if (dup) {
-            csilk_json_free(dup);
-            csilk_json_free(cur);
-            mf_mem_set_err_out(
-                out_code, out_msg, msg_sz, 1004, "目标作用域已存在相同 memory_key 的记忆");
-            return -1;
-        }
-    }
     csilk_json_free(cur);
 
     csilk_db_pool_t* db = pool;
@@ -87,7 +71,6 @@ mf_memory_usecase_update(csilk_db_pool_t*                         pool,
     if (mf_ai_memory_repo_update_ex(pool,
                                     cmd->user_id,
                                     cmd->id,
-                                    cmd->ledger_id,
                                     cmd->kind,
                                     title_arg,
                                     content_arg,
@@ -215,7 +198,6 @@ mf_memory_usecase_delete(
 int
 mf_memory_usecase_delete_by_key_ex(csilk_db_pool_t*          pool,
                                    int64_t        user_id,
-                                   int64_t        ledger_id,
                                    const char*    memory_key,
                                    bool           from_ai,
                                    int64_t*       out_deleted_id,
@@ -231,22 +213,12 @@ mf_memory_usecase_delete_by_key_ex(csilk_db_pool_t*          pool,
         mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "请提供有效的 memory_key");
         return -1;
     }
-    if (ledger_id > 0 && mf_mem_check_ledger_perm(pool, user_id, ledger_id, true) != 0) {
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1004, "Forbidden: editor permission required");
-        return -1;
-    }
     ai_memory_sync_flush_completions(pool);
 
     char norm_key[72];
     ai_user_memory_normalize_key(memory_key, NULL, norm_key, sizeof(norm_key));
 
-    int64_t       target_lid = (ledger_id > 0) ? ledger_id : 0;
-    csilk_json_t* existing =
-        mf_ai_memory_repo_find_by_key(pool, user_id, target_lid, norm_key);
-    if (!existing && target_lid > 0) {
-        target_lid = 0;
-        existing = mf_ai_memory_repo_find_by_key(pool, user_id, 0, norm_key);
-    }
+    csilk_json_t* existing = mf_ai_memory_repo_find_by_key(pool, user_id, norm_key);
     if (!existing) {
         mf_mem_set_err_out(out_code, out_msg, msg_sz, 1003, "未找到对应的 memory_key");
         return -1;
@@ -300,7 +272,6 @@ mf_memory_usecase_delete_by_key_ex(csilk_db_pool_t*          pool,
 int
 mf_memory_usecase_delete_by_key(csilk_db_pool_t*       pool,
                                 int64_t     user_id,
-                                int64_t     ledger_id,
                                 const char* memory_key,
                                 int64_t*    out_deleted_id,
                                 int*        out_code,
@@ -309,7 +280,6 @@ mf_memory_usecase_delete_by_key(csilk_db_pool_t*       pool,
 {
     return mf_memory_usecase_delete_by_key_ex(pool,
                                               user_id,
-                                              ledger_id,
                                               memory_key,
                                               false,
                                               out_deleted_id,

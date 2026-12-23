@@ -13,7 +13,6 @@ extern "C" {
 typedef struct {
     int64_t     id;
     int64_t     user_id;
-    int64_t     ledger_id;
     char        category[32];
     char        severity[16];
     char        title[MF_NOTIFICATION_TITLE_CAP];

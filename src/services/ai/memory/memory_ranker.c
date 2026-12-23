@@ -77,24 +77,6 @@ push_unique_token_capped(mem_query_token_t* out, size_t* count, size_t cap, cons
     (*count)++;
 }
 
-static bool
-is_finance_cjk_stem(const unsigned char* p, size_t len)
-{
-    /* 单字金融 stem（短查询兜底）：9 个基础字符 + 贷/息/仓/保/费/币/缴 扩展；
-     * 仅对短查询（≤18 字节）生效，避免长文本中单字误召回 */
-    static const char* const kStems[] = {"股", "债", "房", "车", "税", "金", "卡", "险", "汇",
-                                         "贷", "息", "仓", "保", "费", "币", "缴"};
-    if (len != 3) {
-        return false;
-    }
-    for (size_t i = 0; i < sizeof(kStems) / sizeof(kStems[0]); i++) {
-        if (memcmp(p, kStems[i], 3) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
 static void
 tokenize_with_cap(const char* text, mem_query_token_t* out, size_t* count, size_t cap)
 {
@@ -122,12 +104,6 @@ tokenize_with_cap(const char* text, mem_query_token_t* out, size_t* count, size_
         }
         if (*p >= 0xC0) {
             size_t len1 = utf8_char_byte_len(p);
-            if (short_query && is_finance_cjk_stem(p, len1)) {
-                char stem[8];
-                memcpy(stem, p, len1);
-                stem[len1] = '\0';
-                push_unique_token_capped(out, count, cap, stem);
-            }
             if (len1 >= 2 && p[len1] >= 0xC0) {
                 size_t len2 = utf8_char_byte_len(p + len1);
                 if (len2 >= 2 && len1 + len2 < sizeof(out[0].tok)) {
@@ -137,7 +113,7 @@ tokenize_with_cap(const char* text, mem_query_token_t* out, size_t* count, size_
                     push_unique_token_capped(out, count, cap, bg);
                 }
             }
-            /* 短查询（≤18 字节）trigram 兜底：让 3~4 字复合词（公积金、提前还款…）
+            /* 短查询（≤18 字节）trigram 兜底：让 3~4 字复合词
              * 以完整词面成为检索 token，弥补 bigram 跨边界切分的召回缺口 */
             if (short_query && len1 >= 2 && p[len1] >= 0xC0) {
                 size_t len2 = utf8_char_byte_len(p + len1);
@@ -177,39 +153,10 @@ ai_memory_normalize_page_hint(const char* page_hint, char* out, size_t out_sz)
     if (strcmp(page_hint, "im_chat") == 0 || strcmp(page_hint, "workflow_report") == 0) {
         return;
     }
-    if (contains_ci_local(page_hint, "expense") || contains_ci_local(page_hint, "daily")) {
-        snprintf(out, out_sz, "日常收支 餐饮 消费 账户偏好");
-    } else if (contains_ci_local(page_hint, "transaction") || contains_ci_local(page_hint, "tx")) {
-        snprintf(out, out_sz, "交易记录 投资 买卖 持仓");
-    } else if (contains_ci_local(page_hint, "holding") || contains_ci_local(page_hint, "asset") ||
-               contains_ci_local(page_hint, "portfolio")) {
-        snprintf(out, out_sz, "资产持仓 投资组合 仓位 风控");
-    } else if (contains_ci_local(page_hint, "budget")) {
-        snprintf(out, out_sz, "月度预算 上限 预警 消费");
-    } else if (contains_ci_local(page_hint, "dca") || contains_ci_local(page_hint, "plan")) {
-        snprintf(out, out_sz, "定投计划 储蓄 目标");
-    } else if (page_hint[0] != '/') {
+    if (page_hint[0] != '/') {
         snprintf(out, out_sz, "%s", page_hint);
     }
 }
-
-typedef struct {
-    const char* triggers[6];
-    const char* expanded;
-} domain_synonym_group_t;
-
-static const domain_synonym_group_t kDomainSynonyms[] = {
-    {{"etf", "纳指", "标普", "美股", "港股", "a股"},       "投资 股票 基金 仓位 定投 权益 风控"},
-    {{"股票", "基金", "加仓", "减仓", "仓位", "黄金"},     "投资 持仓 风险 风控 止损 再平衡"   },
-    {{"定投", "dca", "储蓄", "应急", "备用金", "存款"},    "储蓄 目标 计划 现金 流动性 活期"   },
-    {{"午饭", "咖啡", "外卖", "餐饮", "记一笔", "消费"},   "餐饮 支出 日常 账户 偏好"          },
-    {{"信用卡", "花呗", "白条", "账单", "还款日", "免息"}, "信用卡 账单 还款 负债 消费"        },
-    {{"房贷", "月供", "贷款", "按揭", "lpr", "利率"},      "房贷 利率 负债 还款 提前还款"      },
-    {{"个税", "社保", "公积金", "报税", "抵扣", "税务"},   "税务 公积金 社保 工资 收入"        },
-    {{"退休", "fire", "财务自由", "养老", "现金流", NULL}, "退休 目标 被动收入 现金流 配置"    },
-    {{"保险", "保单", "重疾", "医疗险", "意外险", NULL},   "保险 保障 保费 家庭 风控"          },
-    {{"外汇", "美元", "汇率", "换汇", "港币", "日元"},     "汇率 外汇 币种 多币种"             },
-};
 
 void
 ai_memory_append_domain_tokens(const char*        query,
@@ -217,25 +164,11 @@ ai_memory_append_domain_tokens(const char*        query,
                                mem_query_token_t* out,
                                size_t*            cnt)
 {
+    (void)query;
     char norm_hint[128];
     ai_memory_normalize_page_hint(page_hint, norm_hint, sizeof(norm_hint));
     if (norm_hint[0]) {
         tokenize_with_cap(norm_hint, out, cnt, MEM_MAX_QUERY_TOKENS);
-    }
-    if (!query || !query[0]) {
-        return;
-    }
-    for (size_t g = 0; g < sizeof(kDomainSynonyms) / sizeof(kDomainSynonyms[0]); g++) {
-        bool matched = false;
-        for (size_t k = 0; k < 6 && kDomainSynonyms[g].triggers[k]; k++) {
-            if (contains_ci_local(query, kDomainSynonyms[g].triggers[k])) {
-                matched = true;
-                break;
-            }
-        }
-        if (matched) {
-            tokenize_with_cap(kDomainSynonyms[g].expanded, out, cnt, MEM_MAX_QUERY_TOKENS);
-        }
     }
 }
 

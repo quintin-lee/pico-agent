@@ -629,7 +629,7 @@ auth_usecase_admin_delete_user(csilk_db_pool_t*                  pool,
             snprintf(out_res->message,
                      sizeof(out_res->message),
                      "%s",
-                     del_err[0] ? del_err : "存在共享账本或跨用户引用冲突，无法删除");
+                     del_err[0] ? del_err : "存在跨用户引用冲突，无法删除");
         } else if (del_rc == -3) {
             out_res->code = 1003;
             snprintf(out_res->message, sizeof(out_res->message), "用户不存在");

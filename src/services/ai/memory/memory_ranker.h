@@ -1,6 +1,6 @@
 /**
  * @file memory_ranker.h
- * @brief 长期记忆词法分词、金融领域同义词扩展、BM25/IDF 评分与检索短回路判定
+ * @brief 长期记忆词法分词、BM25/IDF 评分与检索短回路判定
  */
 #pragma once
 

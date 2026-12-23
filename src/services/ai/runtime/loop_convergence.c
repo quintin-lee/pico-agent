@@ -633,8 +633,7 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
                                            cbs,
                                            user_data);
             if (pool && ctx->user_id > 0 && ctx->session_id > 0) {
-                int64_t lid = ctx->metadata ? db_get_int(ctx->metadata, "ledger_id") : 0;
-                ai_memory_distill_maybe_trigger(pool, ctx->user_id, ctx->session_id, lid);
+                ai_memory_distill_maybe_trigger(pool, ctx->user_id, ctx->session_id);
                 ai_summary_maybe_trigger_topic(pool, ctx);
             }
             ai_runtime_status_set(&status, AI_RUNTIME_ERR_OK, "OK", NULL);

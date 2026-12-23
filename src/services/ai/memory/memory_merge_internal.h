@@ -12,7 +12,6 @@
 
 typedef struct {
     int64_t id;
-    int64_t ledger_id;
     int64_t linked_entity_id;
     int64_t hit_count;
     bool    is_user;

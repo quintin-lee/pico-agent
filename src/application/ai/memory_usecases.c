@@ -53,8 +53,8 @@ mf_mem_is_valid_status_val(const char* status)
 bool
 mf_mem_is_valid_entity_type(const char* t)
 {
-    return !t || !t[0] || strcmp(t, "asset") == 0 || strcmp(t, "account") == 0 ||
-           strcmp(t, "category") == 0 || strcmp(t, "ledger") == 0;
+    return !t || !t[0] || strcmp(t, "file") == 0 || strcmp(t, "project") == 0 ||
+           strcmp(t, "task") == 0;
 }
 
 csilk_json_t*
@@ -65,7 +65,6 @@ mf_mem_build_snapshot(const csilk_json_t* row)
     }
     csilk_json_t* snap = csilk_json_object();
     csilk_json_add_int(snap, "id", db_get_int(row, "id"));
-    csilk_json_add_int(snap, "ledger_id", db_get_int(row, "ledger_id"));
     csilk_json_add_string(snap, "kind", csilk_json_get_string(row, "kind"));
     csilk_json_add_string(snap, "memory_key", csilk_json_get_string(row, "memory_key"));
     csilk_json_add_string(snap, "title", csilk_json_get_string(row, "title"));
@@ -78,21 +77,9 @@ mf_mem_build_snapshot(const csilk_json_t* row)
     return snap;
 }
 
-int
-mf_mem_check_ledger_perm(csilk_db_pool_t* pool, int64_t user_id, int64_t ledger_id, bool need_write)
-{
-    /* pico-agent: 无账本概念，记忆按 user 维度隔离，恒允许 */
-    (void)pool;
-    (void)user_id;
-    (void)ledger_id;
-    (void)need_write;
-    return 0;
-}
-
 static char*
 serialize_outbox_payload(int64_t     id,
                          int64_t     user_id,
-                         int64_t     ledger_id,
                          const char* kind,
                          const char* memory_key,
                          const char* title,
@@ -104,7 +91,6 @@ serialize_outbox_payload(int64_t     id,
     csilk_json_t* obj = csilk_json_object();
     csilk_json_add_int(obj, "id", id);
     csilk_json_add_int(obj, "user_id", user_id);
-    csilk_json_add_int(obj, "ledger_id", ledger_id);
     csilk_json_add_string(obj, "kind", kind ? kind : "fact");
     csilk_json_add_string(obj, "memory_key", memory_key ? memory_key : "");
     csilk_json_add_string(obj, "title", title ? title : "");
@@ -131,7 +117,6 @@ mf_memory_usecase_enqueue_sync_in_tx(csilk_db_pool_t* pool, int64_t user_id, con
     if (active) {
         char* pstr = serialize_outbox_payload(mid,
                                               user_id,
-                                              db_get_int(row, "ledger_id"),
                                               csilk_json_get_string(row, "kind"),
                                               csilk_json_get_string(row, "memory_key"),
                                               csilk_json_get_string(row, "title"),
@@ -157,7 +142,6 @@ enqueue_memory_sync_in_tx(csilk_db_pool_t* pool, int64_t user_id, const csilk_js
 int
 mf_memory_usecase_list(csilk_db_pool_t*          pool,
                        int64_t        user_id,
-                       int64_t        ledger_id,
                        const char*    kind,
                        const char*    status,
                        const char*    source,
@@ -175,10 +159,6 @@ mf_memory_usecase_list(csilk_db_pool_t*          pool,
     ai_memory_sync_flush_completions(pool);
     ai_memory_distill_flush_pending(pool);
 
-    if (ledger_id > 0 && mf_mem_check_ledger_perm(pool, user_id, ledger_id, false) != 0) {
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1004, "Forbidden: no access to ledger");
-        return -1;
-    }
     if (kind && kind[0] && !ai_user_memory_validate_kind(kind)) {
         mf_mem_set_err_out(
             out_code, out_msg, msg_sz, 1002, "invalid kind, expected profile|preference|rule|fact");
@@ -192,7 +172,6 @@ mf_memory_usecase_list(csilk_db_pool_t*          pool,
 
     csilk_json_t* list = mf_ai_memory_repo_list_ex(pool,
                                                    user_id,
-                                                   ledger_id,
                                                    include_disabled,
                                                    include_expired,
                                                    kind,
@@ -204,7 +183,7 @@ mf_memory_usecase_list(csilk_db_pool_t*          pool,
     }
     int64_t active_cnt = 0, candidate_cnt = 0, archived_cnt = 0;
     (void)mf_ai_memory_repo_status_counts(
-        pool, user_id, ledger_id, &active_cnt, &candidate_cnt, &archived_cnt);
+        pool, user_id, &active_cnt, &candidate_cnt, &archived_cnt);
 
     csilk_json_t* counts = csilk_json_object();
     csilk_json_add_number(counts, "active", (double)active_cnt);
@@ -239,11 +218,6 @@ mf_memory_usecase_save(csilk_db_pool_t*                       pool,
             out_code, out_msg, msg_sz, 1002, "kind 必须为 profile / preference / rule / fact");
         return -1;
     }
-    int64_t eff_ledger_id = (cmd->ledger_id > 0) ? cmd->ledger_id : 0;
-    if (eff_ledger_id > 0 && mf_mem_check_ledger_perm(pool, cmd->user_id, eff_ledger_id, true) != 0) {
-        mf_mem_set_err_out(out_code, out_msg, msg_sz, 1004, "Forbidden: editor permission required");
-        return -1;
-    }
     if (!mf_mem_is_valid_date_prefix(cmd->expires_at)) {
         mf_mem_set_err_out(out_code, out_msg, msg_sz, 1002, "expires_at 日期格式必须为 YYYY-MM-DD");
         return -1;
@@ -269,7 +243,7 @@ mf_memory_usecase_save(csilk_db_pool_t*                       pool,
 
     bool          from_ai = (cmd->source && strcmp(cmd->source, "ai") == 0);
     csilk_json_t* existing =
-        mf_ai_memory_repo_find_by_key(pool, cmd->user_id, eff_ledger_id, norm_key);
+        mf_ai_memory_repo_find_by_key(pool, cmd->user_id, norm_key);
     bool          dedup_merged = false;
     csilk_json_t* similar_arr = NULL;
 
@@ -380,7 +354,6 @@ mf_memory_usecase_save(csilk_db_pool_t*                       pool,
     int64_t mem_id = 0;
     int     urc = mf_ai_memory_repo_upsert_ex(pool,
                                           cmd->user_id,
-                                          eff_ledger_id,
                                           cmd->kind,
                                           norm_key,
                                           clean_title,
@@ -447,7 +420,6 @@ mf_memory_usecase_save(csilk_db_pool_t*                       pool,
     csilk_json_t* res = saved ? saved : csilk_json_object();
     if (!saved) {
         csilk_json_add_number(res, "id", (double)mem_id);
-        csilk_json_add_number(res, "ledger_id", (double)eff_ledger_id);
         csilk_json_add_string(res, "kind", cmd->kind);
         csilk_json_add_string(res, "memory_key", norm_key);
         csilk_json_add_string(res, "title", clean_title);

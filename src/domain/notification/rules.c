@@ -7,10 +7,8 @@ mf_notification_rule_valid_category(const char* category)
     if (!category || !category[0]) {
         return false;
     }
-    return strcmp(category, "scheduler") == 0 || strcmp(category, "market_pulse") == 0 ||
-           strcmp(category, "insight") == 0 || strcmp(category, "dca") == 0 ||
-           strcmp(category, "task") == 0 || strcmp(category, "ledger") == 0 ||
-           strcmp(category, "system") == 0;
+    return strcmp(category, "scheduler") == 0 || strcmp(category, "insight") == 0 ||
+           strcmp(category, "task") == 0 || strcmp(category, "system") == 0;
 }
 
 bool

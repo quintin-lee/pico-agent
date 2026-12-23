@@ -98,7 +98,7 @@ mf_auth_oauth_exchange_github(const char* code,
 
     struct curl_slist* headers = NULL;
     headers = curl_slist_append(headers, "Accept: application/json");
-    headers = curl_slist_append(headers, "User-Agent: Minefolio-Backend");
+    headers = curl_slist_append(headers, "User-Agent: pico-agent");
 
     oauth_curl_buf_t buf = {.data = malloc(4096), .size = 0, .cap = 4096};
     if (buf.data) {
@@ -154,7 +154,7 @@ mf_auth_oauth_exchange_github(const char* code,
     headers = curl_slist_append(headers, auth_hdr);
     OPENSSL_cleanse(auth_hdr, sizeof(auth_hdr));
     headers = curl_slist_append(headers, "Accept: application/json");
-    headers = curl_slist_append(headers, "User-Agent: Minefolio-Backend");
+    headers = curl_slist_append(headers, "User-Agent: pico-agent");
     csilk_json_free(tok_resp);
 
     oauth_curl_buf_t user_buf = {.data = malloc(8192), .size = 0, .cap = 8192};
@@ -302,7 +302,7 @@ mf_auth_oauth_exchange_oidc(const char* code,
     struct curl_slist* tok_hdrs = NULL;
     tok_hdrs = curl_slist_append(tok_hdrs, "Accept: application/json");
     tok_hdrs = curl_slist_append(tok_hdrs, "Content-Type: application/x-www-form-urlencoded");
-    tok_hdrs = curl_slist_append(tok_hdrs, "User-Agent: Minefolio-Backend");
+    tok_hdrs = curl_slist_append(tok_hdrs, "User-Agent: pico-agent");
 
     char* tok_body = NULL;
     int   http_rc =
@@ -401,7 +401,7 @@ mf_auth_oauth_exchange_oidc(const char* code,
         ui_hdrs = curl_slist_append(ui_hdrs, auth_hdr);
         OPENSSL_cleanse(auth_hdr, sizeof(auth_hdr));
         ui_hdrs = curl_slist_append(ui_hdrs, "Accept: application/json");
-        ui_hdrs = curl_slist_append(ui_hdrs, "User-Agent: Minefolio-Backend");
+        ui_hdrs = curl_slist_append(ui_hdrs, "User-Agent: pico-agent");
 
         char* ui_body = NULL;
         int   ui_rc = mf_auth_oidc_http_request(userinfo_url, NULL, ui_hdrs, allow_local, &ui_body);

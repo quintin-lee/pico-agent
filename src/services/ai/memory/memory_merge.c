@@ -17,7 +17,7 @@
 static bool
 same_bucket(const merge_item_t* a, const merge_item_t* b)
 {
-    return a->ledger_id == b->ledger_id && a->has_expiry == b->has_expiry &&
+    return a->has_expiry == b->has_expiry &&
            a->linked_entity_id == b->linked_entity_id && strcmp(a->kind, b->kind) == 0 &&
            strcmp(a->entity_type, b->entity_type) == 0;
 }
@@ -192,7 +192,6 @@ commit_cluster_merge(csilk_db_pool_t*               pool,
         if (mf_ai_memory_repo_update_ex(pool,
                                         user_id,
                                         primary_id,
-                                        -1,
                                         NULL,
                                         need_text_upd ? new_title : NULL,
                                         need_text_upd ? new_content : NULL,
@@ -258,7 +257,7 @@ mf_memory_merge_run_for_user(csilk_db_pool_t*         pool,
     }
 
     csilk_json_t* list =
-        mf_ai_memory_repo_list_ex(pool, user_id, 0, false, false, NULL, "active", NULL);
+        mf_ai_memory_repo_list_ex(pool, user_id, false, false, NULL, "active", NULL);
     if (!list || !csilk_json_is_array(list)) {
         if (list) {
             csilk_json_free(list);
@@ -280,7 +279,6 @@ mf_memory_merge_run_for_user(csilk_db_pool_t*         pool,
         }
         merge_item_t* it = &items[cnt++];
         it->id = db_get_int(r, "id");
-        it->ledger_id = db_get_int(r, "ledger_id");
         it->linked_entity_id = db_get_int(r, "linked_entity_id");
         it->hit_count = db_get_int(r, "hit_count");
         const char* src = csilk_json_get_string(r, "source");

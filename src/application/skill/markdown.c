@@ -53,7 +53,7 @@ skill_usecase_import_markdown(csilk_db_pool_t* pool, int64_t user_id, const char
 
     mf_skill_create_dto_t dto = {0};
     dto.enabled = 1;
-    strncpy(dto.category, "finance", sizeof(dto.category) - 1);
+    strncpy(dto.category, "general", sizeof(dto.category) - 1);
     dto.instructions_l2 = body;
 
     // Line-by-line simple YAML key: value parser (thread-safe strtok_r)
@@ -162,9 +162,9 @@ skill_usecase_export_markdown(csilk_db_pool_t* pool, int64_t user_id, int64_t id
     const char* l2 = csilk_json_get_string(sk, "instructions_l2");
 
     const char* raw_desc = desc ? desc : "";
-    const char* raw_comp = (comp && comp[0]) ? comp : "minefolio >= 1.0";
+    const char* raw_comp = (comp && comp[0]) ? comp : "pico-agent >= 1.0";
     const char* raw_lic = (lic && lic[0]) ? lic : "MIT";
-    const char* raw_cat = (cat && cat[0]) ? cat : "finance";
+    const char* raw_cat = (cat && cat[0]) ? cat : "general";
     const char* raw_tags = (tags && tags[0]) ? tags : "";
     size_t      esc_desc_cap = strlen(raw_desc) * 2 + 1;
     size_t      esc_comp_cap = strlen(raw_comp) * 2 + 1;

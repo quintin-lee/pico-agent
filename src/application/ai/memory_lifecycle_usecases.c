@@ -113,7 +113,7 @@ transition_status(csilk_db_pool_t*          pool,
         return -1;
     }
     if (mf_ai_memory_repo_update_ex(
-            pool, user_id, id, -1, NULL, NULL, NULL, -1, 1, -1, "active", NULL, clear_exp) != 0) {
+            pool, user_id, id, NULL, NULL, NULL, -1, 1, -1, "active", NULL, clear_exp) != 0) {
         db_tx_scope_rollback(db, &scope);
         set_err(out_code, out_msg, msg_sz, 500, "更新记忆状态失败");
         return -1;
@@ -182,7 +182,6 @@ apply_single_batch_op(csilk_db_pool_t* pool, int64_t user_id, int64_t id, const 
         mf_memory_update_cmd_t cmd = {0};
         cmd.user_id = user_id;
         cmd.id = id;
-        cmd.ledger_id = -1;
         cmd.pinned = -1;
         cmd.enabled = -1;
         cmd.locked = -1;
@@ -325,7 +324,7 @@ mf_memory_usecase_export(csilk_db_pool_t*          pool,
     }
 
     ai_memory_distill_flush_pending(pool);
-    csilk_json_t* list = mf_ai_memory_repo_list_ex(pool, user_id, 0, true, true, NULL, "all", NULL);
+    csilk_json_t* list = mf_ai_memory_repo_list_ex(pool, user_id, true, true, NULL, "all", NULL);
     if (!list) {
         set_err(out_code, out_msg, msg_sz, 500, "导出记忆失败");
         return -1;
@@ -339,7 +338,7 @@ mf_memory_usecase_export(csilk_db_pool_t*          pool,
         md_buf_t md = {0};
         char     hdr[128];
         snprintf(
-            hdr, sizeof(hdr), "# Minefolio AI 长期记忆导出 (%s)\n\n共 %zu 条记忆\n\n", today, cnt);
+            hdr, sizeof(hdr), "# pico-agent AI 长期记忆导出 (%s)\n\n共 %zu 条记忆\n\n", today, cnt);
         if (md_append(&md, hdr) != 0) {
             csilk_json_free(list);
             free(md.data);
@@ -388,7 +387,7 @@ mf_memory_usecase_export(csilk_db_pool_t*          pool,
         }
         csilk_json_free(list);
         if (out_markdown) {
-            *out_markdown = md.data ? md.data : strdup("# Minefolio AI 长期记忆导出\n");
+            *out_markdown = md.data ? md.data : strdup("# pico-agent AI 长期记忆导出\n");
         } else {
             free(md.data);
         }
@@ -444,7 +443,6 @@ mf_memory_usecase_import(csilk_db_pool_t*               pool,
             failed++;
             continue;
         }
-        int64_t     lid = db_get_int(item, "ledger_id");
         const char* kind = csilk_json_get_string(item, "kind");
         const char* mkey = csilk_json_get_string(item, "memory_key");
         const char* title = csilk_json_get_string(item, "title");
@@ -459,7 +457,7 @@ mf_memory_usecase_import(csilk_db_pool_t*               pool,
 
         if (strcmp(mode, "skip") == 0) {
             csilk_json_t* exist =
-                mf_ai_memory_repo_find_by_key(pool, user_id, lid > 0 ? lid : 0, norm_key);
+                mf_ai_memory_repo_find_by_key(pool, user_id, norm_key);
             if (exist) {
                 csilk_json_free(exist);
                 skipped++;
@@ -469,7 +467,6 @@ mf_memory_usecase_import(csilk_db_pool_t*               pool,
 
         mf_memory_save_cmd_t cmd = {0};
         cmd.user_id = user_id;
-        cmd.ledger_id = lid > 0 ? lid : 0;
         cmd.kind = kind ? kind : "fact";
         cmd.memory_key = norm_key;
         cmd.title = title;
@@ -512,7 +509,6 @@ mf_memory_usecase_import(csilk_db_pool_t*               pool,
             mf_memory_update_cmd_t ucmd = {0};
             ucmd.user_id = user_id;
             ucmd.id = mid;
-            ucmd.ledger_id = -1;
             ucmd.pinned = -1;
             ucmd.enabled = -1;
             ucmd.locked = -1;
@@ -557,7 +553,7 @@ mf_memory_usecase_distill_session(csilk_db_pool_t*          pool,
     }
     csilk_json_free(sess);
 
-    int rc = ai_memory_distill_enqueue_session(pool, user_id, session_id, 0);
+    int rc = ai_memory_distill_enqueue_session(pool, user_id, session_id);
     if (rc != 0) {
         set_err(out_code, out_msg, msg_sz, 500, "提炼队列忙，请稍后重试");
         return -1;
@@ -573,7 +569,6 @@ mf_memory_usecase_distill_session(csilk_db_pool_t*          pool,
 static void
 evaluate_entity_stale(csilk_db_pool_t*       pool,
                       int64_t     user_id,
-                      int64_t     mem_lid,
                       const char* ent_type,
                       int64_t     ent_id,
                       char*       out_reason,
@@ -582,11 +577,10 @@ evaluate_entity_stale(csilk_db_pool_t*       pool,
     out_reason[0] = '\0';
     (void)pool;
     (void)user_id;
-    (void)mem_lid;
     (void)ent_type;
     (void)ent_id;
     (void)reason_sz;
-    /* pico-agent: 平台本体不感知业务实体（资产/账户/分类/账本），
+    /* pico-agent: 平台本体不感知业务实体，
        实体失效检查由宿主平台通过记忆实体链接表自行扩展。 */
 }
 
@@ -603,7 +597,7 @@ mf_memory_usecase_check_stale(csilk_db_pool_t*          pool,
         return -1;
     }
     csilk_json_t* list =
-        mf_ai_memory_repo_list_ex(pool, user_id, 0, true, true, NULL, "active", NULL);
+        mf_ai_memory_repo_list_ex(pool, user_id, true, true, NULL, "active", NULL);
     if (!list) {
         set_err(out_code, out_msg, msg_sz, 500, "查询长期记忆失败");
         return -1;
@@ -620,7 +614,6 @@ mf_memory_usecase_check_stale(csilk_db_pool_t*          pool,
             continue;
         }
         int64_t     mid = db_get_int(row, "id");
-        int64_t     lid = db_get_int(row, "ledger_id");
         const char* kind = csilk_json_get_string(row, "kind");
         const char* title = csilk_json_get_string(row, "title");
         const char* ent_type = csilk_json_get_string(row, "linked_entity_type");
@@ -629,7 +622,7 @@ mf_memory_usecase_check_stale(csilk_db_pool_t*          pool,
 
         if (ent_type && ent_type[0] && ent_id > 0) {
             char reason[160] = {0};
-            evaluate_entity_stale(pool, user_id, lid, ent_type, ent_id, reason, sizeof(reason));
+            evaluate_entity_stale(pool, user_id, ent_type, ent_id, reason, sizeof(reason));
             if (strcmp(reason, prev_stale ? prev_stale : "") != 0) {
                 (void)mf_ai_memory_repo_update_link_stale(
                     pool, user_id, mid, false, NULL, 0, true, reason);

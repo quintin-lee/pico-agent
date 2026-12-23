@@ -21,7 +21,7 @@ extern "C" {
  *    loop 外层评估计数（count=true）；dispatcher / mcp_bridge 的二道门
  *    评估只读（count=false），不重复计数。
  *  - MCP 专属限频（mcp_bridge.c）：仅拦截 "mcp:<id>:<tool>" 远端调用，
- *    上限来自 MINEFOLIO_MCP_RATE_PER_MIN（默认 30/分），超限返回结构化
+ *    上限来自 PICO_AGENT_MCP_RATE_PER_MIN（默认 30/分），超限返回结构化
  *    mcp_rate_limited（设计 §5 / §9）。
  *
  * 两个实例共享同一组件语义，但计数互相独立：MCP 调用同时受全局上限与

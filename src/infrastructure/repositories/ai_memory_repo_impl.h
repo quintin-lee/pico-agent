@@ -1,6 +1,6 @@
 /**
  * @file ai_memory_repo_impl.h
- * @brief AI 长期个人财务记忆与向量同步 Outbox 仓储接口
+ * @brief AI 长期记忆与向量同步 Outbox 仓储接口
  */
 #pragma once
 #include "common/pool_fwd.h"
@@ -16,22 +16,20 @@ extern "C" {
 
 /**
  * @brief 列出用户记忆条目（按 pinned DESC, updated_at DESC, id DESC 排序）
- * @param ledger_id >0 时同时返回全局 (0) 与该账本记忆；<=0 时返回全部
  */
 csilk_json_t* mf_ai_memory_repo_list(
-    csilk_db_pool_t* pool, int64_t user_id, int64_t ledger_id, bool include_disabled, const char* kind_filter);
+    csilk_db_pool_t* pool, int64_t user_id, bool include_disabled, const char* kind_filter);
 
 /**
  * @brief 扩展列出用户记忆条目（支持状态、来源、过期过滤）
  */
-csilk_json_t* mf_ai_memory_repo_list_ex(csilk_db_pool_t*       pool,
-                                        int64_t     user_id,
-                                        int64_t     ledger_id,
-                                        bool        include_disabled,
-                                        bool        include_expired,
-                                        const char* kind_filter,
-                                        const char* status_filter,
-                                        const char* source_filter);
+csilk_json_t* mf_ai_memory_repo_list_ex(csilk_db_pool_t* pool,
+                                        int64_t          user_id,
+                                        bool             include_disabled,
+                                        bool             include_expired,
+                                        const char*      kind_filter,
+                                        const char*      status_filter,
+                                        const char*      source_filter);
 
 /**
  * @brief 按 ID 查询单条记忆（校验 user_id 归属）
@@ -39,75 +37,71 @@ csilk_json_t* mf_ai_memory_repo_list_ex(csilk_db_pool_t*       pool,
 csilk_json_t* mf_ai_memory_repo_get(csilk_db_pool_t* pool, int64_t user_id, int64_t id);
 
 /**
- * @brief 按 (user_id, ledger_id, memory_key) 查询单条记忆
+ * @brief 按 (user_id, memory_key) 查询单条记忆
  */
-csilk_json_t* mf_ai_memory_repo_find_by_key(csilk_db_pool_t*       pool,
-                                            int64_t     user_id,
-                                            int64_t     ledger_id,
-                                            const char* memory_key);
+csilk_json_t* mf_ai_memory_repo_find_by_key(csilk_db_pool_t* pool,
+                                            int64_t          user_id,
+                                            const char*      memory_key);
 
 /**
- * @brief 创建或按 (user_id, ledger_id, memory_key) 幂等覆盖更新记忆
+ * @brief 创建或按 (user_id, memory_key) 幂等覆盖更新记忆
  */
-int mf_ai_memory_repo_upsert(csilk_db_pool_t*       pool,
-                             int64_t     user_id,
-                             int64_t     ledger_id,
-                             const char* kind,
-                             const char* memory_key,
-                             const char* title,
-                             const char* content,
-                             const char* source,
-                             int         pinned,
-                             int         enabled,
-                             int64_t*    out_id);
+int mf_ai_memory_repo_upsert(csilk_db_pool_t* pool,
+                             int64_t          user_id,
+                             const char*      kind,
+                             const char*      memory_key,
+                             const char*      title,
+                             const char*      content,
+                             const char*      source,
+                             int              pinned,
+                             int              enabled,
+                             int64_t*         out_id);
 
 /**
  * @brief 扩展 Upsert（支持生命周期字段及 pinned < 0 时在冲突更新时保留原值）
  */
-int mf_ai_memory_repo_upsert_ex(csilk_db_pool_t*       pool,
-                                int64_t     user_id,
-                                int64_t     ledger_id,
-                                const char* kind,
-                                const char* memory_key,
-                                const char* title,
-                                const char* content,
-                                const char* source,
-                                int         pinned,
-                                int         enabled,
-                                const char* status,
-                                int         locked,
-                                const char* expires_at,
-                                int64_t     source_session_id,
-                                int64_t*    out_id);
+int mf_ai_memory_repo_upsert_ex(csilk_db_pool_t* pool,
+                                int64_t          user_id,
+                                const char*      kind,
+                                const char*      memory_key,
+                                const char*      title,
+                                const char*      content,
+                                const char*      source,
+                                int              pinned,
+                                int              enabled,
+                                const char*      status,
+                                int              locked,
+                                const char*      expires_at,
+                                int64_t          source_session_id,
+                                int64_t*         out_id);
 
 /**
  * @brief 按 ID 部分或全量更新已有记忆（NULL 参数保持原值，pinned/enabled < 0 保持原值）
  */
-int mf_ai_memory_repo_update(csilk_db_pool_t*       pool,
-                             int64_t     user_id,
-                             int64_t     id,
-                             const char* kind,
-                             const char* title,
-                             const char* content,
-                             int         pinned,
-                             int         enabled);
+int mf_ai_memory_repo_update(csilk_db_pool_t* pool,
+                             int64_t          user_id,
+                             int64_t          id,
+                             const char*      kind,
+                             const char*      title,
+                             const char*      content,
+                             int              pinned,
+                             int              enabled);
 
 /**
- * @brief 扩展更新已有记忆（支持账本作用域、锁定、状态、过期时间）
+ * @brief 扩展更新已有记忆（支持锁定、状态、过期时间）
  */
-int mf_ai_memory_repo_update_ex(csilk_db_pool_t*       pool,
-                                int64_t     user_id,
-                                int64_t     id,
-                                int64_t     ledger_id,
-                                const char* kind,
-                                const char* title,
-                                const char* content,
-                                int         pinned,
-                                int         enabled,
-                                int         locked,
-                                const char* status,
-                                const char* expires_at,
-                                bool        clear_expires_at);
+int mf_ai_memory_repo_update_ex(csilk_db_pool_t* pool,
+                                int64_t          user_id,
+                                int64_t          id,
+                                const char*      kind,
+                                const char*      title,
+                                const char*      content,
+                                int              pinned,
+                                int              enabled,
+                                int              locked,
+                                const char*      status,
+                                const char*      expires_at,
+                                bool             clear_expires_at);
 
 /**
  * @brief 按 ID 删除记忆
@@ -115,13 +109,12 @@ int mf_ai_memory_repo_update_ex(csilk_db_pool_t*       pool,
 int mf_ai_memory_repo_delete(csilk_db_pool_t* pool, int64_t user_id, int64_t id);
 
 /**
- * @brief 按 (user_id, ledger_id, memory_key) 删除记忆
+ * @brief 按 (user_id, memory_key) 删除记忆
  */
-int mf_ai_memory_repo_delete_by_key(csilk_db_pool_t*       pool,
-                                    int64_t     user_id,
-                                    int64_t     ledger_id,
-                                    const char* memory_key,
-                                    int64_t*    out_deleted_id);
+int mf_ai_memory_repo_delete_by_key(csilk_db_pool_t* pool,
+                                    int64_t          user_id,
+                                    const char*      memory_key,
+                                    int64_t*         out_deleted_id);
 
 /**
  * @brief 统计用户未归档记忆总条数
@@ -167,7 +160,6 @@ int mf_ai_memory_repo_archive_expired_for_user(
  */
 int mf_ai_memory_repo_status_counts(csilk_db_pool_t*    pool,
                                     int64_t  user_id,
-                                    int64_t  ledger_id,
                                     int64_t* out_active,
                                     int64_t* out_candidate,
                                     int64_t* out_archived);

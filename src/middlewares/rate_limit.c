@@ -30,7 +30,7 @@ rate_limit_trust_proxy(void)
     char        buf[16] = {0};
     const char* v = config_env_get("TRUST_PROXY", buf, sizeof(buf), NULL);
     if (!v || !v[0]) {
-        v = getenv("MINEFOLIO_TRUST_PROXY");
+        v = getenv("PICO_AGENT_TRUST_PROXY");
     }
     return v && (strcmp(v, "1") == 0 || strcasecmp(v, "true") == 0 || strcasecmp(v, "yes") == 0);
 }

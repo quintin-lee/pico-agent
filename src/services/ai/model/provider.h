@@ -56,7 +56,7 @@ ai_model_test_provider(const ai_provider_t* provider, const char* model, char* o
 int ai_provider_resolve_api_key(const ai_provider_t* provider, char* out_buf, size_t out_sz);
 
 /**
- * @brief 判断当前 AI 驱动是否允许访问回环/内网地址（ollama 驱动或显式开启 MINEFOLIO_AI_ALLOW_LOCAL=1）
+ * @brief 判断当前 AI 驱动是否允许访问回环/内网地址（ollama 驱动或显式开启 PICO_AGENT_AI_ALLOW_LOCAL=1）
  */
 bool ai_provider_allow_local(const char* driver_name);
 

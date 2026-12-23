@@ -625,7 +625,7 @@ main(void)
 
     setenv("PICO_AGENT_HOME", home, 1);
     setenv("HOME", home, 1);
-    setenv("MINEFOLIO_AI_ALLOW_LOCAL", "1", 1);
+    setenv("PICO_AGENT_AI_ALLOW_LOCAL", "1", 1);
 
     mock_start();
 

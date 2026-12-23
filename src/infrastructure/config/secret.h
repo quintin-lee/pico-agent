@@ -44,9 +44,9 @@ void config_secret_set_manager(secret_manager_fn fn);
  * 遵循以下层级依次尝试检索 Secret：
  * 1. 内存测试注入覆盖 (若处于测试模式或已设置测试覆盖)
  * 2. 外部 Secret Manager 回调 (若已注册)
- * 3. 环境变量 (自动检索 MINEFOLIO_<KEY> 与 <KEY>)
+ * 3. 环境变量 (自动检索 PICO_AGENT_<KEY> 与 <KEY>)
  * 4. 文件系统 Secret Provider：
- *    - 优先检查 MINEFOLIO_<KEY>_FILE 或 <KEY>_FILE 指定的文件路径；
+ *    - 优先检查 PICO_AGENT_<KEY>_FILE 或 <KEY>_FILE 指定的文件路径；
  *    - 检查 /run/secrets/<key_lower> (Docker / K8s Secrets 标准路径)；
  *    - 检查 config/secrets/<key_lower> (本地文件凭证路径)。
  *

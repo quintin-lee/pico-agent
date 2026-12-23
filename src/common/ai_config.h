@@ -37,7 +37,7 @@ typedef struct {
     char driver[32];              /**< 向量引擎驱动："none"（默认关闭）或 "qdrant" */
     char endpoint[512];           /**< 向量服务地址（如 "http://qdrant:6333"） */
     char api_key[512];            /**< 向量服务 API Key（可选） */
-    char collection[128];         /**< 向量集合名称（默认 "minefolio_memories"） */
+    char collection[128];         /**< 向量集合名称（默认 "pico_agent_memories"） */
     char embedding_provider[64];  /**< 复用已有服务商 ID（如 "ollama" / "openai"，可选） */
     char embedding_base_url[512]; /**< 自定义 Embedding 服务 Base URL（如 http://ollama:11434/v1） */
     char embedding_api_key[512];  /**< 自定义 Embedding API Key（可选） */
@@ -61,7 +61,7 @@ typedef struct {
 } ai_config_t;
 
 /**
- * @brief 结合环境变量（MINEFOLIO_VECTOR_* / MINEFOLIO_EMBEDDING_*）计算生效的向量配置
+ * @brief 结合环境变量（PICO_AGENT_VECTOR_* / PICO_AGENT_EMBEDDING_*）计算生效的向量配置
  */
 void ai_vector_config_resolve_effective(const ai_vector_config_t* base, ai_vector_config_t* out);
 

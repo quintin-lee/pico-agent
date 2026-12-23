@@ -30,7 +30,7 @@ mf_auth_invalidate_user_jwt(int64_t user_id)
 void
 mf_auth_store_bcrypt_hash(const char* password, char* out)
 {
-    mf_bcrypt_hash(password, strlen(password), MINEFOLIO_BCRYPT_COST, out);
+    mf_bcrypt_hash(password, strlen(password), PICO_AGENT_BCRYPT_COST, out);
 }
 
 int
@@ -50,7 +50,7 @@ auth_usecase_verify_and_upgrade_password(
         /* 兼容升级：将 csilk < v1.2.0 遗留算法哈希透明升级为当前 OpenBSD bcrypt 哈希 */
         if (pool && user_id > 0) {
             char upgraded[MF_BCRYPT_HASH_LEN];
-            mf_bcrypt_hash(password, password_len, MINEFOLIO_BCRYPT_COST, upgraded);
+            mf_bcrypt_hash(password, password_len, PICO_AGENT_BCRYPT_COST, upgraded);
             mf_auth_repo_update_password(pool, user_id, upgraded);
             OPENSSL_cleanse(upgraded, sizeof(upgraded));
         }
@@ -108,7 +108,7 @@ mf_auth_is_registration_allowed(void)
 void
 mf_auth_seed_new_user_defaults(csilk_db_pool_t* db_pool, int64_t user_id)
 {
-    /* pico-agent: 无账本/分类/账户/导入规则概念，仅保留 skill/tag 基础 seed */
+    /* pico-agent: 不预置领域默认数据，仅保留默认技能 seed 入口 */
     skill_usecase_seed_defaults(db_pool, user_id);
     (void)db_pool;
     (void)user_id;
@@ -218,7 +218,7 @@ auth_usecase_register(csilk_db_pool_t*                      pool,
     }
     OPENSSL_cleanse(hashed, sizeof(hashed));
 
-    /* 初始化默认账本，再按账本播种默认分类与导入规则 */
+    /* 播种新用户默认数据 */
     mf_auth_seed_new_user_defaults(db_pool, user_id);
 
     if (db_tx_scope_commit(db_pool, &scope) != 0) {

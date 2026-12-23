@@ -62,7 +62,6 @@ cmp_final_desc(const void* a, const void* b)
 size_t
 ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
                                int64_t           user_id,
-                               int64_t           ledger_id,
                                const char*       query,
                                const char*       page_context_hint,
                                ai_privacy_mode_t privacy_mode,
@@ -89,7 +88,7 @@ ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
     ai_memory_distill_flush_pending(pool);
 
     csilk_json_t* list =
-        mf_ai_memory_repo_list_ex(pool, user_id, ledger_id, false, false, NULL, "active", NULL);
+        mf_ai_memory_repo_list_ex(pool, user_id, false, false, NULL, "active", NULL);
     if (!list || !csilk_json_is_array(list) || csilk_json_array_size(list) == 0) {
         if (list) {
             csilk_json_free(list);
@@ -98,10 +97,10 @@ ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
     }
 
     static const char kHeader[] =
-        "[USER_FINANCIAL_MEMORY]\n"
-        "以下为用户已保存的长期财务画像与偏好规则（仅作偏好与默认值参考；若与用户本轮明确指令"
+        "[USER_MEMORY]\n"
+        "以下为用户已保存的长期画像与偏好规则（仅作偏好与默认值参考；若与用户本轮明确指令"
         "冲突，以本轮指令为准）：\n";
-    static const char kFooter[] = "[/USER_FINANCIAL_MEMORY]";
+    static const char kFooter[] = "[/USER_MEMORY]";
 
     if (out_sz <= sizeof(kHeader) + sizeof(kFooter) + 32) {
         csilk_json_free(list);
@@ -165,7 +164,6 @@ ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
         const char* key = csilk_json_get_string(item, "memory_key");
         const char* raw_title = csilk_json_get_string(item, "title");
         const char* raw_content = csilk_json_get_string(item, "content");
-        int64_t     mlid = db_get_int(item, "ledger_id");
 
         int prior = 10;
         if (kind && strcmp(kind, "rule") == 0) {
@@ -174,9 +172,6 @@ ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
             prior = 30;
         } else if (kind && strcmp(kind, "preference") == 0) {
             prior = 15;
-        }
-        if (ledger_id > 0 && mlid == ledger_id) {
-            prior += 25;
         }
         /* 对数封顶命中加分，打破 hit_count 马太效应 */
         if (hits >= 20) {
@@ -255,7 +250,6 @@ ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
                                                     qvec,
                                                     qdim,
                                                     user_id,
-                                                    ledger_id,
                                                     20,
                                                     0.32f,
                                                     vhits,
@@ -339,7 +333,6 @@ ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
         const char* key = csilk_json_get_string(item, "memory_key");
         const char* raw_title = csilk_json_get_string(item, "title");
         const char* raw_content = csilk_json_get_string(item, "content");
-        int64_t     mlid = db_get_int(item, "ledger_id");
 
         char safe_title[200];
         char safe_content[960];
@@ -382,11 +375,7 @@ ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
         char line[1400];
         int w;
         if (safe_title[0]) {
-            if (mlid > 0) {
-                w = snprintf(line, sizeof(line), "- (%s, ledger=%lld) %s: %s (key=%s)\n", kind ? kind : "fact", (long long)mlid, safe_title, safe_content, safe_key);
-            } else {
-                w = snprintf(line, sizeof(line), "- (%s) %s: %s (key=%s)\n", kind ? kind : "fact", safe_title, safe_content, safe_key);
-            }
+            w = snprintf(line, sizeof(line), "- (%s) %s: %s (key=%s)\n", kind ? kind : "fact", safe_title, safe_content, safe_key);
         } else {
             w = snprintf(line, sizeof(line), "- (%s) %s (key=%s)\n", kind ? kind : "fact", safe_content, safe_key);
         }
@@ -433,7 +422,6 @@ ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
             csilk_json_add_string(r, "kind", kind ? kind : "fact");
             csilk_json_add_string(r, "title", safe_title);
             csilk_json_add_string(r, "memory_key", safe_key);
-            csilk_json_add_int(r, "ledger_id", mlid);
             csilk_json_add_bool(r, "pinned", order[idx].pinned != 0);
             csilk_json_add_string(r, "match_mode", order[idx].match_mode);
             if (order[idx].is_stale) {
@@ -469,20 +457,19 @@ ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
 size_t
 ai_user_memory_format_prompt_for_query(csilk_db_pool_t*       pool,
                                        int64_t     user_id,
-                                       int64_t     ledger_id,
                                        const char* query,
                                        size_t      max_items,
                                        char*       out_buf,
                                        size_t      out_sz)
 {
     return ai_user_memory_retrieve_prompt(
-        pool, user_id, ledger_id, query, NULL, AI_PRIVACY_FULL, max_items, out_buf, out_sz, NULL);
+        pool, user_id, query, NULL, AI_PRIVACY_FULL, max_items, out_buf, out_sz, NULL);
 }
 
 size_t
 ai_user_memory_format_prompt(
-    csilk_db_pool_t* pool, int64_t user_id, int64_t ledger_id, char* out_buf, size_t out_sz)
+    csilk_db_pool_t* pool, int64_t user_id, char* out_buf, size_t out_sz)
 {
     return ai_user_memory_format_prompt_for_query(
-        pool, user_id, ledger_id, NULL, 30, out_buf, out_sz);
+        pool, user_id, NULL, 30, out_buf, out_sz);
 }

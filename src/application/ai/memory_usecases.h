@@ -19,7 +19,6 @@ extern "C" {
 
 typedef struct {
     int64_t     user_id;
-    int64_t     ledger_id;
     const char* kind;
     const char* memory_key;
     const char* title;
@@ -31,14 +30,13 @@ typedef struct {
     const char* expires_at;         /**< 可选 YYYY-MM-DD */
     int64_t     source_session_id;  /**< 可选来源会话 ID */
     int         privacy_mode;       /**< ai_privacy_mode_t */
-    const char* linked_entity_type; /**< 可选: asset | account | category | ledger */
+    const char* linked_entity_type; /**< 可选: file | project | task */
     int64_t     linked_entity_id;   /**< >0 时绑定业务实体 */
 } mf_memory_save_cmd_t;
 
 typedef struct {
     int64_t     user_id;
     int64_t     id;
-    int64_t     ledger_id;          /**< <0 保持原值, >=0 更新 */
     const char* kind;               /**< NULL 保持原值 */
     const char* title;              /**< NULL 保持原值 */
     const char* content;            /**< NULL 保持原值 */
@@ -55,7 +53,6 @@ typedef struct {
 
 int mf_memory_usecase_list(csilk_db_pool_t*          pool,
                            int64_t        user_id,
-                           int64_t        ledger_id,
                            const char*    kind,
                            const char*    status,
                            const char*    source,
@@ -94,7 +91,6 @@ int mf_memory_usecase_delete_ex(csilk_db_pool_t*          pool,
 
 int mf_memory_usecase_delete_by_key(csilk_db_pool_t*       pool,
                                     int64_t     user_id,
-                                    int64_t     ledger_id,
                                     const char* memory_key,
                                     int64_t*    out_deleted_id,
                                     int*        out_code,
@@ -103,7 +99,6 @@ int mf_memory_usecase_delete_by_key(csilk_db_pool_t*       pool,
 
 int mf_memory_usecase_delete_by_key_ex(csilk_db_pool_t*          pool,
                                        int64_t        user_id,
-                                       int64_t        ledger_id,
                                        const char*    memory_key,
                                        bool           from_ai,
                                        int64_t*       out_deleted_id,
@@ -153,7 +148,7 @@ void mf_memory_vector_try_dedup(csilk_db_pool_t*                       pool,
                                 csilk_json_t**              out_similar_arr);
 
 /**
- * @brief 无向量库时的词法相似度去重兜底（仅匹配同用户同账本同 kind 的 active 未过期记忆）
+ * @brief 无向量库时的词法相似度去重兜底（仅匹配同用户同 kind 的 active 未过期记忆）
  */
 void mf_memory_lexical_try_dedup(csilk_db_pool_t*                       pool,
                                  const mf_memory_save_cmd_t* cmd,

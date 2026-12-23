@@ -152,7 +152,7 @@ db_init(csilk_db_pool_t** out_pool)
     csilk_db_init();
 
     /*
-     * 数据库配置完全由环境变量提供 (MINEFOLIO_DB_DRIVER / MINEFOLIO_DB_DSN)。
+     * 数据库配置完全由环境变量提供 (PICO_AGENT_DB_DRIVER / PICO_AGENT_DB_DSN)。
      * 历史上曾支持从 config/db.json 读取 setup 写入的 driver/dsn，但会引发
      * 容器部署时 env 与残留文件优先级冲突 (已初始化的 PG 部署被误判为未初始化)。
      * 现移除 db.json 读取路径，env 是唯一权威来源；db.json 不再被读写。

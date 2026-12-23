@@ -220,7 +220,7 @@ db_backup_create(csilk_db_pool_t* pool,
     char fn[128];
     snprintf(fn,
              sizeof(fn),
-             "minefolio_backup_%04d%02d%02d_%02d%02d%02d.db",
+             "pico_agent_backup_%04d%02d%02d_%02d%02d%02d.db",
              tm_now.tm_year + 1900,
              tm_now.tm_mon + 1,
              tm_now.tm_mday,
@@ -386,8 +386,8 @@ db_backup_get_status(csilk_db_pool_t* pool, const char* backup_dir, csilk_json_t
 
     /* Measure main db file and wal file if sqlite */
     if (!db_is_postgres()) {
-        const char* candidate_dbs[] = {"./data/minefolio.db",
-                                       "data/minefolio.db",
+        const char* candidate_dbs[] = {"./data/pico-agent.db",
+                                       "data/pico-agent.db",
                                        "./data/test_backup_src.db",
                                        "./data/test_wal_chkpt.db",
                                        NULL};

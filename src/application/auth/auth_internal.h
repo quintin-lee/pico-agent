@@ -38,7 +38,7 @@
 #include <strings.h>
 #include <time.h>
 
-#define MINEFOLIO_BCRYPT_COST MF_BCRYPT_DEFAULT_COST
+#define PICO_AGENT_BCRYPT_COST MF_BCRYPT_DEFAULT_COST
 
 void mf_auth_invalidate_user_jwt(int64_t user_id);
 void mf_auth_store_bcrypt_hash(const char* password, char* out);

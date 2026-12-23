@@ -248,9 +248,9 @@ mf_memory_usecase_consolidate(csilk_db_pool_t*          pool,
     }
 
     csilk_json_t* active_list =
-        mf_ai_memory_repo_list_ex(pool, user_id, 0, false, false, NULL, "active", NULL);
+        mf_ai_memory_repo_list_ex(pool, user_id, false, false, NULL, "active", NULL);
     csilk_json_t* cand_list =
-        mf_ai_memory_repo_list_ex(pool, user_id, 0, true, true, NULL, "candidate", NULL);
+        mf_ai_memory_repo_list_ex(pool, user_id, true, true, NULL, "candidate", NULL);
     if (!active_list || !cand_list) {
         if (active_list) {
             csilk_json_free(active_list);

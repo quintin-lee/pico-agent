@@ -36,18 +36,18 @@ typedef char* (*ai_tool_execute_fn)(const ai_tool_t*         tool,
 #define AI_TOOL_MAX_TOOLS 128
 
 struct ai_tool_s {
-    const char*           name;              /**< 工具唯一标识名（如 "get_assets"） */
+    const char*           name;              /**< 工具唯一标识名 */
     const char*           description;       /**< 工具功能描述 */
     const char*           action_type;       /**< 可选：confirm_* 工具绑定的 action_type */
     csilk_json_t*         parameters_schema; /**< 参数 JSON Schema */
     ai_permission_level_t permission;        /**< 权限要求等级 */
     ai_risk_level_t       risk;              /**< 风险等级 */
-    bool                  is_mutation;       /**< 是否为金融写操作/动账 */
+    bool                  is_mutation;       /**< 是否为写操作 */
     bool                  is_coding_tool;    /**< 是否为本地/Runner Coding 工具（默认不对远程 HTTP 对话暴露） */
     bool                  parallel_safe;     /**< 是否允许在批次中并行执行 */
     bool
-        ratio_only_allowed; /**< 是否允许在 ratio_only 隐私模式下执行（默认 false；仅无金额/持仓副作用工具显式放行） */
-    bool requires_id; /**< 是否必须携带关联资源 ID（资产/分类/账户），防模型凭空捏造 */
+        ratio_only_allowed; /**< 是否允许在 ratio_only 隐私模式下执行（默认 false；仅无敏感副作用工具显式放行） */
+    bool requires_id; /**< 是否必须携带关联资源 ID，防模型凭空捏造 */
     bool
         internal_only; /**< 仅供后端/卡片确认调用，不对 LLM 开放 Function Calling 定义（防御 HITL 绕过） */
     ai_tool_validate_fn validate; /**< 业务规则校验函数（可选） */
@@ -64,7 +64,7 @@ void ai_tool_registry_init(void);
  *
  * 内置写路径工具（propose/confirm）标记为 true。防伪造用途：来自模型文本的
  * action 卡片可以写任意 id；要求携带注册表标记为 true 的工具签发的
- * draft_token + 原始 id，使伪造卡片无法落账。
+ * draft_token + 原始 id，使伪造卡片无法被执行。
  *
  * @param name 工具全名（MCP 工具返回 false）
  * @return true 要求关联 ID
@@ -104,7 +104,7 @@ const csilk_ai_tool_t* ai_tool_get_csilk_definitions(size_t* count);
 /**
  * @brief 获取仅非动账（只读）工具的 csilk_ai_tool_t 数组定义。
  *        供 IM 机器人等只读入口使用: 过滤掉 is_mutation 与 internal_only 工具,
- *        使 LLM 只能调用查询类工具 (持仓/汇率/交易历史等), 无法发起写操作。
+ *        使 LLM 只能调用查询类工具, 无法发起写操作。
  */
 const csilk_ai_tool_t* ai_tool_get_readonly_csilk_definitions(size_t* count);
 

@@ -9,7 +9,6 @@ extern "C" {
 
 typedef struct {
     int64_t     user_id;
-    int64_t     ledger_id;
     const char* category;
     const char* severity;
     const char* title;

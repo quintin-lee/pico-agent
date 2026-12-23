@@ -1,6 +1,6 @@
 /**
  * @file memory_tool.h
- * @brief AI 长期个人财务记忆工具
+ * @brief AI 长期记忆工具
  */
 #pragma once
 

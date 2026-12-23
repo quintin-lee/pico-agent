@@ -24,25 +24,24 @@ int notification_usecase_emit_admins(csilk_db_pool_t* pool, const notification_e
 csilk_json_t* notification_usecase_format_row(const csilk_json_t* row);
 
 int notification_usecase_list(csilk_db_pool_t*          pool,
-                              int64_t        user_id,
-                              int64_t        ledger_id,
-                              const char*    category,
-                              bool           unread_only,
-                              int64_t        page,
-                              int64_t        page_size,
-                              csilk_json_t** out_resp);
+                              int64_t                   user_id,
+                              const char*               category,
+                              bool                      unread_only,
+                              int64_t                   page,
+                              int64_t                   page_size,
+                              csilk_json_t**            out_resp);
 
-int64_t notification_usecase_unread_count(csilk_db_pool_t* pool, int64_t user_id, int64_t ledger_id);
+int64_t notification_usecase_unread_count(csilk_db_pool_t* pool, int64_t user_id);
 
 int notification_usecase_mark_read(csilk_db_pool_t* pool, int64_t user_id, int64_t id);
 
 int notification_usecase_mark_all_read(
-    csilk_db_pool_t* pool, int64_t user_id, int64_t ledger_id, const char* category, int64_t* out_affected);
+    csilk_db_pool_t* pool, int64_t user_id, const char* category, int64_t* out_affected);
 
 int notification_usecase_delete(csilk_db_pool_t* pool, int64_t user_id, int64_t id);
 
 int notification_usecase_clear_read(
-    csilk_db_pool_t* pool, int64_t user_id, int64_t ledger_id, const char* category, int64_t* out_affected);
+    csilk_db_pool_t* pool, int64_t user_id, const char* category, int64_t* out_affected);
 
 int notification_usecase_purge_expired(csilk_db_pool_t* pool, int read_days, int unread_days);
 

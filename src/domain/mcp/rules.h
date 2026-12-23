@@ -26,7 +26,7 @@ bool mf_mcp_rule_validate_transport(const char* transport);
  * @brief 校验 http transport 的 URL 合法性
  * 规则：必须 http:// 或 https:// 开头；长度 ≤ 512；
  *       host 不得为内网/回环地址（localhost/127./10./172.16-31./192.168./::1/0.0.0.0），
- *       除非 allow_local=true（对应 MINEFOLIO_MCP_ALLOW_LOCAL=1）。
+ *       除非 allow_local=true（对应 PICO_AGENT_MCP_ALLOW_LOCAL=1）。
  */
 bool mf_mcp_rule_validate_url(const char* url, bool allow_local);
 

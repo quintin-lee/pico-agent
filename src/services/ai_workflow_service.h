@@ -31,7 +31,7 @@ typedef struct {
 csilk_json_t* ai_workflow_get_definitions_json(void);
 
 /**
- * @brief Execute a financial workflow and stream SSE events to client.
+ * @brief Execute a workflow and stream SSE events to client.
  */
 void ai_workflow_run_handler(csilk_ctx_t* c);
 

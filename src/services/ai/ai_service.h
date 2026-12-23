@@ -5,7 +5,7 @@
 
 /**
  * @file ai_service.h
- * @brief AI 大模型智能财务分析、流式对话、Function Calling 工具调用及工作流执行引擎
+ * @brief AI 大模型流式对话、Function Calling 工具调用及工作流执行引擎
  */
 
 /**
@@ -20,7 +20,7 @@ void ai_init(csilk_db_pool_t* pool);
 void ai_shutdown(void);
 
 /**
- * @brief 处理 AI 财务助理对话请求 (POST /api/ai/chat)
+ * @brief 处理 AI 对话请求 (POST /api/ai/chat)
  * 支持 SSE (Server-Sent Events) 流式响应与多轮 Function Calling 自动执行
  * @param c HTTP 上下文
  */
@@ -40,13 +40,13 @@ ai_snapshot_ai_instance(const ai_config_t* cfg)
 }
 
 /**
- * @brief 执行深度财务诊断工作流并以 SSE 流式推送诊断报告
+ * @brief 执行工作流并以 SSE 流式推送分析报告
  *
  * @param c                    HTTP 上下文
  * @param user_id              用户 ID
  * @param session_id           对话会话 ID
- * @param workflow_title       工作流标题（如 "资产配置与流动性分析"）
- * @param structured_data_json 提取的结构化财务数据 JSON 字符串
+ * @param workflow_title       工作流标题
+ * @param structured_data_json 提取的结构化数据 JSON 字符串
  * @param user_prompt          用户发起工作流的展示提示（落库 ai_messages user 行；可 NULL）
  * @return int                 0 成功启动流式推送；-1 出错
  */
@@ -58,7 +58,7 @@ int ai_service_stream_report(csilk_ctx_t* c,
                              const char*  user_prompt);
 
 /**
- * @brief 执行深度财务诊断工作流（扩展版：支持隐私模式与外部取消标志）
+ * @brief 执行工作流（扩展版：支持隐私模式与外部取消标志）
  *
  * @param req_privacy_mode 请求级隐私模式覆盖（可 NULL）
  * @param cancel_token     调用方持有的协作取消标志（可 NULL）；非 NULL 时透传给 Runtime，

@@ -206,13 +206,11 @@ static int
 mcp_refresh_task_fn(csilk_db_pool_t*   pool,
                     int64_t task_id,
                     int64_t user_id,
-                    int64_t ledger_id,
                     void*   arg,
                     char**  out_result_json,
                     char*   err_buf,
                     size_t  err_cap)
 {
-    (void)ledger_id;
     mcp_refresh_task_arg_t* targ = (mcp_refresh_task_arg_t*)arg;
     if (!targ || targ->server_id <= 0) {
         snprintf(err_buf, err_cap, "参数错误");
@@ -279,7 +277,6 @@ mcp_server_refresh_enqueue(csilk_ctx_t* c, int64_t user_id, int64_t server_id)
     bool    deduplicated = false;
     int64_t task_id = mf_async_task_submit(pool,
                                            user_id,
-                                           0,
                                            "mcp_server_refresh",
                                            dedupe_key,
                                            "正在排队探活并刷新 MCP 工具列表",

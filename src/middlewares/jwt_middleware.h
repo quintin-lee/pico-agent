@@ -15,7 +15,7 @@
  *
  * 拦截请求执行鉴权流程：
  * 1. 检查路由是否属于免认证公开白名单（如登录、注册、系统状态、公钥获取、2FA 登录验证、OAuth 回调等）。
- * 2. 验证环境变量 MINEFOLIO_JWT_SECRET 是否配置。
+ * 2. 验证环境变量 PICO_AGENT_JWT_SECRET 是否配置。
  * 3. 从 Authorization 请求头中提取 "Bearer <token>" 并验证 HS256 签名与 exp 过期时间。
  * 4. 解析成功后将 jwt_payload 存入请求上下文，并提取 user_id。
  * 5. 查询数据库校验 token 中的版本号 (v) 是否与 users 表中的 token_version 匹配。

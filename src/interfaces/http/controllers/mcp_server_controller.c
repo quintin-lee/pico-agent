@@ -77,83 +77,16 @@ mcp_handle_initialize(csilk_ctx_t* c, const csilk_json_t* body)
     csilk_json_add_string(result, "protocolVersion", "2024-11-05");
 
     csilk_json_t* server_info = csilk_json_object();
-    csilk_json_add_string(server_info, "name", "minefolio");
+    csilk_json_add_string(server_info, "name", "pico-agent");
     csilk_json_add_string(server_info, "version", "1.0.0");
     csilk_json_add_object(result, "serverInfo", server_info);
 
     csilk_json_t* caps = csilk_json_object();
     csilk_json_add_object(caps, "tools", csilk_json_object());
-    csilk_json_add_object(caps, "resources", csilk_json_object());
-    csilk_json_add_object(caps, "prompts", csilk_json_object());
     csilk_json_add_object(result, "capabilities", caps);
 
     mcp_send_response(c, mcp_req_id(body), result, 0, NULL);
 }
-
-typedef struct {
-    const char* uri;
-    const char* name;
-    const char* description;
-    const char* mime_type;
-    const char* tool_name;
-} mcp_resource_def_t;
-
-static const mcp_resource_def_t g_mcp_resources[] = {
-    {
-        .uri         = "minefolio://summary/overview",
-        .name        = "Portfolio & Finance Summary",
-        .description = "Read-only summary of net worth, assets, liabilities, and recent cashflow.",
-        .mime_type   = "application/json",
-        .tool_name   = "get_summary",
-    },
-    {
-        .uri         = "minefolio://budgets/current",
-        .name        = "Current Budgets Status",
-        .description = "Read-only status of active budgets and current period utilization.",
-        .mime_type   = "application/json",
-        .tool_name   = "get_budget_status",
-    },
-    {
-        .uri         = "minefolio://accounts/list",
-        .name        = "Financial Accounts List",
-        .description = "Read-only list of configured accounts and current balances.",
-        .mime_type   = "application/json",
-        .tool_name   = "get_accounts",
-    },
-};
-
-typedef struct {
-    const char* name;
-    const char* description;
-    const char* arg_name;
-    const char* arg_description;
-    const char* default_arg;
-    const char* template_fmt;
-} mcp_prompt_def_t;
-
-static const mcp_prompt_def_t g_mcp_prompts[] = {
-    {
-        .name            = "monthly-review",
-        .description     = "Review monthly income, expenses, and budget pacing using read-only ledger resources.",
-        .arg_name        = "month",
-        .arg_description = "Target month in YYYY-MM format (optional; defaults to current month).",
-        .default_arg     = "current month",
-        .template_fmt    = "Perform a structured monthly financial review for %s. Read "
-                           "minefolio://summary/overview, minefolio://budgets/current, and "
-                           "minefolio://accounts/list, then summarize savings rate, overspent "
-                           "categories, and concrete next-month adjustments.",
-    },
-    {
-        .name            = "portfolio-health",
-        .description     = "Evaluate asset allocation, cash buffers, and risk exposure from read-only data.",
-        .arg_name        = "focus",
-        .arg_description = "Optional emphasis such as allocation, liquidity, or concentration.",
-        .default_arg     = "overall balance and liquidity",
-        .template_fmt    = "Assess portfolio health focusing on %s. Read minefolio://summary/overview "
-                           "and minefolio://accounts/list, then highlight concentration risks, cash "
-                           "buffer adequacy, and actionable rebalancing observations.",
-    },
-};
 
 /* 共享 AI 策略评估：拦截未授权或需确认的工具调用并直接发送 -32003 */
 static bool
@@ -179,150 +112,6 @@ mcp_check_tool_policy(csilk_ctx_t*        c,
     }
     ai_policy_decision_free(decision);
     return true;
-}
-
-static void
-mcp_handle_resources_list(csilk_ctx_t* c, const csilk_json_t* body)
-{
-    csilk_json_t* result    = csilk_json_object();
-    csilk_json_t* resources = csilk_json_array();
-    size_t        count     = sizeof(g_mcp_resources) / sizeof(g_mcp_resources[0]);
-    for (size_t i = 0; i < count; i++) {
-        csilk_json_t* item = csilk_json_object();
-        csilk_json_add_string(item, "uri", g_mcp_resources[i].uri);
-        csilk_json_add_string(item, "name", g_mcp_resources[i].name);
-        csilk_json_add_string(item, "description", g_mcp_resources[i].description);
-        csilk_json_add_string(item, "mimeType", g_mcp_resources[i].mime_type);
-        csilk_json_add_item(resources, item);
-    }
-    csilk_json_add_object(result, "resources", resources);
-    mcp_send_response(c, mcp_req_id(body), result, 0, NULL);
-}
-
-static void
-mcp_handle_resources_read(csilk_ctx_t* c, const csilk_json_t* body, int64_t user_id)
-{
-    csilk_json_t*       params   = mcp_req_params(body);
-    const csilk_json_t* uri_json = csilk_json_get(params, "uri");
-    const char*         uri      = csilk_json_is_string(uri_json) ? csilk_json_string_value(uri_json) : NULL;
-    if (!uri || !uri[0]) {
-        csilk_json_free(params);
-        mcp_send_response(c, mcp_req_id(body), NULL, -32602, "missing resource uri");
-        return;
-    }
-
-    const mcp_resource_def_t* target = NULL;
-    size_t                    count  = sizeof(g_mcp_resources) / sizeof(g_mcp_resources[0]);
-    for (size_t i = 0; i < count; i++) {
-        if (strcmp(g_mcp_resources[i].uri, uri) == 0) {
-            target = &g_mcp_resources[i];
-            break;
-        }
-    }
-    if (!target) {
-        csilk_json_free(params);
-        mcp_send_response(c, mcp_req_id(body), NULL, -32602, "unknown resource uri");
-        return;
-    }
-
-    csilk_json_t* empty_args = csilk_json_object();
-    if (!mcp_check_tool_policy(c, body, user_id, target->tool_name, empty_args)) {
-        csilk_json_free(empty_args);
-        csilk_json_free(params);
-        return;
-    }
-
-    char*         result_str = ai_tools_execute_parsed(db_get_pool(), user_id, 0, empty_args, target->tool_name);
-    csilk_json_t* result     = csilk_json_object();
-    csilk_json_t* contents   = csilk_json_array();
-    csilk_json_t* item       = csilk_json_object();
-    csilk_json_add_string(item, "uri", target->uri);
-    csilk_json_add_string(item, "mimeType", target->mime_type);
-    csilk_json_add_string(item, "text", result_str ? result_str : "{}");
-    csilk_json_add_item(contents, item);
-    csilk_json_add_object(result, "contents", contents);
-
-    free(result_str);
-    csilk_json_free(empty_args);
-    csilk_json_free(params);
-    mcp_send_response(c, mcp_req_id(body), result, 0, NULL);
-}
-
-static void
-mcp_handle_prompts_list(csilk_ctx_t* c, const csilk_json_t* body)
-{
-    csilk_json_t* result  = csilk_json_object();
-    csilk_json_t* prompts = csilk_json_array();
-    size_t        count   = sizeof(g_mcp_prompts) / sizeof(g_mcp_prompts[0]);
-    for (size_t i = 0; i < count; i++) {
-        csilk_json_t* item = csilk_json_object();
-        csilk_json_add_string(item, "name", g_mcp_prompts[i].name);
-        csilk_json_add_string(item, "description", g_mcp_prompts[i].description);
-
-        csilk_json_t* args = csilk_json_array();
-        csilk_json_t* arg  = csilk_json_object();
-        csilk_json_add_string(arg, "name", g_mcp_prompts[i].arg_name);
-        csilk_json_add_string(arg, "description", g_mcp_prompts[i].arg_description);
-        csilk_json_add_bool(arg, "required", false);
-        csilk_json_add_item(args, arg);
-        csilk_json_add_object(item, "arguments", args);
-
-        csilk_json_add_item(prompts, item);
-    }
-    csilk_json_add_object(result, "prompts", prompts);
-    mcp_send_response(c, mcp_req_id(body), result, 0, NULL);
-}
-
-static void
-mcp_handle_prompts_get(csilk_ctx_t* c, const csilk_json_t* body)
-{
-    csilk_json_t*       params    = mcp_req_params(body);
-    const csilk_json_t* name_json = csilk_json_get(params, "name");
-    const char*         name      = csilk_json_is_string(name_json) ? csilk_json_string_value(name_json) : NULL;
-    if (!name || !name[0]) {
-        csilk_json_free(params);
-        mcp_send_response(c, mcp_req_id(body), NULL, -32602, "missing prompt name");
-        return;
-    }
-
-    const mcp_prompt_def_t* target = NULL;
-    size_t                  count  = sizeof(g_mcp_prompts) / sizeof(g_mcp_prompts[0]);
-    for (size_t i = 0; i < count; i++) {
-        if (strcmp(g_mcp_prompts[i].name, name) == 0) {
-            target = &g_mcp_prompts[i];
-            break;
-        }
-    }
-    if (!target) {
-        csilk_json_free(params);
-        mcp_send_response(c, mcp_req_id(body), NULL, -32602, "unknown prompt");
-        return;
-    }
-
-    const csilk_json_t* args_obj = csilk_json_get(params, "arguments");
-    const csilk_json_t* arg_json = args_obj ? csilk_json_get(args_obj, target->arg_name) : NULL;
-    const char* arg_val = (arg_json && csilk_json_is_string(arg_json) && csilk_json_string_value(arg_json)[0])
-                              ? csilk_json_string_value(arg_json)
-                              : target->default_arg;
-
-    char prompt_text[1024];
-    snprintf(prompt_text, sizeof(prompt_text), target->template_fmt, arg_val);
-
-    csilk_json_t* result   = csilk_json_object();
-    csilk_json_t* messages = csilk_json_array();
-    csilk_json_t* msg      = csilk_json_object();
-    csilk_json_t* content  = csilk_json_object();
-    csilk_json_add_string(content, "type", "text");
-    csilk_json_add_string(content, "text", prompt_text);
-    csilk_json_add_string(msg, "role", "user");
-    csilk_json_add_object(msg, "content", content);
-    csilk_json_add_item(messages, msg);
-
-    csilk_json_add_string(result, "description", target->description);
-    csilk_json_add_object(result, "messages", messages);
-
-    csilk_json_free(params);
-    mcp_send_response(c, mcp_req_id(body), result, 0, NULL);
 }
 
 /* tools/list：枚举内置 ai_tool_t 注册表 */
@@ -452,14 +241,6 @@ mcp_endpoint_handler(csilk_ctx_t* c)
         mcp_handle_tools_list(c, body);
     } else if (strcmp(method, "tools/call") == 0) {
         mcp_handle_tools_call(c, body, user_id);
-    } else if (strcmp(method, "resources/list") == 0) {
-        mcp_handle_resources_list(c, body);
-    } else if (strcmp(method, "resources/read") == 0) {
-        mcp_handle_resources_read(c, body, user_id);
-    } else if (strcmp(method, "prompts/list") == 0) {
-        mcp_handle_prompts_list(c, body);
-    } else if (strcmp(method, "prompts/get") == 0) {
-        mcp_handle_prompts_get(c, body);
     } else if (strcmp(method, "ping") == 0) {
         mcp_send_response(c, mcp_req_id(body), csilk_json_object(), 0, NULL);
     } else {

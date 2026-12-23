@@ -1,5 +1,4 @@
 #include "services/ai/tools/dispatcher.h"
-#include "services/ai/tools/projection.h"
 #include "services/ai/tools/mask.h"
 #include "services/ai/tools/tool_helpers.h"
 #include "services/ai/tools/validation.h"
@@ -246,12 +245,12 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
         snprintf(audit.result_summary,
                  sizeof(audit.result_summary),
                  "%s",
-                 "Blocked financial write proposal under ratio_only privacy mode");
+                 "Blocked write proposal under ratio_only privacy mode");
         ai_audit_log(&audit);
 
         return strdup("{\"error\":\"当前已开启 AI "
-                      "纯比例隐私模式（ratio_only），已禁止读取历史金额或执行资金写入提案；"
-                      "如需记账/修改记录，请关闭纯比例模式或切换本地模型。\"}");
+                      "纯比例隐私模式（ratio_only），已禁止执行写操作提案；"
+                      "如需执行写操作，请关闭纯比例模式或切换本地模型。\"}");
     }
 
     /* 3. 参数模式校验 (Schema Validator) */
@@ -388,15 +387,6 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
     }
 
     bool pure_err = ai_tool_result_is_pure_error(result);
-
-    /* 语义精简投影 (Semantic Projection for Compact Tool Results) */
-    if (result && !pure_err && !tool->is_coding_tool) {
-        char* projected = ai_project_tool_result(tool_name, result);
-        if (projected) {
-            free(result);
-            result = projected;
-        }
-    }
 
     /* 数据脱敏层：仅纯错误元信息及 Coding 工具（保留源码/行号/diff 原貌）跳过脱敏；
        其余业务字段或非 JSON 载荷强制经脱敏层，防止伪造 `"error":` 绕过 PII/金额脱敏。 */

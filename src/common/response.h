@@ -6,7 +6,7 @@
  *
  * Provides standardized JSON response formatting {code, message, data} and
  * pagination query parameter extraction. Delegates to csilk's downstreamed
- * response envelope subsystem while preserving Minefolio's legacy conventions
+ * response envelope subsystem while preserving pico-agent's legacy conventions
  * (HTTP 200 with business code envelope, and "list" pagination array key).
  */
 
@@ -43,7 +43,7 @@ respond_ok_null(csilk_ctx_t* c)
 }
 
 /**
- * @brief Map Minefolio business/HTTP status code to a stable semantic error_key.
+ * @brief Map pico-agent business/HTTP status code to a stable semantic error_key.
  */
 static inline const char*
 mf_default_error_key_for_code(int code)
@@ -101,7 +101,7 @@ respond_error_key(csilk_ctx_t* c, int code, const char* error_key, const char* m
 /**
  * @brief Construct and return JSON response with custom business code.
  *
- * Minefolio legacy convention: returns HTTP 200 with {"code": <code>, "error_key": <key>, "message": <msg>}.
+ * pico-agent legacy convention: returns HTTP 200 with {"code": <code>, "error_key": <key>, "message": <msg>}.
  *
  * @param[in,out] c    HTTP request context.
  * @param[in]     code Custom business status code (e.g., 1001, 1002, 1003, 1004).
@@ -266,7 +266,7 @@ parse_page_params(csilk_ctx_t* c, int64_t* page, int64_t* page_size)
 /**
  * @brief Construct and return paginated list success response.
  *
- * Preserves the "list" array key expected by Minefolio's Vue 3 frontend:
+ * Preserves the "list" array key expected by pico-agent's Vue 3 frontend:
  *   {
  *     "code": 0,
  *     "message": "ok",

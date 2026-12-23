@@ -62,7 +62,7 @@ void ai_confirmation_set_secret(const char* secret);
 void ai_confirmation_reset_nonce_cache(void);
 
 /**
- * @brief 获取当前生效的签名密钥（优先读取环境变量 MINEFOLIO_AI_SECRET / MINEFOLIO_JWT_SECRET，再查配置）
+ * @brief 获取当前生效的签名密钥（优先读取环境变量 PICO_AGENT_AI_SECRET / PICO_AGENT_JWT_SECRET，再查配置）
  */
 const char* ai_confirmation_get_secret(void);
 

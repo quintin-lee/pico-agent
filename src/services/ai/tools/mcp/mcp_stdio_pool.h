@@ -15,8 +15,8 @@ extern "C" {
  *
  * 设计 docs/design/MCP_SUPPORT_DESIGN.md §10：stdio 子进程 spawn 开销大（fork+execve
  * + MCP 握手），池化后同 (user, server) 在 TTL 窗口内复用同一客户端，避免每次
- * dispatch 重新 spawn。池上限 MINEFOLIO_MCP_STDIO_MAX_PROCS，空闲超过
- * MINEFOLIO_MCP_CACHE_TTL 的条目在下次 acquire/refresh 时 SIGTERM→SIGKILL 双段回收。
+ * dispatch 重新 spawn。池上限 PICO_AGENT_MCP_STDIO_MAX_PROCS，空闲超过
+ * PICO_AGENT_MCP_CACHE_TTL 的条目在下次 acquire/refresh 时 SIGTERM→SIGKILL 双段回收。
  *
  * 线程安全：内部 pthread_mutex 保护，可被多线程（csilk event loop worker）并发 acquire。
  */

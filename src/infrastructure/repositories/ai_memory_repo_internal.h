@@ -9,7 +9,7 @@
 #include <time.h>
 
 #define MEMORY_SELECT_COLS                                                                         \
-    "SELECT id, user_id, ledger_id, kind, memory_key, title, content, source, "                    \
+    "SELECT id, user_id, kind, memory_key, title, content, source, "                              \
     "pinned, enabled, status, locked, expires_at, source_session_id, hit_count, "                  \
     "last_hit_at, embedding_model, embedding_dim, linked_entity_type, linked_entity_id, "          \
     "stale_reason, archive_reason, merged_into_id, created_at, updated_at "

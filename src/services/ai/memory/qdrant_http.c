@@ -59,7 +59,7 @@ qdrant_set_err(char* buf, size_t sz, const char* msg)
 const char*
 qdrant_eff_collection(const ai_vector_config_t* cfg)
 {
-    return (cfg && cfg->collection[0]) ? cfg->collection : "minefolio_memories";
+    return (cfg && cfg->collection[0]) ? cfg->collection : "pico_agent_memories";
 }
 
 int

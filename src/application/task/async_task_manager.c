@@ -13,7 +13,6 @@ typedef struct {
     csilk_db_pool_t*           pool;
     int64_t                    task_id;
     int64_t                    user_id;
-    int64_t                    ledger_id;
     char                       task_type[64];
     mf_async_task_fn_t         fn;
     void*                      arg;
@@ -41,7 +40,6 @@ execute_task_worker(void* raw)
         rc = item->fn(item->pool,
                       item->task_id,
                       item->user_id,
-                      item->ledger_id,
                       item->arg,
                       &result_json,
                       err_buf,
@@ -64,17 +62,10 @@ execute_task_worker(void* raw)
         if (strcmp(item->task_type, "system_backup_create") == 0) {
             label = "数据库热备份";
             action_url = "/settings";
-        } else if (strncmp(item->task_type, "asset_sync", 10) == 0 ||
-                   strncmp(item->task_type, "market_", 7) == 0) {
-            label = "行情同步";
-            action_url = "/assets";
         } else if (strncmp(item->task_type, "import_", 7) == 0 ||
                    strcmp(item->task_type, "file_parse") == 0) {
             label = "数据导入";
-            action_url = "/transactions";
-        } else if (strcmp(item->task_type, "receipt_scan") == 0) {
-            label = "小票识别";
-            action_url = "/daily-expenses";
+            action_url = "/tasks";
         } else if (strcmp(item->task_type, "mcp_server_refresh") == 0) {
             label = "MCP 工具同步";
             action_url = "/mcp";
@@ -89,7 +80,6 @@ execute_task_worker(void* raw)
         snprintf(dedup_key, sizeof(dedup_key), "task:%lld", (long long)item->task_id);
         notification_emit_cmd_t ncmd = {
             .user_id = item->user_id,
-            .ledger_id = item->ledger_id,
             .category = "task",
             .severity = (rc == 0) ? "success" : "error",
             .title = title,
@@ -144,7 +134,6 @@ mf_async_task_manager_shutdown(void)
 int64_t
 mf_async_task_submit(csilk_db_pool_t*                      pool,
                      int64_t                    user_id,
-                     int64_t                    ledger_id,
                      const char*                task_type,
                      const char*                dedupe_key,
                      const char*                initial_message,
@@ -202,7 +191,7 @@ mf_async_task_submit(csilk_db_pool_t*                      pool,
     }
 
     int64_t task_id = mf_async_task_repo_insert(
-        db_pool, user_id, ledger_id, task_type, dedupe_key, initial_message);
+        db_pool, user_id, task_type, dedupe_key, initial_message);
     if (task_id <= 0) {
         pthread_mutex_unlock(&s_mgr_mutex);
         if (cleanup) {
@@ -223,7 +212,6 @@ mf_async_task_submit(csilk_db_pool_t*                      pool,
     item->pool = db_pool;
     item->task_id = task_id;
     item->user_id = user_id;
-    item->ledger_id = ledger_id;
     snprintf(item->task_type, sizeof(item->task_type), "%s", task_type);
     item->fn = fn;
     item->arg = arg;

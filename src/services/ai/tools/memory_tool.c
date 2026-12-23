@@ -129,13 +129,11 @@ exec_list_user_memories(const ai_tool_t*         tool,
         kind = NULL;
     }
 
-    int64_t       ledger_id = ai_tool_resolve_ledger_id(ctx, args, false);
     csilk_json_t* res = NULL;
     int           code = 0;
     char          msg[256] = {0};
     if (mf_memory_usecase_list(ctx->pool,
                                ctx->user_id,
-                               ledger_id,
                                kind,
                                "active",
                                NULL,
@@ -174,18 +172,11 @@ exec_save_user_memory(const ai_tool_t* tool, const ai_tool_context_t* ctx, const
         pinned = csilk_json_get_bool(args, "pinned") ? 1 : 0;
     }
 
-    int64_t eff_ledger_id = 0;
-    if (scope && strcmp(scope, "ledger") == 0) {
-        eff_ledger_id = ai_tool_resolve_ledger_id(ctx, args, false);
-    } else if (args && db_get_int(args, "ledger_id") > 0) {
-        eff_ledger_id = db_get_int(args, "ledger_id");
-    }
-
+    (void)scope;
     ai_privacy_mode_t mode = ai_tool_effective_privacy_mode(ctx);
 
     mf_memory_save_cmd_t cmd = {
         .user_id = ctx->user_id,
-        .ledger_id = eff_ledger_id,
         .kind = kind,
         .memory_key = raw_key,
         .title = raw_title,
@@ -211,7 +202,7 @@ exec_save_user_memory(const ai_tool_t* tool, const ai_tool_context_t* ctx, const
     csilk_json_add_bool(saved, "success", true);
     csilk_json_add_bool(saved, "memory_saved", true);
     csilk_json_add_bool(saved, "undoable", true);
-    csilk_json_add_string(saved, "message", "已记住该财务偏好，后续对话将自动生效");
+    csilk_json_add_string(saved, "message", "已记住该偏好，后续对话将自动生效");
     return serialize_with_privacy(saved, mode);
 }
 
@@ -227,7 +218,6 @@ exec_delete_user_memory(const ai_tool_t*         tool,
 
     int64_t       mem_id = args ? db_get_int(args, "memory_id") : 0;
     const char*   raw_key = args ? csilk_json_get_string(args, "memory_key") : NULL;
-    int64_t       ledger_id = ai_tool_resolve_ledger_id(ctx, args, false);
     int           code = 0;
     char          msg[256] = {0};
     csilk_json_t* prev_snapshot = NULL;
@@ -246,7 +236,6 @@ exec_delete_user_memory(const ai_tool_t*         tool,
     } else if (raw_key && raw_key[0]) {
         if (mf_memory_usecase_delete_by_key_ex(ctx->pool,
                                                ctx->user_id,
-                                               ledger_id,
                                                raw_key,
                                                true,
                                                &mem_id,
@@ -265,7 +254,7 @@ exec_delete_user_memory(const ai_tool_t*         tool,
     csilk_json_add_bool(res, "memory_deleted", true);
     csilk_json_add_bool(res, "undoable", true);
     csilk_json_add_number(res, "id", (double)mem_id);
-    csilk_json_add_string(res, "message", "已删除该条财务记忆");
+    csilk_json_add_string(res, "message", "已删除该条记忆");
     if (prev_snapshot) {
         csilk_json_add_object(res, "previous", prev_snapshot);
     }
@@ -475,7 +464,7 @@ exec_search_past_sessions(const ai_tool_t*         tool,
 static const ai_tool_spec_t s_memory_tool_specs[] = {
     {
      .name = "list_user_memories",
-     .description = "查看当前用户已保存的跨会话长期财务记忆（画像、记账偏好、风控规则、事实）",
+     .description = "查看当前用户已保存的跨会话长期记忆（画像、偏好、规则、事实）",
      .permission = AI_PERM_READ,
      .risk = AI_RISK_LOW,
      .execute = exec_list_user_memories,
@@ -489,13 +478,11 @@ static const ai_tool_spec_t s_memory_tool_specs[] = {
                                    "preference",
                                    "rule",
                                    "fact"),
-                AI_TOOL_PARAM("ledger_id", "integer", "可选账本 ID"),
             }, },
     {
      .name = "save_user_memory",
      .description =
-            "将用户在对话中表达的长期财务画像、默认账户/"
-            "分类偏好、风控阈值或个人财务规则持久化保存；"
+            "将用户在对话中表达的长期画像、偏好或规则持久化保存；"
             "同 memory_key 会自动覆盖更新，无需用户点卡片确认，前端会自动显示可撤销轻提示",
      .permission = AI_PERM_WRITE,
      .risk = AI_RISK_LOW,
@@ -503,7 +490,7 @@ static const ai_tool_spec_t s_memory_tool_specs[] = {
      .ratio_only_allowed = true,
      .requires_id = false,
      .execute = exec_save_user_memory,
-     .param_count = 9,
+     .param_count = 7,
      .params =
             {
                 AI_TOOL_PARAM_ENUM(
@@ -516,46 +503,33 @@ static const ai_tool_spec_t s_memory_tool_specs[] = {
                     "fact"),
                 AI_TOOL_PARAM_REQ(
                     "content", "string", "具体规则或偏好内容（简洁明确，不超过 200 字）"),
-                AI_TOOL_PARAM("title", "string", "简短标题（如 默认餐饮账户、保守风控偏好）"),
+                AI_TOOL_PARAM("title", "string", "简短标题"),
                 AI_TOOL_PARAM(
                     "memory_key",
                     "string",
                     "可选幂等键（建议用 profile.*/pref.*/rule.*/fact.*；更新旧记忆时复用已有 key）"),
-                AI_TOOL_PARAM_ENUM("scope",
-                                   "作用域：global(全局, 默认) 或 ledger(当前账本)",
-                                   false,
-                                   "global",
-                                   "ledger"),
                 AI_TOOL_PARAM("pinned", "boolean", "是否置顶优先注入，默认 false"),
                 AI_TOOL_PARAM("expires_at",
                               "string",
                               "可选过期日期（YYYY-MM-DD，仅用于阶段性事实或临时计划）"),
-                AI_TOOL_PARAM_ENUM("linked_entity_type",
-                                   "可选关联业务实体类型：asset / account / category / ledger",
-                                   false,
-                                   "asset",
-                                   "account",
-                                   "category",
-                                   "ledger"),
                 AI_TOOL_PARAM("linked_entity_id",
                               "integer",
                               "可选关联业务实体 ID（与 linked_entity_type 配合用于过时检测）"),
             }, },
     {
      .name = "delete_user_memory",
-     .description = "删除用户明确要求遗忘或作废的长期财务记忆条目",
+     .description = "删除用户明确要求遗忘或作废的长期记忆条目",
      .permission = AI_PERM_WRITE,
      .risk = AI_RISK_LOW,
      .is_mutation = true,
      .ratio_only_allowed = true,
      .requires_id = false,
      .execute = exec_delete_user_memory,
-     .param_count = 3,
+     .param_count = 2,
      .params =
             {
                 AI_TOOL_PARAM("memory_id", "integer", "记忆条目 ID"),
                 AI_TOOL_PARAM("memory_key", "string", "记忆幂等键"),
-                AI_TOOL_PARAM("ledger_id", "integer", "可选账本 ID"),
             }, },
     {
      .name = "search_past_sessions",

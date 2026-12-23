@@ -1,9 +1,8 @@
 /**
  * @file server_bootstrap.c
- * @brief pico-agent 服务启动/关闭流程（从 Minefolio server_bootstrap 解耦而来）
+ * @brief pico-agent 服务启动/关闭流程
  *
- * 与 Minefolio 的差异：去掉账本钩子、市场/新闻/调度器、实例守卫、CSRF、
- * 静态资源与 OpenAPI 规格；保留鉴权、AI runtime、SSE 与任务管理器。
+ * 仅保留鉴权、AI runtime、SSE 与任务管理器。
  */
 
 #include "interfaces/http/server_bootstrap.h"

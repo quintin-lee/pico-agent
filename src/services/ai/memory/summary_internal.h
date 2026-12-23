@@ -18,7 +18,6 @@
 typedef struct {
     int64_t user_id;
     int64_t session_id;
-    int64_t ledger_id;
     bool    is_topic;
     char    dname[16];
     char    api_key[512];

@@ -73,7 +73,7 @@ ai_memory_build_messages_budgeted(const char*         system_prompt,
     /* 1. System message */
     const char*   sys = (system_prompt && system_prompt[0])
                             ? system_prompt
-                            : "你是一个专业的个人财务与财富管理AI助手。";
+                            : "你是一个专业的 AI 助手。";
     csilk_json_t* sys_msg = csilk_json_object();
     csilk_json_add_string(sys_msg, "role", "system");
     csilk_json_add_string(sys_msg, "content", sys);

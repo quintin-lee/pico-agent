@@ -14,5 +14,4 @@ void mf_memory_distill_utf8_copy_safe(char* dst, size_t dst_sz, const char* src,
 void mf_memory_distill_flush_items(csilk_db_pool_t*               pool,
                                    int64_t             user_id,
                                    int64_t             session_id,
-                                   int64_t             ledger_id,
                                    const csilk_json_t* items);

@@ -133,7 +133,7 @@ mf_ai_memory_outbox_enqueue_reindex_user(csilk_db_pool_t* pool, int64_t user_id)
         return -1;
     }
     csilk_json_t* list =
-        mf_ai_memory_repo_list_ex(pool, user_id, 0, false, false, NULL, "active", NULL);
+        mf_ai_memory_repo_list_ex(pool, user_id, false, false, NULL, "active", NULL);
     if (!list || !csilk_json_is_array(list)) {
         if (list) {
             csilk_json_free(list);
@@ -151,7 +151,6 @@ mf_ai_memory_outbox_enqueue_reindex_user(csilk_db_pool_t* pool, int64_t user_id)
         csilk_json_t* payload = csilk_json_object();
         csilk_json_add_int(payload, "id", mid);
         csilk_json_add_int(payload, "user_id", user_id);
-        csilk_json_add_int(payload, "ledger_id", db_get_int(row, "ledger_id"));
         csilk_json_add_string(payload, "kind", csilk_json_get_string(row, "kind"));
         csilk_json_add_string(payload, "memory_key", csilk_json_get_string(row, "memory_key"));
         csilk_json_add_string(payload, "title", csilk_json_get_string(row, "title"));

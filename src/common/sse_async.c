@@ -85,7 +85,7 @@ resolve_worker_count(int requested)
 {
     int threads = requested;
     if (threads <= 0) {
-        const char* env_v = getenv("MINEFOLIO_AI_SSE_WORKERS");
+        const char* env_v = getenv("PICO_AGENT_AI_SSE_WORKERS");
         if (env_v && env_v[0]) {
             threads = atoi(env_v);
         }

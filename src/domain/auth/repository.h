@@ -107,7 +107,7 @@ int mf_auth_repo_delete_user_cascade(csilk_db_pool_t* pool, int64_t user_id);
 /**
  * @brief 级联删除用户及其全部业务数据，并返回冲突或失败详情
  *
- * @return 0 成功，-2 共享账本/跨用户业务冲突拦截，-3 用户不存在，-1 数据库错误
+ * @return 0 成功，-2 跨用户业务冲突拦截，-3 用户不存在，-1 数据库错误
  */
 int
 mf_auth_repo_delete_user_cascade_ex(csilk_db_pool_t* pool, int64_t user_id, char* out_err, size_t out_err_sz);

@@ -26,7 +26,7 @@ typedef struct {
 
 #define MF_MCP_STDIO_POOL_CAP 64
 static pool_entry_t
-    s_pool[MF_MCP_STDIO_POOL_CAP]; /* 固定容量，上限由 MINEFOLIO_MCP_STDIO_MAX_PROCS 控制逻辑 */
+    s_pool[MF_MCP_STDIO_POOL_CAP]; /* 固定容量，上限由 PICO_AGENT_MCP_STDIO_MAX_PROCS 控制逻辑 */
 static size_t          s_pool_count = 0;
 static uint64_t        s_next_reserve_id = 0;
 static bool            s_shutting_down = false;

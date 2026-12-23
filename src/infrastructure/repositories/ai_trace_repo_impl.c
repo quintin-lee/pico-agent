@@ -298,7 +298,7 @@ mf_ai_trace_save(csilk_db_pool_t* pool, ai_trace_t* t)
     CSILK_LOG_I("mf_ai_trace_save: id=%lld", (long long)id);
     csilk_json_free(r);
 
-    /* trace 保留策略（env MINEFOLIO_TRACE_RETENTION_ROWS，0/未设 = 不清理）：
+    /* trace 保留策略（env PICO_AGENT_TRACE_RETENTION_ROWS，0/未设 = 不清理）：
      * 插入后按行数上限裁剪，只保留该用户最新的 N 行，防止 ai_traces 无限膨胀
      * （input_messages/output_content 行宽大）。插入后才裁剪，避免「先裁后插」
      * 使表恒为 N+1 行的偏差。 */
@@ -306,7 +306,7 @@ mf_ai_trace_save(csilk_db_pool_t* pool, ai_trace_t* t)
         static _Atomic int retention_rows = -1;
         int                limit = atomic_load_explicit(&retention_rows, memory_order_acquire);
         if (limit < 0) {
-            const char* env_rows = getenv("MINEFOLIO_TRACE_RETENTION_ROWS");
+            const char* env_rows = getenv("PICO_AGENT_TRACE_RETENTION_ROWS");
             limit = (env_rows && env_rows[0]) ? atoi(env_rows) : 0;
             if (limit < 1) {
                 limit = 0;

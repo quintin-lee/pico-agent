@@ -25,7 +25,7 @@ typedef void (*mf_sse_async_cleanup_fn_t)(void* arg);
 
 /**
  * @brief 初始化 AI SSE 异步工作线程池
- * @param num_threads 工作线程数（<=0 时读取 MINEFOLIO_AI_SSE_WORKERS，范围 2..32，默认 8）
+ * @param num_threads 工作线程数（<=0 时读取 PICO_AGENT_AI_SSE_WORKERS，范围 2..32，默认 8）
  * @return 0 成功，-1 失败
  */
 int mf_sse_async_pool_init(int num_threads);

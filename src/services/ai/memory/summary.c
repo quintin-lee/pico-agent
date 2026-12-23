@@ -13,7 +13,6 @@
 typedef struct {
     int64_t session_id;
     int64_t user_id;
-    int64_t ledger_id;
     bool    is_topic;
     char*   text;
     int     completion_tokens;
@@ -94,7 +93,6 @@ ai_summary_internal_inflight_release(size_t idx)
 static void
 summary_stage_result(int64_t     session_id,
                      int64_t     user_id,
-                     int64_t     ledger_id,
                      const char* text,
                      int         completion_tokens,
                      bool        is_topic)
@@ -138,7 +136,6 @@ summary_stage_result(int64_t     session_id,
     }
     s_pending[slot].session_id = session_id;
     s_pending[slot].user_id = user_id;
-    s_pending[slot].ledger_id = ledger_id;
     s_pending[slot].is_topic = is_topic;
     s_pending[slot].text = copy;
     s_pending[slot].completion_tokens = completion_tokens;
@@ -150,7 +147,6 @@ static void
 flush_staged_summary_entry(csilk_db_pool_t* pool,
                            int64_t          session_id,
                            int64_t          user_id,
-                           int64_t          ledger_id,
                            char*            text,
                            int              tokens,
                            bool             is_topic)
@@ -172,7 +168,6 @@ flush_staged_summary_entry(csilk_db_pool_t* pool,
         csilk_json_add_int(sp, "id", pid);
         csilk_json_add_int(sp, "user_id", user_id);
         csilk_json_add_int(sp, "session_id", session_id);
-        csilk_json_add_int(sp, "ledger_id", ledger_id);
         csilk_json_add_string(sp, "doc_type", "session_summary");
         csilk_json_add_string(sp, "kind", "fact");
         csilk_json_add_string(sp, "status", "active");
@@ -190,7 +185,7 @@ flush_staged_summary_entry(csilk_db_pool_t* pool,
             ai_memory_sync_kick(pool);
         }
         if (!is_topic) {
-            (void)ai_memory_distill_enqueue_session(pool, user_id, session_id, ledger_id);
+            (void)ai_memory_distill_enqueue_session(pool, user_id, session_id);
         }
     }
     free(text);
@@ -205,7 +200,6 @@ ai_summary_flush_pending(csilk_db_pool_t* pool, int64_t session_id)
     }
     char*   text = NULL;
     int64_t user_id = 0;
-    int64_t ledger_id = 0;
     int     tokens = 0;
     bool    is_topic = false;
     pthread_mutex_lock(&s_pending_lock);
@@ -213,18 +207,16 @@ ai_summary_flush_pending(csilk_db_pool_t* pool, int64_t session_id)
         if (s_pending[i].text && s_pending[i].session_id == session_id) {
             text = s_pending[i].text;
             user_id = s_pending[i].user_id;
-            ledger_id = s_pending[i].ledger_id;
             tokens = s_pending[i].completion_tokens;
             is_topic = s_pending[i].is_topic;
             s_pending[i].text = NULL;
             s_pending[i].session_id = 0;
-            s_pending[i].ledger_id = 0;
             s_pending[i].is_topic = false;
             break;
         }
     }
     pthread_mutex_unlock(&s_pending_lock);
-    flush_staged_summary_entry(pool, session_id, user_id, ledger_id, text, tokens, is_topic);
+    flush_staged_summary_entry(pool, session_id, user_id, text, tokens, is_topic);
 }
 
 void
@@ -235,7 +227,6 @@ ai_summary_flush_all_pending(csilk_db_pool_t* pool)
     }
     int64_t sids[SUMMARY_PENDING_SLOTS] = {0};
     int64_t uids[SUMMARY_PENDING_SLOTS] = {0};
-    int64_t lids[SUMMARY_PENDING_SLOTS] = {0};
     char*   texts[SUMMARY_PENDING_SLOTS] = {0};
     int     tokens[SUMMARY_PENDING_SLOTS] = {0};
     bool    topics[SUMMARY_PENDING_SLOTS] = {0};
@@ -246,13 +237,11 @@ ai_summary_flush_all_pending(csilk_db_pool_t* pool)
         if (s_pending[i].text) {
             sids[cnt] = s_pending[i].session_id;
             uids[cnt] = s_pending[i].user_id;
-            lids[cnt] = s_pending[i].ledger_id;
             texts[cnt] = s_pending[i].text;
             tokens[cnt] = s_pending[i].completion_tokens;
             topics[cnt] = s_pending[i].is_topic;
             s_pending[i].text = NULL;
             s_pending[i].session_id = 0;
-            s_pending[i].ledger_id = 0;
             s_pending[i].is_topic = false;
             cnt++;
         }
@@ -261,7 +250,7 @@ ai_summary_flush_all_pending(csilk_db_pool_t* pool)
 
     for (size_t i = 0; i < cnt; i++) {
         flush_staged_summary_entry(
-            pool, sids[i], uids[i], lids[i], texts[i], tokens[i], topics[i]);
+            pool, sids[i], uids[i], texts[i], tokens[i], topics[i]);
     }
 }
 
@@ -311,7 +300,6 @@ summary_worker(summary_task_t* task)
         /* 不在此触库（与请求线程共享 csilk 单连接）：暂存结果待主线程落库 */
         summary_stage_result(task->session_id,
                              task->user_id,
-                             task->ledger_id,
                              res.content,
                              res.completion_tokens,
                              task->is_topic);
@@ -490,7 +478,7 @@ ai_summary_pool_enqueue_test_task(int64_t session_id, int64_t user_id, const cha
     }
     if (s_pool.count >= SUMMARY_QUEUE_CAP) {
         pthread_mutex_unlock(&s_pool.lock);
-        summary_stage_result(session_id, user_id, 0, prompt, 10, false);
+        summary_stage_result(session_id, user_id, prompt, 10, false);
         return 0;
     }
     int    found = 0;
@@ -513,6 +501,6 @@ ai_summary_pool_enqueue_test_task(int64_t session_id, int64_t user_id, const cha
     pthread_cond_signal(&s_pool.not_empty);
     pthread_mutex_unlock(&s_pool.lock);
 
-    summary_stage_result(session_id, user_id, 0, prompt, 10, false);
+    summary_stage_result(session_id, user_id, prompt, 10, false);
     return 0;
 }

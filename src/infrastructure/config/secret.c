@@ -11,6 +11,8 @@
 
 #define MAX_TEST_OVERRIDES 32
 #define TLS_BUF_SIZE 2048
+#define ENV_PREFIX "PICO_AGENT_"
+#define ENV_PREFIX_LEN 11
 
 typedef struct {
     char key[128];
@@ -38,7 +40,7 @@ init_test_mode_from_env(void)
     if (s_test_mode_initialized) {
         return;
     }
-    const char* env_test = getenv("MINEFOLIO_TEST");
+    const char* env_test = getenv("PICO_AGENT_TEST");
     const char* env_ci = getenv("CI");
     if ((env_test && env_test[0] && strcmp(env_test, "0") != 0) ||
         (env_ci && env_ci[0] && strcmp(env_ci, "0") != 0)) {
@@ -179,8 +181,8 @@ config_secret_get(const char* key, char* out, size_t out_size)
     /* 1. 检查内存测试覆盖 (Test Overrides) */
     for (size_t i = 0; i < s_override_count; i++) {
         if (strcasecmp(s_test_overrides[i].key, key) == 0 ||
-            (strncasecmp(key, "MINEFOLIO_", 10) == 0 &&
-             strcasecmp(s_test_overrides[i].key, key + 10) == 0)) {
+            (strncasecmp(key, ENV_PREFIX, ENV_PREFIX_LEN) == 0 &&
+             strcasecmp(s_test_overrides[i].key, key + ENV_PREFIX_LEN) == 0)) {
             strncpy(target_buf, s_test_overrides[i].value, target_sz - 1);
             target_buf[target_sz - 1] = '\0';
             pthread_mutex_unlock(&s_secret_lock);
@@ -200,24 +202,15 @@ config_secret_get(const char* key, char* out, size_t out_size)
     /* 3. 环境变量提供者 (Environment Provider) */
     /* 尝试 key 原名 */
     const char* env_val = getenv(key);
-    /* 尝试带前缀 MINEFOLIO_<KEY> */
-    if (!env_val && strncasecmp(key, "MINEFOLIO_", 10) != 0) {
+    /* 尝试带前缀 PICO_AGENT_<KEY> */
+    if (!env_val && strncasecmp(key, ENV_PREFIX, ENV_PREFIX_LEN) != 0) {
         char full_env[128];
-        snprintf(full_env, sizeof(full_env), "MINEFOLIO_%s", key);
+        snprintf(full_env, sizeof(full_env), "%s%s", ENV_PREFIX, key);
         env_val = getenv(full_env);
     }
-    /* 若传参本身带 MINEFOLIO_，尝试去掉前缀检索 */
-    if (!env_val && strncasecmp(key, "MINEFOLIO_", 10) == 0) {
-        env_val = getenv(key + 10);
-    }
-    /* pico-agent: 同时支持 PICO_AGENT_<KEY> 前缀（保留 MINEFOLIO_ 兼容旧部署） */
-    if (!env_val && strncasecmp(key, "PICO_AGENT_", 11) != 0) {
-        char full_env[128];
-        snprintf(full_env, sizeof(full_env), "PICO_AGENT_%s", key);
-        env_val = getenv(full_env);
-    }
-    if (!env_val && strncasecmp(key, "PICO_AGENT_", 11) == 0) {
-        env_val = getenv(key + 11);
+    /* 若传参本身带 PICO_AGENT_，尝试去掉前缀检索 */
+    if (!env_val && strncasecmp(key, ENV_PREFIX, ENV_PREFIX_LEN) == 0) {
+        env_val = getenv(key + ENV_PREFIX_LEN);
     }
 
     if (env_val && env_val[0] != '\0') {
@@ -227,12 +220,12 @@ config_secret_get(const char* key, char* out, size_t out_size)
     }
 
     /* 4. 文件系统 Secret Provider (File Provider) */
-    /* 4a. 检查 <KEY>_FILE 或 MINEFOLIO_<KEY>_FILE 环境变量指定路径 */
+    /* 4a. 检查 <KEY>_FILE 或 PICO_AGENT_<KEY>_FILE 环境变量指定路径 */
     char file_env[128];
-    if (strncasecmp(key, "MINEFOLIO_", 10) == 0) {
+    if (strncasecmp(key, ENV_PREFIX, ENV_PREFIX_LEN) == 0) {
         snprintf(file_env, sizeof(file_env), "%s_FILE", key);
     } else {
-        snprintf(file_env, sizeof(file_env), "MINEFOLIO_%s_FILE", key);
+        snprintf(file_env, sizeof(file_env), "%s%s_FILE", ENV_PREFIX, key);
     }
     const char* custom_file = getenv(file_env);
     if (custom_file && custom_file[0] != '\0') {
@@ -242,7 +235,8 @@ config_secret_get(const char* key, char* out, size_t out_size)
     }
 
     /* 4b. 检查容器标准挂载路径: /run/secrets/<key_lower> */
-    const char* pure_name = (strncasecmp(key, "MINEFOLIO_", 10) == 0) ? (key + 10) : key;
+    const char* pure_name =
+        (strncasecmp(key, ENV_PREFIX, ENV_PREFIX_LEN) == 0) ? (key + ENV_PREFIX_LEN) : key;
     char        lower_name[64];
     size_t      klen = strlen(pure_name);
     if (klen > 0 && klen < sizeof(lower_name)) {
@@ -305,13 +299,13 @@ config_env_get(const char* key, char* out, size_t out_size, const char* default_
 
     /* 普通环境变量检索 */
     const char* val = getenv(key);
-    if (!val && strncasecmp(key, "MINEFOLIO_", 10) != 0) {
+    if (!val && strncasecmp(key, ENV_PREFIX, ENV_PREFIX_LEN) != 0) {
         char full_env[128];
-        snprintf(full_env, sizeof(full_env), "MINEFOLIO_%s", key);
+        snprintf(full_env, sizeof(full_env), "%s%s", ENV_PREFIX, key);
         val = getenv(full_env);
     }
-    if (!val && strncasecmp(key, "MINEFOLIO_", 10) == 0) {
-        val = getenv(key + 10);
+    if (!val && strncasecmp(key, ENV_PREFIX, ENV_PREFIX_LEN) == 0) {
+        val = getenv(key + ENV_PREFIX_LEN);
     }
 
     if (val && val[0] != '\0') {

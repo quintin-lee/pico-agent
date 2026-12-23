@@ -11,7 +11,6 @@ typedef struct {
     csilk_db_pool_t* pool;
     int64_t          user_id;
     int64_t          session_id;
-    int64_t          ledger_id;
     csilk_json_t*    params;
     csilk_json_t*    shared_state;
     volatile bool*   cancel_token;      /* SSE 断开/客户端取消 → 置位；NULL = 不检查 */
@@ -41,11 +40,6 @@ void ai_wf_context_set(ai_wf_context_t* ctx, const char* key, const char* value)
  * @brief 获取共享状态变量
  */
 const char* ai_wf_context_get(const ai_wf_context_t* ctx, const char* key);
-
-/**
- * @brief 从序列化上下文 JSON 字符串中提取权威 ledger_id（未设置/非法返回 0）
- */
-int64_t ai_wf_ctx_ledger_id(const char* ctx_json);
 
 #ifdef __cplusplus
 }

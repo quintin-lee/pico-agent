@@ -83,9 +83,6 @@ ai_workflow_run_handler(csilk_ctx_t* c)
     }
 
     csilk_db_pool_t* pool = db_get_pool();
-    /* pico-agent: 无账本概念，ledger_id 恒为 0 */
-    int64_t          ledger_id = 0;
-    (void)ledger_id;
 
     if (session_id > 0) {
         csilk_json_t* sess = mf_ai_session_get(pool, user_id, session_id);
@@ -103,7 +100,6 @@ ai_workflow_run_handler(csilk_ctx_t* c)
         respond_error(c, 1002, "分配工作流上下文失败");
         return;
     }
-    wf_ctx->ledger_id = ledger_id;
     /* 用户提示：前端传递展示文本（默认为工作流标题），用于落库到会话历史 */
     const char* user_content = csilk_json_get_string(body, "content");
     snprintf(wf_ctx->user_prompt,

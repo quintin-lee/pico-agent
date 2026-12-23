@@ -268,8 +268,6 @@ ai_chat_handler(csilk_ctx_t* c)
     }
 
     csilk_db_pool_t* pool = db_get_pool();
-    /* pico-agent: 无账本概念，ledger_id 恒为 0（全局记忆域） */
-    (void)db_get_int(body, "ledger_id");
 
     const char*       req_privacy = csilk_json_get_string(body, "privacy_mode");
     ai_privacy_mode_t effective_mode =
@@ -545,7 +543,7 @@ ai_chat_async_run(csilk_ctx_t* c, void* raw)
     rctx.has_enable_thinking = has_enable_thinking;
     rctx.enable_thinking = enable_thinking;
 
-    /* 解析长期财务记忆（置顶保底 + 混合检索 Top-12）与可选结构化 page_context（仅作为非持久化 system 上下文注入） */
+    /* 解析长期记忆（置顶保底 + 混合检索 Top-12）与可选页面提示（仅作为非持久化检索上下文） */
     csilk_json_t* raw_page_ctx = csilk_json_get(body, "page_context");
     char          page_hint[128] = {0};
     if (raw_page_ctx && csilk_json_is_object(raw_page_ctx)) {
@@ -565,7 +563,6 @@ ai_chat_async_run(csilk_ctx_t* c, void* raw)
     csilk_json_t* injected_mem_refs = NULL;
     ai_user_memory_retrieve_prompt(pool,
                                    user_id,
-                                   0,
                                    mem_query[0] ? mem_query : effective_content,
                                    page_hint[0] ? page_hint : NULL,
                                    effective_mode,
@@ -602,41 +599,11 @@ ai_chat_async_run(csilk_ctx_t* c, void* raw)
         injected_mem_refs = NULL;
     }
 
-    char page_ctx_buf[1536] = {0};
-    if (raw_page_ctx) {
-        ai_page_context_parse_and_format(raw_page_ctx,
-                                         0,
-                                         NULL,
-                                         NULL,
-                                         page_ctx_buf,
-                                         sizeof(page_ctx_buf));
-        if (effective_mode == AI_PRIVACY_RATIO_ONLY && page_ctx_buf[0]) {
-            char* scrubbed_pctx =
-                ai_vision_sanitize_output_text(page_ctx_buf, AI_PRIVACY_RATIO_ONLY);
-            if (scrubbed_pctx) {
-                snprintf(page_ctx_buf, sizeof(page_ctx_buf), "%s", scrubbed_pctx);
-                free(scrubbed_pctx);
-            } else {
-                page_ctx_buf[0] = '\0';
-            }
-        }
-    }
-
     char   runtime_ctx_buf[12288] = {0};
     size_t rctx_off = 0;
     if (user_mem_buf[0]) {
         int w = snprintf(
             runtime_ctx_buf + rctx_off, sizeof(runtime_ctx_buf) - rctx_off, "%s", user_mem_buf);
-        if (w > 0 && (size_t)w < sizeof(runtime_ctx_buf) - rctx_off) {
-            rctx_off += (size_t)w;
-        }
-    }
-    if (page_ctx_buf[0] && rctx_off + 2 < sizeof(runtime_ctx_buf)) {
-        int w = snprintf(runtime_ctx_buf + rctx_off,
-                         sizeof(runtime_ctx_buf) - rctx_off,
-                         "%s%s",
-                         rctx_off > 0 ? "\n\n" : "",
-                         page_ctx_buf);
         if (w > 0 && (size_t)w < sizeof(runtime_ctx_buf) - rctx_off) {
             rctx_off += (size_t)w;
         }

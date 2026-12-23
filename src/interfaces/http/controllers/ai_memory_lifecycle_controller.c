@@ -192,7 +192,7 @@ api_ai_memories_export_handler(csilk_ctx_t* c)
         csilk_status(c, CSILK_STATUS_OK);
         csilk_ctx_set_header(c, "Content-Type", "text/markdown; charset=utf-8");
         csilk_ctx_set_header(
-            c, "Content-Disposition", "attachment; filename=\"minefolio-memories.md\"");
+            c, "Content-Disposition", "attachment; filename=\"pico-agent-memories.md\"");
         (void)csilk_response_write(c, (const uint8_t*)md_str, strlen(md_str));
         csilk_response_end(c);
         free(md_str);

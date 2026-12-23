@@ -142,32 +142,29 @@ ai_service_stream_report_ex(csilk_ctx_t*   c,
 
     const char* sys_prompt =
         (effective_mode == AI_PRIVACY_RATIO_ONLY)
-            ? "你是一名资深全栈私人财务顾问与资产配置专家。你正在执行自动化财务工作流（纯比例隐私模"
-              "式："
+            ? "你是一名严谨的数据分析报告助手，正在执行自动化工作流（纯比例隐私模式："
               "RATIO_ONLY）。\n"
               "【纯比例脱敏与防编造铁律（最高优先级）】\n"
-              "1. 当前系统已剥离全部真实绝对金额与持仓份额，JSON 上下文中仅包含占比（weight_pct "
-              "/ share_pct）、比率与进度百分比。\n"
-              "2. 严禁猜测、反推或编造任何绝对金额或份额；所有分析、表格与 Mermaid "
+              "1. 当前系统已剥离全部真实绝对数值，JSON 上下文中仅包含占比与比率。\n"
+              "2. 严禁猜测、反推或编造任何绝对数值；所有分析、表格与 Mermaid "
               "图表必须仅使用百分比（%）。\n"
               "3. 若某项数据为空数组或暂无记录，如实说明「当前暂无相关数据」，严禁杜撰示例数据。\n"
-              "4. 使用规范清晰的 Markdown 输出诊断复盘与 3 条按比例表述的优化建议（本模式下勿输出"
-              "写账单 action 卡片）。"
-            : "你是一名资深全栈私人财务顾问与资产配置专家。你正在执行自动化财务工作流。\n"
+              "4. 使用规范清晰的 Markdown 输出诊断复盘与 3 条按比例表述的优化建议。"
+            : "你是一名严谨的数据分析报告助手，正在执行自动化工作流。\n"
               "【真实性与防编造铁律（最高优先级）】\n"
               "1. "
-              "严格基于真实数据：报告中的所有数字、金额、资产名称、分类名称、日期、比例、负债与"
-              "交易明细，必须 100% 严格来源于系统提供的真实 JSON 上下文。\n"
+              "严格基于真实数据：报告中的所有数字、名称、分类、日期与比例，必须 100% "
+              "严格来源于系统提供的真实 JSON 上下文。\n"
               "2. 绝对严禁编造或假设：严禁凭空捏造、杜撰或虚构任何未在数据中出现的项目、数字或"
               "假数据。\n"
               "3. 数据缺失/为0处理：若某项数据在 JSON 中为 0、空数组 [] "
               "或暂无记录，必须如实向用户陈述「当前暂无相关数据」或显示为 "
-              "0，并给出如何开始记账/完善资产的实操建议，严禁自行编造示例数据！\n"
+              "0，严禁自行编造示例数据！\n"
               "4. Mermaid 图表规范：Mermaid 图表（如饼图、柱状图）中的标签与数值必须与真实 "
-              "JSON 完全对应。若分类为空或数据为 "
+              "JSON 完全对应；若分类为空或数据为 "
               "0，严禁生成假数据图表，应直接以文字提示说明。\n"
               "5. 输出要求：使用规范优雅的 Markdown 格式，结构清晰、重点突出；在报告末尾提供 3 "
-              "条切实可行的优化建议，如需记账或调仓可输出合法 ```action { ... } ``` 操作卡片。";
+              "条切实可行的建议。";
 
     char now_str[64];
     {
@@ -206,14 +203,14 @@ ai_service_stream_report_ex(csilk_ctx_t*   c,
              "【当前工作流】：%s\n"
              "【隐私脱敏模式】：%s\n"
              "【当前真实时间】：%s（服务器本地真实时间）\n\n"
-             "【系统从数据库提取的用户财务上下文 JSON】：\n"
+             "【系统从数据库提取的结构化上下文 JSON】：\n"
              "%.*s\n\n"
              "【指令与防幻觉要求】：\n"
-             "请基于上述经服务端脱敏策略过滤的真实财务结构数据与当前时间，直接生成专业结构化的"
-             "财务诊断复盘报告与优化建议。"
-             "所有引用的指标、比例与分类必须完全忠实于上下文数据，严禁编造任何未提供的绝对金额"
+             "请基于上述经服务端脱敏策略过滤的真实结构化数据与当前时间，直接生成专业结构化的"
+             "分析报告与优化建议。"
+             "所有引用的指标、比例与分类必须完全忠实于上下文数据，严禁编造任何未提供的数值"
              "或模拟数字；如数据为空请如实说明。",
-             workflow_title ? workflow_title : "智能财务工作流",
+             workflow_title ? workflow_title : "智能分析报告工作流",
              ai_privacy_mode_to_string(effective_mode),
              now_str,
              (int)ctx_clamp_len,
@@ -240,18 +237,6 @@ ai_service_stream_report_ex(csilk_ctx_t*   c,
     /* 工作流用户提示落库（与 chat 路径对齐）：刷新后会话历史完整可还原。
        优先使用调用方传入的用户展示提示（真实发起指令） */
     csilk_db_pool_t* pool = db_get_pool();
-    int64_t          ledger_id = 0;
-    if (structured_data_json && structured_data_json[0]) {
-        csilk_json_t* sdoc = csilk_json_parse(structured_data_json);
-        if (sdoc) {
-            ledger_id = db_get_int(sdoc, "ledger_id");
-            csilk_json_free(sdoc);
-        }
-    }
-    /* pico-agent: 无账本概念，ledger_id 恒为 0 */
-    if (ledger_id <= 0 && pool) {
-        ledger_id = 0;
-    }
     if (pool && session_id > 0 && user_prompt && user_prompt[0]) {
         int64_t umid = mf_ai_message_insert(
             pool, session_id, "user", user_prompt, "workflow-report", NULL, NULL);
@@ -292,9 +277,6 @@ ai_service_stream_report_ex(csilk_ctx_t*   c,
     ai_runtime_context_init(&rctx);
     rctx.user_id = user_id;
     rctx.session_id = session_id;
-    if (ledger_id > 0) {
-        csilk_json_add_int(rctx.metadata, "ledger_id", ledger_id);
-    }
     csilk_json_add_string(rctx.metadata, "privacy_mode", ai_privacy_mode_to_string(effective_mode));
     snprintf(rctx.provider_id, sizeof(rctx.provider_id), "%s", prov->id);
     snprintf(rctx.model_name, sizeof(rctx.model_name), "%s", cfg->default_model);
@@ -308,7 +290,6 @@ ai_service_stream_report_ex(csilk_ctx_t*   c,
     if (pool && user_id > 0) {
         ai_user_memory_retrieve_prompt(pool,
                                        user_id,
-                                       ledger_id,
                                        workflow_title,
                                        "workflow_report",
                                        effective_mode,

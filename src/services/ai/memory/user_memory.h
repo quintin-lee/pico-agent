@@ -1,6 +1,6 @@
 /**
  * @file user_memory.h
- * @brief 长期个人财务记忆净化、键名规范化与混合检索引擎
+ * @brief 长期记忆净化、键名规范化与混合检索引擎
  */
 #pragma once
 #include "common/pool_fwd.h"
@@ -34,18 +34,17 @@ void ai_user_memory_normalize_key(const char* raw_key,
 void ai_user_memory_sanitize_text(const char* in, char* out, size_t out_sz);
 
 /**
- * @brief 加载并格式化用户长期财务记忆，注入到受控运行时上下文中
+ * @brief 加载并格式化用户长期记忆，注入到受控运行时上下文中
  * @return 写入字节数（不含结尾 NUL）；无启用记忆或出错返回 0
  */
 size_t ai_user_memory_format_prompt(
-    csilk_db_pool_t* pool, int64_t user_id, int64_t ledger_id, char* out_buf, size_t out_sz);
+    csilk_db_pool_t* pool, int64_t user_id, char* out_buf, size_t out_sz);
 
 /**
- * @brief 基于当前查询词相关性排序（置顶保底 + 规则/画像/账本权重 + 关键词重合）并截取 Top-K 长期记忆
+ * @brief 基于当前查询词相关性排序（置顶保底 + 规则/画像权重 + 关键词重合）并截取 Top-K 长期记忆
  */
 size_t ai_user_memory_format_prompt_for_query(csilk_db_pool_t*       pool,
                                               int64_t     user_id,
-                                              int64_t     ledger_id,
                                               const char* query,
                                               size_t      max_items,
                                               char*       out_buf,
@@ -57,7 +56,6 @@ size_t ai_user_memory_format_prompt_for_query(csilk_db_pool_t*       pool,
  */
 size_t ai_user_memory_retrieve_prompt(csilk_db_pool_t*             pool,
                                       int64_t           user_id,
-                                      int64_t           ledger_id,
                                       const char*       query,
                                       const char*       page_context_hint,
                                       ai_privacy_mode_t privacy_mode,

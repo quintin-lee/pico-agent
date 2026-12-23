@@ -137,7 +137,7 @@ ai_config_parse_root(const csilk_json_t* root, ai_config_t* out)
     snprintf(out->privacy_mode, sizeof(out->privacy_mode), "%s", (pm && pm[0]) ? pm : "full");
 
     snprintf(out->vector.driver, sizeof(out->vector.driver), "%s", "none");
-    snprintf(out->vector.collection, sizeof(out->vector.collection), "%s", "minefolio_memories");
+    snprintf(out->vector.collection, sizeof(out->vector.collection), "%s", "pico_agent_memories");
     const csilk_json_t* vec = csilk_json_get(root, "vector");
     if (vec && csilk_json_is_object(vec)) {
         const char* vdrv = csilk_json_get_string(vec, "driver");
@@ -287,7 +287,7 @@ ai_config_save(const char* path, const ai_config_t* cfg)
     csilk_json_add_string(
         vec_obj,
         "collection",
-        cfg->vector.collection[0] ? cfg->vector.collection : "minefolio_memories");
+        cfg->vector.collection[0] ? cfg->vector.collection : "pico_agent_memories");
     csilk_json_add_string(vec_obj, "embedding_provider", cfg->vector.embedding_provider);
     csilk_json_add_string(vec_obj, "embedding_base_url", cfg->vector.embedding_base_url);
     csilk_json_add_string(vec_obj, "embedding_api_key", cfg->vector.embedding_api_key);
@@ -427,42 +427,42 @@ ai_vector_config_resolve_effective(const ai_vector_config_t* base, ai_vector_con
         snprintf(out->driver, sizeof(out->driver), "%s", "none");
     }
     if (!out->collection[0]) {
-        snprintf(out->collection, sizeof(out->collection), "%s", "minefolio_memories");
+        snprintf(out->collection, sizeof(out->collection), "%s", "pico_agent_memories");
     }
 
-    const char* env_drv = getenv("MINEFOLIO_VECTOR_DRIVER");
+    const char* env_drv = getenv("PICO_AGENT_VECTOR_DRIVER");
     if (env_drv && env_drv[0]) {
         snprintf(out->driver, sizeof(out->driver), "%s", env_drv);
     }
-    const char* env_ep = getenv("MINEFOLIO_VECTOR_ENDPOINT");
+    const char* env_ep = getenv("PICO_AGENT_VECTOR_ENDPOINT");
     if (env_ep && env_ep[0]) {
         snprintf(out->endpoint, sizeof(out->endpoint), "%s", env_ep);
     }
-    const char* env_ak = getenv("MINEFOLIO_VECTOR_API_KEY");
+    const char* env_ak = getenv("PICO_AGENT_VECTOR_API_KEY");
     if (env_ak && env_ak[0]) {
         snprintf(out->api_key, sizeof(out->api_key), "%s", env_ak);
     }
-    const char* env_col = getenv("MINEFOLIO_VECTOR_COLLECTION");
+    const char* env_col = getenv("PICO_AGENT_VECTOR_COLLECTION");
     if (env_col && env_col[0]) {
         snprintf(out->collection, sizeof(out->collection), "%s", env_col);
     }
-    const char* env_epv = getenv("MINEFOLIO_EMBEDDING_PROVIDER");
+    const char* env_epv = getenv("PICO_AGENT_EMBEDDING_PROVIDER");
     if (env_epv && env_epv[0]) {
         snprintf(out->embedding_provider, sizeof(out->embedding_provider), "%s", env_epv);
     }
-    const char* env_ebu = getenv("MINEFOLIO_EMBEDDING_BASE_URL");
+    const char* env_ebu = getenv("PICO_AGENT_EMBEDDING_BASE_URL");
     if (env_ebu && env_ebu[0]) {
         snprintf(out->embedding_base_url, sizeof(out->embedding_base_url), "%s", env_ebu);
     }
-    const char* env_eak = getenv("MINEFOLIO_EMBEDDING_API_KEY");
+    const char* env_eak = getenv("PICO_AGENT_EMBEDDING_API_KEY");
     if (env_eak && env_eak[0]) {
         snprintf(out->embedding_api_key, sizeof(out->embedding_api_key), "%s", env_eak);
     }
-    const char* env_emd = getenv("MINEFOLIO_EMBEDDING_MODEL");
+    const char* env_emd = getenv("PICO_AGENT_EMBEDDING_MODEL");
     if (env_emd && env_emd[0]) {
         snprintf(out->embedding_model, sizeof(out->embedding_model), "%s", env_emd);
     }
-    const char* env_edim = getenv("MINEFOLIO_EMBEDDING_DIM");
+    const char* env_edim = getenv("PICO_AGENT_EMBEDDING_DIM");
     if (env_edim && env_edim[0]) {
         int d = atoi(env_edim);
         if (d > 0) {

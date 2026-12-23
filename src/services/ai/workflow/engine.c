@@ -1,5 +1,5 @@
 #include "services/ai/workflow/engine.h"
-/* pico-agent: 无内置金融业务工作流，可由宿主平台动态注册 */
+/* pico-agent: 无内置领域工作流，可由宿主平台动态注册 */
 #include <pthread.h>
 #include <string.h>
 

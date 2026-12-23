@@ -448,7 +448,7 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
     env = os.environ.copy()
     env["PICO_AGENT_HOME"] = os.path.join(td, "home")
     env["PICO_AGENT_SESSION_DIR"] = os.path.join(td, "sessions")
-    env["MINEFOLIO_AI_ALLOW_LOCAL"] = "1"
+    env["PICO_AGENT_AI_ALLOW_LOCAL"] = "1"
 
     # mcp add / list / remove
     r = subprocess.run([bin_path, "mcp", "add", "demo", "--url", "http://127.0.0.1:9999/mcp"], env=env, capture_output=True, text=True)

@@ -113,9 +113,6 @@ ai_workflow_execute_stream(csilk_ctx_t* c, const ai_workflow_graph_t* graph, ai_
 
     /* Cumulative context across steps */
     csilk_json_t* ctx_obj = csilk_json_object();
-    if (ctx->ledger_id > 0) {
-        csilk_json_add_int(ctx_obj, "ledger_id", ctx->ledger_id);
-    }
     csilk_json_add_string(ctx_obj, "execution_time", exec_time_str);
     csilk_json_add_number(ctx_obj, "execution_timestamp", (double)exec_ts);
     {
@@ -288,10 +285,10 @@ ai_workflow_execute_stream(csilk_ctx_t* c, const ai_workflow_graph_t* graph, ai_
                     }
                 }
                 free(step_out);
-                snprintf(summary_buf, sizeof(summary_buf), "财务复盘与图表渲染完毕");
+                snprintf(summary_buf, sizeof(summary_buf), "报告与图表渲染完毕");
             } else if (stream_rc == 1) {
                 /* 模型流式报告成功：跳过模板回退，避免 DB 双写 */
-                snprintf(summary_buf, sizeof(summary_buf), "AI 大模型已完成深度诊断与图表生成");
+                snprintf(summary_buf, sizeof(summary_buf), "AI 大模型已完成深度分析与图表生成");
             } else {
                 /* stream_rc == -1：已开流后出错或取消，不得叠加二次模板报告 */
                 snprintf(summary_buf, sizeof(summary_buf), "AI 大模型执行异常已终止");

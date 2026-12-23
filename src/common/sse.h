@@ -2,7 +2,7 @@
 
 /**
  * @file sse.h
- * @brief Minefolio SSE 流式响应封装（保留 CORS 与安全中间件响应头）
+ * @brief pico-agent SSE 流式响应封装（保留 CORS 与安全中间件响应头）
  *
  * csilk 原生 csilk_sse_init() 直接向 socket 写入硬编码响应头，会绕过并丢弃
  * c->response.headers 中由 CORS / Security Headers 中间件注入的头部，导致移动端

@@ -135,7 +135,7 @@ skill_usecase_create(csilk_db_pool_t* pool, int64_t user_id, const mf_skill_crea
     snprintf(sk.description, sizeof(sk.description), "%s", dto->description);
     snprintf(sk.license, sizeof(sk.license), "%s", dto->license);
     snprintf(sk.compatibility, sizeof(sk.compatibility), "%s", dto->compatibility);
-    snprintf(sk.category, sizeof(sk.category), "%s", dto->category[0] ? dto->category : "finance");
+    snprintf(sk.category, sizeof(sk.category), "%s", dto->category[0] ? dto->category : "general");
     snprintf(sk.tags, sizeof(sk.tags), "%s", dto->tags);
     sk.enabled = dto->enabled;
     sk.instructions_l2 = (char*)(dto->instructions_l2 ? dto->instructions_l2 : "");
@@ -191,7 +191,7 @@ skill_usecase_update(csilk_db_pool_t* pool, int64_t user_id, int64_t id, const m
     snprintf(sk.description, sizeof(sk.description), "%s", dto->description);
     snprintf(sk.license, sizeof(sk.license), "%s", dto->license);
     snprintf(sk.compatibility, sizeof(sk.compatibility), "%s", dto->compatibility);
-    snprintf(sk.category, sizeof(sk.category), "%s", dto->category[0] ? dto->category : "finance");
+    snprintf(sk.category, sizeof(sk.category), "%s", dto->category[0] ? dto->category : "general");
     snprintf(sk.tags, sizeof(sk.tags), "%s", dto->tags);
     sk.enabled = dto->has_enabled ? (dto->enabled ? 1 : 0) : existing_enabled;
     sk.instructions_l2 = (char*)(dto->instructions_l2 ? dto->instructions_l2 : "");
@@ -310,7 +310,7 @@ skill_usecase_test_execute(
                 }
             }
         } else {
-            snprintf(meta.description, sizeof(meta.description), "%s", "Minefolio L3 skill");
+            snprintf(meta.description, sizeof(meta.description), "%s", "pico-agent L3 skill");
         }
         csilk_ai_skill_t* csk = csilk_ai_skill_new(&meta, CSILK_SKILL_LOCAL, NULL, NULL);
         if (csk) {

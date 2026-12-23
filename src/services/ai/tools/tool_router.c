@@ -2,27 +2,26 @@
  * @file tool_router.c
  * @brief 基于意图分类的动态 AI Tool 路由与子集筛选实现
  *
- * 意图关键词表支持数据驱动扩展（编译期默认规则仅作兜底）：
+ * 意图关键词表支持数据驱动扩展（无内置领域默认规则，未命中时 fail-open 全量）：
  *  - 服务进程首次路由时惰性加载 JSON 规则文件：路径取
- *    MINEFOLIO_AI_TOOL_ROUTING_KEYWORDS / AI_TOOL_ROUTING_KEYWORDS 环境变量，
- *    缺省 config/ai_tool_routing.json（文件缺失或无效时保持内置默认，不影响运行）；
- *  - 宿主程序/测试可 ai_tool_router_apply_rules_json() 直接注入规则，
- *    新增领域（加密货币/外汇/税务等）无需重新编译；
- *  - 示例与 schema 见 backend/config/ai_tool_routing.sample.json。
+ *    PICO_AGENT_AI_TOOL_ROUTING_KEYWORDS / AI_TOOL_ROUTING_KEYWORDS 环境变量，
+ *    缺省 config/ai_tool_routing.json（文件缺失或无效时保持全量，不影响运行）；
+ *  - 宿主程序/测试可 ai_tool_router_apply_rules_json() 直接注入规则；
+ *  - 示例与 schema 见 config/ai_tool_routing.sample.json。
  *
  * 规则 JSON schema:
  *   {
  *     "replace_defaults": false,
  *     "rules": [
- *       { "group": "asset_tx", "keywords": ["加密", "btc"] },
- *       { "group": ["calc", "asset_tx"], "keywords": ["税务", "tax"] },
+ *       { "group": "web_news", "keywords": ["搜索", "news"] },
+ *       { "group": ["calc", "web_news"], "keywords": ["计算"] },
  *       { "group": 32, "keywords": [...] },
- *       { "group": "all", "keywords": ["年度体检"] }
+ *       { "group": "all", "keywords": ["总结"] }
  *     ]
  *   }
- *   group 取值：分组名（core/expense/asset_tx/transfer/budget/dca/cashflow/
- *   goal/calc/web_news/meta_write，"all" 表示全量 AI_TOOL_GROUP_ALL）、
- *   数字位掩码（tool_router.h 的 AI_TOOL_GROUP_* 常量值）或上述混合数组。
+ *   group 取值：分组名（core/calc/web_news/meta_write，"all" 表示全量
+ *   AI_TOOL_GROUP_ALL）、数字位掩码（tool_router.h 的 AI_TOOL_GROUP_* 常量值）
+ *   或上述混合数组。
  */
 
 #include "services/ai/tools/tool_router.h"
@@ -47,10 +46,6 @@ typedef struct {
 
 static const tool_group_entry_t s_tool_groups[] = {
     /* CORE */
-    {"get_summary", AI_TOOL_GROUP_CORE},
-    {"get_assets", AI_TOOL_GROUP_CORE},
-    {"get_categories", AI_TOOL_GROUP_CORE},
-    {"get_accounts", AI_TOOL_GROUP_CORE},
     {"get_current_time", AI_TOOL_GROUP_CORE},
     {"calculate_date_range", AI_TOOL_GROUP_CORE},
     {"list_user_memories", AI_TOOL_GROUP_CORE},
@@ -60,68 +55,9 @@ static const tool_group_entry_t s_tool_groups[] = {
     {"list_skills", AI_TOOL_GROUP_CORE},
     {"use_skill", AI_TOOL_GROUP_CORE},
 
-    /* EXPENSE */
-    {"get_daily_expenses", AI_TOOL_GROUP_EXPENSE | AI_TOOL_GROUP_BUDGET},
-    {"get_expense_by_category", AI_TOOL_GROUP_EXPENSE | AI_TOOL_GROUP_BUDGET},
-    {"get_expense_by_tag", AI_TOOL_GROUP_EXPENSE},
-    {"get_expense_trend", AI_TOOL_GROUP_EXPENSE | AI_TOOL_GROUP_ASSET_TX},
-    {"get_tags", AI_TOOL_GROUP_EXPENSE | AI_TOOL_GROUP_META_WRITE},
-    {"propose_daily_expense", AI_TOOL_GROUP_EXPENSE},
-    {"propose_update_daily_expense", AI_TOOL_GROUP_EXPENSE},
-    {"propose_delete_daily_expense", AI_TOOL_GROUP_EXPENSE},
-    {"propose_batch_actions",
-     AI_TOOL_GROUP_EXPENSE | AI_TOOL_GROUP_ASSET_TX | AI_TOOL_GROUP_TRANSFER},
-
-    /* ASSET_TX */
-    {"get_asset_detail", AI_TOOL_GROUP_ASSET_TX | AI_TOOL_GROUP_DCA},
-    {"get_asset_breakdown", AI_TOOL_GROUP_ASSET_TX},
-    {"get_transactions", AI_TOOL_GROUP_ASSET_TX},
-    {"get_ledgers", AI_TOOL_GROUP_ASSET_TX | AI_TOOL_GROUP_META_WRITE},
-    {"get_ledger_detail", AI_TOOL_GROUP_ASSET_TX | AI_TOOL_GROUP_META_WRITE},
-    {"propose_create_asset", AI_TOOL_GROUP_ASSET_TX},
-    {"propose_update_asset", AI_TOOL_GROUP_ASSET_TX},
-    {"propose_delete_asset", AI_TOOL_GROUP_ASSET_TX},
-    {"propose_transaction", AI_TOOL_GROUP_ASSET_TX},
-    {"propose_update_transaction", AI_TOOL_GROUP_ASSET_TX},
-    {"propose_delete_transaction", AI_TOOL_GROUP_ASSET_TX},
-
-    /* TRANSFER */
-    {"propose_transfer", AI_TOOL_GROUP_TRANSFER},
-
-    /* BUDGET */
-    {"get_budget_status", AI_TOOL_GROUP_BUDGET},
-    {"propose_set_budget", AI_TOOL_GROUP_BUDGET},
-    {"propose_delete_budget", AI_TOOL_GROUP_BUDGET},
-
-    /* DCA */
-    {"get_dca_plans", AI_TOOL_GROUP_DCA},
-    {"propose_create_dca_plan", AI_TOOL_GROUP_DCA},
-    {"propose_update_dca_plan", AI_TOOL_GROUP_DCA},
-    {"propose_toggle_dca_plan", AI_TOOL_GROUP_DCA},
-    {"propose_delete_dca_plan", AI_TOOL_GROUP_DCA},
-
-    /* CASHFLOW */
-    {"get_cashflow_schedules", AI_TOOL_GROUP_CASHFLOW},
-    {"get_exchange_rate", AI_TOOL_GROUP_CASHFLOW | AI_TOOL_GROUP_CALC | AI_TOOL_GROUP_ASSET_TX},
-
-    /* GOAL */
-    {"get_savings_goals", AI_TOOL_GROUP_GOAL},
-    {"propose_savings_goal", AI_TOOL_GROUP_GOAL},
-    {"propose_delete_savings_goal", AI_TOOL_GROUP_GOAL},
-
-    /* CALC */
-    {"analyze_financial_health", AI_TOOL_GROUP_CALC},
-    {"calculate_compound_interest", AI_TOOL_GROUP_CALC},
-    {"calculate_loan_repayment", AI_TOOL_GROUP_CALC},
-
     /* WEB_NEWS */
-    {"get_market_pulse", AI_TOOL_GROUP_WEB_NEWS},
     {"web_search", AI_TOOL_GROUP_WEB_NEWS},
     {"fetch_webpage", AI_TOOL_GROUP_WEB_NEWS},
-
-    /* META_WRITE */
-    {"propose_create_category", AI_TOOL_GROUP_META_WRITE},
-    {"propose_create_tag", AI_TOOL_GROUP_META_WRITE},
 };
 
 /* ==================================================================== */
@@ -147,81 +83,17 @@ typedef struct {
 #define RR_MAX_FILE_BYTES   (1u << 20)
 
 static const char* const s_kw_broad[] = {
-    "综合",         "全面",       "体检",         "复盘",       "总结",
-    "整体",         "所有",       "全部",         "诊断",       "overview",
-    "full review",  "health check", "diagnos",    "summarize all",
-};
-
-static const char* const s_kw_expense[] = {
-    "记账",   "记一笔",  "支出",         "消费",         "花了",     "花掉",     "买菜",
-    "午饭",   "晚饭",    "早餐",         "咖啡",         "餐饮",     "日常",     "报销",
-    "小票",   "账单",    "标签",         "批量",         "收入",     "工资",     "expense",
-    "spend",  "receipt", "daily-expenses", "daily_expense",
-};
-
-static const char* const s_kw_asset_tx[] = {
-    "资产",      "持仓",   "股票",   "基金",       "债券",       "黄金",       "加密",
-    "比特币",    "买入",   "卖出",   "加仓",       "减仓",       "净值",       "市值",
-    "盈亏",      "收益",   "交易",   "负债",       "信用卡",     "账户",       "估值",
-    "holding",   "asset",  "stock",  "fund",       "portfolio",  "transaction", "/holdings",
-    "/assets",   "/transactions",
-};
-
-static const char* const s_kw_transfer[] = {
-    "转账", "转入", "转出", "调拨", "还款", "提现", "充值", "划转", "transfer", "repay",
-};
-
-static const char* const s_kw_budget[] = {
-    "预算", "超支", "限额", "budget",
-};
-
-static const char* const s_kw_dca[] = {
-    "定投", "止盈", "定期投", "dca", "/plans",
-};
-
-static const char* const s_kw_cashflow[] = {
-    "现金流", "股息", "分红", "利息", "房租", "到期", "排期", "cashflow", "dividend", "/plans",
-};
-
-static const char* const s_kw_goal[] = {
-    "目标", "储蓄", "存钱", "攒钱", "心愿", "goal", "saving", "/plans",
-};
-
-static const char* const s_kw_calc[] = {
-    "复利",      "月供",   "等额本息", "贷款",     "房贷",     "车贷",
-    "健康分",    "备用金", "汇率",     "换算",     "美元",     "港币",
-    "日元",      "欧元",   "外汇",     "compound", "loan",     "mortgage",
-    "exchange rate", "forex", "/market",
+    "综合", "全面", "总结", "整体", "所有", "全部", "overview", "summarize all",
 };
 
 static const char* const s_kw_web_news[] = {
-    "搜索",   "联网", "新闻", "脉搏", "资讯", "最新", "股价",  "金价",    "宏观",
-    "网页",   "http://", "https://", "search", "news", "pulse", "/news", "/market",
-};
-
-static const char* const s_kw_meta_write[] = {
-    "新建分类", "添加分类", "创建分类", "新建标签", "添加标签",
-    "创建标签", "账本",     "category", "ledger",   "/categories",
+    "搜索", "联网", "新闻", "资讯", "最新", "网页",
+    "http://", "https://", "search", "news", "fetch",
 };
 
 static const rr_rule_t s_default_rules[] = {
-    { (const char**)s_kw_expense, sizeof(s_kw_expense) / sizeof(s_kw_expense[0]),
-      AI_TOOL_GROUP_EXPENSE },
-    { (const char**)s_kw_asset_tx, sizeof(s_kw_asset_tx) / sizeof(s_kw_asset_tx[0]),
-      AI_TOOL_GROUP_ASSET_TX },
-    { (const char**)s_kw_transfer, sizeof(s_kw_transfer) / sizeof(s_kw_transfer[0]),
-      AI_TOOL_GROUP_TRANSFER },
-    { (const char**)s_kw_budget, sizeof(s_kw_budget) / sizeof(s_kw_budget[0]),
-      AI_TOOL_GROUP_BUDGET },
-    { (const char**)s_kw_dca, sizeof(s_kw_dca) / sizeof(s_kw_dca[0]), AI_TOOL_GROUP_DCA },
-    { (const char**)s_kw_cashflow, sizeof(s_kw_cashflow) / sizeof(s_kw_cashflow[0]),
-      AI_TOOL_GROUP_CASHFLOW },
-    { (const char**)s_kw_goal, sizeof(s_kw_goal) / sizeof(s_kw_goal[0]), AI_TOOL_GROUP_GOAL },
-    { (const char**)s_kw_calc, sizeof(s_kw_calc) / sizeof(s_kw_calc[0]), AI_TOOL_GROUP_CALC },
     { (const char**)s_kw_web_news, sizeof(s_kw_web_news) / sizeof(s_kw_web_news[0]),
       AI_TOOL_GROUP_WEB_NEWS },
-    { (const char**)s_kw_meta_write, sizeof(s_kw_meta_write) / sizeof(s_kw_meta_write[0]),
-      AI_TOOL_GROUP_META_WRITE },
 };
 
 /* 数据驱动规则状态：发布后的 rr_set_t 内容不可变，替换/清除只在锁内完成 */
@@ -468,13 +340,6 @@ rr_group_name_mask(const char* name)
         uint32_t    mask;
     } s_names[] = {
         { "core", AI_TOOL_GROUP_CORE },
-        { "expense", AI_TOOL_GROUP_EXPENSE },
-        { "asset_tx", AI_TOOL_GROUP_ASSET_TX },
-        { "transfer", AI_TOOL_GROUP_TRANSFER },
-        { "budget", AI_TOOL_GROUP_BUDGET },
-        { "dca", AI_TOOL_GROUP_DCA },
-        { "cashflow", AI_TOOL_GROUP_CASHFLOW },
-        { "goal", AI_TOOL_GROUP_GOAL },
         { "calc", AI_TOOL_GROUP_CALC },
         { "web_news", AI_TOOL_GROUP_WEB_NEWS },
         { "meta_write", AI_TOOL_GROUP_META_WRITE },
@@ -590,7 +455,7 @@ lookup_tool_groups(const char* name)
 bool
 ai_tool_router_is_enabled(void)
 {
-    const char* env = getenv("MINEFOLIO_AI_TOOL_ROUTING");
+    const char* env = getenv("PICO_AGENT_AI_TOOL_ROUTING");
     if (!env || !env[0]) {
         return true;
     }

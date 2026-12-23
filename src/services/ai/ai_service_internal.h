@@ -5,7 +5,6 @@
 #include "services/ai/model/provider.h"
 #include "services/ai/model/vision.h"
 #include "services/ai/runtime/runtime.h"
-#include "services/ai/runtime/page_context.h"
 #include "services/ai/memory/summary.h"
 #include "services/ai/memory/user_memory.h"
 #include "application/ai/config_provider.h"

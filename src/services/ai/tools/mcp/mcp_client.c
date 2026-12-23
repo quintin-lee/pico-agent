@@ -89,7 +89,7 @@ mf_mcp_is_sensitive_env(const char* entry)
 
     if (strstr(key, "SECRET") || strstr(key, "KEY") || strstr(key, "PASSWORD") ||
         strstr(key, "PASSWD") || strstr(key, "TOKEN") || strstr(key, "DSN") ||
-        strstr(key, "MINEFOLIO") || strstr(key, "DATABASE") || strstr(key, "AUTH") ||
+        strstr(key, "PICO_AGENT") || strstr(key, "DATABASE") || strstr(key, "AUTH") ||
         strstr(key, "CREDENTIAL") || strstr(key, "PRIVATE") || strstr(key, "COOKIE") ||
         strstr(key, "SESSION") || strstr(key, "PROXY")) {
         return true;

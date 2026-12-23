@@ -608,7 +608,7 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
 
         /* 在 fork() 前读取环境变量与数字解析，保持子进程 fork-exec 之间仅执行 async-signal-safe 调用 */
         struct rlimit rl_fsize = {64ULL * 1024ULL * 1024ULL, 64ULL * 1024ULL * 1024ULL};
-        const char*   fsize_mb_str = getenv("MINEFOLIO_MCP_RLIMIT_FSIZE_MB");
+        const char*   fsize_mb_str = getenv("PICO_AGENT_MCP_RLIMIT_FSIZE_MB");
         if (fsize_mb_str && fsize_mb_str[0]) {
             long fsize_mb = strtol(fsize_mb_str, NULL, 10);
             if (fsize_mb > 0 && fsize_mb <= 16384) {
@@ -620,7 +620,7 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
 
         bool          apply_as_limit = false;
         struct rlimit rl_as = {0, 0};
-        const char*   as_mb_str = getenv("MINEFOLIO_MCP_RLIMIT_AS_MB");
+        const char*   as_mb_str = getenv("PICO_AGENT_MCP_RLIMIT_AS_MB");
         if (as_mb_str && as_mb_str[0]) {
             long as_mb = strtol(as_mb_str, NULL, 10);
             if (as_mb > 0 && as_mb <= 65536) {

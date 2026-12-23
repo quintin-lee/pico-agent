@@ -24,7 +24,6 @@
 typedef struct {
     int64_t user_id;
     int64_t session_id;
-    int64_t ledger_id;
     char    dname[16];
     char    api_key[512];
     char    base_url[512];
@@ -36,7 +35,6 @@ typedef struct {
     bool          used;
     int64_t       user_id;
     int64_t       session_id;
-    int64_t       ledger_id;
     csilk_json_t* items; /* array */
 } distill_pending_t;
 
@@ -120,7 +118,7 @@ distill_task_destroy(distill_task_t* t)
 }
 
 static void
-stage_distill_result(int64_t user_id, int64_t session_id, int64_t ledger_id, csilk_json_t* items)
+stage_distill_result(int64_t user_id, int64_t session_id, csilk_json_t* items)
 {
     if (!items || csilk_json_array_size(items) == 0) {
         if (items) {
@@ -140,7 +138,6 @@ stage_distill_result(int64_t user_id, int64_t session_id, int64_t ledger_id, csi
         s_pending[slot].used = true;
         s_pending[slot].user_id = user_id;
         s_pending[slot].session_id = session_id;
-        s_pending[slot].ledger_id = ledger_id;
         s_pending[slot].items = items;
         items = NULL;
     }
@@ -164,8 +161,8 @@ run_distill_task(distill_task_t* t)
     csilk_ai_message_t msgs[2] = {
         {.role = "system",
          .content =
-             "你是个人财务长期记忆提炼器。仅从对话中抽取稳定、跨会话可复用的用户画像、偏好、"
-             "风控规则或长期事实（绝不记录单次交易流水或临时闲聊）。请对比[已有长期记忆]："
+             "你是通用长期记忆提炼器。仅从对话中抽取稳定、跨会话可复用的用户画像、偏好、"
+             "规则或长期事实（绝不记录临时闲聊或一次性任务）。请对比[已有长期记忆]："
              "若完全重复则不输出；若属于已有记忆的修订或冲突，输出 op:\"update\" 或 "
              "op:\"conflict\" 并复用其 key；全新内容输出 op:\"create\"。输出纯 JSON 数组，最多 3 "
              "条，无任何额外解释；若无可提炼项输出 []。字段：kind(profile|preference|rule|fact),"
@@ -186,7 +183,7 @@ run_distill_task(distill_task_t* t)
     if (csilk_ai_chat(inst, &req, &res) == 0 && res.content && res.content[0]) {
         csilk_json_t* items = ai_memory_distill_parse_response(res.content);
         if (items) {
-            stage_distill_result(t->user_id, t->session_id, t->ledger_id, items);
+            stage_distill_result(t->user_id, t->session_id, items);
         }
     }
     csilk_ai_chat_response_free(&res);
@@ -296,13 +293,13 @@ ai_memory_distill_flush_pending(csilk_db_pool_t* pool)
 
     for (size_t i = 0; i < cnt; i++) {
         mf_memory_distill_flush_items(
-            pool, local[i].user_id, local[i].session_id, local[i].ledger_id, local[i].items);
+            pool, local[i].user_id, local[i].session_id, local[i].items);
         csilk_json_free(local[i].items);
     }
 }
 
 int
-ai_memory_distill_enqueue_session(csilk_db_pool_t* pool, int64_t user_id, int64_t session_id, int64_t ledger_id)
+ai_memory_distill_enqueue_session(csilk_db_pool_t* pool, int64_t user_id, int64_t session_id)
 {
     if (!pool || user_id <= 0 || session_id <= 0) {
         return -1;
@@ -341,7 +338,6 @@ ai_memory_distill_enqueue_session(csilk_db_pool_t* pool, int64_t user_id, int64_
     }
     t->user_id = user_id;
     t->session_id = session_id;
-    t->ledger_id = ledger_id > 0 ? ledger_id : 0;
 
     const char* dname = ai_provider_resolve_driver(prov);
     bool        is_ollama = (strcmp(dname, "ollama") == 0);
@@ -378,7 +374,7 @@ ai_memory_distill_enqueue_session(csilk_db_pool_t* pool, int64_t user_id, int64_
     }
 
     csilk_json_t* active = mf_ai_memory_repo_list_ex(
-        pool, user_id, t->ledger_id, false, false, NULL, "active", NULL);
+        pool, user_id, false, false, NULL, "active", NULL);
 
     size_t cap = 12288;
     char*  prompt = (char*)malloc(cap);
@@ -466,8 +462,8 @@ static bool
 has_memory_signal_in_recent(const csilk_json_t* msgs)
 {
     static const char* const kSignals[] = {
-        "以后", "默认", "总是", "不要", "偏好", "习惯", "规则", "止损", "仓位", "目标",
-        "定投", "备用金", "保守", "稳健", "激进", "记住", "预算", "房贷", "家庭",
+        "以后", "默认", "总是", "不要", "偏好", "习惯", "规则", "记住", "要求",
+        "约定", "注意", "禁止", "使用", "语言", "风格", "环境", "项目",
     };
     if (!msgs || !csilk_json_is_array(msgs)) {
         return false;
@@ -500,10 +496,9 @@ ai_memory_distill_reset_throttle(void)
 void
 ai_memory_distill_stage_test_items(int64_t       user_id,
                                    int64_t       session_id,
-                                   int64_t       ledger_id,
                                    csilk_json_t* items)
 {
-    stage_distill_result(user_id, session_id, ledger_id, items);
+    stage_distill_result(user_id, session_id, items);
 }
 
 static void
@@ -533,7 +528,7 @@ find_throttle_slot_locked(int64_t session_id,
 }
 
 void
-ai_memory_distill_maybe_trigger(csilk_db_pool_t* pool, int64_t user_id, int64_t session_id, int64_t ledger_id)
+ai_memory_distill_maybe_trigger(csilk_db_pool_t* pool, int64_t user_id, int64_t session_id)
 {
     if (!pool || user_id <= 0 || session_id <= 0) {
         return;
@@ -577,7 +572,7 @@ ai_memory_distill_maybe_trigger(csilk_db_pool_t* pool, int64_t user_id, int64_t 
         return;
     }
 
-    if (ai_memory_distill_enqueue_session(pool, user_id, session_id, ledger_id) == 0) {
+    if (ai_memory_distill_enqueue_session(pool, user_id, session_id) == 0) {
         pthread_mutex_lock(&s_throttle_lock);
         find_throttle_slot_locked(session_id, &slot, &free_slot, &oldest_slot);
         ssize_t target = (slot >= 0) ? slot : ((free_slot >= 0) ? free_slot : oldest_slot);

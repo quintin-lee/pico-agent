@@ -11,11 +11,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* 是否允许内网/回环地址（MINEFOLIO_MCP_ALLOW_LOCAL=1） */
+/* 是否允许内网/回环地址（PICO_AGENT_MCP_ALLOW_LOCAL=1） */
 static bool
 mcp_allow_local(void)
 {
-    const char* v = config_env_get("MINEFOLIO_MCP_ALLOW_LOCAL", NULL, 0, "0");
+    const char* v = config_env_get("PICO_AGENT_MCP_ALLOW_LOCAL", NULL, 0, "0");
     return v && strcmp(v, "1") == 0;
 }
 
@@ -44,7 +44,7 @@ validate_cmd_common(const char*              name,
             snprintf(res->message,
                      sizeof(res->message),
                      "url 非法：需 http/https，且 host 不得为内网/回环地址（除非 "
-                     "MINEFOLIO_MCP_ALLOW_LOCAL=1）");
+                     "PICO_AGENT_MCP_ALLOW_LOCAL=1）");
             return -1;
         }
     } else {

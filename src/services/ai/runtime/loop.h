@@ -177,7 +177,7 @@ char* ai_strip_markdown_images(const char* text);
 const char* ai_get_security_guardrail_prompt(void);
 
 /**
- * @brief 获取面向本地 Coding Agent 的纯净防 Prompt 注入安全指令（不含财务业务约束）
+ * @brief 获取面向本地 Coding Agent 的纯净防 Prompt 注入安全指令
  */
 const char* ai_get_coding_security_guardrail_prompt(void);
 

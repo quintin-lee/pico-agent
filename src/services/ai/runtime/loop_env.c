@@ -109,7 +109,7 @@ loop_stream_on_thinking_chunk(const char* chunk, void* user_data)
 static int
 loop_ai_http_timeout_ms(void)
 {
-    const char* env = getenv("MINEFOLIO_AI_HTTP_TIMEOUT_MS");
+    const char* env = getenv("PICO_AGENT_AI_HTTP_TIMEOUT_MS");
     if (env && env[0]) {
         long v = atol(env);
         if (v > 0) {

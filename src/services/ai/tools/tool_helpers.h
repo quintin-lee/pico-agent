@@ -36,13 +36,6 @@ void ai_tool_parse_pagination(const csilk_json_t* args,
                               int64_t*            out_page_size);
 
 /**
- * @brief 解析作用域 ID（args -> ctx->metadata）；pico-agent 无账本概念，通常返回 0
- */
-int64_t ai_tool_resolve_ledger_id(const ai_tool_context_t* ctx,
-                                  const csilk_json_t*      args,
-                                  bool                     fallback_default);
-
-/**
  * @brief 解析当前工具上下文的最终生效隐私模式（env / 全局配置 / 请求 三者严格取最大）
  */
 ai_privacy_mode_t ai_tool_effective_privacy_mode(const ai_tool_context_t* ctx);

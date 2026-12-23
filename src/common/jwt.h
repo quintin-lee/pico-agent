@@ -4,7 +4,7 @@
  * @file jwt.h
  * @brief JWT 令牌生成与用户信息提取工具接口
  *
- * 提供基于环境变量 MINEFOLIO_JWT_SECRET 的 HS256 JWT Token 签发，
+ * 提供基于环境变量 PICO_AGENT_JWT_SECRET 的 HS256 JWT Token 签发，
  * 以及从已认证请求上下文中提取 user_id 的快捷函数。
  */
 
@@ -21,7 +21,7 @@
  * @brief 为指定用户与版本号生成已签名的 JWT 认证令牌（默认 24 小时有效）
  *
  * 构建包含 sub (用户ID)、iat (签发时间戳)、exp (过期时间戳)、以及 v (Token版本号，用于批量失效控制)
- * 的 JSON 载荷，使用环境变量 MINEFOLIO_JWT_SECRET 通过 HS256 算法生成 JWT 字符串。
+ * 的 JSON 载荷，使用环境变量 PICO_AGENT_JWT_SECRET 通过 HS256 算法生成 JWT 字符串。
  *
  * @param[in,out] c csilk HTTP 上下文指针，不可为 NULL
  * @param[in] user_id 目标用户主键 ID

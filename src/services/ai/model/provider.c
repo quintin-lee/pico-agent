@@ -261,7 +261,7 @@ ai_provider_allow_local(const char* driver_name)
     if (driver_name && strcmp(driver_name, "ollama") == 0) {
         return true;
     }
-    const char* v = config_secret_get("MINEFOLIO_AI_ALLOW_LOCAL", NULL, 0);
+    const char* v = config_secret_get("PICO_AGENT_AI_ALLOW_LOCAL", NULL, 0);
     return v && strcmp(v, "1") == 0;
 }
 

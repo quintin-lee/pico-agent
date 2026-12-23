@@ -8,7 +8,7 @@ extern "C" {
 
 /**
  * @file mcp_server_controller.h
- * @brief Path B — 将 Minefolio 暴露为 MCP 服务器（streamable-HTTP JSON-RPC 2.0）
+ * @brief Path B — 将 pico-agent 暴露为 MCP 服务器（streamable-HTTP JSON-RPC 2.0）
  *
  * 在 POST /mcp 上实现 MCP 协议的 initialize / tools/list / tools/call，
  * 复用内置 ai_tool_t 注册表作为 tools/call 的执行体。

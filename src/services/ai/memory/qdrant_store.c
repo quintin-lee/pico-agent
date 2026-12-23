@@ -188,7 +188,6 @@ qdrant_ensure_collection(const ai_vector_config_t* cfg, size_t dim, char* err_bu
     }
 
     qdrant_create_payload_index(cfg, col, "user_id", "integer");
-    qdrant_create_payload_index(cfg, col, "ledger_id", "integer");
     qdrant_create_payload_index(cfg, col, "status", "keyword");
     qdrant_create_payload_index(cfg, col, "kind", "keyword");
     qdrant_create_payload_index(cfg, col, "expires_ts", "integer");
@@ -433,11 +432,11 @@ int mf_vector_store_delete_by_user(const ai_vector_config_t* cfg, int64_t user_i
 }
 
 int mf_vector_store_search_filtered(const ai_vector_config_t* cfg, const float* vec, size_t dim, int64_t user_id,
-                                    int64_t ledger_id, int limit, float min_score, mf_vector_hit_t* out_hits,
+                                    int limit, float min_score, mf_vector_hit_t* out_hits,
                                     size_t max_hits, size_t* out_count, char* err_buf, size_t err_sz) {
     VEC_DISPATCH(ops, search_filtered, err_buf, err_sz);
     return ops->search_filtered(
-        cfg, vec, dim, user_id, ledger_id, limit, min_score, out_hits, max_hits, out_count, err_buf, err_sz);
+        cfg, vec, dim, user_id, limit, min_score, out_hits, max_hits, out_count, err_buf, err_sz);
 }
 
 int mf_vector_store_get_collection_dim(const ai_vector_config_t* cfg, size_t* out_dim, char* err_buf, size_t err_sz) {

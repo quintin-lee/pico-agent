@@ -12,7 +12,7 @@ extern "C" {
 typedef enum {
     AI_PRIVACY_FULL = 0,       /**< 完整数据（仍强制 PII 脱敏与 user_id 丢弃） */
     AI_PRIVACY_QUANTIZED = 1,  /**< 金额数量级量化（1 位有效数字） */
-    AI_PRIVACY_RATIO_ONLY = 2, /**< 纯比例模式（剔除所有绝对金额与持仓份额，仅保留占比与无量纲指标） */
+    AI_PRIVACY_RATIO_ONLY = 2, /**< 纯比例模式（剔除所有绝对值，仅保留占比与无量纲指标） */
 } ai_privacy_mode_t;
 
 ai_privacy_mode_t ai_privacy_mode_parse(const char* s);
@@ -27,7 +27,7 @@ ai_privacy_mode_t ai_privacy_mode_effective(ai_privacy_mode_t env_mode,
  *
  * 分级策略：
  *  - 身份标识（银行卡 / 手机号 / 身份证 / 邮箱）：始终强制脱敏（默认开启）。
- *  - 金额绝对值：默认保留；仅当环境变量 MINEFOLIO_AI_MASK_AMOUNTS=1 时
+ *  - 金额绝对值：默认保留；仅当环境变量 PICO_AGENT_AI_MASK_AMOUNTS=1 时
  *    将金额类数值字段量化到 1 位有效数字（数量级化），避免 LLM 经手精确余额。
  */
 bool ai_mask_amounts_enabled(void);
@@ -51,11 +51,11 @@ void ai_mask_pii_text(const char* in, char* out, size_t out_len);
 /**
  * 对单个 AI 工具结果 JSON 字符串脱敏后重新序列化返回。
  *
- * - 内部工具（get_asset_detail / get_transactions / propose_* / mcp:* 等）：
+ * - 内部工具（propose_* / mcp:* 等）：
  *   强制 PII 文本脱敏 + 键名黑名单（丢弃 user_id 类身份键）+（金额模式下）数值量化。
  * - 无用户数据 / 外部内容工具（get_current_time / calculate_date_range /
- *   get_exchange_rate / web_search / fetch_webpage / list_skills / use_skill）：
- *   原样返回，避免破坏 URL / 日期 / 汇率等结构。
+ *   web_search / fetch_webpage / list_skills / use_skill）：
+ *   原样返回，避免破坏 URL / 日期等结构。
  * - 非 JSON 的纯文本结果（如部分 MCP 工具）：退化为整体 PII 文本脱敏。
  *
  * 若脱敏未产生任何变化，返回与输入逐字节一致的副本（strdup），
@@ -71,7 +71,7 @@ char* ai_mask_tool_result_ex(const char*       tool_name,
                              ai_privacy_mode_t mode);
 
 /**
- * 对工作流注入 LLM 的结构化财务上下文 JSON 脱敏。
+ * 对工作流注入 LLM 的结构化上下文 JSON 脱敏。
  *
  * 与 ai_mask_tool_result 同一套规则（强制 PII + 可选金额量化 / 纯比例脱敏），
  * 额外：未通过 JSON 解析时退化为整体 PII 文本脱敏。

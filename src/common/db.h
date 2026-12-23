@@ -19,7 +19,7 @@
 /**
  * @brief 初始化全局数据库连接池单例
  *
- * 根据环境变量（MINEFOLIO_DB_DRIVER, MINEFOLIO_DB_DSN）
+ * 根据环境变量（PICO_AGENT_DB_DRIVER, PICO_AGENT_DB_DSN）
  * 加载数据库驱动（SQLite 或 PostgreSQL），建立连接池并配置基础 PRAGMA 优化参数（如 WAL 模式、忙时等待等）。
  *
  * @param[out] out_pool 接收新创建的数据库连接池实例指针的地址
@@ -108,7 +108,7 @@ void db_redact_dsn(const char* dsn, char* out, size_t out_sz);
  * ========================================================================= */
 
 /**
- * @brief Minefolio 统一数据库连接池抽象类型别名
+ * @brief pico-agent 统一数据库连接池抽象类型别名
  *
  * 为连接池句柄提供统一语义抽象，对标 db_tx_scope_t。
  */
@@ -128,7 +128,7 @@ int db_in_transaction(csilk_db_pool_t* pool);
  * 若当前不在事务中，则执行 BEGIN TRANSACTION。
  *
  * @param pool 数据库连接池
- * @param name 保存点前缀名称（如 mf_ledger_apply_tx）
+ * @param name 保存点前缀名称（如 ai_memory_upsert）
  * @param scope 输出作用域控制块
  * @return 0 成功，-1 失败
  */
@@ -173,7 +173,7 @@ int db_tx_scope_rollback(csilk_db_pool_t* pool, db_tx_scope_t* scope);
  * 2. 读取任何 DB 字段必须走 db_get_num / db_get_int / db_get_bool：
  *    它们对 int / number / string / bool 节点透明解析，是消除上述双引擎差异的唯一正确入口。
  *    严禁直接调用 csilk_json_get_number()（对 string 节点返回 0.0）或
- *    csilk_json_get_int()（minefolio_core 已启用编译期 poison 且 check_db_contract.sh 全仓拦截），
+ *    csilk_json_get_int()（pico_agent_core 已启用编译期 poison 且 check_db_contract.sh 全仓拦截），
  *    也严禁假设某字段"一定是字符串/一定是数字"。
  *
  * 3. DB 中的 JSON 复合列（tags、config_json、metadata 等）：
@@ -181,8 +181,7 @@ int db_tx_scope_rollback(csilk_db_pool_t* pool, db_tx_scope_t* scope);
     列建成 string 节点，PG 驱动把全部列建成 string 节点。交付前端前必须
     csilk_json_parse() 反序列化后挂载为真正的 array/object。
  *    统一做法：先看 csilk_json_is_array/is_object，命中则深拷贝使用，
- *    否则取字符串再 parse——即 daily_expense_repo_impl.c 里
- *    mf_format_expense_rows_with_tags 的既有双分支写法。
+ *    否则取字符串再 parse。
  *    若要驱动层直接产出原生 array/object，可用 csilk_db_query_param_json_with_columns()
     显式声明 JSON 列名，避免每处手写 parse。
  *
@@ -251,6 +250,6 @@ db_get_bool(const csilk_json_t* obj, const char* key)
     return csilk_json_as_bool(csilk_json_get(obj, key), false) ? 1 : 0;
 }
 
-#if defined(MINEFOLIO_STRICT_DB_JSON) && (defined(__GNUC__) || defined(__clang__))
+#if defined(PICO_AGENT_STRICT_DB_JSON) && (defined(__GNUC__) || defined(__clang__))
 #pragma GCC poison csilk_json_get_number csilk_json_get_int
 #endif

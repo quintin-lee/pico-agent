@@ -72,20 +72,6 @@ ai_tool_parse_pagination(const csilk_json_t* args,
     }
 }
 
-int64_t
-ai_tool_resolve_ledger_id(const ai_tool_context_t* ctx,
-                          const csilk_json_t*      args,
-                          bool                     fallback_default)
-{
-    /* pico-agent: 无账本概念。保留接口以兼容工具参数，恒返回请求中显式给出的值或 0。 */
-    (void)fallback_default;
-    int64_t lid = args ? db_get_int(args, "ledger_id") : 0;
-    if (lid <= 0 && ctx && ctx->metadata) {
-        lid = db_get_int(ctx->metadata, "ledger_id");
-    }
-    return lid > 0 ? lid : 0;
-}
-
 ai_privacy_mode_t
 ai_tool_effective_privacy_mode(const ai_tool_context_t* ctx)
 {

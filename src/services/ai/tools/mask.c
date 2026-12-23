@@ -508,11 +508,11 @@ ai_privacy_mode_to_string(ai_privacy_mode_t mode)
 ai_privacy_mode_t
 ai_privacy_mode_from_env(void)
 {
-    const char* pmode = getenv("MINEFOLIO_AI_PRIVACY_MODE");
+    const char* pmode = getenv("PICO_AGENT_AI_PRIVACY_MODE");
     if (pmode && pmode[0]) {
         return ai_privacy_mode_parse(pmode);
     }
-    const char* v = getenv("MINEFOLIO_AI_MASK_AMOUNTS");
+    const char* v = getenv("PICO_AGENT_AI_MASK_AMOUNTS");
     if (v && strcmp(v, "1") == 0) {
         return AI_PRIVACY_QUANTIZED;
     }
@@ -543,7 +543,6 @@ is_skip_tool(const char* tool_name, ai_privacy_mode_t mode)
     static const char* skip[] = {
         "get_current_time",
         "calculate_date_range",
-        "get_exchange_rate",
         "web_search",
         "fetch_webpage",
         "list_skills",

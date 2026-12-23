@@ -18,7 +18,6 @@ build_entity_from_cmd(const notification_emit_cmd_t* cmd,
     }
     memset(out_entity, 0, sizeof(*out_entity));
     out_entity->user_id = cmd->user_id;
-    out_entity->ledger_id = cmd->ledger_id > 0 ? cmd->ledger_id : 0;
 
     const char* cat = (cmd->category && mf_notification_rule_valid_category(cmd->category))
                           ? cmd->category
@@ -77,9 +76,8 @@ notification_usecase_emit(csilk_db_pool_t* pool, const notification_emit_cmd_t* 
     int rc = mf_notification_repo_create(pool, &entity, out_id);
     if (rc < 0) {
         CSILK_LOG_W("notification_usecase_emit: repo create failed "
-                    "(user_id=%lld, ledger_id=%lld, category=%s, dedup_key=%s)",
+                    "(user_id=%lld, category=%s, dedup_key=%s)",
                     (long long)entity.user_id,
-                    (long long)entity.ledger_id,
                     entity.category,
                     entity.dedup_key);
     }
@@ -133,8 +131,6 @@ notification_usecase_format_row(const csilk_json_t* row)
     }
     csilk_json_add_int(obj, "id", db_get_int(row, "id"));
     csilk_json_add_int(obj, "user_id", db_get_int(row, "user_id"));
-    csilk_json_add_int(obj, "ledger_id", db_get_int(row, "ledger_id"));
-    csilk_json_add_string(obj, "ledger_name", json_str_or(row, "ledger_name", ""));
     csilk_json_add_string(obj, "category", json_str_or(row, "category", "system"));
     csilk_json_add_string(obj, "severity", json_str_or(row, "severity", "info"));
     csilk_json_add_string(obj, "title", json_str_or(row, "title", ""));
@@ -154,13 +150,12 @@ notification_usecase_format_row(const csilk_json_t* row)
 
 int
 notification_usecase_list(csilk_db_pool_t*          pool,
-                          int64_t        user_id,
-                          int64_t        ledger_id,
-                          const char*    category,
-                          bool           unread_only,
-                          int64_t        page,
-                          int64_t        page_size,
-                          csilk_json_t** out_resp)
+                          int64_t                   user_id,
+                          const char*               category,
+                          bool                      unread_only,
+                          int64_t                   page,
+                          int64_t                   page_size,
+                          csilk_json_t**            out_resp)
 {
     if (!pool || user_id <= 0 || !out_resp) {
         return -1;
@@ -179,8 +174,8 @@ notification_usecase_list(csilk_db_pool_t*          pool,
 
     int64_t       total = 0;
     csilk_json_t* raw_list = (csilk_json_t*)mf_notification_repo_list_paged(
-        pool, user_id, ledger_id, eff_cat, unread_only, page, page_size, &total);
-    int64_t unread_count = mf_notification_repo_unread_count(pool, user_id, ledger_id);
+        pool, user_id, eff_cat, unread_only, page, page_size, &total);
+    int64_t unread_count = mf_notification_repo_unread_count(pool, user_id);
 
     csilk_json_t* formatted = csilk_json_array();
     if (raw_list) {
@@ -205,9 +200,9 @@ notification_usecase_list(csilk_db_pool_t*          pool,
 }
 
 int64_t
-notification_usecase_unread_count(csilk_db_pool_t* pool, int64_t user_id, int64_t ledger_id)
+notification_usecase_unread_count(csilk_db_pool_t* pool, int64_t user_id)
 {
-    return mf_notification_repo_unread_count(pool, user_id, ledger_id);
+    return mf_notification_repo_unread_count(pool, user_id);
 }
 
 int
@@ -218,11 +213,11 @@ notification_usecase_mark_read(csilk_db_pool_t* pool, int64_t user_id, int64_t i
 
 int
 notification_usecase_mark_all_read(
-    csilk_db_pool_t* pool, int64_t user_id, int64_t ledger_id, const char* category, int64_t* out_affected)
+    csilk_db_pool_t* pool, int64_t user_id, const char* category, int64_t* out_affected)
 {
     const char* eff_cat =
         (category && category[0] && mf_notification_rule_valid_category(category)) ? category : NULL;
-    return mf_notification_repo_mark_all_read(pool, user_id, ledger_id, eff_cat, out_affected);
+    return mf_notification_repo_mark_all_read(pool, user_id, eff_cat, out_affected);
 }
 
 int
@@ -233,11 +228,11 @@ notification_usecase_delete(csilk_db_pool_t* pool, int64_t user_id, int64_t id)
 
 int
 notification_usecase_clear_read(
-    csilk_db_pool_t* pool, int64_t user_id, int64_t ledger_id, const char* category, int64_t* out_affected)
+    csilk_db_pool_t* pool, int64_t user_id, const char* category, int64_t* out_affected)
 {
     const char* eff_cat =
         (category && category[0] && mf_notification_rule_valid_category(category)) ? category : NULL;
-    return mf_notification_repo_delete_read(pool, user_id, ledger_id, eff_cat, out_affected);
+    return mf_notification_repo_delete_read(pool, user_id, eff_cat, out_affected);
 }
 
 int

@@ -34,7 +34,7 @@ mcp_rate_limit_check(int64_t user_id, int limit_per_min)
 }
 
 /* ================================================================== */
-/* 工具缓存 TTL（设计 §9 MINEFOLIO_MCP_CACHE_TTL）
+/* 工具缓存 TTL（设计 §9 PICO_AGENT_MCP_CACHE_TTL）
  * fetched_at 为空或解析失败时保守保留（不跳过）。
  * ================================================================== */
 static bool

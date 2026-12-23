@@ -159,21 +159,21 @@ enqueue_summary_task(csilk_db_pool_t* pool, ai_runtime_context_t* ctx, bool is_t
                      prompt_cap,
                      "以下是对话记录：\n%s\n\n"
                      "请用 1~2 句话生成简洁的主题摘要（不超过 120 字），概括讨论主题、"
-                     "关键财务结论与决策要点，用于日后检索历史会话。",
+                     "关键结论与决策要点，用于日后检索历史会话。",
                      transcript);
         } else if (prev && prev[0]) {
             snprintf(user_prompt,
                      prompt_cap,
                      "以下是历史对话摘要：\n%s\n\n以下是最新的对话记录：\n%s\n\n"
                      "请综合以上信息，生成一份简洁连贯的整体对话摘要，"
-                     "保留关键财务事实、用户偏好与决策要点，不超过 500 字。",
+                     "保留关键事实、用户偏好与决策要点，不超过 500 字。",
                      prev,
                      transcript);
         } else {
             snprintf(user_prompt,
                      prompt_cap,
                      "以下是对话记录：\n%s\n\n"
-                     "请生成一份简洁连贯的对话摘要，保留关键财务事实、用户偏好与决策要点，不超过 "
+                     "请生成一份简洁连贯的对话摘要，保留关键事实、用户偏好与决策要点，不超过 "
                      "500 字。",
                      transcript);
         }
@@ -195,7 +195,6 @@ enqueue_summary_task(csilk_db_pool_t* pool, ai_runtime_context_t* ctx, bool is_t
     }
     task->user_id = ctx->user_id;
     task->session_id = ctx->session_id;
-    task->ledger_id = ctx->metadata ? db_get_int(ctx->metadata, "ledger_id") : 0;
     task->is_topic = is_topic;
     task->inflight_idx = idx;
     task->user_prompt = user_prompt;

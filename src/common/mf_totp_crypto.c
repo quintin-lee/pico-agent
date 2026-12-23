@@ -32,8 +32,8 @@ derive_totp_dek(uint8_t out_key[32])
         return -1;
     }
 
-    static const uint8_t k_salt[] = "minefolio-totp-aead-salt-v1";
-    static const uint8_t k_info_ctr[] = "minefolio-totp-secret-v1\x01";
+    static const uint8_t k_salt[] = "pico-agent-totp-aead-salt-v1";
+    static const uint8_t k_info_ctr[] = "pico-agent-totp-secret-v1\x01";
 
     uint8_t      prk[32] = {0};
     unsigned int prk_len = 0;

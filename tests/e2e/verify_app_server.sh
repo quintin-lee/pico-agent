@@ -275,7 +275,7 @@ try:
         env2 = os.environ.copy()
         env2["PICO_AGENT_HOME"] = home2
         env2["PICO_AGENT_SESSION_DIR"] = os.path.join(td2, "sessions")
-        env2["MINEFOLIO_AI_ALLOW_LOCAL"] = "1"
+        env2["PICO_AGENT_AI_ALLOW_LOCAL"] = "1"
         env2["AI_CONFIG"] = ai_cfg2
         p2 = subprocess.Popen(
             [f"{root}/build/pico-agent", "app-server", "--cwd", root, "--sandbox", "read-only"],

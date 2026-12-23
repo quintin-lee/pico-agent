@@ -3,7 +3,7 @@
 
 #define MF_OAUTH_STATE_TTL_SEC 600
 
-/* OAuth mock 仅在启动期从 MINEFOLIO_TEST_OAUTH_MOCK 环境变量固化一次。
+/* OAuth mock 仅在启动期从 PICO_AGENT_TEST_OAUTH_MOCK 环境变量固化一次。
    禁止在请求路径反复 getenv（原实现在每次 callback 都 getenv，生产误设该变量
    即可伪造任意 OAuth 用户）。环境变量在进程启动时由测试桩/CI 设定，运行期
    不再重新读取；测试可在进程内通过 reset 重新固化以模拟不同的启动环境。 */
@@ -13,7 +13,7 @@ oauth_mock_enabled(void)
 {
     int enabled = atomic_load_explicit(&s_oauth_mock_enabled, memory_order_acquire);
     if (enabled < 0) {
-        const char* e = getenv("MINEFOLIO_TEST_OAUTH_MOCK");
+        const char* e = getenv("PICO_AGENT_TEST_OAUTH_MOCK");
         enabled = (e && strcmp(e, "1") == 0) ? 1 : 0;
         atomic_store_explicit(&s_oauth_mock_enabled, enabled, memory_order_release);
     }

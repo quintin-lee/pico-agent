@@ -184,7 +184,7 @@ mf_memory_usecase_vector_test(const csilk_json_t* body,
     bool   emb_ok = false;
     if (ep.configured) {
         if (ai_embedding_generate_ex(
-                &ep, "minefolio vector probe", "query", 15000, &vec, &dim, eerr, sizeof(eerr)) ==
+                &ep, "pico-agent vector probe", "query", 15000, &vec, &dim, eerr, sizeof(eerr)) ==
                 0 &&
             vec && dim > 0) {
             emb_ok = true;
@@ -301,7 +301,7 @@ mf_memory_usecase_vector_settings_json(const ai_config_t* cfg)
     csilk_json_add_string(v, "endpoint", base ? base->endpoint : "");
     csilk_json_add_bool(v, "has_api_key", base && base->api_key[0] != '\0');
     csilk_json_add_string(
-        v, "collection", (base && base->collection[0]) ? base->collection : "minefolio_memories");
+        v, "collection", (base && base->collection[0]) ? base->collection : "pico_agent_memories");
     csilk_json_add_string(v, "embedding_provider", base ? base->embedding_provider : "");
     csilk_json_add_string(v, "embedding_base_url", base ? base->embedding_base_url : "");
     csilk_json_add_bool(
@@ -326,7 +326,7 @@ mf_memory_usecase_vector_serialize_raw(const ai_config_t* cfg)
     csilk_json_add_string(v, "endpoint", base ? base->endpoint : "");
     csilk_json_add_string(v, "api_key", base ? base->api_key : "");
     csilk_json_add_string(
-        v, "collection", (base && base->collection[0]) ? base->collection : "minefolio_memories");
+        v, "collection", (base && base->collection[0]) ? base->collection : "pico_agent_memories");
     csilk_json_add_string(v, "embedding_provider", base ? base->embedding_provider : "");
     csilk_json_add_string(v, "embedding_base_url", base ? base->embedding_base_url : "");
     csilk_json_add_string(v, "embedding_api_key", base ? base->embedding_api_key : "");
@@ -466,7 +466,7 @@ mf_memory_usecase_vector_settings_apply(ai_config_t*        cfg,
         snprintf(cfg->vector.collection,
                  sizeof(cfg->vector.collection),
                  "%s",
-                 (col && col[0]) ? col : "minefolio_memories");
+                 (col && col[0]) ? col : "pico_agent_memories");
     }
     if (csilk_json_get(vec, "embedding_provider")) {
         const char* epv = csilk_json_get_string(vec, "embedding_provider");
@@ -584,7 +584,6 @@ mf_memory_vector_try_dedup(csilk_db_pool_t*                       pool,
     float* vec = NULL;
     size_t dim = 0;
     char   err[128] = {0};
-    int64_t eff_lid = (cmd->ledger_id > 0) ? cmd->ledger_id : 0;
     if (ai_embedding_generate_ex(
             &ep, qtext, "query", ep.is_local ? 2000 : 5000, &vec, &dim, err, sizeof(err)) == 0 &&
         vec && dim > 0) {
@@ -594,7 +593,6 @@ mf_memory_vector_try_dedup(csilk_db_pool_t*                       pool,
                                             vec,
                                             dim,
                                             cmd->user_id,
-                                            eff_lid,
                                             3,
                                             0.85f,
                                             hits,
@@ -618,7 +616,6 @@ mf_memory_vector_try_dedup(csilk_db_pool_t*                       pool,
                     continue;
                 }
                 if (hits[i].score >= 0.92f && !*io_existing &&
-                    db_get_int(cand, "ledger_id") == eff_lid &&
                     db_get_int(cand, "locked") == 0 && db_get_int(cand, "enabled") == 1 &&
                     strcmp(csilk_json_get_string(cand, "kind") ? csilk_json_get_string(cand, "kind")
                                                                : "",
@@ -664,9 +661,8 @@ mf_memory_lexical_try_dedup(csilk_db_pool_t*                       pool,
     if (!pool || !cmd || !io_existing || *io_existing || !clean_content || !clean_content[0]) {
         return;
     }
-    int64_t       eff_lid = (cmd->ledger_id > 0) ? cmd->ledger_id : 0;
     csilk_json_t* list = mf_ai_memory_repo_list_ex(
-        pool, cmd->user_id, eff_lid, false, false, cmd->kind, "active", NULL);
+        pool, cmd->user_id, false, false, cmd->kind, "active", NULL);
     if (!list || !csilk_json_is_array(list)) {
         if (list) {
             csilk_json_free(list);
@@ -680,7 +676,7 @@ mf_memory_lexical_try_dedup(csilk_db_pool_t*                       pool,
     size_t n = csilk_json_array_size(list);
     for (size_t i = 0; i < n; i++) {
         const csilk_json_t* cand = csilk_json_array_get(list, i);
-        if (!cand || db_get_int(cand, "ledger_id") != eff_lid) {
+        if (!cand) {
             continue;
         }
         const char* ct = csilk_json_get_string(cand, "title");

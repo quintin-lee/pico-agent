@@ -145,7 +145,7 @@ decrypt_request_body(csilk_ctx_t* c, mf_enc_ctx_t* enc, const char* raw_body, si
     }
 
     const char* ct_header = csilk_ctx_get_header(c, "Content-Type");
-    if (ct_header && strstr(ct_header, "application/vnd.minefolio.enc-bin") != NULL) {
+    if (ct_header && strstr(ct_header, "application/vnd.pico-agent.enc-bin") != NULL) {
         if (raw_len < MF_MFEC_HDR_LEN + MF_GCM_TAG_LEN || memcmp(raw_body, "MFEC", 4) != 0 ||
             (uint8_t)raw_body[4] != 0x01) {
             return -1;
@@ -307,7 +307,7 @@ encrypt_response_payload(csilk_ctx_t* c, const mf_enc_ctx_t* enc)
         }
         csilk_ctx_set_response_body_ex(c, json_buf, (size_t)jlen, CSILK_OWN_HEAP);
         csilk_ctx_set_header(c, "X-Enc-Version", "1");
-        csilk_ctx_set_header(c, "Content-Type", "application/vnd.minefolio.enc+json");
+        csilk_ctx_set_header(c, "Content-Type", "application/vnd.pico-agent.enc+json");
     } else {
         size_t   bin_cap = MF_MFEC_HDR_LEN + resp_len + MF_GCM_TAG_LEN;
         uint8_t* bin_buf = (uint8_t*)malloc(bin_cap);
@@ -336,7 +336,7 @@ encrypt_response_payload(csilk_ctx_t* c, const mf_enc_ctx_t* enc)
         if (resp_ct && resp_ct[0]) {
             csilk_ctx_set_header(c, "X-Enc-Orig-Type", resp_ct);
         }
-        csilk_ctx_set_header(c, "Content-Type", "application/vnd.minefolio.enc-bin");
+        csilk_ctx_set_header(c, "Content-Type", "application/vnd.pico-agent.enc-bin");
     }
 }
 

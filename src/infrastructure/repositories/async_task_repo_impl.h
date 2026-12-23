@@ -28,7 +28,6 @@ int mf_async_task_repo_find_active_dedupe(csilk_db_pool_t* pool,
  */
 int64_t mf_async_task_repo_insert(csilk_db_pool_t* pool,
                                   int64_t          user_id,
-                                  int64_t          ledger_id,
                                   const char*      task_type,
                                   const char*      dedupe_key,
                                   const char*      initial_message);

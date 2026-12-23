@@ -39,7 +39,7 @@
 #define MF_MCP_TOOL_SCHEMA_MAX 16384
 
 /* ================================================================== */
-/* MCP 专属限频（设计 §5 rate_limited / §9 MINEFOLIO_MCP_RATE_PER_MIN）
+/* MCP 专属限频（设计 §5 rate_limited / §9 PICO_AGENT_MCP_RATE_PER_MIN）
  * 独立于 ai_policy 的全局 60/分 LRU，按 user_id 维度 + 独立上限。
  * 复用共享组件 ai_rate_limit_t（services/ai/policy/rate_limit.h），
  * 两者职责边界见该头文件注释，勿合并为同一实例。 */
@@ -62,7 +62,7 @@ mcp_bridge_merge_tools(csilk_db_pool_t* pool, int64_t user_id, size_t* out_count
     size_t                 off = 0; /* 已填充条目数；oom 回滚边界 */
 
     /* 2) 加载当前用户已启用 MCP 服务器的工具缓存（JOIN mcp_server enabled=1），
-       并按缓存 TTL 过滤过期工具（设计 §9 MINEFOLIO_MCP_CACHE_TTL）。 */
+       并按缓存 TTL 过滤过期工具（设计 §9 PICO_AGENT_MCP_CACHE_TTL）。 */
     mf_mcp_server_tool_t* cached = NULL;
     size_t                cached_count = 0;
     if (pool && user_id > 0) {
@@ -334,7 +334,7 @@ mcp_bridge_dispatch(const ai_tool_context_t* ctx, const char* tool_name, const c
         return strdup("{\"error\":\"mcp_permission_denied: write permission required\"}");
     }
 
-    /* MCP 专属限频（设计 §5 rate_limited / §9 MINEFOLIO_MCP_RATE_PER_MIN）。
+    /* MCP 专属限频（设计 §5 rate_limited / §9 PICO_AGENT_MCP_RATE_PER_MIN）。
        独立于 ai_policy 全局 60/分 LRU；超限返回结构化 mcp_rate_limited。 */
     if (!mcp_rate_limit_check(ctx->user_id, mf_mcp_config_rate_per_min())) {
         if (cached) {

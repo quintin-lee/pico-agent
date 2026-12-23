@@ -187,16 +187,15 @@ void
 mf_memory_distill_flush_items(csilk_db_pool_t*               pool,
                               int64_t             user_id,
                               int64_t             session_id,
-                              int64_t             ledger_id,
                               const csilk_json_t* items)
 {
     if (!pool || !items || !csilk_json_is_array(items)) {
         return;
     }
     csilk_json_t* cur_active =
-        mf_ai_memory_repo_list_ex(pool, user_id, ledger_id, true, true, NULL, "active", NULL);
+        mf_ai_memory_repo_list_ex(pool, user_id, true, true, NULL, "active", NULL);
     csilk_json_t* cur_cands =
-        mf_ai_memory_repo_list_ex(pool, user_id, 0, true, true, NULL, "candidate", NULL);
+        mf_ai_memory_repo_list_ex(pool, user_id, true, true, NULL, "candidate", NULL);
     size_t cand_cnt = cur_cands ? csilk_json_array_size(cur_cands) : 0;
 
     size_t n = csilk_json_array_size(items);
@@ -220,10 +219,7 @@ mf_memory_distill_flush_items(csilk_db_pool_t*               pool,
         char final_content[960];
 
         if (is_upd) {
-            csilk_json_t* dup = mf_ai_memory_repo_find_by_key(pool, user_id, ledger_id, mkey);
-            if (!dup && ledger_id > 0) {
-                dup = mf_ai_memory_repo_find_by_key(pool, user_id, 0, mkey);
-            }
+            csilk_json_t* dup = mf_ai_memory_repo_find_by_key(pool, user_id, mkey);
             if (dup) {
                 bool skip_upd = (db_get_int(dup, "locked") == 1);
                 if (!skip_upd) {
@@ -244,10 +240,7 @@ mf_memory_distill_flush_items(csilk_db_pool_t*               pool,
             snprintf(raw_upd, sizeof(raw_upd), "upd_%s", mkey);
             ai_user_memory_normalize_key(raw_upd, NULL, final_key, sizeof(final_key));
             csilk_json_t* dup_cand =
-                mf_ai_memory_repo_find_by_key(pool, user_id, ledger_id, final_key);
-            if (!dup_cand && ledger_id > 0) {
-                dup_cand = mf_ai_memory_repo_find_by_key(pool, user_id, 0, final_key);
-            }
+                mf_ai_memory_repo_find_by_key(pool, user_id, final_key);
             if (dup_cand) {
                 csilk_json_free(dup_cand);
                 continue;
@@ -262,10 +255,7 @@ mf_memory_distill_flush_items(csilk_db_pool_t*               pool,
             mf_memory_distill_utf8_copy_safe(
                 final_title, sizeof(final_title), titled, sizeof(final_title) - 1);
         } else {
-            csilk_json_t* dup = mf_ai_memory_repo_find_by_key(pool, user_id, ledger_id, mkey);
-            if (!dup && ledger_id > 0) {
-                dup = mf_ai_memory_repo_find_by_key(pool, user_id, 0, mkey);
-            }
+            csilk_json_t* dup = mf_ai_memory_repo_find_by_key(pool, user_id, mkey);
             if (dup) {
                 csilk_json_free(dup);
                 continue;
@@ -284,7 +274,6 @@ mf_memory_distill_flush_items(csilk_db_pool_t*               pool,
         int64_t new_id = 0;
         if (mf_ai_memory_repo_upsert_ex(pool,
                                         user_id,
-                                        ledger_id,
                                         csilk_json_get_string(it, "kind"),
                                         final_key,
                                         final_title,

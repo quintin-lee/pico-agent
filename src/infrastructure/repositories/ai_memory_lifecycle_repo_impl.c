@@ -291,7 +291,6 @@ mf_ai_memory_repo_archive_expired_for_user(
 int
 mf_ai_memory_repo_status_counts(csilk_db_pool_t* pool,
                                 int64_t          user_id,
-                                int64_t          ledger_id,
                                 int64_t*         out_active,
                                 int64_t*         out_candidate,
                                 int64_t*         out_archived)
@@ -321,10 +320,6 @@ mf_ai_memory_repo_status_counts(csilk_db_pool_t* pool,
                   "archived_cnt "
                   "FROM ai_user_memories WHERE user_id = ? ");
     mf_sql_bind_i64(&qb, user_id);
-    if (ledger_id > 0) {
-        mf_sql_append(&qb, "AND ledger_id IN (0, ?) ");
-        mf_sql_bind_i64(&qb, ledger_id);
-    }
     if (!mf_sql_ok(&qb)) {
         return -1;
     }

@@ -1,6 +1,6 @@
 /**
  * @file ai_memory_controller.h
- * @brief AI 长期财务记忆与月度预算 HTTP 控制器
+ * @brief AI 长期记忆 HTTP 控制器
  */
 #pragma once
 

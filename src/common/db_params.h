@@ -5,7 +5,7 @@
  * @brief Lightweight typed SQL parameter constructors wrapping csilk_db_param_t.
  *
  * Includes only csilk/drivers/db.h so standalone CLIs (e.g. delete-user /
- * user_purge*.c) can bind native SQL types without pulling in minefolio_core.
+ * user_purge*.c) can bind native SQL types without pulling in pico_agent_core.
  */
 
 #include "csilk/drivers/db.h"

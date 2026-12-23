@@ -58,16 +58,11 @@ extract_object_amount(const csilk_json_t* obj, const char* fallback_currency)
 
     static const char* const k_amount_keys[] = {"amount",
                                               "total_amount",
-                                              "transfer_amount",
                                               "value",
                                               "cost",
                                               "fee",
-                                              "current_value",
-                                              "cost_basis",
-                                              "net_value",
-                                              "monthly_limit",
+                                              "limit",
                                               "target_amount",
-                                              "remaining_principal",
                                               NULL};
 
     double max_field = 0.0;
@@ -102,7 +97,7 @@ extract_object_amount(const csilk_json_t* obj, const char* fallback_currency)
         }
     }
 
-    /* pico-agent: 无汇率服务，金额按原值参与风险评估（fallback_currency 保留以兼容签名） */
+    /* 金额按原值参与风险评估（fallback_currency 保留以兼容签名） */
     (void)fallback_currency;
 
     return max_field;
@@ -115,8 +110,7 @@ ai_risk_extract_amounts(const csilk_json_t* args, double* out_max_amount, double
     double total_amt = 0.0;
 
     if (args && csilk_json_is_object(args)) {
-        const char* root_cur = csilk_json_get_string(args, "currency");
-        max_amt = extract_object_amount(args, root_cur);
+        max_amt = extract_object_amount(args, NULL);
         total_amt = max_amt;
 
         const csilk_json_t* actions = csilk_json_get(args, "actions");
@@ -125,22 +119,18 @@ ai_risk_extract_amounts(const csilk_json_t* args, double* out_max_amount, double
             double batch_sum = 0.0;
             for (size_t i = 0; i < count; i++) {
                 const csilk_json_t* item = csilk_json_array_get(actions, i);
-                const char*         item_cur = csilk_json_get_string(item, "currency");
-                if (!item_cur || !item_cur[0]) {
-                    item_cur = root_cur;
-                }
-                double item_amt = extract_object_amount(item, item_cur);
+                double item_amt = extract_object_amount(item, NULL);
 
                 const csilk_json_t* sub_arguments = csilk_json_get(item, "arguments");
                 if (sub_arguments && csilk_json_is_object(sub_arguments)) {
-                    double sub_amt = extract_object_amount(sub_arguments, item_cur);
+                    double sub_amt = extract_object_amount(sub_arguments, NULL);
                     if (sub_amt > item_amt) {
                         item_amt = sub_amt;
                     }
                 }
                 const csilk_json_t* sub_args = csilk_json_get(item, "args");
                 if (sub_args && csilk_json_is_object(sub_args)) {
-                    double sub_amt = extract_object_amount(sub_args, item_cur);
+                    double sub_amt = extract_object_amount(sub_args, NULL);
                     if (sub_amt > item_amt) {
                         item_amt = sub_amt;
                     }
@@ -199,38 +189,35 @@ ai_risk_assess(const char* tool_name, const csilk_json_t* args)
         strcmp(tool_name, "run_checks") == 0) {
         return AI_RISK_HIGH;
     }
-    if (strcmp(tool_name, "delete_asset") == 0 || strcmp(tool_name, "delete_transaction") == 0 ||
-        strcmp(tool_name, "reset_account") == 0 || strcmp(tool_name, "clear_all_data") == 0 ||
+    if (strcmp(tool_name, "reset_account") == 0 || strcmp(tool_name, "clear_all_data") == 0 ||
         strcmp(tool_name, "truncate_tables") == 0) {
         return AI_RISK_CRITICAL;
     }
 
-    /* 2. 检查交易/划转金额大小（含扩展字段及批处理累计额），动态升级风险 */
+    /* 2. 检查参数金额大小（含扩展字段及批处理累计额），动态升级风险 */
     double max_amount = 0.0;
     double total_amount = 0.0;
     ai_risk_extract_amounts(args, &max_amount, &total_amount);
     double amount = total_amount > max_amount ? total_amount : max_amount;
 
-    /* 3. 执行确认类动账操作 (Execution) */
-    if (strncmp(tool_name, "confirm_", 8) == 0 || strcmp(tool_name, "execute_transfer") == 0 ||
-        strcmp(tool_name, "execute_trade") == 0) {
+    /* 3. 执行确认类写操作 (Execution) */
+    if (strncmp(tool_name, "confirm_", 8) == 0) {
         if (amount >= 50000.0) {
-            return AI_RISK_CRITICAL; /* 大额资金操作 -> CRITICAL */
+            return AI_RISK_CRITICAL;
         }
-        return AI_RISK_HIGH;         /* 常规确认执行 -> HIGH */
+        return AI_RISK_HIGH;
     }
 
     /* 4. 拟录入类草案生成操作 (Proposal) */
     if (strncmp(tool_name, "propose_", 8) == 0 || strncmp(tool_name, "draft_", 6) == 0) {
         if (amount >= 50000.0) {
-            return AI_RISK_HIGH; /* 大额拟录入 -> HIGH */
+            return AI_RISK_HIGH;
         }
-        return AI_RISK_MEDIUM;   /* 常规草案 -> MEDIUM */
+        return AI_RISK_MEDIUM;
     }
 
     /* 5. 试算与辅助类计算工具 */
-    if (strncmp(tool_name, "calculate_", 10) == 0 || strcmp(tool_name, "web_search") == 0 ||
-        strcmp(tool_name, "analyze_financial_health") == 0) {
+    if (strncmp(tool_name, "calculate_", 10) == 0 || strcmp(tool_name, "web_search") == 0) {
         return AI_RISK_LOW;
     }
 

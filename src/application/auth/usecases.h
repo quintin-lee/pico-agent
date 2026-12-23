@@ -173,7 +173,7 @@ int auth_oidc_verify_id_token(const char* id_token,
 
 /**
  * @brief 重新固化 OAuth mock 开关（仅测试使用）
- * @note mock 开关在启动期从 MINEFOLIO_TEST_OAUTH_MOCK 固化一次；
+ * @note mock 开关在启动期从 PICO_AGENT_TEST_OAUTH_MOCK 固化一次；
  *       该函数供测试在改变环境变量后重新固化，模拟不同启动环境。
  */
 void auth_oauth_mock_reset(void);
@@ -232,7 +232,7 @@ int auth_usecase_admin_list_users(csilk_db_pool_t*                         pool,
                                   auth_usecase_result_t*        out_res);
 
 /**
- * @brief 管理员创建新用户并初始化默认账本与基础数据
+ * @brief 管理员创建新用户并初始化基础数据
  */
 int auth_usecase_admin_create_user(csilk_db_pool_t*                          pool,
                                    const admin_create_user_cmd_t* cmd,

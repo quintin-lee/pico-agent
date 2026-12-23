@@ -193,7 +193,7 @@ mf_memory_merge_try_llm_synthesize(const merge_item_t* items,
         explicit_bzero(api_key, sizeof(api_key));
         return false;
     }
-    int w = snprintf(prompt, need, "请将以下同一主题的长期财务记忆合并为一条精炼记忆：\n");
+    int w = snprintf(prompt, need, "请将以下同一主题的长期记忆合并为一条精炼记忆：\n");
     if (w < 0 || (size_t)w >= need) {
         free(prompt);
         explicit_bzero(api_key, sizeof(api_key));
@@ -234,7 +234,7 @@ mf_memory_merge_try_llm_synthesize(const merge_item_t* items,
     }
     csilk_ai_message_t msgs[2] = {
         {.role = "system",
-         .content = "你是个人财务长期记忆整理助手。请把多条相似记忆融合成一条，保留所有关键数字、规"
+         .content = "你是长期记忆整理助手。请把多条相似记忆融合成一条，保留所有关键事实、规"
                     "则与实体，"
                     "去除重复表述。仅输出纯 JSON "
                     "对象：{\"title\":\"<=30字标题\",\"content\":\"<=200字正文\"}。"},

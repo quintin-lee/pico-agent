@@ -221,7 +221,7 @@ loop_build_skills_l1_prompt(csilk_db_pool_t* pool, int64_t user_id)
                                total_cap - pos,
                                "- %s [%s]: %s\n",
                                name,
-                               (cat && cat[0]) ? cat : "finance",
+                               (cat && cat[0]) ? cat : "general",
                                desc ? desc : "");
         if (written > 0) {
             pos += (size_t)written;
@@ -321,7 +321,7 @@ loop_env_resolve_tools(const ai_runtime_context_t* ctx, loop_exec_env_t* env)
     env->tools = ctx->disable_tools ? NULL : ctx->tools;
     if (!ctx->disable_tools && !env->tools && env->tool_count == 0) {
         if (ctx->enable_coding_tools) {
-            /* Coding Agent 模式：注入全部内置 Coding 工具（可选保留用户 MCP/通用工具），跳过财务意图裁剪 */
+            /* Coding Agent 模式：注入全部内置 Coding 工具（可选保留用户 MCP/通用工具），跳过意图裁剪 */
             csilk_db_pool_t* mcp_pool = db_get_pool();
             if (mcp_pool) {
                 env->merged_tools =

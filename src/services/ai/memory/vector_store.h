@@ -19,7 +19,6 @@ typedef struct {
     float   score;
     char    kind[24];
     char    memory_key[80];
-    int64_t ledger_id;
     int64_t session_id;
 } mf_vector_hit_t;
 
@@ -48,7 +47,6 @@ typedef struct {
                            const float*              vec,
                            size_t                    dim,
                            int64_t                   user_id,
-                           int64_t                   ledger_id,
                            int                       limit,
                            float                     min_score,
                            mf_vector_hit_t*          out_hits,
@@ -122,7 +120,6 @@ int mf_vector_store_search_filtered(const ai_vector_config_t* cfg,
                                     const float*              vec,
                                     size_t                    dim,
                                     int64_t                   user_id,
-                                    int64_t                   ledger_id,
                                     int                       limit,
                                     float                     min_score,
                                     mf_vector_hit_t*          out_hits,

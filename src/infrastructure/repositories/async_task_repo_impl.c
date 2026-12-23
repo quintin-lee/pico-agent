@@ -30,7 +30,6 @@ format_task_row(const csilk_json_t* row)
 
     csilk_json_add_number(obj, "id", (double)db_get_int(row, "id"));
     csilk_json_add_number(obj, "user_id", (double)db_get_int(row, "user_id"));
-    csilk_json_add_number(obj, "ledger_id", (double)db_get_int(row, "ledger_id"));
 
     const char* task_type = csilk_json_get_string(row, "task_type");
     const char* status = csilk_json_get_string(row, "status");
@@ -135,7 +134,6 @@ mf_async_task_repo_find_active_dedupe(csilk_db_pool_t* pool,
 int64_t
 mf_async_task_repo_insert(csilk_db_pool_t* pool,
                           int64_t          user_id,
-                          int64_t          ledger_id,
                           const char*      task_type,
                           const char*      dedupe_key,
                           const char*      initial_message)
@@ -150,15 +148,14 @@ mf_async_task_repo_insert(csilk_db_pool_t* pool,
     }
 
     const csilk_db_param_t params[] = {db_param_i64(user_id),
-                                       db_param_i64((ledger_id > 0 ? ledger_id : 0)),
                                        db_param_text(task_type),
                                        db_param_text(initial_message ? initial_message : ""),
                                        db_param_text(dedupe_key ? dedupe_key : ""),
                                        csilk_db_params_end()};
     csilk_json_t*          res = csilk_db_query_param_json_typed(
         pool,
-        "INSERT INTO async_tasks (user_id, ledger_id, task_type, status, progress, message, "
-                 "dedupe_key) VALUES (?, ?, ?, 'pending', 0, ?, ?) RETURNING id",
+        "INSERT INTO async_tasks (user_id, task_type, status, progress, message, "
+                 "dedupe_key) VALUES (?, ?, 'pending', 0, ?, ?) RETURNING id",
         params);
     if (!res || csilk_json_array_size(res) == 0) {
         if (res) {
@@ -308,7 +305,7 @@ mf_async_task_repo_get(csilk_db_pool_t* pool, int64_t user_id, int64_t task_id)
         db_param_i64(task_id), db_param_i64(user_id), csilk_db_params_end()};
     csilk_json_t* rows = csilk_db_query_param_json_typed(
         pool,
-        "SELECT id, user_id, ledger_id, task_type, status, progress, message, result_json, "
+        "SELECT id, user_id, task_type, status, progress, message, result_json, "
         "error_message, created_at, started_at, completed_at, updated_at "
         "FROM async_tasks WHERE id=? AND user_id=?",
         params);
@@ -393,7 +390,7 @@ mf_async_task_repo_list_paged(csilk_db_pool_t* pool,
     mf_sql_builder_t qb;
     mf_sql_init(&qb, sql, sizeof(sql));
     mf_sql_append(&qb,
-                  "SELECT id, user_id, ledger_id, task_type, status, progress, message, "
+                  "SELECT id, user_id, task_type, status, progress, message, "
                   "result_json, error_message, created_at, started_at, completed_at, updated_at "
                   "FROM async_tasks");
     mf_sql_append_clause(&qb, &where);

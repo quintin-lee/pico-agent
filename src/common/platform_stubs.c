@@ -2,8 +2,8 @@
  * @file platform_stubs.c
  * @brief pico-agent 平台缺失符号的存根实现
  *
- * 这些函数在 Minefolio 中依赖已移除的金融域模块或尚未编译进
- * csilk-ai 预制库中，在此提供最小可链接存根，供后续逐步替换。
+ * 这些函数在 pico-agent 中依赖尚未编译进 csilk-ai 预制库的符号，
+ * 在此提供最小可链接存根，供后续逐步替换。
  */
 
 #include "common/db.h"
@@ -46,7 +46,6 @@ mf_notification_repo_list_admin_ids(csilk_db_pool_t* /*pool*/)
 void*
 mf_notification_repo_list_paged(csilk_db_pool_t* /*pool*/,
                                 int64_t /*user_id*/,
-                                int64_t /*ledger_id*/,
                                 const char* /*category*/,
                                 bool /*unread_only*/,
                                 int64_t /*page*/,
@@ -58,8 +57,7 @@ mf_notification_repo_list_paged(csilk_db_pool_t* /*pool*/,
 
 int64_t
 mf_notification_repo_unread_count(csilk_db_pool_t* /*pool*/,
-                                  int64_t /*user_id*/,
-                                  int64_t /*ledger_id*/)
+                                  int64_t /*user_id*/)
 {
     return 0;
 }
@@ -75,7 +73,6 @@ mf_notification_repo_mark_read(csilk_db_pool_t* /*pool*/,
 int
 mf_notification_repo_mark_all_read(csilk_db_pool_t* /*pool*/,
                                    int64_t /*user_id*/,
-                                   int64_t /*ledger_id*/,
                                    const char* /*category*/,
                                    int64_t* /*out_affected*/)
 {
@@ -93,7 +90,6 @@ mf_notification_repo_delete(csilk_db_pool_t* /*pool*/,
 int
 mf_notification_repo_delete_read(csilk_db_pool_t* /*pool*/,
                                  int64_t /*user_id*/,
-                                 int64_t /*ledger_id*/,
                                  const char* /*category*/,
                                  int64_t* /*out_affected*/)
 {

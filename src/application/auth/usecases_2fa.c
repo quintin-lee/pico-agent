@@ -89,12 +89,12 @@ normalize_auth_code(const char* in, char* out_clean, char* out_digits, size_t ca
     return clean_len;
 }
 
-/* 可配置的 TOTP 时钟偏移步长上限：默认 ±2 步（±60s），允许通过 MINEFOLIO_TOTP_WINDOW_STEPS 在 [1, 10] 内调整。 */
+/* 可配置的 TOTP 时钟偏移步长上限：默认 ±2 步（±60s），允许通过 PICO_AGENT_TOTP_WINDOW_STEPS 在 [1, 10] 内调整。 */
 static int
 mf_totp_window_steps(void)
 {
     char        buf[32] = {0};
-    const char* raw = config_env_get("MINEFOLIO_TOTP_WINDOW_STEPS", buf, sizeof(buf), NULL);
+    const char* raw = config_env_get("PICO_AGENT_TOTP_WINDOW_STEPS", buf, sizeof(buf), NULL);
     if (!raw || !raw[0]) {
         return 2;
     }
@@ -131,7 +131,7 @@ mf_auth_totp_replay_clear_user(csilk_db_pool_t* pool, int64_t user_id)
     mf_auth_repo_totp_clear_user_steps(pool, user_id);
 }
 
-/* TOTP 验证包装：按配置步长窗口（默认 ±2 步 = ±60s，可通过 MINEFOLIO_TOTP_WINDOW_STEPS 调整）
+/* TOTP 验证包装：按配置步长窗口（默认 ±2 步 = ±60s，可通过 PICO_AGENT_TOTP_WINDOW_STEPS 调整）
    遍历完整窗口并以 CRYPTO_memcmp 常量时间比较，避免提前返回泄露匹配时间步位置。 */
 static bool
 mf_totp_verify_lenient(const char* base32_secret,
@@ -279,7 +279,7 @@ auth_usecase_2fa_setup(csilk_db_pool_t*                  pool,
     }
 
     char otpauth[512];
-    mf_totp_build_uri("Minefolio", uname, secret, otpauth, sizeof(otpauth));
+    mf_totp_build_uri("pico-agent", uname, secret, otpauth, sizeof(otpauth));
 
     csilk_json_t* resp = csilk_json_object();
     csilk_json_add_string(resp, "secret", secret);

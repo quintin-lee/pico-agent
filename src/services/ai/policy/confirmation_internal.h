@@ -49,7 +49,7 @@ ai_confirmation_get_secret(void)
     if (sec_jwt && sec_jwt[0]) {
         /* 域分离派生：未显式配置 AI_SECRET 时，使用 HMAC-SHA256(JWT_SECRET, domain) 派生独立子密钥，
          * 保留零配置自托管便利性同时杜绝与 HS256 JWT 直接复用同一签名密钥。 */
-        static const unsigned char k_domain[] = "minefolio-ai-confirmation-v1";
+        static const unsigned char k_domain[] = "pico-agent-ai-confirmation-v1";
         pthread_mutex_lock(&s_derived_lock);
         if (strcmp(s_derived_src, sec_jwt) != 0 || s_derived_key[0] == '\0') {
             unsigned char mac[EVP_MAX_MD_SIZE];

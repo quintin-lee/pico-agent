@@ -252,7 +252,7 @@ static const ai_tool_spec_t s_skill_tool_specs[] = {
         .params = {
             AI_TOOL_PARAM_REQ("skill_name",
                               "string",
-                              "要调用的技能名称（kebab-case，如 financial-health-auditor）"),
+                              "要调用的技能名称（kebab-case）"),
             AI_TOOL_PARAM("arguments", "string", "传递给技能的可选参数或上下文 JSON 字符串"),
         },
     },

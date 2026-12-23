@@ -123,7 +123,7 @@ api_ai_skills_create(csilk_ctx_t* c)
     }
 
     const char* cat = body_get_str(body, "category");
-    strncpy(dto.category, (cat && cat[0]) ? cat : "finance", sizeof(dto.category) - 1);
+    strncpy(dto.category, (cat && cat[0]) ? cat : "general", sizeof(dto.category) - 1);
 
     const char* tags = body_get_str(body, "tags");
     if (tags) {
@@ -232,7 +232,7 @@ api_ai_skills_update(csilk_ctx_t* c)
     }
 
     const char* cat = body_get_str(body, "category");
-    strncpy(dto.category, (cat && cat[0]) ? cat : "finance", sizeof(dto.category) - 1);
+    strncpy(dto.category, (cat && cat[0]) ? cat : "general", sizeof(dto.category) - 1);
 
     const char* tags = body_get_str(body, "tags");
     if (tags) {
@@ -364,13 +364,11 @@ static int
 skill_test_task_fn(csilk_db_pool_t*   pool,
                    int64_t task_id,
                    int64_t user_id,
-                   int64_t ledger_id,
                    void*   arg,
                    char**  out_result_json,
                    char*   err_buf,
                    size_t  err_cap)
 {
-    (void)ledger_id;
     skill_test_task_arg_t* targ = (skill_test_task_arg_t*)arg;
     if (!targ || targ->skill_id <= 0) {
         snprintf(err_buf, err_cap, "参数错误");
@@ -469,7 +467,6 @@ api_ai_skills_test(csilk_ctx_t* c)
     bool    deduplicated = false;
     int64_t task_id = mf_async_task_submit(pool,
                                            user_id,
-                                           0,
                                            "skill_test",
                                            dedupe_key,
                                            "正在排队执行技能脚本测试",

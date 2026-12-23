@@ -44,8 +44,7 @@ ai_permission_get_level(const char* tool_name)
     }
     if (strncmp(tool_name, "delete_", 7) == 0 ||
         strcmp(tool_name, "reset_account") == 0 ||
-        strcmp(tool_name, "confirm_l3_skill") == 0 ||
-        strcmp(tool_name, "execute_transfer") == 0) {
+        strcmp(tool_name, "confirm_l3_skill") == 0) {
         return AI_PERM_SENSITIVE;
     }
     if (strncmp(tool_name, "create_", 7) == 0 || strncmp(tool_name, "update_", 7) == 0 ||

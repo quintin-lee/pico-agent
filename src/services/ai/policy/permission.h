@@ -11,7 +11,7 @@ extern "C" {
  * @brief 操作/工具所需权限等级
  */
 typedef enum {
-    AI_PERM_READ = 0,     /**< 只读访问（资产列表、收支统计、持仓分析等） */
+    AI_PERM_READ = 0,     /**< 只读访问 */
     AI_PERM_WRITE = 1,    /**< 普通写入（添加记账、更新标签等） */
     AI_PERM_SENSITIVE = 2 /**< 敏感操作（大额转账、清空资产、修改凭证等） */
 } ai_permission_level_t;
@@ -24,7 +24,7 @@ typedef enum {
     AI_USER_ROLE_GUEST = 0,    /**< 未认证/游客（无任何权限） */
     AI_USER_ROLE_VIEWER = 1,   /**< 只读访客（仅允许 READ） */
     AI_USER_ROLE_STANDARD = 2, /**< 普通用户（允许 READ, WRITE） */
-    AI_USER_ROLE_ADMIN = 3     /**< 管理员/账本拥有者（允许 READ, WRITE, SENSITIVE） */
+    AI_USER_ROLE_ADMIN = 3     /**< 管理员（允许 READ, WRITE, SENSITIVE） */
 } ai_user_role_t;
 
 /**
