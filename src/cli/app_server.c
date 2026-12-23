@@ -1174,6 +1174,14 @@ handle_turn_start(app_server_t* srv, const csilk_json_t* id_node, const csilk_js
     }
     job->extra_writable_dir_count = srv->extra_writable_dir_count;
     job->sandbox = srv->sandbox;
+    const char* sb_ovr = csilk_json_get_string(params, "sandbox_mode");
+    if (sb_ovr && sb_ovr[0]) {
+        ai_sandbox_mode_t req_sb = ai_sandbox_mode_from_string(sb_ovr);
+        /* Only allow tightening sandbox per-turn (e.g. read-only for review/start) */
+        if (req_sb < srv->sandbox) {
+            job->sandbox = req_sb;
+        }
+    }
     job->approval = srv->approval;
 
     srv->turn_cancel = false;
@@ -3242,6 +3250,7 @@ handle_review_start(app_server_t* srv, const csilk_json_t* id_node, const csilk_
     csilk_json_t* tp = csilk_json_object();
     csilk_json_add_string(tp, "prompt", rprompt);
     csilk_json_add_string(tp, "session_id", "review");
+    csilk_json_add_string(tp, "sandbox_mode", "read-only");
     free(rprompt);
     handle_turn_start(srv, id_node, tp);
     csilk_json_free(tp);

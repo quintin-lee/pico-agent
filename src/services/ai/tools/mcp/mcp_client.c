@@ -133,7 +133,10 @@ is_blocked_custom_env_key(const char* key)
         strcmp(upper, "RUBYOPT") == 0 || strcmp(upper, "OPENSSL_CONF") == 0) {
         return true;
     }
-    return mf_mcp_is_sensitive_env(upper);
+    /* Do NOT apply mf_mcp_is_sensitive_env() to explicitly configured MCP env keys:
+       inherited host secrets are scrubbed separately, while users must be able to pass
+       GITHUB_PERSONAL_ACCESS_TOKEN, DATABASE_URL, OPENAI_API_KEY, etc. in MCP config. */
+    return false;
 }
 
 bool
@@ -223,8 +226,8 @@ mf_mcp_client_initialize(mf_mcp_client_t* c, char* out_err, size_t err_sz)
     /* initialize 请求 */
     csilk_json_t* params = csilk_json_object();
     csilk_json_t* client_info = csilk_json_object();
-    csilk_json_add_string(client_info, "name", "minefolio");
-    csilk_json_add_string(client_info, "version", "1.0");
+    csilk_json_add_string(client_info, "name", "pico-agent");
+    csilk_json_add_string(client_info, "version", "1.0.0");
     csilk_json_add_object(params, "clientInfo", client_info);
     csilk_json_add_string(params, "protocolVersion", "2024-11-05");
     /* capabilities 是 MCP 2024-11-05 规范 initialize.params 的必需字段：客户端不声明
@@ -598,19 +601,109 @@ mf_mcp_client_call_tool(
         }
     }
 
-    /* result.content[0].text */
+    /* Aggregate all result.content[] items plus optional structuredContent */
     csilk_json_t* content = csilk_json_get(result, "content");
+    csilk_json_t* structured = csilk_json_get(result, "structuredContent");
     if (content && csilk_json_is_array(content) && csilk_json_array_size(content) > 0) {
-        const csilk_json_t* first = csilk_json_array_get(content, 0);
-        const csilk_json_t* text = first ? csilk_json_get(first, "text") : NULL;
-        if (text && csilk_json_is_string(text)) {
-            const char* s = csilk_json_string_value(text);
-            char*       out = s ? strdup(s) : strdup("{}");
-            if (is_tool_err && !out_err[0]) {
-                snprintf(out_err, err_sz, "tool reported error: %.200s", out ? out : "");
+        size_t nitems = csilk_json_array_size(content);
+        size_t out_cap = 1024;
+        size_t out_len = 0;
+        char*  out = (char*)malloc(out_cap);
+        if (out) {
+            out[0] = '\0';
+            for (size_t i = 0; i < nitems; i++) {
+                const csilk_json_t* item = csilk_json_array_get(content, i);
+                if (!item || !csilk_json_is_object(item)) {
+                    continue;
+                }
+                const char* itype = csilk_json_get_string(item, "type");
+                const char* text = csilk_json_get_string(item, "text");
+                char        part_buf[512];
+                const char* part = NULL;
+                if (text && text[0]) {
+                    part = text;
+                } else if (itype && strcmp(itype, "image") == 0) {
+                    const char* mime = csilk_json_get_string(item, "mimeType");
+                    snprintf(part_buf, sizeof(part_buf), "[image: %s]", mime ? mime : "image/*");
+                    part = part_buf;
+                } else if (itype && strcmp(itype, "resource") == 0) {
+                    const csilk_json_t* res_obj = csilk_json_get(item, "resource");
+                    const char* uri = res_obj ? csilk_json_get_string(res_obj, "uri") : NULL;
+                    const char* rtext = res_obj ? csilk_json_get_string(res_obj, "text") : NULL;
+                    if (rtext && rtext[0]) {
+                        part = rtext;
+                    } else {
+                        snprintf(part_buf, sizeof(part_buf), "[resource: %s]", uri ? uri : "unknown");
+                        part = part_buf;
+                    }
+                } else {
+                    const char* mime = csilk_json_get_string(item, "mimeType");
+                    if (itype && itype[0]) {
+                        snprintf(part_buf,
+                                 sizeof(part_buf),
+                                 "[%s%s%s]",
+                                 itype,
+                                 mime ? ": " : "",
+                                 mime ? mime : "");
+                        part = part_buf;
+                    }
+                }
+                if (!part || !part[0]) {
+                    continue;
+                }
+                size_t plen = strlen(part);
+                size_t need = out_len + (out_len > 0 ? 1 : 0) + plen + 1;
+                if (need > out_cap) {
+                    size_t ncap = out_cap * 2;
+                    while (ncap < need) {
+                        ncap *= 2;
+                    }
+                    char* nb = (char*)realloc(out, ncap);
+                    if (!nb) {
+                        break;
+                    }
+                    out = nb;
+                    out_cap = ncap;
+                }
+                if (out_len > 0) {
+                    out[out_len++] = '\n';
+                }
+                memcpy(out + out_len, part, plen);
+                out_len += plen;
+                out[out_len] = '\0';
             }
-            csilk_json_free(rj);
-            return out;
+            if (structured && !csilk_json_is_null(structured)) {
+                size_t slen = 0;
+                char*  sstr = csilk_json_serialize(structured, &slen);
+                if (sstr && slen > 0) {
+                    size_t need = out_len + (out_len > 0 ? 2 : 0) + slen + 1;
+                    if (need > out_cap) {
+                        char* nb = (char*)realloc(out, need);
+                        if (nb) {
+                            out = nb;
+                            out_cap = need;
+                        }
+                    }
+                    if (out_len + (out_len > 0 ? 2 : 0) + slen + 1 <= out_cap) {
+                        if (out_len > 0) {
+                            out[out_len++] = '\n';
+                            out[out_len++] = '\n';
+                        }
+                        memcpy(out + out_len, sstr, slen);
+                        out_len += slen;
+                        out[out_len] = '\0';
+                    }
+                }
+                free(sstr);
+            }
+            if (out_len > 0) {
+                if (is_tool_err && !out_err[0]) {
+                    snprintf(out_err, err_sz, "tool reported error: %.200s", out);
+                }
+                csilk_json_free(rj);
+                return out;
+            }
+            free(out);
         }
     }
     /* 否则直接序列化整个 result */

@@ -801,6 +801,8 @@ typedef struct {
     char                 reasoning_effort[16];
     char                 personality[24];
     ai_sandbox_mode_t    sandbox;
+    bool                 restore_sandbox_after_turn;
+    ai_sandbox_mode_t    saved_sandbox_before_turn;
     ai_approval_policy_t approval;
     int                  max_turns;
     int                  context_window;
@@ -2312,6 +2314,10 @@ tui_turn_worker(void* arg)
         pico_undo_discard_turn(&app->undo_stack);
     }
     app->turn_had_patch_success = false;
+    if (app->restore_sandbox_after_turn) {
+        app->sandbox = app->saved_sandbox_before_turn;
+        app->restore_sandbox_after_turn = false;
+    }
     if (app->active_asst_acc.data && app->active_asst_acc.len > 0) {
         csilk_json_t* amsg = csilk_json_object();
         csilk_json_add_string(amsg, "role", "assistant");
@@ -4114,6 +4120,13 @@ tui_handle_slash(tui_app_t* app, const char* line)
         free(br);
         free(st);
         free(df);
+        pthread_mutex_lock(&app->state_lock);
+        if (app->sandbox != AI_SANDBOX_READ_ONLY) {
+            app->saved_sandbox_before_turn = app->sandbox;
+            app->sandbox = AI_SANDBOX_READ_ONLY;
+            app->restore_sandbox_after_turn = true;
+        }
+        pthread_mutex_unlock(&app->state_lock);
         tui_start_turn(app, rprompt.data ? rprompt.data : "Review current changes.");
         sb_free(&rprompt);
         return;

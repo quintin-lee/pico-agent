@@ -416,6 +416,104 @@ stdio_is_jsonrpc_notification(const char* line)
     return is_notif;
 }
 
+static bool
+stdio_extract_req_id(const char* json_line, char* out_id, size_t cap)
+{
+    if (out_id && cap > 0) {
+        out_id[0] = '\0';
+    }
+    if (!json_line || !out_id || cap < 2) {
+        return false;
+    }
+    csilk_json_t* obj = csilk_json_parse(json_line);
+    if (!obj || !csilk_json_is_object(obj)) {
+        csilk_json_free(obj);
+        return false;
+    }
+    const csilk_json_t* id_node = csilk_json_get(obj, "id");
+    bool ok = false;
+    if (id_node && !csilk_json_is_null(id_node)) {
+        if (csilk_json_is_string(id_node)) {
+            const char* s = csilk_json_string_value(id_node);
+            if (s) {
+                snprintf(out_id, cap, "s:%s", s);
+                ok = true;
+            }
+        } else if (csilk_json_is_number(id_node)) {
+            snprintf(out_id, cap, "n:%lld", (long long)csilk_json_as_int64(id_node, 0));
+            ok = true;
+        }
+    }
+    csilk_json_free(obj);
+    return ok;
+}
+
+static bool
+stdio_handle_non_matching_frame(mf_mcp_client_t* c,
+                                const char*      line,
+                                const char*      expected_id,
+                                int64_t          deadline_ms)
+{
+    if (!line || !line[0]) {
+        return true; /* skip empty */
+    }
+    csilk_json_t* msg = csilk_json_parse(line);
+    if (!msg || !csilk_json_is_object(msg)) {
+        csilk_json_free(msg);
+        return false;
+    }
+    bool                has_method = (csilk_json_get(msg, "method") != NULL);
+    const csilk_json_t* id_node = csilk_json_get(msg, "id");
+    bool                has_id = (id_node != NULL && !csilk_json_is_null(id_node));
+    bool                has_res = (csilk_json_get(msg, "result") != NULL || csilk_json_get(msg, "error") != NULL);
+
+    if (has_method && !has_res) {
+        if (has_id) {
+            /* Unsupported server-initiated JSON-RPC request: reply -32601 so server does not hang */
+            csilk_json_t* err_resp = csilk_json_object();
+            csilk_json_add_string(err_resp, "jsonrpc", "2.0");
+            csilk_json_add_object(err_resp, "id", csilk_json_copy((csilk_json_t*)id_node));
+            csilk_json_t* eobj = csilk_json_object();
+            csilk_json_add_int(eobj, "code", -32601);
+            csilk_json_add_string(eobj, "message", "Method not supported by client");
+            csilk_json_add_object(err_resp, "error", eobj);
+            size_t elen = 0;
+            char*  estr = csilk_json_serialize(err_resp, &elen);
+            csilk_json_free(err_resp);
+            if (estr && c->write_fd >= 0) {
+                char* eframe = (char*)malloc(elen + 2);
+                if (eframe) {
+                    memcpy(eframe, estr, elen);
+                    eframe[elen] = '\n';
+                    eframe[elen + 1] = '\0';
+                    char werr[128] = {0};
+                    (void)mf_mcp_stdio_write_all(c->write_fd, eframe, elen + 1, deadline_ms, werr, sizeof(werr));
+                    free(eframe);
+                }
+            }
+            free(estr);
+        }
+        csilk_json_free(msg);
+        return true; /* skipped notification or server request */
+    }
+    if (expected_id && expected_id[0] && has_res) {
+        char got_id[128] = {0};
+        if (has_id) {
+            if (csilk_json_is_string(id_node)) {
+                snprintf(got_id, sizeof(got_id), "s:%s", csilk_json_string_value(id_node));
+            } else if (csilk_json_is_number(id_node)) {
+                snprintf(got_id, sizeof(got_id), "n:%lld", (long long)csilk_json_as_int64(id_node, 0));
+            }
+        }
+        if (strcmp(got_id, expected_id) != 0) {
+            csilk_json_free(msg);
+            return true; /* stale/mismatched response id */
+        }
+    }
+    csilk_json_free(msg);
+    return false;
+}
+
 static int
 stdio_pipe_cloexec(int fds[2])
 {
@@ -600,6 +698,8 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
 
     int     timeout_ms = (c->server && c->server->timeout_ms > 0) ? c->server->timeout_ms : 30000;
     int64_t deadline_ms = mf_mcp_monotonic_ms() + (int64_t)timeout_ms;
+    char    expected_id[128] = {0};
+    (void)stdio_extract_req_id(request_json, expected_id, sizeof(expected_id));
 
     /* 写请求帧（带换行），使用预计算长度和单调时钟预算 */
     size_t req_len = strlen(request_json);
@@ -638,11 +738,11 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
                 n += len;
                 c->framer.head = (size_t)(p - c->framer.buf) + 1;
                 resp[n] = '\0';
-                /* 截断尾部换行并返回（跳过服务器主动推送的无 id JSON-RPC 通知帧） */
+                /* Skip notifications, reply -32601 to unsupported server requests, and match response id */
                 while (n > 0 && (resp[n - 1] == '\n' || resp[n - 1] == '\r')) {
                     resp[--n] = '\0';
                 }
-                if (stdio_is_jsonrpc_notification(resp)) {
+                if (stdio_handle_non_matching_frame(c, resp, expected_id, deadline_ms)) {
                     n = 0;
                     resp[0] = '\0';
                     continue;
@@ -728,7 +828,8 @@ mf_mcp_stdio_call(mf_mcp_client_t* c, const char* request_json, char* out_err, s
                         while (n > 0 && (resp[n - 1] == '\n' || resp[n - 1] == '\r')) {
                             resp[--n] = '\0';
                         }
-                        if (!stdio_is_jsonrpc_notification(resp)) {
+                        if (!stdio_is_jsonrpc_notification(resp) &&
+                            !stdio_handle_non_matching_frame(c, resp, expected_id, deadline_ms)) {
                             return resp;
                         }
                     }

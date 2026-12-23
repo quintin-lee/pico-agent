@@ -13,7 +13,7 @@
 
 static pthread_mutex_t s_ctx_ovr_lock = PTHREAD_MUTEX_INITIALIZER;
 static char            s_personality[24] = "pragmatic";
-static char            s_developer_instructions[2048];
+static char            s_developer_instructions[8192];
 static char            s_model_instructions_file[PATH_MAX];
 static size_t          s_doc_max_bytes = 0;
 static char            s_doc_fallbacks[8][64];
@@ -188,6 +188,20 @@ coding_discover_instruction_files(const char* workspace_root,
                     push_unique_regular_file(cand, out_paths, &count, max_paths)) {
                     break;
                 }
+            }
+        }
+    }
+    if (!getenv("PICO_AGENT_HOME")) {
+        const char* home = getenv("HOME");
+        if (home && home[0]) {
+            char cand[PATH_MAX];
+            if (snprintf(cand, sizeof(cand), "%s/.codex/AGENTS.override.md", home) <
+                    (int)sizeof(cand) &&
+                push_unique_regular_file(cand, out_paths, &count, max_paths)) {
+                /* loaded */
+            } else if (snprintf(cand, sizeof(cand), "%s/.codex/AGENTS.md", home) <
+                       (int)sizeof(cand)) {
+                (void)push_unique_regular_file(cand, out_paths, &count, max_paths);
             }
         }
     }
@@ -492,54 +506,18 @@ coding_build_workspace_prompt(const char*          workspace_root,
             strftime(date_buf, sizeof(date_buf), "%Y-%m-%d", &tm_buf);
         }
     }
+    /* Stable prefix first to maximize provider prompt/KV cache hits */
     snprintf(line,
              sizeof(line),
-             "- workspace_root: %s\n- sandbox_mode: %s\n- sandbox_backend: %s\n- sandbox_network_access: %s\n- approval_policy: %s\n- date: %s\n- platform: %s (%s)\n",
+             "- workspace_root: %s\n- sandbox_mode: %s\n- sandbox_backend: %s\n- sandbox_network_access: %s\n- approval_policy: %s\n- platform: %s (%s)\n",
              workspace_root,
              ai_sandbox_mode_to_string(sandbox_mode),
              sb_backend,
              net_enabled ? "enabled" : "disabled",
              ai_approval_policy_to_string(approval_policy),
-             date_buf,
              os_str,
              arch_str);
     sb_append(&sb, line);
-
-    char* branch = NULL;
-    char* status = NULL;
-    coding_get_git_diff(workspace_root, &branch, &status, NULL);
-    if (branch && branch[0]) {
-        snprintf(line, sizeof(line), "- git_branch: %s\n", branch);
-        sb_append(&sb, line);
-    }
-    if (status && status[0]) {
-        sb_append(&sb, "- git_status:\n");
-        sb_append(&sb, status);
-        sb_append(&sb, "\n");
-    } else if (branch && branch[0]) {
-        sb_append(&sb, "- git_status: clean\n");
-    }
-    free(branch);
-    free(status);
-
-    DIR* dir = opendir(workspace_root);
-    if (dir) {
-        sb_append(&sb, "- top_level_entries: ");
-        struct dirent* ent;
-        int            shown = 0;
-        while ((ent = readdir(dir)) != NULL && shown < 40) {
-            if (should_skip_entry(ent->d_name)) {
-                continue;
-            }
-            if (shown > 0) {
-                sb_append(&sb, ", ");
-            }
-            sb_append(&sb, ent->d_name);
-            shown++;
-        }
-        closedir(dir);
-        sb_append(&sb, "\n");
-    }
 
     char   inst_paths[CODING_MAX_INSTRUCTION_FILES][PATH_MAX];
     size_t inst_count =
@@ -571,7 +549,7 @@ coding_build_workspace_prompt(const char*          workspace_root,
 
     char pers[24];
     char verb[16];
-    char dev_inst[2048];
+    char dev_inst[8192];
     char mod_inst_path[PATH_MAX];
     pthread_mutex_lock(&s_ctx_ovr_lock);
     snprintf(pers, sizeof(pers), "%s", s_personality);
@@ -622,6 +600,48 @@ coding_build_workspace_prompt(const char*          workspace_root,
         sb_append(&sb, dev_inst);
         sb_append(&sb, "\n");
     }
+
+    /* Volatile per-turn environment snapshot placed at the end to preserve prefix caching */
+    sb_append(&sb, "\n<environment_context>\n");
+    snprintf(line, sizeof(line), "- date: %s\n", date_buf);
+    sb_append(&sb, line);
+
+    char* branch = NULL;
+    char* status = NULL;
+    coding_get_git_diff(workspace_root, &branch, &status, NULL);
+    if (branch && branch[0]) {
+        snprintf(line, sizeof(line), "- git_branch: %s\n", branch);
+        sb_append(&sb, line);
+    }
+    if (status && status[0]) {
+        sb_append(&sb, "- git_status:\n");
+        sb_append(&sb, status);
+        sb_append(&sb, "\n");
+    } else if (branch && branch[0]) {
+        sb_append(&sb, "- git_status: clean\n");
+    }
+    free(branch);
+    free(status);
+
+    DIR* dir = opendir(workspace_root);
+    if (dir) {
+        sb_append(&sb, "- top_level_entries: ");
+        struct dirent* ent;
+        int            shown = 0;
+        while ((ent = readdir(dir)) != NULL && shown < 40) {
+            if (should_skip_entry(ent->d_name)) {
+                continue;
+            }
+            if (shown > 0) {
+                sb_append(&sb, ", ");
+            }
+            sb_append(&sb, ent->d_name);
+            shown++;
+        }
+        closedir(dir);
+        sb_append(&sb, "\n");
+    }
+    sb_append(&sb, "</environment_context>\n");
     return sb.data;
 }
 

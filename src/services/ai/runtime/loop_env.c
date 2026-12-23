@@ -677,7 +677,9 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
             }
             if (env->msgs[0].content) {
                 const char* guard = (strstr(env->msgs[0].content, "<untrusted_tool_result>") == NULL)
-                                        ? ai_get_security_guardrail_prompt()
+                                        ? (ctx->enable_coding_tools
+                                               ? ai_get_coding_security_guardrail_prompt()
+                                               : ai_get_security_guardrail_prompt())
                                         : "";
                 const char* sk_block =
                     (skills_l1 && strstr(env->msgs[0].content, "[AVAILABLE AGENT SKILLS") == NULL)
@@ -740,7 +742,9 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
             const char* base_prompt = (env->cfg && env->cfg->system_prompt[0])
                                           ? env->cfg->system_prompt
                                           : "You are a helpful AI assistant.";
-            const char* guard = ai_get_security_guardrail_prompt();
+            const char* guard = ctx->enable_coding_tools
+                                    ? ai_get_coding_security_guardrail_prompt()
+                                    : ai_get_security_guardrail_prompt();
             const char* sk_block = skills_l1 ? skills_l1 : "";
             const char* ws_block = ws_prompt ? ws_prompt : "";
             const char* sa_block = subagents_l1 ? subagents_l1 : "";
@@ -802,7 +806,9 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
         const char* base_prompt = (env->cfg && env->cfg->system_prompt[0])
                                       ? env->cfg->system_prompt
                                       : "You are a helpful AI assistant.";
-        const char* guard = ai_get_security_guardrail_prompt();
+        const char* guard = ctx->enable_coding_tools
+                                ? ai_get_coding_security_guardrail_prompt()
+                                : ai_get_security_guardrail_prompt();
         const char* sk_block = skills_l1 ? skills_l1 : "";
         const char* ws_block = ws_prompt ? ws_prompt : "";
         const char* sa_block = subagents_l1 ? subagents_l1 : "";

@@ -212,13 +212,14 @@ coding_image_analyze_files(const char* const* abs_paths,
                                                          : (prov->model_count > 0 ? prov->models[0] : ""));
     ai_vision_result_t vres;
     memset(&vres, 0, sizeof(vres));
-    int rc = ai_vision_analyze_images(
+    int rc = ai_vision_analyze_images_ex(
         prov,
         eff_model,
         (prompt && prompt[0]) ? prompt : "Describe this image accurately, noting any UI issues, text, errors, or code visible.",
         c_urls,
         (int)count,
         AI_PRIVACY_FULL,
+        true,
         &vres);
     ai_config_release(cfg);
 

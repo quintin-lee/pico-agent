@@ -1949,20 +1949,6 @@ pico_cli_run_exec(int argc, char** argv)
                              true);
     }
 
-    if (!opts.ephemeral && csilk_json_array_size(history) > 0) {
-        total_tokens += stats.total_tokens;
-        total_cost += stats.total_cost;
-        plain_save_session(session_id,
-                           ws_real,
-                           opts.provider,
-                           opts.model,
-                           opts.sandbox,
-                           opts.approval,
-                           total_tokens,
-                           total_cost,
-                           history);
-    }
-
     bool is_git_repo = false;
     {
         char gdir[PATH_MAX];
@@ -2049,6 +2035,20 @@ pico_cli_run_exec(int argc, char** argv)
                 rc = 1;
             }
         }
+    }
+
+    if (!opts.ephemeral && csilk_json_array_size(history) > 0) {
+        total_tokens += stats.total_tokens;
+        total_cost += stats.total_cost;
+        plain_save_session(session_id,
+                           ws_real,
+                           opts.provider,
+                           opts.model,
+                           opts.sandbox,
+                           opts.approval,
+                           total_tokens,
+                           total_cost,
+                           history);
     }
 
     g_cli_codex_events = false;
@@ -3346,7 +3346,12 @@ pico_cli_run_review(int argc, char** argv)
             return 1;
         }
     }
-    (void)uncommitted;
+    int mode_flags = (uncommitted ? 1 : 0) + ((base_ref && base_ref[0]) ? 1 : 0) +
+                     ((commit_sha && commit_sha[0]) ? 1 : 0);
+    if (mode_flags > 1) {
+        fprintf(stderr, "Error: --uncommitted, --base, and --commit are mutually exclusive\n");
+        return 1;
+    }
 
     char ws_real[PATH_MAX];
     if (!realpath(opts.cwd, ws_real)) {
@@ -3365,7 +3370,7 @@ pico_cli_run_review(int argc, char** argv)
     /* Force read-only sandbox for code review */
     opts.sandbox = AI_SANDBOX_READ_ONLY;
 
-    char git_cmd[PATH_MAX + 128];
+    char git_cmd[PATH_MAX + 256];
     char escaped[PATH_MAX];
     if (commit_sha && commit_sha[0]) {
         if (!shell_escape_single_quoted(commit_sha, escaped, sizeof(escaped))) {
@@ -3380,7 +3385,17 @@ pico_cli_run_review(int argc, char** argv)
         }
         snprintf(git_cmd, sizeof(git_cmd), "git diff --stat %s...HEAD && git diff %s...HEAD", escaped, escaped);
     } else {
-        snprintf(git_cmd, sizeof(git_cmd), "git status --short && git diff HEAD");
+        snprintf(git_cmd,
+                 sizeof(git_cmd),
+                 "git status --short && git diff HEAD; "
+                 "un=$(git ls-files --others --exclude-standard | head -n 20); "
+                 "if [ -n \"$un\" ]; then "
+                 "printf '\\n=== UNTRACKED FILES (preview) ===\\n'; "
+                 "for f in $un; do "
+                 "printf '\\n--- untracked: %%s ---\\n' \"$f\"; "
+                 "head -c 1024 \"$f\" 2>/dev/null || true; "
+                 "done | head -c 12288; "
+                 "fi");
     }
 
     coding_shell_result_t sres;

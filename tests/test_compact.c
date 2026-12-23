@@ -340,10 +340,12 @@ test_loop_env_ownership_and_ai_compact(void)
     coding_compact_result_t cres;
     assert(coding_compact_ai_messages(&env.msgs, &env.mc, &copts, &cres) == 0);
     assert(cres.compacted);
-    assert(env.mc == 6); /* 1 system + 1 summary + 4 tail */
+    assert(env.mc == 7); /* 1 system + 1 summary (user) + 1 bridge (assistant) + 4 tail */
     assert(strcmp(env.msgs[0].role, "system") == 0);
     assert(strstr(env.msgs[0].content, "SYS_OWN_TEST") != NULL);
     assert(strstr(env.msgs[1].content, "[Compacted conversation summary") != NULL);
+    assert(strcmp(env.msgs[2].role, "assistant") == 0);
+    assert(strcmp(env.msgs[3].role, "user") == 0);
     coding_compact_result_free(&cres);
 
     if (env.auto_created_trace && env.trace) {

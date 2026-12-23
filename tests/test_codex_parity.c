@@ -6,8 +6,10 @@
 #include "services/ai/coding/coding_hooks.h"
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai/coding/coding_types.h"
+#include "services/ai/model/vision.h"
 #include "services/ai/policy/permission.h"
 #include "services/ai/policy/risk.h"
+#include "services/ai/tools/mcp/mcp_client.h"
 #include "services/ai/runtime/context.h"
 #include "services/ai/runtime/loop.h"
 #include "services/ai/runtime/loop_internal.h"
@@ -947,6 +949,96 @@ test_commit1_security_hardening(void)
     printf("  [PASS] Commit 1 security hardening (escalation, ExecPolicy, trust, strict sandbox, RBAC)\n");
 }
 
+static void
+test_commit2_coding_fixes(void)
+{
+    /* 1. Coding guardrail has no legacy personal finance terms */
+    const char* cg = ai_get_coding_security_guardrail_prompt();
+    assert(cg != NULL && strstr(cg, "<untrusted_tool_result>") != NULL);
+    assert(strstr(cg, "transfer") == NULL);
+    assert(strstr(cg, "financial profile") == NULL);
+    assert(strstr(cg, "propose_set_budget") == NULL);
+
+    /* 2. Coding vision prompt uses software-engineering instructions, not finance receipt OCR */
+    ai_vision_image_t img;
+    assert(ai_vision_parse_data_url("data:image/png;base64,iVBORw0KGgo=", &img) == 0);
+    char* vreq = ai_vision_build_request_json_coding("openai", "gpt-4o", "Check UI bug", &img, 1, NULL);
+    assert(vreq != NULL);
+    assert(strstr(vreq, "software engineering agent") != NULL);
+    assert(strstr(vreq, "个人财务") == NULL);
+    assert(strstr(vreq, "消费票据") == NULL);
+    free(vreq);
+
+    /* 3. MCP custom env allows explicit credentials while blocking injection keys */
+    assert(mf_mcp_env_key_is_blocked("GITHUB_PERSONAL_ACCESS_TOKEN") == false);
+    assert(mf_mcp_env_key_is_blocked("DATABASE_URL") == false);
+    assert(mf_mcp_env_key_is_blocked("OPENAI_API_KEY") == false);
+    assert(mf_mcp_env_key_is_blocked("LD_PRELOAD") == true);
+    assert(mf_mcp_env_key_is_blocked("PATH") == true);
+    assert(mf_mcp_env_key_is_blocked("NODE_OPTIONS") == true);
+
+    /* 4. Compaction inserts assistant bridge so adjacent user messages never occur */
+    {
+        csilk_json_t* hist = csilk_json_array();
+        csilk_json_t* sys = csilk_json_object();
+        csilk_json_add_string(sys, "role", "system");
+        csilk_json_add_string(sys, "content", "sys");
+        csilk_json_array_append(hist, sys);
+        for (int i = 0; i < 8; i++) {
+            csilk_json_t* u = csilk_json_object();
+            csilk_json_add_string(u, "role", "user");
+            char buf[256];
+            snprintf(buf, sizeof(buf), "user message %d %0200d", i, 0);
+            csilk_json_add_string(u, "content", buf);
+            csilk_json_array_append(hist, u);
+            csilk_json_t* a = csilk_json_object();
+            csilk_json_add_string(a, "role", "assistant");
+            snprintf(buf, sizeof(buf), "assistant reply %d %0200d", i, 0);
+            csilk_json_add_string(a, "content", buf);
+            csilk_json_array_append(hist, a);
+        }
+        csilk_json_t* last_u = csilk_json_object();
+        csilk_json_add_string(last_u, "role", "user");
+        csilk_json_add_string(last_u, "content", "final user question");
+        csilk_json_array_append(hist, last_u);
+
+        coding_compact_options_t copts;
+        coding_compact_options_init(&copts);
+        copts.allow_llm = false;
+        copts.run_hooks = false;
+        copts.keep_min_messages = 1;
+        copts.context_window = 4096;
+        coding_compact_result_t cres;
+        assert(coding_compact_history(&hist, &copts, &cres) == 0);
+        assert(cres.compacted);
+        size_t hn = csilk_json_array_size(hist);
+        for (size_t i = 1; i < hn; i++) {
+            const char* r0 = csilk_json_get_string(csilk_json_array_get(hist, i - 1), "role");
+            const char* r1 = csilk_json_get_string(csilk_json_array_get(hist, i), "role");
+            assert(!(strcmp(r0, "user") == 0 && strcmp(r1, "user") == 0));
+        }
+        coding_compact_result_free(&cres);
+        csilk_json_free(hist);
+    }
+
+    /* 5. Workspace prompt puts volatile environment_context after coding instructions */
+    {
+        char tmpl[] = "/tmp/pico-ctx-cache-XXXXXX";
+        char* ws = mkdtemp(tmpl);
+        assert(ws != NULL);
+        char* prompt = coding_build_workspace_prompt(ws, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST);
+        assert(prompt != NULL);
+        const char* p_inst = strstr(prompt, "[CODING AGENT INSTRUCTIONS]");
+        const char* p_env = strstr(prompt, "<environment_context>");
+        assert(p_inst != NULL && p_env != NULL && p_env > p_inst);
+        assert(strstr(p_env, "- date: ") != NULL);
+        free(prompt);
+        rmdir(ws);
+    }
+
+    printf("  [PASS] Commit 2 coding fixes (prompts, vision, MCP env, compact roles, prompt cache)\n");
+}
+
 int
 main(void)
 {
@@ -967,6 +1059,7 @@ main(void)
     test_codex_toml_config_parity();
     test_git_session_meta_and_context();
     test_commit1_security_hardening();
+    test_commit2_coding_fixes();
     printf("ALL CODEX PARITY PHASE 1, 2 & 3 TESTS PASSED.\n");
     return 0;
 }

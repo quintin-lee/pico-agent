@@ -581,8 +581,8 @@ exec_fetch_webpage(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
 static const ai_tool_spec_t s_web_search_tool_specs[] = {
     {
      .name = "web_search",
-     .description = "搜索互联网获取最新的财经市场资讯、宏观经济数据及通用知识。返回相关网页"
-                       "的标题、链接和摘要。", .permission = AI_PERM_READ,
+     .description = "Search the web for current documentation, technical facts, news, or general information, returning titles, URLs, and snippets.",
+     .permission = AI_PERM_READ,
      .risk = AI_RISK_LOW,
      .execute = exec_web_search,
      .param_count = 2,
@@ -591,8 +591,8 @@ static const ai_tool_spec_t s_web_search_tool_specs[] = {
                 AI_TOOL_PARAM_REQ(
                     "query",
                     "string",
-                    "搜索关键词或短语，例如：'美联储 利率决议 2026' 或 '英伟达 财报 营收'"),
-                AI_TOOL_PARAM("num_results", "integer", "期望返回的结果条数，默认 5，范围 1-10"),
+                    "Search query or keywords, e.g. 'OpenAI Responses API documentation' or 'Linux Landlock ABI v4'"),
+                AI_TOOL_PARAM("num_results", "integer", "Number of results to return (default 5, range 1-10)"),
             }, },
     {
      .name = "fetch_webpage",

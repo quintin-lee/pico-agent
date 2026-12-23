@@ -56,6 +56,13 @@ char* ai_vision_build_request_json_ex(const char*              driver,
                                       ai_privacy_mode_t        privacy_mode,
                                       size_t*                  out_len);
 
+char* ai_vision_build_request_json_coding(const char*              driver,
+                                          const char*              model,
+                                          const char*              user_prompt,
+                                          const ai_vision_image_t* images,
+                                          int                      image_count,
+                                          size_t*                  out_len);
+
 char* ai_vision_sanitize_output_text(const char* raw_text, ai_privacy_mode_t privacy_mode);
 
 /**
@@ -78,6 +85,15 @@ int ai_vision_analyze_images(const ai_provider_t* prov,
                              int                  image_count,
                              ai_privacy_mode_t    privacy_mode,
                              ai_vision_result_t*  out_res);
+
+int ai_vision_analyze_images_ex(const ai_provider_t* prov,
+                                const char*          model,
+                                const char*          user_prompt,
+                                const char* const*   data_urls,
+                                int                  image_count,
+                                ai_privacy_mode_t    privacy_mode,
+                                bool                 coding_mode,
+                                ai_vision_result_t*  out_res);
 
 void ai_vision_result_free(ai_vision_result_t* res);
 

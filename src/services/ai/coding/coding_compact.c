@@ -1621,6 +1621,21 @@ coding_compact_history(csilk_json_t**                  history_ptr,
     csilk_json_add_object(sum_msg, "pico_compact", meta);
     csilk_json_array_append(next, sum_msg);
 
+    if (summarize_end < n) {
+        const csilk_json_t* first_tail = csilk_json_array_get(old, summarize_end);
+        const char*         tail_role = first_tail ? csilk_json_get_string(first_tail, "role") : NULL;
+        if (tail_role && strcmp(tail_role, "user") == 0) {
+            csilk_json_t* bridge = csilk_json_object();
+            csilk_json_add_string(bridge, "role", "assistant");
+            csilk_json_add_string(
+                bridge,
+                "content",
+                "Acknowledged. I have the compacted context and will continue from here.");
+            csilk_json_array_append(next, bridge);
+            tok_after += 16;
+        }
+    }
+
     for (size_t i = summarize_end; i < n; i++) {
         csilk_json_t* item = csilk_json_array_get(old, i);
         if (!item) {
@@ -1790,9 +1805,45 @@ coding_compact_ai_messages(csilk_ai_message_t**            msgs_pptr,
         return -1;
     }
 
+    size_t tail_count = n - summarize_end;
+    bool   need_bridge = false;
+    if (tail_count > 0 && msgs[summarize_end].role &&
+        strcmp(msgs[summarize_end].role, "user") == 0) {
+        need_bridge = true;
+    }
+    size_t new_mc = sys_end + 1 + (need_bridge ? 1 : 0) + tail_count;
+    char*  bridge_copy = NULL;
+    if (need_bridge) {
+        bridge_copy =
+            strdup("Acknowledged. I have the compacted context and will continue from here.");
+        if (!bridge_copy) {
+            need_bridge = false;
+            new_mc = sys_end + 1 + tail_count;
+        }
+    }
+    if (need_bridge && new_mc > n) {
+        csilk_ai_message_t* grown =
+            (csilk_ai_message_t*)realloc(msgs, sizeof(csilk_ai_message_t) * new_mc);
+        if (!grown) {
+            free(bridge_copy);
+            bridge_copy = NULL;
+            need_bridge = false;
+            new_mc = sys_end + 1 + tail_count;
+        } else {
+            msgs = grown;
+            *msgs_pptr = grown;
+        }
+    }
+
     size_t compacted_cnt = summarize_end - sys_end;
     for (size_t i = sys_end; i < summarize_end; i++) {
         free_ai_message_contents(&msgs[i]);
+    }
+    size_t dst_tail = sys_end + 1 + (need_bridge ? 1 : 0);
+    if (tail_count > 0 && dst_tail != summarize_end) {
+        memmove(&msgs[dst_tail],
+                &msgs[summarize_end],
+                tail_count * sizeof(csilk_ai_message_t));
     }
     msgs[sys_end] = (csilk_ai_message_t){
         .role = compact_role_literal("user"),
@@ -1801,13 +1852,15 @@ coding_compact_ai_messages(csilk_ai_message_t**            msgs_pptr,
         .tool_calls = NULL,
         .tool_call_count = 0,
     };
-    size_t tail_count = n - summarize_end;
-    if (tail_count > 0 && sys_end + 1 != summarize_end) {
-        memmove(&msgs[sys_end + 1],
-                &msgs[summarize_end],
-                tail_count * sizeof(csilk_ai_message_t));
+    if (need_bridge) {
+        msgs[sys_end + 1] = (csilk_ai_message_t){
+            .role = compact_role_literal("assistant"),
+            .content = bridge_copy,
+            .tool_call_id = NULL,
+            .tool_calls = NULL,
+            .tool_call_count = 0,
+        };
     }
-    size_t new_mc = sys_end + 1 + tail_count;
     *mc_ptr = new_mc;
 
     size_t tok_after = coding_compact_estimate_ai_messages_tokens(msgs, new_mc);
