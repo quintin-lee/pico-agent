@@ -1123,7 +1123,7 @@ def main() -> int:
             # /compact
             pcp = s.mark()
             s.write(b"/compact focus-tag\r")
-            s.wait_for("Compacted history", timeout=4, start_pos=pcp)
+            s.wait_for("Context compacted", timeout=4, start_pos=pcp)
             # Popup Enter on unique prefix "/stat" executes /status immediately
             ppop = s.mark()
             s.write(b"/stat\r")
@@ -1440,7 +1440,7 @@ def main() -> int:
             # Trigger auto-compaction on next turn
             pc15 = s.mark()
             s.write(b"hi auto compact\r")
-            s.wait_for("Auto-compacted", timeout=8, start_pos=pc15)
+            s.wait_for("Context compacted (auto", timeout=8, start_pos=pc15)
             s.wait_for("TURN_REPLY_", timeout=8, start_pos=pc15)
             s.write(b"/exit\r")
             rc15, _ = s.close_wait()
