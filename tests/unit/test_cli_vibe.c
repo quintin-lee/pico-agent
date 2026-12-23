@@ -9,6 +9,7 @@
 #include "services/ai/policy/permission.h"
 
 #include <assert.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -822,6 +823,123 @@ main(void)
         sb_free(&wapp->entries[idx].output);
         free(wapp->entries);
         free(wapp);
+    }
+
+    /* 12. Mouse selection, SGR decoding, soft-wrap extraction, highlight & word bounds */
+    {
+        tui_app_t* mapp = (tui_app_t*)calloc(1, sizeof(tui_app_t));
+        assert(mapp != NULL);
+        tui_event_t ev;
+
+        /* SGR left down / drag / up with coordinates */
+        const char* s_down = "\x1b[<0;12;5M";
+        assert(tui_decode_one_event(mapp, s_down, strlen(s_down), &ev, false) == strlen(s_down));
+        assert(ev.kind == EV_MOUSE_LEFT_DOWN && ev.mouse_col == 12 && ev.mouse_row == 5);
+
+        const char* s_drag = "\x1b[<32;24;6M";
+        assert(tui_decode_one_event(mapp, s_drag, strlen(s_drag), &ev, false) == strlen(s_drag));
+        assert(ev.kind == EV_MOUSE_LEFT_DRAG && ev.mouse_col == 24 && ev.mouse_row == 6);
+
+        const char* s_up = "\x1b[<0;24;6m";
+        assert(tui_decode_one_event(mapp, s_up, strlen(s_up), &ev, false) == strlen(s_up));
+        assert(ev.kind == EV_MOUSE_LEFT_UP && ev.mouse_col == 24 && ev.mouse_row == 6);
+
+        /* Wheel up/down and right click */
+        const char* s_wup = "\x1b[<64;3;4M";
+        assert(tui_decode_one_event(mapp, s_wup, strlen(s_wup), &ev, false) == strlen(s_wup));
+        assert(ev.kind == EV_MOUSE_WHEEL_UP && ev.mouse_col == 3 && ev.mouse_row == 4);
+
+        const char* s_wdn = "\x1b[<65;3;4M";
+        assert(tui_decode_one_event(mapp, s_wdn, strlen(s_wdn), &ev, false) == strlen(s_wdn));
+        assert(ev.kind == EV_MOUSE_WHEEL_DOWN && ev.mouse_col == 3 && ev.mouse_row == 4);
+
+        const char* s_rclick = "\x1b[<2;8;9M";
+        assert(tui_decode_one_event(mapp, s_rclick, strlen(s_rclick), &ev, false) == strlen(s_rclick));
+        assert(ev.kind == EV_MOUSE_OTHER && ev.mouse_col == 8 && ev.mouse_row == 9);
+
+        /* Legacy X10 mouse press / drag / release */
+        const unsigned char x10_down[6] = {'\x1b', '[', 'M', 32 + 0, 32 + 7, 32 + 4};
+        assert(tui_decode_one_event(mapp, (const char*)x10_down, 6, &ev, false) == 6);
+        assert(ev.kind == EV_MOUSE_LEFT_DOWN && ev.mouse_col == 7 && ev.mouse_row == 4);
+
+        const unsigned char x10_drag[6] = {'\x1b', '[', 'M', 32 + 32, 32 + 10, 32 + 4};
+        assert(tui_decode_one_event(mapp, (const char*)x10_drag, 6, &ev, false) == 6);
+        assert(ev.kind == EV_MOUSE_LEFT_DRAG && ev.mouse_col == 10 && ev.mouse_row == 4);
+
+        const unsigned char x10_up[6] = {'\x1b', '[', 'M', 32 + 3, 32 + 10, 32 + 4};
+        assert(tui_decode_one_event(mapp, (const char*)x10_up, 6, &ev, false) == 6);
+        assert(ev.kind == EV_MOUSE_LEFT_UP && ev.mouse_col == 10 && ev.mouse_row == 4);
+
+        /* Single-line ANSI-stripped extraction & reverse drag normalization */
+        vlines_t svl = {0};
+        vl_push_owned(&svl, strdup("\x1b[32mhello\x1b[0m \x1b[1mworld\x1b[0m   "));
+        vl_push_owned(&svl, strdup("second line   "));
+        sbuf_t out = {0};
+        tui_sel_extract_text(&svl, 0, 6, 0, 10, &out);
+        assert(out.data && strcmp(out.data, "world") == 0);
+
+        sb_clear(&out);
+        tui_sel_extract_text(&svl, 1, 5, 0, 6, &out);
+        assert(out.data && strcmp(out.data, "world\nsecond") == 0);
+
+        sb_clear(&out);
+        tui_sel_extract_text(&svl, 1, 0, 1, 30, &out);
+        assert(out.data && strcmp(out.data, "second line") == 0);
+        vl_free(&svl);
+
+        /* Soft-wrap join without newline and skipping cont_prefix */
+        vlines_t wrap_vl = {0};
+        vl_push_wrapped_cont(&wrap_vl, "  ", "    ", ANSI_CYAN, "abcdefghij0123456789", 14);
+        assert(wrap_vl.count >= 2);
+        assert(wrap_vl.items[0].soft_wrapped);
+        assert(wrap_vl.items[1].prefix_cols == 4);
+        sb_clear(&out);
+        tui_sel_extract_text(&wrap_vl, 0, 2, (int)wrap_vl.count - 1, 30, &out);
+        assert(out.data && strcmp(out.data, "abcdefghij0123456789") == 0);
+        vl_free(&wrap_vl);
+
+        /* Highlight injection re-applies reverse video after embedded ANSI reset */
+        sbuf_t hl = {0};
+        tui_sel_append_highlighted_line(&hl, "\x1b[31mabc\x1b[0mdef", 1, 5);
+        assert(hl.data != NULL);
+        assert(strstr(hl.data, "\x1b[7mbc\x1b[0m\x1b[7mde\x1b[27mf") != NULL);
+        sb_free(&hl);
+
+        /* Wide CJK UTF-8 boundary handling (matches pico_tui_run locale setup) */
+        const char* prev_loc = setlocale(LC_CTYPE, NULL);
+        char*       saved_loc = prev_loc ? strdup(prev_loc) : NULL;
+        if (!setlocale(LC_CTYPE, "C.UTF-8")) {
+            setlocale(LC_CTYPE, "");
+        }
+        vlines_t cjk_vl = {0};
+        vl_push_owned(&cjk_vl, strdup("a中b"));
+        sb_clear(&out);
+        tui_sel_extract_text(&cjk_vl, 0, 2, 0, 2, &out);
+        assert(out.data && strcmp(out.data, "中") == 0);
+        sb_clear(&hl);
+        tui_sel_append_highlighted_line(&hl, "a中b", 2, 3);
+        assert(hl.data && strcmp(hl.data, "a\x1b[7m中\x1b[27mb") == 0);
+        vl_free(&cjk_vl);
+        sb_free(&out);
+        sb_free(&hl);
+        if (saved_loc) {
+            setlocale(LC_CTYPE, saved_loc);
+            free(saved_loc);
+        }
+
+        /* Word bounds classification (word / whitespace / punctuation) */
+        int wc0 = -1, wc1 = -1;
+        assert(tui_sel_find_word_bounds("foo_bar   (baz)", 4, &wc0, &wc1));
+        assert(wc0 == 0 && wc1 == 6);
+        assert(tui_sel_find_word_bounds("foo_bar   (baz)", 8, &wc0, &wc1));
+        assert(wc0 == 7 && wc1 == 9);
+        assert(tui_sel_find_word_bounds("foo_bar   (baz)", 10, &wc0, &wc1));
+        assert(wc0 == 10 && wc1 == 10);
+        assert(tui_sel_find_word_bounds("foo_bar   (baz)", 12, &wc0, &wc1));
+        assert(wc0 == 11 && wc1 == 13);
+        assert(!tui_sel_find_word_bounds("foo_bar", 20, &wc0, &wc1));
+
+        free(mapp);
     }
 
     /* Cleanup */

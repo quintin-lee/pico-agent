@@ -113,6 +113,8 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     env = os.environ.copy()
     env["PICO_AGENT_HOME"] = os.path.join(tmpdir, "home")
     env["PICO_AGENT_SESSION_DIR"] = os.path.join(tmpdir, "sessions")
+    env.pop("DISPLAY", None)
+    env.pop("WAYLAND_DISPLAY", None)
     export_path = os.path.join(tmpdir, "export.md")
 
     # Test 1: Full interactive command sequence + Shift+Tab + !shell + paste + @file + resize + /exit
@@ -135,6 +137,7 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     assert "workspace-write" in buf, "Missing default sandbox mode in header"
     assert "on-request" in buf, "Missing default approval policy in header"
     assert "\x1b[?1000h" in buf, "Default TUI must enable SGR mouse capture"
+    assert "\x1b[?1002h" in buf, "Default TUI must enable SGR button-event drag tracking"
     assert "\x1b[?1006h" in buf, "Default TUI must enable SGR mouse reporting"
     assert "\x1b[?2004h" in buf, "Bracketed paste should still be enabled"
     assert "\x1b[?1007h" not in buf, "Default TUI must not enable alternate-screen scroll (?1007h) when SGR mouse capture is on"
@@ -145,6 +148,7 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     buf += off_chunk
     assert "SGR mouse capture: OFF" in off_chunk, "/mouse off message missing"
     assert "\x1b[?1000l" in off_chunk, "/mouse off did not disable SGR mouse capture"
+    assert "\x1b[?1002l" in off_chunk, "/mouse off did not disable SGR drag tracking"
     assert "\x1b[?1006l" in off_chunk, "/mouse off did not disable SGR mouse reporting"
     assert "\x1b[?1007h" in off_chunk, "/mouse off did not re-enable alternate-scroll (?1007h)"
     os.write(master, b"/mouse on\r")
@@ -152,7 +156,44 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     buf += on_chunk
     assert "SGR mouse capture: ON" in on_chunk, "/mouse on message missing"
     assert "\x1b[?1000h" in on_chunk, "/mouse on did not enable SGR mouse capture"
+    assert "\x1b[?1002h" in on_chunk, "/mouse on did not enable SGR drag tracking"
     assert "\x1b[?1006h" in on_chunk, "/mouse on did not enable SGR mouse reporting"
+
+    # Real-PTY mouse drag selection + auto-copy via OSC52 (and plain click must not emit OSC52)
+    import base64
+    import re
+    os.write(master, b"\x1b[<0;3;4M")
+    read_for(master, 0.1)
+    os.write(master, b"\x1b[<0;3;4m")
+    click_chunk = read_for(master, 0.2)
+    assert "\x1b]52;c;" not in click_chunk, f"Plain click must not copy to clipboard: {click_chunk!r}"
+
+    # Find exact terminal row of a known visible transcript line from latest frame
+    target_row = 4
+    expected_snip = None
+    rows_seen = re.findall(r"\x1b\[(\d+);1H\x1b\[2K([^\x1b]*(?:\x1b\[[0-9;]*m[^\x1b]*)*)", on_chunk)
+    for rnum_s, rcontent in rows_seen:
+        plain_r = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", rcontent)
+        rnum = int(rnum_s)
+        if 3 <= rnum <= 18 and "SGR mouse capture: ON" in plain_r:
+            target_row = rnum
+            expected_snip = plain_r[2:24].rstrip()
+            break
+    os.write(master, f"\x1b[<0;3;{target_row}M".encode())
+    read_for(master, 0.1)
+    os.write(master, f"\x1b[<32;24;{target_row}M".encode())
+    drag_chunk = read_for(master, 0.2)
+    assert "\x1b[7m" in drag_chunk, f"Mouse drag did not render reverse-video highlight: {drag_chunk[:300]!r}"
+    os.write(master, f"\x1b[<0;24;{target_row}m".encode())
+    up_chunk = read_for(master, 0.25)
+    m_osc = re.search(r"\x1b\]52;c;([A-Za-z0-9+/=]+)\x07", up_chunk)
+    assert m_osc is not None, f"Mouse release did not emit OSC52 copy sequence: {up_chunk[:300]!r}"
+    decoded_clip = base64.b64decode(m_osc.group(1)).decode("utf-8", errors="replace")
+    assert len(decoded_clip) > 0, "Decoded OSC52 clipboard text is empty"
+    assert "Copied " in up_chunk, f"Footer toast missing after mouse auto-copy: {up_chunk[:300]!r}"
+    if expected_snip is not None:
+        assert expected_snip in decoded_clip, f"Expected {expected_snip!r} in {decoded_clip!r}"
+    buf += drag_chunk + up_chunk
 
     # Shift+Tab cycles mode: EDIT -> AUTO -> PLAN -> EDIT
     os.write(master, b"\x1b[Z")
@@ -331,7 +372,7 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     out2b = read_for(master2b, 0.5)
     assert "\x1b[?1049h" in out2b, "Opt-out TUI did not enter alternate screen"
     assert "\x1b[?1007h" in out2b, "Opt-out TUI did not enable alternate-screen scroll (?1007h)"
-    assert "\x1b[?1000h" not in out2b and "\x1b[?1006h" not in out2b, "Opt-out TUI must not enable mouse reporting"
+    assert "\x1b[?1000h" not in out2b and "\x1b[?1002h" not in out2b and "\x1b[?1006h" not in out2b, "Opt-out TUI must not enable mouse reporting"
     assert "pico-agent TUI" in out2b, "Opt-out TUI did not render header"
     os.write(master2b, b"/exit\r")
     tail2b = read_for(master2b, 0.6)
@@ -339,7 +380,7 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     os.close(master2b)
     rc2b = proc2b.wait(timeout=5)
     assert rc2b == 0, f"Opt-out TUI exited with {rc2b}"
-    assert "\x1b[?1049l" in out2b and "\x1b[?1006l" in out2b, "Opt-out TUI did not restore terminal"
+    assert "\x1b[?1049l" in out2b and "\x1b[?1002l" in out2b and "\x1b[?1006l" in out2b, "Opt-out TUI did not restore terminal"
     print("PTY opt-out mouse reporting test PASSED.")
 
     # Test 2c: Ctrl+Z suspend (SIGSTOP) & SIGCONT resume
