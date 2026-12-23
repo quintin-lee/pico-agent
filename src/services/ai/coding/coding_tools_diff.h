@@ -13,7 +13,7 @@
  *   - coding_run_apply_patch_verify           — optional verify command
  *   - coding_rc_now_ms                        — monotonic-clock milliseconds
  *
- * Only coding_tools.c should include this header.
+ * Internal to coding_tools*.c.
  */
 #pragma once
 
