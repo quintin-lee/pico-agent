@@ -66,7 +66,9 @@ extern void tui_sanitize_plain(const char* src, size_t len, sbuf_t* out, bool ke
 /* ── Rendered line list ───────────────────────────────────────────────── */
 
 typedef struct {
-    char* text;
+    char*    text;
+    bool     soft_wrapped;
+    uint16_t prefix_cols;
 } vline_t;
 
 typedef struct {
@@ -76,6 +78,7 @@ typedef struct {
 } vlines_t;
 
 extern void vl_push_owned(vlines_t* vl, char* s);
+extern void vl_push_owned_ex(vlines_t* vl, char* s, bool soft_wrapped, uint16_t prefix_cols);
 extern void vl_free(vlines_t* vl);
 
 /* ── Transcript data model ────────────────────────────────────────────── */
@@ -352,6 +355,29 @@ typedef struct {
     tui_modal_item_t* modal_items;
     size_t            modal_count;
     size_t            modal_cap;
+
+    /* Last-rendered transcript viewport geometry (protected by state_lock) */
+    int  view_top_row;
+    int  view_rows;
+    int  view_start_line;
+    int  view_total_lines;
+    bool view_has_scroll_bar;
+
+    /* Mouse drag selection state (protected by state_lock) */
+    bool    sel_active;
+    bool    sel_dragging;
+    int     sel_anchor_line;
+    int     sel_anchor_col;
+    int     sel_end_line;
+    int     sel_end_col;
+    int64_t sel_last_click_ms;
+    int     sel_last_click_line;
+    int     sel_last_click_col;
+    int     sel_click_count;
+
+    /* Transient footer toast (e.g. "Copied 42 chars") */
+    char    toast_msg[128];
+    int64_t toast_until_ms;
 } tui_app_t;
 
 extern void tui_wake(tui_app_t* app);
@@ -547,6 +573,9 @@ typedef enum {
     EV_ALT_V,
     EV_MOUSE_WHEEL_UP,
     EV_MOUSE_WHEEL_DOWN,
+    EV_MOUSE_LEFT_DOWN,
+    EV_MOUSE_LEFT_DRAG,
+    EV_MOUSE_LEFT_UP,
     EV_MOUSE_OTHER,
     EV_PASTE_START,
     EV_PASTE_END,
@@ -557,6 +586,9 @@ typedef struct {
     tui_ev_kind_t kind;
     char          utf8[8];
     size_t        utf8_len;
+    int           mouse_btn;
+    int           mouse_col; /* 1-based terminal column */
+    int           mouse_row; /* 1-based terminal row */
 } tui_event_t;
 
 extern void tui_insert_bytes(tui_app_t* app, const char* bytes, size_t n);
@@ -576,6 +608,19 @@ extern void tui_open_external_editor(tui_app_t* app);
 extern void tui_suspend_to_shell(tui_app_t* app);
 extern void tui_process_in_buf(tui_app_t* app, bool flush_esc);
 extern void tui_handle_input_buf(tui_app_t* app, const char* buf, size_t n);
+
+/* ── Mouse selection & clipboard (coding_tui_selection.c) ─────────────── */
+
+extern void tui_sel_clear_locked(tui_app_t* app);
+extern void tui_sel_clear(tui_app_t* app);
+extern void tui_sel_normalize(int l0, int c0, int l1, int c1, int* out_l0, int* out_c0, int* out_l1, int* out_c1);
+extern void tui_sel_append_highlighted_line(sbuf_t* dst, const char* ansi_line, int sel_c0, int sel_c1);
+extern void tui_sel_extract_text(const vlines_t* vl, int l0, int c0, int l1, int c1, sbuf_t* out);
+extern bool tui_sel_find_word_bounds(const char* ansi_line, int click_col, int* out_c0, int* out_c1);
+extern bool tui_copy_to_clipboard(const char* text, size_t len, bool* out_sys_copied);
+extern void tui_sel_on_mouse_down(tui_app_t* app, int col, int row);
+extern void tui_sel_on_mouse_drag(tui_app_t* app, int col, int row);
+extern void tui_sel_on_mouse_up(tui_app_t* app, int col, int row);
 
 /* ── Entry point ──────────────────────────────────────────────────────── */
 

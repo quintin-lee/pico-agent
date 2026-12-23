@@ -455,16 +455,56 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
                     return 0;
                 }
                 if (j < len && (buf[j] == 'M' || buf[j] == 'm')) {
-                    int    btn = 0;
+                    int    btn = 0, mx = 0, my = 0;
                     size_t k = 3;
+                    size_t d0 = k;
                     while (k < j && isdigit((unsigned char)buf[k])) {
                         btn = btn * 10 + (buf[k] - '0');
                         k++;
                     }
+                    bool ok = (k > d0 && k < j && buf[k] == ';');
+                    if (ok) {
+                        k++;
+                        size_t d1 = k;
+                        while (k < j && isdigit((unsigned char)buf[k])) {
+                            mx = mx * 10 + (buf[k] - '0');
+                            k++;
+                        }
+                        ok = (k > d1 && k < j && buf[k] == ';');
+                    }
+                    if (ok) {
+                        k++;
+                        size_t d2 = k;
+                        while (k < j && isdigit((unsigned char)buf[k])) {
+                            my = my * 10 + (buf[k] - '0');
+                            k++;
+                        }
+                        ok = (k > d2 && k == j);
+                    }
+                    if (!ok) {
+                        ev->kind = EV_UNKNOWN_SEQ;
+                        return j + 1;
+                    }
+                    ev->mouse_btn = btn;
+                    ev->mouse_col = mx;
+                    ev->mouse_row = my;
                     if ((btn & 64) != 0 && (btn & 3) == 0) {
                         ev->kind = EV_MOUSE_WHEEL_UP;
                     } else if ((btn & 64) != 0 && (btn & 3) == 1) {
                         ev->kind = EV_MOUSE_WHEEL_DOWN;
+                    } else if ((btn & 64) == 0) {
+                        int  low = btn & 3;
+                        bool is_motion = (btn & 32) != 0;
+                        bool is_release = (buf[j] == 'm');
+                        if (is_release && low == 0) {
+                            ev->kind = EV_MOUSE_LEFT_UP;
+                        } else if (!is_release && is_motion && low == 0) {
+                            ev->kind = EV_MOUSE_LEFT_DRAG;
+                        } else if (!is_release && !is_motion && low == 0) {
+                            ev->kind = EV_MOUSE_LEFT_DOWN;
+                        } else {
+                            ev->kind = EV_MOUSE_OTHER;
+                        }
                     } else {
                         ev->kind = EV_MOUSE_OTHER;
                     }
@@ -480,10 +520,25 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
                 }
                 if (len >= 6) {
                     int cb = (unsigned char)buf[3] - 32;
+                    ev->mouse_btn = cb;
+                    ev->mouse_col = (unsigned char)buf[4] - 32;
+                    ev->mouse_row = (unsigned char)buf[5] - 32;
                     if ((cb & 64) != 0 && (cb & 3) == 0) {
                         ev->kind = EV_MOUSE_WHEEL_UP;
                     } else if ((cb & 64) != 0 && (cb & 3) == 1) {
                         ev->kind = EV_MOUSE_WHEEL_DOWN;
+                    } else if ((cb & 64) == 0) {
+                        int  low = cb & 3;
+                        bool is_motion = (cb & 32) != 0;
+                        if (!is_motion && low == 0) {
+                            ev->kind = EV_MOUSE_LEFT_DOWN;
+                        } else if (is_motion && low == 0) {
+                            ev->kind = EV_MOUSE_LEFT_DRAG;
+                        } else if (!is_motion && low == 3) {
+                            ev->kind = EV_MOUSE_LEFT_UP;
+                        } else {
+                            ev->kind = EV_MOUSE_OTHER;
+                        }
                     } else {
                         ev->kind = EV_MOUSE_OTHER;
                     }

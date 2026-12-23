@@ -408,7 +408,8 @@ tui_render_frame(tui_app_t* app)
         }
         app->scroll_offset = max_scroll - desired_start;
         app->scroll_target_entry = -1;
-    } else if (app->scroll_offset > 0 && app->last_total_lines > 0 && total_lines > app->last_total_lines) {
+    } else if ((app->scroll_offset > 0 || app->sel_dragging) && app->last_total_lines > 0 &&
+               total_lines > app->last_total_lines) {
         app->scroll_offset += (total_lines - app->last_total_lines);
     }
     app->last_total_lines = total_lines;
@@ -420,6 +421,26 @@ tui_render_frame(tui_app_t* app)
     }
     app->last_max_scroll = max_scroll;
     int start_line = max_scroll - app->scroll_offset;
+
+    /* Snapshot transcript viewport geometry for mouse hit-testing */
+    app->view_top_row = header_rows + 1;
+    app->view_rows = view_rows;
+    app->view_start_line = start_line;
+    app->view_total_lines = total_lines;
+    app->view_has_scroll_bar = (app->scroll_offset > 0 && view_rows > 0);
+
+    bool has_sel = app->sel_active;
+    int  sel_l0 = 0, sel_c0 = 0, sel_l1 = 0, sel_c1 = 0;
+    if (has_sel) {
+        tui_sel_normalize(app->sel_anchor_line,
+                          app->sel_anchor_col,
+                          app->sel_end_line,
+                          app->sel_end_col,
+                          &sel_l0,
+                          &sel_c0,
+                          &sel_l1,
+                          &sel_c1);
+    }
 
     sbuf_t frame = {0};
     sb_append(&frame, ANSI_SYNC_BEGIN ANSI_HIDE_CURSOR ANSI_HOME);
@@ -492,7 +513,25 @@ tui_render_frame(tui_app_t* app)
             sb_append_clipped(&frame, scmsg, cols);
             sb_append(&frame, ANSI_RESET);
         } else if (idx >= 0 && idx < total_lines) {
-            sb_append(&frame, vl.items[idx].text ? vl.items[idx].text : "");
+            const char* line_text = vl.items[idx].text ? vl.items[idx].text : "";
+            if (has_sel && idx >= sel_l0 && idx <= sel_l1) {
+                int c1_excl = (sel_c1 < INT_MAX) ? (sel_c1 + 1) : INT_MAX;
+                int lc0 = 0;
+                int lc1 = INT_MAX;
+                if (sel_l0 == sel_l1) {
+                    lc0 = sel_c0;
+                    lc1 = c1_excl;
+                } else if (idx == sel_l0) {
+                    lc0 = sel_c0;
+                    lc1 = INT_MAX;
+                } else if (idx == sel_l1) {
+                    lc0 = 0;
+                    lc1 = c1_excl;
+                }
+                tui_sel_append_highlighted_line(&frame, line_text, lc0, lc1);
+            } else {
+                sb_append(&frame, line_text);
+            }
         }
     }
 
@@ -672,12 +711,22 @@ tui_render_frame(tui_app_t* app)
             snprintf(img_badge, sizeof(img_badge), " [img:%u]", (unsigned)app->pending_image_count);
         }
         char footer[280];
+        bool show_toast = false;
+        if (app->toast_msg[0]) {
+            if (tui_monotonic_ms() < app->toast_until_ms) {
+                show_toast = !app->ctrl_c_warned && !ap_pending && !ui_pending;
+            } else {
+                app->toast_msg[0] = '\0';
+            }
+        }
         if (app->ctrl_c_warned) {
             snprintf(footer, sizeof(footer), " Press Ctrl+C again or Ctrl+D to exit");
         } else if (ap_pending) {
             snprintf(footer, sizeof(footer), " a/1: once  s/2: session  d/3: deny  f/4: feedback  p/5: always");
         } else if (ui_pending) {
             snprintf(footer, sizeof(footer), " ↑/↓ select  1-6 pick  Enter confirm  Esc cancel");
+        } else if (show_toast) {
+            snprintf(footer, sizeof(footer), "%s", app->toast_msg);
         } else if (!running && app->last_turn_failed) {
             snprintf(footer,
                      sizeof(footer),
@@ -712,9 +761,11 @@ tui_render_frame(tui_app_t* app)
                      img_badge);
         }
         sb_append(&frame,
-                  (!running && !ap_pending && !ui_pending && !app->ctrl_c_warned && app->last_turn_failed)
-                      ? ANSI_YELLOW
-                      : ((ctx_pct >= 90) ? ANSI_RED : (ctx_pct >= 75 ? ANSI_YELLOW : ANSI_DIM)));
+                  show_toast
+                      ? ANSI_GREEN
+                      : ((!running && !ap_pending && !ui_pending && !app->ctrl_c_warned && app->last_turn_failed)
+                             ? ANSI_YELLOW
+                             : ((ctx_pct >= 90) ? ANSI_RED : (ctx_pct >= 75 ? ANSI_YELLOW : ANSI_DIM))));
         sb_append_clipped(&frame, footer, cols > 1 ? cols - 1 : 1);
         sb_append(&frame, ANSI_RESET);
     }

@@ -346,6 +346,10 @@ pico_tui_run(const pico_tui_options_t* opts)
                 app.spinner_idx = (app.spinner_idx + 1) % 10;
                 app.dirty = true;
             }
+            if (app.toast_msg[0] && tui_monotonic_ms() >= app.toast_until_ms) {
+                app.toast_msg[0] = '\0';
+                app.dirty = true;
+            }
             pthread_mutex_unlock(&app.state_lock);
         }
 

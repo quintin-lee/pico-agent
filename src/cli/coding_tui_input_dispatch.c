@@ -91,6 +91,11 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
 
     /* Approval overlay: allow scrolling transcript in both normal & feedback modes */
     if (ap_pending) {
+        if (ev->kind == EV_MOUSE_LEFT_DOWN || ev->kind == EV_MOUSE_LEFT_DRAG ||
+            ev->kind == EV_MOUSE_LEFT_UP) {
+            tui_sel_clear(app);
+            return;
+        }
         int page = app->rows > 10 ? app->rows - 8 : 5;
         if (ev->kind == EV_PGUP || ev->kind == EV_CTRL_B || ev->kind == EV_ALT_V) {
             tui_scroll_by(app, page);
@@ -243,6 +248,11 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
     pthread_mutex_unlock(&app->state_lock);
 
     if (ui_pending) {
+        if (ev->kind == EV_MOUSE_LEFT_DOWN || ev->kind == EV_MOUSE_LEFT_DRAG ||
+            ev->kind == EV_MOUSE_LEFT_UP) {
+            tui_sel_clear(app);
+            return;
+        }
         int page = app->rows > 10 ? app->rows - 8 : 5;
         if (ev->kind == EV_PGUP || ev->kind == EV_CTRL_B || ev->kind == EV_ALT_V) {
             tui_scroll_by(app, page);
@@ -380,6 +390,11 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
 
     /* Interactive modal pickers */
     if (app->modal_kind != MODAL_NONE) {
+        if (ev->kind == EV_MOUSE_LEFT_DOWN || ev->kind == EV_MOUSE_LEFT_DRAG ||
+            ev->kind == EV_MOUSE_LEFT_UP) {
+            tui_sel_clear(app);
+            return;
+        }
         int idx_map[256];
         int fcnt = tui_modal_filtered_indices(app, idx_map, 256);
         if (ev->kind == EV_ESC || ev->kind == EV_CTRL_C) {
@@ -460,6 +475,12 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
             app->dirty = true;
         }
         return;
+    }
+
+    if (ev->kind != EV_MOUSE_LEFT_DOWN && ev->kind != EV_MOUSE_LEFT_DRAG &&
+        ev->kind != EV_MOUSE_LEFT_UP && ev->kind != EV_MOUSE_WHEEL_UP &&
+        ev->kind != EV_MOUSE_WHEEL_DOWN && ev->kind != EV_MOUSE_OTHER) {
+        tui_sel_clear(app);
     }
 
     switch (ev->kind) {
@@ -634,10 +655,11 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
         pthread_mutex_lock(&app->state_lock);
         app->mouse_scroll_enabled = !app->mouse_scroll_enabled;
         bool on = app->mouse_scroll_enabled;
+        tui_sel_clear_locked(app);
         pthread_mutex_unlock(&app->state_lock);
         tui_apply_mouse_scroll_seq(on);
         tui_add_system_msg(app,
-                           on ? "SGR mouse capture: ON (hold Shift+drag to select; Alt+M or /mouse off for native drag + alt-scroll)"
+                           on ? "SGR mouse capture: ON (drag to select & auto-copy; Alt+M or /mouse off for native drag + alt-scroll)"
                               : "SGR mouse capture: OFF (native drag selection + terminal alternate-scroll enabled)");
         break;
     }
@@ -751,6 +773,15 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
         if (ev->utf8_len > 0) {
             tui_insert_bytes(app, ev->utf8, ev->utf8_len);
         }
+        break;
+    case EV_MOUSE_LEFT_DOWN:
+        tui_sel_on_mouse_down(app, ev->mouse_col, ev->mouse_row);
+        break;
+    case EV_MOUSE_LEFT_DRAG:
+        tui_sel_on_mouse_drag(app, ev->mouse_col, ev->mouse_row);
+        break;
+    case EV_MOUSE_LEFT_UP:
+        tui_sel_on_mouse_up(app, ev->mouse_col, ev->mouse_row);
         break;
     case EV_MOUSE_OTHER:
     case EV_UNKNOWN_SEQ:

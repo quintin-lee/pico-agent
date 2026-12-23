@@ -735,27 +735,8 @@ tui_handle_slash_ops(tui_app_t* app, const char* line)
         free(last_reply);
 
         if (copied && clen > 0) {
-            pico_cli_osc52_copy(copied, clen);
-            const char* clip_cmd = NULL;
-            if (getenv("WAYLAND_DISPLAY")) {
-                clip_cmd = "command -v wl-copy >/dev/null 2>&1 && wl-copy";
-            } else if (getenv("DISPLAY")) {
-                clip_cmd = "if command -v xclip >/dev/null 2>&1; then xclip -selection clipboard; "
-                           "elif command -v xsel >/dev/null 2>&1; then xsel --clipboard --input; "
-                           "else false; fi";
-            } else {
-                clip_cmd = "command -v pbcopy >/dev/null 2>&1 && pbcopy";
-            }
             bool sys_copied = false;
-            if (clip_cmd) {
-                FILE* cp = popen(clip_cmd, "w");
-                if (cp) {
-                    size_t w = fwrite(copied, 1, clen, cp);
-                    if (pclose(cp) == 0 && w == clen) {
-                        sys_copied = true;
-                    }
-                }
-            }
+            tui_copy_to_clipboard(copied, clen, &sys_copied);
             char msg[128];
             snprintf(msg,
                      sizeof(msg),

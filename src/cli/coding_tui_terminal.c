@@ -34,8 +34,8 @@ tui_restore_terminal(void)
     }
     g_term_raw_active = 0;
     const char* seq = g_term_alt_screen
-                          ? "\x1b[?2026l\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?1007h\x1b[?25h\x1b[?1049l"
-                          : "\x1b[?2026l\x1b[?2004l\x1b[?1006l\x1b[?1000l\r\n\x1b[?25h";
+                          ? "\x1b[?2026l\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?1007h\x1b[?25h\x1b[?1049l"
+                          : "\x1b[?2026l\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\r\n\x1b[?25h";
     ssize_t     r = write(STDOUT_FILENO, seq, strlen(seq));
     (void)r;
     if (g_orig_stderr_fd >= 0) {
@@ -72,8 +72,8 @@ tui_fatal_sig_handler(int sig)
 void
 tui_apply_mouse_scroll_seq(bool enabled)
 {
-    const char* seq = enabled ? "\x1b[?1000h\x1b[?1006h"
-                              : "\x1b[?1000l\x1b[?1006l\x1b[?1007h";
+    const char* seq = enabled ? "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
+                              : "\x1b[?1000l\x1b[?1002l\x1b[?1006l\x1b[?1007h";
     ssize_t     r = write(STDOUT_FILENO, seq, strlen(seq));
     (void)r;
 }
@@ -114,11 +114,11 @@ tui_enter_raw_screen(bool enable_mouse_scroll, bool use_alt_screen)
         const char* enter = NULL;
         if (use_alt_screen) {
             enter = enable_mouse_scroll
-                        ? "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h"
+                        ? "\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h"
                         : "\x1b[?1049h\x1b[?2004h\x1b[?1007h";
         } else {
             enter = enable_mouse_scroll
-                        ? "\x1b[?1000h\x1b[?1006h\x1b[?2004h"
+                        ? "\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h"
                         : "\x1b[?2004h";
         }
         ssize_t     r = write(STDOUT_FILENO, enter, strlen(enter));
@@ -138,5 +138,6 @@ tui_update_winsize(tui_app_t* app)
         app->rows = 24;
         app->cols = 80;
     }
+    tui_sel_clear(app);
     app->dirty = true;
 }

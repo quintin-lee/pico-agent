@@ -567,10 +567,11 @@ tui_handle_slash(tui_app_t* app, const char* line)
             app->mouse_scroll_enabled = !app->mouse_scroll_enabled;
         }
         bool on = app->mouse_scroll_enabled;
+        tui_sel_clear_locked(app);
         pthread_mutex_unlock(&app->state_lock);
         tui_apply_mouse_scroll_seq(on);
         tui_add_system_msg(app,
-                           on ? "SGR mouse capture: ON (hold Shift+drag to select; Alt+M or /mouse off for native drag + alt-scroll)"
+                           on ? "SGR mouse capture: ON (drag to select & auto-copy; Alt+M or /mouse off for native drag + alt-scroll)"
                               : "SGR mouse capture: OFF (native drag selection + terminal alternate-scroll enabled)");
         return;
     }

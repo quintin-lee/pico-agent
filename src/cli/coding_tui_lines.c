@@ -4,7 +4,7 @@
 #include <string.h>
 
 void
-vl_push_owned(vlines_t* vl, char* s)
+vl_push_owned_ex(vlines_t* vl, char* s, bool soft_wrapped, uint16_t prefix_cols)
 {
     if (vl->count >= vl->cap) {
         size_t   ncap = (vl->cap == 0) ? 128 : vl->cap * 2;
@@ -16,7 +16,16 @@ vl_push_owned(vlines_t* vl, char* s)
         vl->items = ni;
         vl->cap = ncap;
     }
-    vl->items[vl->count++].text = s;
+    vl->items[vl->count].text = s;
+    vl->items[vl->count].soft_wrapped = soft_wrapped;
+    vl->items[vl->count].prefix_cols = prefix_cols;
+    vl->count++;
+}
+
+void
+vl_push_owned(vlines_t* vl, char* s)
+{
+    vl_push_owned_ex(vl, s, false, 0);
 }
 
 void
@@ -108,12 +117,14 @@ vl_push_wrapped_cont(vlines_t*   vl,
                 if (pos == start) {
                     pos = utf8_next_char(p, seg_len, pos, NULL);
                 }
-                sbuf_t b = {0};
+                bool     wraps_next = (pos < seg_len);
+                uint16_t pfx_cols = (uint16_t)(first_line ? fpfx_w : cpfx_w);
+                sbuf_t   b = {0};
                 sb_append(&b, sty);
                 sb_append(&b, pfx);
                 sb_append_n(&b, p + start, pos - start);
                 sb_append(&b, ANSI_RESET);
-                vl_push_owned(vl, b.data ? b.data : strdup(""));
+                vl_push_owned_ex(vl, b.data ? b.data : strdup(""), wraps_next, pfx_cols);
                 first_line = false;
             }
         }
@@ -212,7 +223,10 @@ vl_push_wrapped_styled_cont(vlines_t*   vl,
         }
         if (cur_w > 0 && cur_w + cw > avail) {
             sb_append(&line, ANSI_RESET);
-            vl_push_owned(vl, line.data ? line.data : strdup(""));
+            vl_push_owned_ex(vl,
+                             line.data ? line.data : strdup(""),
+                             true,
+                             (uint16_t)(first_line ? fpfx_w : cpfx_w));
             line = (sbuf_t){0};
             started = false;
             first_line = false;
@@ -228,7 +242,10 @@ vl_push_wrapped_styled_cont(vlines_t*   vl,
         sb_append(&line, fpfx);
     }
     sb_append(&line, ANSI_RESET);
-    vl_push_owned(vl, line.data ? line.data : strdup(""));
+    vl_push_owned_ex(vl,
+                     line.data ? line.data : strdup(""),
+                     false,
+                     (uint16_t)(first_line ? fpfx_w : cpfx_w));
 }
 
 void

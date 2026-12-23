@@ -605,6 +605,9 @@ tui_toggle_feature_item(tui_app_t* app, const char* feat, int keep_sel)
         pthread_mutex_lock(&app->state_lock);
         app->mouse_scroll_enabled = !app->mouse_scroll_enabled;
         next_val = app->mouse_scroll_enabled;
+        if (!next_val) {
+            tui_sel_clear_locked(app);
+        }
         pthread_mutex_unlock(&app->state_lock);
         tui_apply_mouse_scroll_seq(next_val);
         tui_modal_fill_features(app, keep_sel);
