@@ -195,6 +195,8 @@ typedef struct {
     char                 provider[64];
     char                 model[128];
     char                 reasoning_effort[16];
+    char                 service_tier[16];
+    char                 reasoning_summary[16];
     char                 personality[24];
     ai_sandbox_mode_t    sandbox;
     bool                 restore_sandbox_after_turn;

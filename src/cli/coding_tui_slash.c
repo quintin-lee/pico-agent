@@ -73,7 +73,7 @@ bool
 is_exact_slash_cmd(const char* line)
 {
     static const char* const k_exact[] = {
-        "/help",     "/mode",      "/approvals", "/permissions", "/effort",
+        "/help",     "/mode",      "/approvals", "/permissions", "/effort", "/fast",
         "/plan",     "/personality", "/features", "/experimental", "/hooks",
         "/review",   "/cwd",       "/sandbox",   "/approval",    "/model",
         "/provider", "/thinking",  "/mouse",     "/retry",       "/search",    "/fetch",      "/tools",     "/image",       "/ps",       "/agents",
@@ -375,7 +375,9 @@ tui_handle_slash(tui_app_t* app, const char* line)
             app->reasoning_effort[0] = '\0';
             pthread_mutex_unlock(&app->state_lock);
             tui_add_system_msg(app, "Reasoning effort set to: auto");
-        } else if (strcmp(ef, "low") == 0 || strcmp(ef, "medium") == 0 || strcmp(ef, "high") == 0) {
+        } else if (strcmp(ef, "minimal") == 0 || strcmp(ef, "low") == 0 ||
+                   strcmp(ef, "medium") == 0 || strcmp(ef, "high") == 0 ||
+                   strcmp(ef, "xhigh") == 0) {
             char msg[96];
             pthread_mutex_lock(&app->state_lock);
             snprintf(app->reasoning_effort, sizeof(app->reasoning_effort), "%s", ef);
@@ -383,8 +385,58 @@ tui_handle_slash(tui_app_t* app, const char* line)
             pthread_mutex_unlock(&app->state_lock);
             tui_add_system_msg(app, msg);
         } else {
-            tui_add_error_msg(app, "Invalid effort (expected: auto | low | medium | high)");
+            tui_add_error_msg(app, "Invalid effort (expected: auto | minimal | low | medium | high | xhigh)");
         }
+        return;
+    }
+    if (strcmp(line, "/fast") == 0 || strncmp(line, "/fast ", 6) == 0) {
+        const char* arg = (strncmp(line, "/fast ", 6) == 0) ? (line + 6) : "";
+        while (*arg == ' ' || *arg == '\t') arg++;
+        if (strcmp(arg, "status") == 0) {
+            char msg[128];
+            pthread_mutex_lock(&app->state_lock);
+            snprintf(msg,
+                     sizeof(msg),
+                     "Service tier: %s (options: /fast on | off | flex | status)",
+                     app->service_tier[0] ? app->service_tier : "auto");
+            pthread_mutex_unlock(&app->state_lock);
+            tui_add_system_msg(app, msg);
+            return;
+        }
+        char next_tier[16] = {0};
+        if (arg[0] == '\0') {
+            pthread_mutex_lock(&app->state_lock);
+            if (strcmp(app->service_tier, "fast") == 0 || strcmp(app->service_tier, "priority") == 0) {
+                next_tier[0] = '\0';
+            } else {
+                snprintf(next_tier, sizeof(next_tier), "fast");
+            }
+            pthread_mutex_unlock(&app->state_lock);
+        } else if (strcmp(arg, "on") == 0 || strcmp(arg, "fast") == 0) {
+            snprintf(next_tier, sizeof(next_tier), "fast");
+        } else if (strcmp(arg, "priority") == 0) {
+            snprintf(next_tier, sizeof(next_tier), "priority");
+        } else if (strcmp(arg, "flex") == 0) {
+            snprintf(next_tier, sizeof(next_tier), "flex");
+        } else if (strcmp(arg, "off") == 0 || strcmp(arg, "auto") == 0 || strcmp(arg, "default") == 0) {
+            next_tier[0] = '\0';
+        } else {
+            tui_add_error_msg(app, "Usage: /fast [on | off | flex | priority | status]");
+            return;
+        }
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(app->service_tier, sizeof(app->service_tier), "%s", next_tier);
+        pthread_mutex_unlock(&app->state_lock);
+        coding_context_set_model_wire_opts(next_tier, NULL);
+        char msg[128];
+        if (strcmp(next_tier, "fast") == 0) {
+            snprintf(msg, sizeof(msg), "Fast mode: ON (service_tier=fast -> wire priority)");
+        } else if (next_tier[0]) {
+            snprintf(msg, sizeof(msg), "Service tier set to: %s", next_tier);
+        } else {
+            snprintf(msg, sizeof(msg), "Fast mode: OFF (service_tier=auto)");
+        }
+        tui_add_system_msg(app, msg);
         return;
     }
     if (strcmp(line, "/review") == 0 || strncmp(line, "/review ", 8) == 0) {

@@ -233,7 +233,8 @@ coding_cli_print_exec_usage(void)
            "                         Env var containing Bearer token for remote HTTP mode\n"
            "  -m, --model <name>     Override model name\n"
            "  --provider <id>        Override provider id\n"
-           "  --effort <level>       Reasoning effort: auto | low | medium | high\n"
+           "  --effort <level>       Reasoning effort: auto | minimal | low | medium | high | xhigh\n"
+           "  --fast                 Shortcut: enable fast service_tier (priority)\n"
            "  -p, --profile <name>   Load named profile from config.json\n"
            "  -c <key=value>         Override config setting (repeatable)\n"
            "  --max-turns <n>        Max agent iterations (default: %d)\n"
@@ -279,7 +280,8 @@ coding_cli_print_cli_usage(void)
            "                         Env var containing Bearer token for remote HTTP mode\n"
            "  -m, --model <name>     Override model name\n"
            "  --provider <id>        Override provider id\n"
-           "  --effort <level>       Reasoning effort: auto | low | medium | high\n"
+           "  --effort <level>       Reasoning effort: auto | minimal | low | medium | high | xhigh\n"
+           "  --fast                 Shortcut: enable fast service_tier (priority)\n"
            "  -p, --profile <name>   Load named profile from config.json\n"
            "  -c <key=value>         Override config setting (repeatable)\n"
            "  --max-turns <n>        Max agent iterations (default: %d)\n"
@@ -383,6 +385,8 @@ coding_cli_parse_opts(int argc, char** argv, cli_opts_t* opts, bool allow_positi
             opts->provider = argv[++i];
         } else if (strcmp(a, "--effort") == 0 && i + 1 < argc) {
             opts->reasoning_effort = argv[++i];
+        } else if (strcmp(a, "--fast") == 0) {
+            opts->fast_mode = true;
         } else if ((strcmp(a, "--profile") == 0 || strcmp(a, "-p") == 0) && i + 1 < argc) {
             opts->profile = argv[++i];
         } else if (strcmp(a, "-c") == 0 && i + 1 < argc && strchr(argv[i + 1], '=') != NULL) {
@@ -515,6 +519,11 @@ coding_cli_apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_codi
                                   out_cfg->project_doc_fallback_filenames,
                                   out_cfg->project_doc_fallback_count);
     coding_context_set_verbosity(out_cfg->model_verbosity);
+    if (opts->fast_mode) {
+        snprintf(out_cfg->service_tier, sizeof(out_cfg->service_tier), "fast");
+        out_cfg->origin_service_tier = PICO_CFG_ORIGIN_CLI;
+    }
+    coding_context_set_model_wire_opts(out_cfg->service_tier, out_cfg->model_reasoning_summary);
     coding_context_set_memories_config(out_cfg->has_memories_enabled ? out_cfg->memories_enabled : true,
                                        out_cfg->memories_max_bytes);
     pico_coding_config_apply_otel(out_cfg);

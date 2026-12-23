@@ -290,7 +290,8 @@ is_known_config_key(const char* k)
 {
     static const char* const k_allowed[] = {
         "provider", "model_provider", "model", "reasoning_effort", "model_reasoning_effort",
-        "effort", "sandbox_mode", "sandbox", "approval_policy", "approval", "max_turns",
+        "effort", "service_tier", "fast_mode", "model_reasoning_summary", "reasoning_summary",
+        "sandbox_mode", "sandbox", "approval_policy", "approval", "max_turns",
         "context_window", "model_context_window", "thinking", "enable_thinking",
         "hide_agent_reasoning", "web_search", "web_search_mode", "auto_compact_pct",
         "bell", "tui", "tui_mouse_scroll", "tui_alt_screen", "tui_theme",
@@ -364,6 +365,38 @@ validate_config_layer_strict(const csilk_json_t* obj,
         }
         return -1;
     }
+    const char* re = csilk_json_get_string(obj, "reasoning_effort");
+    if (!re || !re[0]) re = csilk_json_get_string(obj, "model_reasoning_effort");
+    if (!re || !re[0]) re = csilk_json_get_string(obj, "effort");
+    if (re && re[0] &&
+        strcasecmp(re, "auto") != 0 && strcasecmp(re, "minimal") != 0 &&
+        strcasecmp(re, "low") != 0 && strcasecmp(re, "medium") != 0 &&
+        strcasecmp(re, "high") != 0 && strcasecmp(re, "xhigh") != 0) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "invalid reasoning_effort '%s' in %s", re, src_path ? src_path : "<config>");
+        }
+        return -1;
+    }
+    const char* stier = csilk_json_get_string(obj, "service_tier");
+    if (stier && stier[0] &&
+        strcasecmp(stier, "auto") != 0 && strcasecmp(stier, "default") != 0 &&
+        strcasecmp(stier, "fast") != 0 && strcasecmp(stier, "priority") != 0 &&
+        strcasecmp(stier, "flex") != 0) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "invalid service_tier '%s' in %s", stier, src_path ? src_path : "<config>");
+        }
+        return -1;
+    }
+    const char* rsum = csilk_json_get_string(obj, "model_reasoning_summary");
+    if (!rsum || !rsum[0]) rsum = csilk_json_get_string(obj, "reasoning_summary");
+    if (rsum && rsum[0] &&
+        strcasecmp(rsum, "auto") != 0 && strcasecmp(rsum, "concise") != 0 &&
+        strcasecmp(rsum, "detailed") != 0 && strcasecmp(rsum, "none") != 0) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "invalid model_reasoning_summary '%s' in %s", rsum, src_path ? src_path : "<config>");
+        }
+        return -1;
+    }
     return 0;
 }
 
@@ -424,6 +457,43 @@ apply_json_layer_ex(const csilk_json_t*   obj,
     if (s && s[0]) {
         snprintf(cfg->reasoning_effort, sizeof(cfg->reasoning_effort), "%s", s);
         cfg->origin_reasoning_effort = origin;
+    }
+    s = csilk_json_get_string(obj, "service_tier");
+    if (s && s[0]) {
+        if (strcasecmp(s, "auto") == 0 || strcasecmp(s, "default") == 0) {
+            cfg->service_tier[0] = '\0';
+        } else if (strcasecmp(s, "fast") == 0) {
+            snprintf(cfg->service_tier, sizeof(cfg->service_tier), "fast");
+        } else if (strcasecmp(s, "priority") == 0) {
+            snprintf(cfg->service_tier, sizeof(cfg->service_tier), "priority");
+        } else if (strcasecmp(s, "flex") == 0) {
+            snprintf(cfg->service_tier, sizeof(cfg->service_tier), "flex");
+        }
+        cfg->origin_service_tier = origin;
+    }
+    const csilk_json_t* fm = csilk_json_get(obj, "fast_mode");
+    if (fm && csilk_json_is_bool(fm)) {
+        if (csilk_json_bool_value(fm)) {
+            snprintf(cfg->service_tier, sizeof(cfg->service_tier), "fast");
+        } else {
+            cfg->service_tier[0] = '\0';
+        }
+        cfg->origin_service_tier = origin;
+    }
+    s = csilk_json_get_string(obj, "model_reasoning_summary");
+    if (!s || !s[0]) {
+        s = csilk_json_get_string(obj, "reasoning_summary");
+    }
+    if (s && s[0]) {
+        if (strcasecmp(s, "auto") == 0) {
+            snprintf(cfg->model_reasoning_summary, sizeof(cfg->model_reasoning_summary), "auto");
+        } else if (strcasecmp(s, "concise") == 0) {
+            snprintf(cfg->model_reasoning_summary, sizeof(cfg->model_reasoning_summary), "concise");
+        } else if (strcasecmp(s, "detailed") == 0) {
+            snprintf(cfg->model_reasoning_summary, sizeof(cfg->model_reasoning_summary), "detailed");
+        } else if (strcasecmp(s, "none") == 0) {
+            snprintf(cfg->model_reasoning_summary, sizeof(cfg->model_reasoning_summary), "none");
+        }
     }
     s = csilk_json_get_string(obj, "sandbox_mode");
     if (!s || !s[0]) {

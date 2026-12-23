@@ -103,6 +103,8 @@ app_srv_handle_initialize(app_server_t* srv, const csilk_json_t* id_node)
     csilk_json_add_string(res, "sandbox_mode", ai_sandbox_mode_to_string(srv->sandbox));
     csilk_json_add_string(res, "approval_policy", ai_approval_policy_to_string(srv->approval));
     csilk_json_add_string(res, "reasoning_effort", srv->coding_cfg.reasoning_effort[0] ? srv->coding_cfg.reasoning_effort : "auto");
+    csilk_json_add_string(res, "service_tier", srv->coding_cfg.service_tier[0] ? srv->coding_cfg.service_tier : "auto");
+    csilk_json_add_string(res, "model_reasoning_summary", srv->coding_cfg.model_reasoning_summary[0] ? srv->coding_cfg.model_reasoning_summary : "auto");
     csilk_json_add_string(res, "personality", srv->coding_cfg.personality[0] ? srv->coding_cfg.personality : "pragmatic");
     csilk_json_add_bool(res, "web_search", srv->enable_web_search);
     csilk_json_add_int(res, "hooks_count", (int64_t)coding_hooks_total_count());
@@ -184,6 +186,8 @@ app_srv_handle_config_read(app_server_t* srv, const csilk_json_t* id_node, const
     csilk_json_add_string(res, "provider", cfg_copy.provider);
     csilk_json_add_string(res, "model", cfg_copy.model);
     csilk_json_add_string(res, "reasoning_effort", cfg_copy.reasoning_effort);
+    csilk_json_add_string(res, "service_tier", cfg_copy.service_tier[0] ? cfg_copy.service_tier : "auto");
+    csilk_json_add_string(res, "model_reasoning_summary", cfg_copy.model_reasoning_summary[0] ? cfg_copy.model_reasoning_summary : "auto");
     csilk_json_add_string(res, "personality", cfg_copy.personality[0] ? cfg_copy.personality : "pragmatic");
     csilk_json_add_string(res, "sandbox_mode", ai_sandbox_mode_to_string(sb));
     csilk_json_add_string(res, "approval_policy", ai_approval_policy_to_string(ap));
@@ -214,6 +218,8 @@ app_srv_handle_config_read(app_server_t* srv, const csilk_json_t* id_node, const
     csilk_json_add_string(v2_cfg, "sandbox_mode", ai_sandbox_mode_to_string(sb));
     csilk_json_add_string(v2_cfg, "approval_policy", ai_approval_policy_to_string(ap));
     csilk_json_add_string(v2_cfg, "reasoning_effort", cfg_copy.reasoning_effort);
+    csilk_json_add_string(v2_cfg, "service_tier", cfg_copy.service_tier[0] ? cfg_copy.service_tier : "auto");
+    csilk_json_add_string(v2_cfg, "model_reasoning_summary", cfg_copy.model_reasoning_summary[0] ? cfg_copy.model_reasoning_summary : "auto");
     csilk_json_add_string(v2_cfg, "personality", cfg_copy.personality[0] ? cfg_copy.personality : "pragmatic");
     csilk_json_add_string(v2_cfg, "profile", prof_copy[0] ? prof_copy : cfg_copy.profile);
     csilk_json_add_int(v2_cfg, "max_turns", cfg_copy.max_turns > 0 ? cfg_copy.max_turns : AI_CODING_DEFAULT_MAX_TURNS);
@@ -228,15 +234,16 @@ app_srv_handle_config_read(app_server_t* srv, const csilk_json_t* id_node, const
 
     csilk_json_t* origins = csilk_json_object();
     if (!exclude_origins) {
-        const char* keys[9] = {
+        const char* keys[10] = {
             "model", "provider", "sandbox_mode", "approval_policy",
-            "reasoning_effort", "max_turns", "web_search", "personality",
-            "sandbox_network_access"};
-        pico_cfg_origin_t korig[9] = {
+            "reasoning_effort", "service_tier", "max_turns", "web_search",
+            "personality", "sandbox_network_access"};
+        pico_cfg_origin_t korig[10] = {
             cfg_copy.origin_model, cfg_copy.origin_provider, cfg_copy.origin_sandbox,
-            cfg_copy.origin_approval, cfg_copy.origin_reasoning_effort, cfg_copy.origin_max_turns,
-            cfg_copy.origin_web_search, cfg_copy.origin_personality, cfg_copy.origin_sandbox_network};
-        for (int ki = 0; ki < 9; ki++) {
+            cfg_copy.origin_approval, cfg_copy.origin_reasoning_effort, cfg_copy.origin_service_tier,
+            cfg_copy.origin_max_turns, cfg_copy.origin_web_search, cfg_copy.origin_personality,
+            cfg_copy.origin_sandbox_network};
+        for (int ki = 0; ki < 10; ki++) {
             csilk_json_t* oe = csilk_json_object();
             csilk_json_t* onm = csilk_json_object();
             csilk_json_add_string(onm, "type", pico_cfg_origin_to_string(korig[ki]));
@@ -514,7 +521,7 @@ app_srv_handle_config_requirements_read(app_server_t* srv, const csilk_json_t* i
     } else {
         csilk_json_add_null(res, "requirements");
     }
-    csilk_json_add_bool(res, "supportsIndependentSpeedModes", false);
+    csilk_json_add_bool(res, "supportsIndependentSpeedModes", true);
     app_srv_send_result_with_id(srv, id_node, res);
 }
 
@@ -613,6 +620,31 @@ app_srv_handle_config_update(app_server_t* srv, const csilk_json_t* id_node, con
     s = csilk_json_get_string(params, "reasoning_effort");
     if (s && s[0]) {
         snprintf(srv->coding_cfg.reasoning_effort, sizeof(srv->coding_cfg.reasoning_effort), "%s", s);
+    }
+    s = csilk_json_get_string(params, "service_tier");
+    if (s) {
+        if (!s[0] || strcasecmp(s, "auto") == 0 || strcasecmp(s, "default") == 0 ||
+            strcasecmp(s, "off") == 0) {
+            srv->coding_cfg.service_tier[0] = '\0';
+        } else if (strcasecmp(s, "fast") == 0 || strcasecmp(s, "on") == 0) {
+            snprintf(srv->coding_cfg.service_tier, sizeof(srv->coding_cfg.service_tier), "fast");
+        } else if (strcasecmp(s, "priority") == 0) {
+            snprintf(srv->coding_cfg.service_tier, sizeof(srv->coding_cfg.service_tier), "priority");
+        } else if (strcasecmp(s, "flex") == 0) {
+            snprintf(srv->coding_cfg.service_tier, sizeof(srv->coding_cfg.service_tier), "flex");
+        }
+        coding_context_set_model_wire_opts(srv->coding_cfg.service_tier, NULL);
+    }
+    s = csilk_json_get_string(params, "model_reasoning_summary");
+    if (s && s[0]) {
+        if (strcasecmp(s, "auto") == 0 || strcasecmp(s, "concise") == 0 ||
+            strcasecmp(s, "detailed") == 0 || strcasecmp(s, "none") == 0) {
+            snprintf(srv->coding_cfg.model_reasoning_summary,
+                     sizeof(srv->coding_cfg.model_reasoning_summary),
+                     "%s",
+                     s);
+            coding_context_set_model_wire_opts(NULL, srv->coding_cfg.model_reasoning_summary);
+        }
     }
     s = csilk_json_get_string(params, "personality");
     if (s && s[0]) {

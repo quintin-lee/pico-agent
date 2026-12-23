@@ -85,6 +85,9 @@ pico_tui_run(const pico_tui_options_t* opts)
                  sizeof(app.subagent_auto_mode),
                  "%s",
                  scfg.has_subagent_auto_mode ? scfg.subagent_auto_mode : "auto");
+        snprintf(app.service_tier, sizeof(app.service_tier), "%s", scfg.service_tier);
+        snprintf(app.reasoning_summary, sizeof(app.reasoning_summary), "%s", scfg.model_reasoning_summary);
+        coding_context_set_model_wire_opts(app.service_tier, app.reasoning_summary);
         coding_subagent_set_limits(scfg.subagent_max_concurrent,
                                    scfg.subagent_max_depth,
                                    scfg.subagent_default_max_turns);

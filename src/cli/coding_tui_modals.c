@@ -238,9 +238,11 @@ tui_modal_open_effort(tui_app_t* app)
     snprintf(app->modal_title, sizeof(app->modal_title), "Reasoning Effort");
     const char* cur = app->reasoning_effort[0] ? app->reasoning_effort : "auto";
     tui_modal_push(app, "auto", "Provider default reasoning effort", "auto", "", strcmp(cur, "auto") == 0);
+    tui_modal_push(app, "minimal", "Minimal reasoning for lowest latency", "minimal", "", strcmp(cur, "minimal") == 0);
     tui_modal_push(app, "low", "Faster responses, lighter reasoning", "low", "", strcmp(cur, "low") == 0);
     tui_modal_push(app, "medium", "Balanced speed and reasoning depth", "medium", "", strcmp(cur, "medium") == 0);
-    tui_modal_push(app, "high", "Maximum reasoning depth for hard tasks", "high", "", strcmp(cur, "high") == 0);
+    tui_modal_push(app, "high", "Deep reasoning for hard tasks", "high", "", strcmp(cur, "high") == 0);
+    tui_modal_push(app, "xhigh", "Extra-high reasoning depth for toughest problems", "xhigh", "", strcmp(cur, "xhigh") == 0);
     for (size_t i = 0; i < app->modal_count; i++) {
         if (app->modal_items[i].active) {
             app->modal_sel = (int)i;

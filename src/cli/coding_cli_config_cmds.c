@@ -97,6 +97,8 @@ pico_cli_run_config(int argc, char** argv)
         else if (strcmp(key, "provider") == 0) printf("%s\n", cfg.provider);
         else if (strcmp(key, "profile") == 0) printf("%s\n", cfg.profile);
         else if (strcmp(key, "effort") == 0 || strcmp(key, "reasoning_effort") == 0) printf("%s\n", cfg.reasoning_effort[0] ? cfg.reasoning_effort : "auto");
+        else if (strcmp(key, "service_tier") == 0) printf("%s\n", cfg.service_tier[0] ? cfg.service_tier : "auto");
+        else if (strcmp(key, "model_reasoning_summary") == 0 || strcmp(key, "reasoning_summary") == 0) printf("%s\n", cfg.model_reasoning_summary[0] ? cfg.model_reasoning_summary : "auto");
         else if (strcmp(key, "sandbox") == 0 || strcmp(key, "sandbox_mode") == 0) printf("%s\n", ai_sandbox_mode_to_string(cfg.has_sandbox ? cfg.sandbox : AI_SANDBOX_WORKSPACE_WRITE));
         else if (strcmp(key, "approval") == 0 || strcmp(key, "approval_policy") == 0) printf("%s\n", ai_approval_policy_to_string(cfg.has_approval ? cfg.approval : AI_APPROVAL_ON_REQUEST));
         else if (strcmp(key, "web_search") == 0) printf("%s\n", (cfg.has_web_search && cfg.web_search) ? "true" : "false");
@@ -440,6 +442,8 @@ pico_cli_run_config(int argc, char** argv)
         csilk_json_add_string(o, "provider", cfg.provider);
         csilk_json_add_string(o, "model", cfg.model);
         csilk_json_add_string(o, "reasoning_effort", cfg.reasoning_effort);
+        csilk_json_add_string(o, "service_tier", cfg.service_tier[0] ? cfg.service_tier : "auto");
+        csilk_json_add_string(o, "model_reasoning_summary", cfg.model_reasoning_summary[0] ? cfg.model_reasoning_summary : "auto");
         csilk_json_add_string(o, "sandbox_mode", ai_sandbox_mode_to_string(cfg.has_sandbox ? cfg.sandbox : AI_SANDBOX_WORKSPACE_WRITE));
         csilk_json_add_string(o, "approval_policy", ai_approval_policy_to_string(cfg.has_approval ? cfg.approval : AI_APPROVAL_ON_REQUEST));
         csilk_json_add_bool(o, "web_search", cfg.has_web_search ? cfg.web_search : false);
@@ -488,6 +492,8 @@ pico_cli_run_config(int argc, char** argv)
            cfg.provider[0] ? cfg.provider : "(default)",
            cfg.model[0] ? cfg.model : "(default)");
     printf("  reasoning_effort:  %s\n", cfg.reasoning_effort[0] ? cfg.reasoning_effort : "auto");
+    printf("  service_tier:      %s\n", cfg.service_tier[0] ? cfg.service_tier : "auto");
+    printf("  reasoning_summary: %s\n", cfg.model_reasoning_summary[0] ? cfg.model_reasoning_summary : "auto");
     printf("  sandbox_mode:      %s\n",
            ai_sandbox_mode_to_string(cfg.has_sandbox ? cfg.sandbox : AI_SANDBOX_WORKSPACE_WRITE));
     printf("  approval_policy:   %s\n",

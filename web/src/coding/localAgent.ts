@@ -5,7 +5,7 @@ import type { ApprovalDecision } from './ApprovalCard';
 
 export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access';
 export type ApprovalPolicy = 'untrusted' | 'on-request' | 'on-failure' | 'never';
-export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high';
+export type ReasoningEffort = 'auto' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 export type Personality = 'pragmatic' | 'friendly' | 'terse';
 
 export interface FeatureFlags {
@@ -233,6 +233,8 @@ export interface ConfigReadResult {
   provider?: string;
   model?: string;
   reasoning_effort?: string;
+  service_tier?: string;
+  model_reasoning_summary?: string;
   sandbox_mode: SandboxMode;
   approval_policy: ApprovalPolicy;
   web_search?: boolean;
@@ -290,6 +292,8 @@ export interface LocalAgentInitResult {
   sandbox_mode: SandboxMode;
   approval_policy: ApprovalPolicy;
   reasoning_effort?: ReasoningEffort;
+  service_tier?: string;
+  model_reasoning_summary?: string;
   personality?: Personality;
   web_search?: boolean;
   features?: FeatureFlags;

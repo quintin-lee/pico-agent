@@ -45,6 +45,8 @@ typedef struct {
     char                  provider[64];
     char                  model[128];
     char                  reasoning_effort[16];
+    char                  service_tier[16];            /* "" | "fast" | "priority" | "flex" */
+    char                  model_reasoning_summary[16]; /* "" | "auto" | "concise" | "detailed" | "none" */
     bool                  has_sandbox;
     ai_sandbox_mode_t     sandbox;
     bool                  has_approval;
@@ -115,6 +117,7 @@ typedef struct {
     pico_cfg_origin_t     origin_sandbox;
     pico_cfg_origin_t     origin_approval;
     pico_cfg_origin_t     origin_reasoning_effort;
+    pico_cfg_origin_t     origin_service_tier;
     pico_cfg_origin_t     origin_max_turns;
     pico_cfg_origin_t     origin_web_search;
     pico_cfg_origin_t     origin_personality;

@@ -280,6 +280,13 @@ tui_turn_worker(void* arg)
     if (app->reasoning_effort[0] && strcmp(app->reasoning_effort, "auto") != 0) {
         snprintf(rctx.reasoning_effort, sizeof(rctx.reasoning_effort), "%s", app->reasoning_effort);
     }
+    coding_context_get_verbosity(rctx.model_verbosity, sizeof(rctx.model_verbosity));
+    if (app->service_tier[0]) {
+        snprintf(rctx.service_tier, sizeof(rctx.service_tier), "%s", app->service_tier);
+    }
+    if (app->reasoning_summary[0]) {
+        snprintf(rctx.reasoning_summary, sizeof(rctx.reasoning_summary), "%s", app->reasoning_summary);
+    }
     if (app->enable_thinking) {
         rctx.has_enable_thinking = true;
         rctx.enable_thinking = true;

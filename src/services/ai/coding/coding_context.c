@@ -20,6 +20,8 @@ static size_t          s_doc_max_bytes = 0;
 static char            s_doc_fallbacks[8][64];
 static size_t          s_doc_fallback_count = 0;
 static char            s_verbosity[16];
+static char            s_service_tier[16];
+static char            s_reasoning_summary[16];
 static bool            s_plan_mode = false;
 
 void
@@ -87,6 +89,66 @@ coding_context_set_verbosity(const char* verbosity)
         snprintf(s_verbosity, sizeof(s_verbosity), "high");
     } else {
         s_verbosity[0] = '\0';
+    }
+    pthread_mutex_unlock(&s_ctx_ovr_lock);
+}
+
+void
+coding_context_get_verbosity(char* out, size_t cap)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    pthread_mutex_lock(&s_ctx_ovr_lock);
+    snprintf(out, cap, "%s", s_verbosity);
+    pthread_mutex_unlock(&s_ctx_ovr_lock);
+}
+
+void
+coding_context_set_model_wire_opts(const char* service_tier,
+                                   const char* reasoning_summary)
+{
+    pthread_mutex_lock(&s_ctx_ovr_lock);
+    if (service_tier) {
+        if (!service_tier[0] || strcasecmp(service_tier, "auto") == 0 ||
+            strcasecmp(service_tier, "default") == 0 || strcasecmp(service_tier, "off") == 0) {
+            s_service_tier[0] = '\0';
+        } else if (strcasecmp(service_tier, "fast") == 0 || strcasecmp(service_tier, "on") == 0) {
+            snprintf(s_service_tier, sizeof(s_service_tier), "fast");
+        } else if (strcasecmp(service_tier, "priority") == 0) {
+            snprintf(s_service_tier, sizeof(s_service_tier), "priority");
+        } else if (strcasecmp(service_tier, "flex") == 0) {
+            snprintf(s_service_tier, sizeof(s_service_tier), "flex");
+        }
+    }
+    if (reasoning_summary) {
+        if (!reasoning_summary[0]) {
+            s_reasoning_summary[0] = '\0';
+        } else if (strcasecmp(reasoning_summary, "auto") == 0) {
+            snprintf(s_reasoning_summary, sizeof(s_reasoning_summary), "auto");
+        } else if (strcasecmp(reasoning_summary, "concise") == 0) {
+            snprintf(s_reasoning_summary, sizeof(s_reasoning_summary), "concise");
+        } else if (strcasecmp(reasoning_summary, "detailed") == 0) {
+            snprintf(s_reasoning_summary, sizeof(s_reasoning_summary), "detailed");
+        } else if (strcasecmp(reasoning_summary, "none") == 0) {
+            snprintf(s_reasoning_summary, sizeof(s_reasoning_summary), "none");
+        }
+    }
+    pthread_mutex_unlock(&s_ctx_ovr_lock);
+}
+
+void
+coding_context_get_model_wire_opts(char*  out_service_tier,
+                                   size_t tier_cap,
+                                   char*  out_reasoning_summary,
+                                   size_t sum_cap)
+{
+    pthread_mutex_lock(&s_ctx_ovr_lock);
+    if (out_service_tier && tier_cap > 0) {
+        snprintf(out_service_tier, tier_cap, "%s", s_service_tier);
+    }
+    if (out_reasoning_summary && sum_cap > 0) {
+        snprintf(out_reasoning_summary, sum_cap, "%s", s_reasoning_summary);
     }
     pthread_mutex_unlock(&s_ctx_ovr_lock);
 }

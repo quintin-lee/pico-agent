@@ -112,6 +112,9 @@ loop_execute_budget_wrap(csilk_db_pool_t*              pool,
     }
     ai_cmodel_chat_ext_t wrap_ext = {
         .prompt_cache_key = (env && env->prompt_cache_key[0]) ? env->prompt_cache_key : NULL,
+        .service_tier = ctx->service_tier[0] ? ctx->service_tier : NULL,
+        .text_verbosity = ctx->model_verbosity[0] ? ctx->model_verbosity : NULL,
+        .reasoning_summary = ctx->reasoning_summary[0] ? ctx->reasoning_summary : NULL,
         .enable_prompt_cache = (!ctx->disable_prompt_cache),
         .responses_store = (env && env->is_responses_driver && !ctx->disable_responses_chaining),
     };
@@ -166,6 +169,9 @@ loop_execute_budget_wrap(csilk_db_pool_t*              pool,
         wrap_req.reasoning_effort = NULL;
         memset(&wrap_ext, 0, sizeof(wrap_ext));
         wrap_ext.prompt_cache_key = (env && env->prompt_cache_key[0]) ? env->prompt_cache_key : NULL;
+        wrap_ext.service_tier = ctx->service_tier[0] ? ctx->service_tier : NULL;
+        wrap_ext.text_verbosity = ctx->model_verbosity[0] ? ctx->model_verbosity : NULL;
+        wrap_ext.reasoning_summary = ctx->reasoning_summary[0] ? ctx->reasoning_summary : NULL;
         wrap_ext.enable_prompt_cache = (!ctx->disable_prompt_cache);
         wrap_rc = loop_chat_with_retry(ai_inst,
                                        &wrap_req,
@@ -525,6 +531,9 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
         ai_cmodel_chat_ext_t ext = {
             .prompt_cache_key = env.prompt_cache_key[0] ? env.prompt_cache_key : NULL,
             .previous_response_id = use_delta ? env.active_response_id : NULL,
+            .service_tier = ctx->service_tier[0] ? ctx->service_tier : NULL,
+            .text_verbosity = ctx->model_verbosity[0] ? ctx->model_verbosity : NULL,
+            .reasoning_summary = ctx->reasoning_summary[0] ? ctx->reasoning_summary : NULL,
             .enable_prompt_cache = (!ctx->disable_prompt_cache),
             .responses_store = (env.is_responses_driver && !ctx->disable_responses_chaining),
         };

@@ -861,6 +861,11 @@ coding_cli_run_single_turn(const char*                  workspace_root,
     if (reasoning_effort && reasoning_effort[0] && strcmp(reasoning_effort, "auto") != 0) {
         snprintf(rctx.reasoning_effort, sizeof(rctx.reasoning_effort), "%s", reasoning_effort);
     }
+    coding_context_get_verbosity(rctx.model_verbosity, sizeof(rctx.model_verbosity));
+    coding_context_get_model_wire_opts(rctx.service_tier,
+                                       sizeof(rctx.service_tier),
+                                       rctx.reasoning_summary,
+                                       sizeof(rctx.reasoning_summary));
     if (enable_thinking) {
         rctx.has_enable_thinking = true;
         rctx.enable_thinking = true;

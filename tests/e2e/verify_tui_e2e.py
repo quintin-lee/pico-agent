@@ -1300,11 +1300,11 @@ def main() -> int:
             s.wait_for("Select Model (providers)", timeout=4, start_pos=pm)
             s.write(b"coder-2\r")
             s.wait_for("Switched model to: mock/mock-coder-2", timeout=4, start_pos=pm)
-            # /effort modal: move down to high (auto->low->med->high) and select
+            # /effort modal: move down to high (auto->minimal->low->med->high) and select
             pef = s.mark()
             s.write(b"/effort\r")
             s.wait_for("Reasoning Effort", timeout=4, start_pos=pef)
-            s.write(b"\x1b[B\x1b[B\x1b[B\r")
+            s.write(b"\x1b[B\x1b[B\x1b[B\x1b[B\r")
             s.wait_for("Reasoning effort set to: high", timeout=4, start_pos=pef)
             # /approvals modal: select AUTO preset (edit -> auto)
             pap = s.mark()

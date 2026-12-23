@@ -450,6 +450,8 @@ pico_app_server_run(int argc, char** argv)
                                   srv.coding_cfg.project_doc_fallback_filenames,
                                   srv.coding_cfg.project_doc_fallback_count);
     coding_context_set_verbosity(srv.coding_cfg.model_verbosity);
+    coding_context_set_model_wire_opts(srv.coding_cfg.service_tier,
+                                       srv.coding_cfg.model_reasoning_summary);
     coding_context_set_memories_config(
         srv.coding_cfg.has_memories_enabled ? srv.coding_cfg.memories_enabled : true,
         srv.coding_cfg.memories_max_bytes);

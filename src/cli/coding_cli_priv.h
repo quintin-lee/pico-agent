@@ -51,6 +51,7 @@ typedef struct {
     bool                 plain;
     bool                 no_alt_screen;
     bool                 approve_for_me;
+    bool                 fast_mode;
     bool                 strict_config;
     bool                 ignore_user_config;
     bool                 ignore_rules;

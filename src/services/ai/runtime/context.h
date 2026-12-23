@@ -40,6 +40,9 @@ typedef struct {
     bool   has_enable_thinking;
     bool   enable_thinking;
     char   reasoning_effort[16];
+    char   service_tier[16];
+    char   model_verbosity[16];
+    char   reasoning_summary[16];
     bool   disable_stream;
     bool   has_max_retries;
     int    max_retries;

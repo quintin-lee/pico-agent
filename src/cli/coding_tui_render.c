@@ -171,9 +171,18 @@ tui_render_frame(tui_app_t* app)
     if (show_git && app->git_dirty_count > 0) {
         snprintf(dirty_buf, sizeof(dirty_buf), "*%d", app->git_dirty_count);
     }
-    char effort_hdr[32] = {0};
-    if (show_effort && app->reasoning_effort[0] && strcmp(app->reasoning_effort, "auto") != 0) {
-        snprintf(effort_hdr, sizeof(effort_hdr), "(%.10s)", app->reasoning_effort);
+    char effort_hdr[48] = {0};
+    if (show_effort) {
+        bool has_eff = app->reasoning_effort[0] && strcmp(app->reasoning_effort, "auto") != 0;
+        bool has_tier = app->service_tier[0] && strcmp(app->service_tier, "auto") != 0 &&
+                        strcmp(app->service_tier, "default") != 0;
+        if (has_eff && has_tier) {
+            snprintf(effort_hdr, sizeof(effort_hdr), "(%.10s·%.10s)", app->reasoning_effort, app->service_tier);
+        } else if (has_eff) {
+            snprintf(effort_hdr, sizeof(effort_hdr), "(%.10s)", app->reasoning_effort);
+        } else if (has_tier) {
+            snprintf(effort_hdr, sizeof(effort_hdr), "(%.10s)", app->service_tier);
+        }
     }
     char web_badge[24] = {0};
     if (ws_on) {

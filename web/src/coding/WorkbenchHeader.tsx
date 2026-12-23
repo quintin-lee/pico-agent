@@ -272,9 +272,11 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
           }}
         >
           <option value="auto">effort: auto</option>
+          <option value="minimal">effort: minimal</option>
           <option value="low">effort: low</option>
           <option value="medium">effort: medium</option>
           <option value="high">effort: high</option>
+          <option value="xhigh">effort: xhigh</option>
         </select>
         <select
           aria-label="style"

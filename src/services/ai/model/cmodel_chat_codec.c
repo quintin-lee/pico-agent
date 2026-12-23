@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static cm_role_t
 map_role(const char* role)
@@ -76,11 +77,27 @@ build_provider_options_json(const ai_cmodel_spec_t*        spec,
                           ext->previous_response_id && ext->previous_response_id[0]);
     bool has_store = (spec->protocol == CM_PROTOCOL_OPENAI_RESPONSES && ext && ext->responses_store);
     bool has_anth_cache = (spec->protocol == CM_PROTOCOL_ANTHROPIC && ext && ext->enable_prompt_cache);
+    bool has_service_tier =
+        (spec->protocol == CM_PROTOCOL_OPENAI_RESPONSES ||
+         spec->protocol == CM_PROTOCOL_OPENAI_CHAT) &&
+        ext && ext->service_tier && ext->service_tier[0] &&
+        strcasecmp(ext->service_tier, "auto") != 0 &&
+        strcasecmp(ext->service_tier, "default") != 0;
+    bool has_verbosity =
+        (spec->protocol == CM_PROTOCOL_OPENAI_RESPONSES) &&
+        ext && ext->text_verbosity && ext->text_verbosity[0] &&
+        strcasecmp(ext->text_verbosity, "default") != 0 &&
+        strcasecmp(ext->text_verbosity, "auto") != 0;
+    bool has_rsummary =
+        (spec->protocol == CM_PROTOCOL_OPENAI_RESPONSES) &&
+        ext && ext->reasoning_summary && ext->reasoning_summary[0] &&
+        strcasecmp(ext->reasoning_summary, "none") != 0;
 
     bool need_opts = (req->user && req->user[0]) ||
                      (req->reasoning_effort && req->reasoning_effort[0]) ||
                      req->has_enable_thinking || req->chat_template_kwargs != NULL ||
-                     has_cache_key || has_prev_resp || has_store || has_anth_cache;
+                     has_cache_key || has_prev_resp || has_store || has_anth_cache ||
+                     has_service_tier || has_verbosity || has_rsummary;
     if (!need_opts) {
         return NULL;
     }
@@ -96,17 +113,39 @@ build_provider_options_json(const ai_cmodel_spec_t*        spec,
     if (req->user && req->user[0]) {
         csilk_json_add_string(ns, "user", req->user);
     }
-    if (req->reasoning_effort && req->reasoning_effort[0]) {
-        if (spec->protocol == CM_PROTOCOL_OPENAI_RESPONSES) {
+    if (spec->protocol == CM_PROTOCOL_OPENAI_RESPONSES) {
+        bool has_effort = (req->reasoning_effort && req->reasoning_effort[0]);
+        if (has_effort || has_rsummary) {
             csilk_json_t* reasoning = csilk_json_object();
             if (reasoning) {
-                csilk_json_add_string(reasoning, "effort", req->reasoning_effort);
-                csilk_json_add_string(reasoning, "summary", "auto");
+                if (has_effort) {
+                    csilk_json_add_string(reasoning, "effort", req->reasoning_effort);
+                }
+                if (ext && ext->reasoning_summary && ext->reasoning_summary[0]) {
+                    if (strcasecmp(ext->reasoning_summary, "none") != 0) {
+                        csilk_json_add_string(reasoning, "summary", ext->reasoning_summary);
+                    }
+                } else if (has_effort) {
+                    csilk_json_add_string(reasoning, "summary", "auto");
+                }
                 csilk_json_add_object(ns, "reasoning", reasoning);
             }
-        } else {
-            csilk_json_add_string(ns, "reasoning_effort", req->reasoning_effort);
         }
+    } else if (req->reasoning_effort && req->reasoning_effort[0]) {
+        csilk_json_add_string(ns, "reasoning_effort", req->reasoning_effort);
+    }
+    if (has_verbosity) {
+        csilk_json_t* text_obj = csilk_json_object();
+        if (text_obj) {
+            csilk_json_add_string(text_obj, "verbosity", ext->text_verbosity);
+            csilk_json_add_object(ns, "text", text_obj);
+        }
+    }
+    if (has_service_tier) {
+        const char* wire_tier = (strcasecmp(ext->service_tier, "fast") == 0)
+                                    ? "priority"
+                                    : ext->service_tier;
+        csilk_json_add_string(ns, "service_tier", wire_tier);
     }
     if (has_cache_key &&
         (spec->protocol == CM_PROTOCOL_OPENAI_RESPONSES ||

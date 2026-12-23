@@ -28,6 +28,9 @@ typedef struct {
     /* Request extensions */
     const char* prompt_cache_key;
     const char* previous_response_id;
+    const char* service_tier;      /* "fast" (-> "priority"), "priority", "flex", or NULL */
+    const char* text_verbosity;    /* "low" | "medium" | "high" | NULL (Responses API) */
+    const char* reasoning_summary; /* "auto" | "concise" | "detailed" | "none" | NULL (Responses API) */
     bool        enable_prompt_cache;
     bool        responses_store;
     /* Response outputs */

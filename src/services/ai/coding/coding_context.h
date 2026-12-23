@@ -36,6 +36,13 @@ void coding_context_set_doc_config(size_t max_bytes,
  * @brief Set optional verbosity level ("low" | "medium" | "high" | "" to clear).
  */
 void coding_context_set_verbosity(const char* verbosity);
+void coding_context_get_verbosity(char* out, size_t cap);
+void coding_context_set_model_wire_opts(const char* service_tier,
+                                        const char* reasoning_summary);
+void coding_context_get_model_wire_opts(char*  out_service_tier,
+                                        size_t tier_cap,
+                                        char*  out_reasoning_summary,
+                                        size_t sum_cap);
 
 /**
  * @brief Set or query true Plan collaboration mode (read-only + <proposed_plan> prompt).

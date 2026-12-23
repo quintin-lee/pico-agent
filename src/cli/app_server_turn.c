@@ -162,6 +162,11 @@ turn_worker_thread(void* arg)
     if (job->reasoning_effort[0] && strcmp(job->reasoning_effort, "auto") != 0) {
         snprintf(rctx.reasoning_effort, sizeof(rctx.reasoning_effort), "%s", job->reasoning_effort);
     }
+    coding_context_get_verbosity(rctx.model_verbosity, sizeof(rctx.model_verbosity));
+    coding_context_get_model_wire_opts(rctx.service_tier,
+                                       sizeof(rctx.service_tier),
+                                       rctx.reasoning_summary,
+                                       sizeof(rctx.reasoning_summary));
     if (job->enable_thinking) {
         rctx.has_enable_thinking = true;
         rctx.enable_thinking = true;

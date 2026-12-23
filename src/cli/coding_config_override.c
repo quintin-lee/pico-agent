@@ -41,13 +41,51 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
         return 0;
     }
     if (strcmp(key, "reasoning_effort") == 0 || strcmp(key, "effort") == 0) {
-        if (strcmp(val, "auto") != 0 && strcmp(val, "low") != 0 &&
-            strcmp(val, "medium") != 0 && strcmp(val, "high") != 0) {
+        if (strcasecmp(val, "auto") != 0 && strcasecmp(val, "minimal") != 0 &&
+            strcasecmp(val, "low") != 0 && strcasecmp(val, "medium") != 0 &&
+            strcasecmp(val, "high") != 0 && strcasecmp(val, "xhigh") != 0) {
             return -1;
         }
         snprintf(cfg->reasoning_effort, sizeof(cfg->reasoning_effort), "%s", val);
         cfg->origin_reasoning_effort = PICO_CFG_ORIGIN_CLI;
         return 0;
+    }
+    if (strcmp(key, "service_tier") == 0) {
+        if (strcasecmp(val, "auto") == 0 || strcasecmp(val, "default") == 0 ||
+            strcasecmp(val, "off") == 0) {
+            cfg->service_tier[0] = '\0';
+        } else if (strcasecmp(val, "fast") == 0 || strcasecmp(val, "on") == 0) {
+            snprintf(cfg->service_tier, sizeof(cfg->service_tier), "fast");
+        } else if (strcasecmp(val, "priority") == 0) {
+            snprintf(cfg->service_tier, sizeof(cfg->service_tier), "priority");
+        } else if (strcasecmp(val, "flex") == 0) {
+            snprintf(cfg->service_tier, sizeof(cfg->service_tier), "flex");
+        } else {
+            return -1;
+        }
+        cfg->origin_service_tier = PICO_CFG_ORIGIN_CLI;
+        return 0;
+    }
+    if (strcmp(key, "fast_mode") == 0) {
+        if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0) {
+            snprintf(cfg->service_tier, sizeof(cfg->service_tier), "fast");
+            cfg->origin_service_tier = PICO_CFG_ORIGIN_CLI;
+            return 0;
+        }
+        if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0) {
+            cfg->service_tier[0] = '\0';
+            cfg->origin_service_tier = PICO_CFG_ORIGIN_CLI;
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "model_reasoning_summary") == 0 || strcmp(key, "reasoning_summary") == 0) {
+        if (strcasecmp(val, "auto") == 0 || strcasecmp(val, "concise") == 0 ||
+            strcasecmp(val, "detailed") == 0 || strcasecmp(val, "none") == 0) {
+            snprintf(cfg->model_reasoning_summary, sizeof(cfg->model_reasoning_summary), "%s", val);
+            return 0;
+        }
+        return -1;
     }
     if (strcmp(key, "sandbox") == 0 || strcmp(key, "sandbox_mode") == 0) {
         cfg->has_sandbox = true;
