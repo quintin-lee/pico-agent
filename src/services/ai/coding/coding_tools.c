@@ -17,6 +17,7 @@
 #include <fnmatch.h>
 #include <limits.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define READ_FILE_DEFAULT_MAX_LINES 400
@@ -31,7 +33,10 @@
 #define READ_FILE_MAX_LINE_BYTES 2048
 #define LIST_DIR_DEFAULT_MAX_ENTRIES 150
 #define SEARCH_DEFAULT_MAX_RESULTS 50
+#define SEARCH_SPILL_MAX_BYTES (512 * 1024)
 #define DIFF_PREVIEW_MAX_BYTES 12288
+
+static pthread_mutex_t s_plan_cb_lock = PTHREAD_MUTEX_INITIALIZER;
 
 typedef struct {
     char*  data;
@@ -1390,15 +1395,22 @@ line_matches_search(const char* line, const char* pattern, bool case_insensitive
     return strstr(line, pattern) != NULL;
 }
 
+enum {
+    SEARCH_MODE_CONTENT = 0,
+    SEARCH_MODE_FILES = 1,
+    SEARCH_MODE_COUNT = 2,
+};
+
 static void
 search_fallback_walk(const char*   root_real,
                      const char*   dir_path,
                      const char*   pattern,
                      bool          case_insensitive,
-                     bool          files_only,
+                     int           search_mode,
                      int           depth,
                      int           max_results,
                      int*          found,
+                     int*          total_matches,
                      bool*         truncated,
                      csilk_json_t* matches)
 {
@@ -1431,10 +1443,11 @@ search_fallback_walk(const char*   root_real,
                                  full,
                                  pattern,
                                  case_insensitive,
-                                 files_only,
+                                 search_mode,
                                  depth + 1,
                                  max_results,
                                  found,
+                                 total_matches,
                                  truncated,
                                  matches);
             continue;
@@ -1450,12 +1463,19 @@ search_fallback_walk(const char*   root_real,
         size_t  cap = 0;
         ssize_t len = 0;
         int     line_no = 0;
+        int     file_hits = 0;
+        bool    is_bin = false;
         while ((len = getline(&line, &cap, fp)) >= 0) {
             line_no++;
             if (memchr(line, '\0', (size_t)len) != NULL) {
+                is_bin = true;
                 break; /* skip binary */
             }
             if (line_matches_search(line, pattern, case_insensitive)) {
+                if (search_mode == SEARCH_MODE_COUNT) {
+                    file_hits++;
+                    continue;
+                }
                 if (*found >= max_results) {
                     *truncated = true;
                     break;
@@ -1468,12 +1488,30 @@ search_fallback_walk(const char*   root_real,
                 }
                 csilk_json_t* m = csilk_json_object();
                 csilk_json_add_string(m, "file", make_relative_display(root_real, full));
-                csilk_json_add_number(m, "line", files_only ? 0.0 : (double)line_no);
-                csilk_json_add_string(m, "text", files_only ? "" : line);
+                csilk_json_add_number(
+                    m, "line", search_mode == SEARCH_MODE_FILES ? 0.0 : (double)line_no);
+                csilk_json_add_string(m, "text", search_mode == SEARCH_MODE_FILES ? "" : line);
                 csilk_json_array_append(matches, m);
                 (*found)++;
-                if (files_only) {
+                if (total_matches) {
+                    (*total_matches)++;
+                }
+                if (search_mode == SEARCH_MODE_FILES) {
                     break;
+                }
+            }
+        }
+        if (!is_bin && search_mode == SEARCH_MODE_COUNT && file_hits > 0) {
+            if (*found >= max_results) {
+                *truncated = true;
+            } else {
+                csilk_json_t* m = csilk_json_object();
+                csilk_json_add_string(m, "file", make_relative_display(root_real, full));
+                csilk_json_add_number(m, "count", (double)file_hits);
+                csilk_json_array_append(matches, m);
+                (*found)++;
+                if (total_matches) {
+                    *total_matches += file_hits;
                 }
             }
         }
@@ -1516,6 +1554,43 @@ parse_rg_line(char* line, char** out_file, int* out_line, const char** out_text)
     return false;
 }
 
+static void
+spill_write_all(int fd, const char* data, size_t len)
+{
+    size_t off = 0;
+    while (fd >= 0 && off < len) {
+        ssize_t w = write(fd, data + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        off += (size_t)w;
+    }
+}
+
+static bool
+parse_rg_count_line(char* line, char** out_file, int* out_count)
+{
+    if (!line || !line[0]) {
+        return false;
+    }
+    char* colon = strrchr(line, ':');
+    if (!colon || colon == line || !isdigit((unsigned char)colon[1])) {
+        return false;
+    }
+    char* end = NULL;
+    long  v = strtol(colon + 1, &end, 10);
+    if (!end || *end != '\0' || v < 0) {
+        return false;
+    }
+    *colon = '\0';
+    *out_file = line;
+    *out_count = (int)v;
+    return true;
+}
+
 static char*
 exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
 {
@@ -1526,6 +1601,23 @@ exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csi
     bool        case_insensitive = csilk_json_as_bool(csilk_json_get(args, "case_insensitive"), false);
     bool        literal = csilk_json_as_bool(csilk_json_get(args, "literal"), false);
     bool        files_only = csilk_json_as_bool(csilk_json_get(args, "files_only"), false);
+    bool        multiline = csilk_json_as_bool(csilk_json_get(args, "multiline"), false);
+    const char* output_mode_raw = csilk_json_get_string(args, "output_mode");
+    int         search_mode = SEARCH_MODE_CONTENT;
+    const char* output_mode_label = "content";
+    if (output_mode_raw && output_mode_raw[0]) {
+        if (strcasecmp(output_mode_raw, "files_with_matches") == 0 ||
+            strcasecmp(output_mode_raw, "files") == 0) {
+            search_mode = SEARCH_MODE_FILES;
+            output_mode_label = "files_with_matches";
+        } else if (strcasecmp(output_mode_raw, "count") == 0) {
+            search_mode = SEARCH_MODE_COUNT;
+            output_mode_label = "count";
+        }
+    } else if (files_only) {
+        search_mode = SEARCH_MODE_FILES;
+        output_mode_label = "files_with_matches";
+    }
     int         context_lines = (int)db_get_int(args, "context_lines");
     int         max_results = (int)db_get_int(args, "max_results");
     int         offset = (int)db_get_int(args, "offset");
@@ -1571,6 +1663,8 @@ exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csi
     csilk_json_t* matches = csilk_json_array();
     bool          truncated = false;
     bool          used_rg = false;
+    int           total_matches = 0;
+    char          spill_path[256] = {0};
 
     int out_pipe[2] = {-1, -1};
     if (pipe(out_pipe) == 0) {
@@ -1587,11 +1681,9 @@ exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csi
             dup2(out_pipe[1], STDOUT_FILENO);
             close(out_pipe[1]);
 
-            char        max_cnt_arg[32];
             char        ctx_arg[16];
-            snprintf(max_cnt_arg, sizeof(max_cnt_arg), "%d", max_results + offset);
             snprintf(ctx_arg, sizeof(ctx_arg), "%d", context_lines);
-            const char* argv[32];
+            const char* argv[36];
             int         idx = 0;
             argv[idx++] = "rg";
             argv[idx++] = "--no-heading";
@@ -1601,13 +1693,17 @@ exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csi
                 argv[idx++] = "--sortr";
                 argv[idx++] = "modified";
             }
-            if (files_only) {
+            if (multiline) {
+                argv[idx++] = "-U";
+                argv[idx++] = "--multiline-dotall";
+            }
+            if (search_mode == SEARCH_MODE_FILES) {
                 argv[idx++] = "--files-with-matches";
+            } else if (search_mode == SEARCH_MODE_COUNT) {
+                argv[idx++] = "--count";
             } else {
                 argv[idx++] = "--with-filename";
                 argv[idx++] = "--line-number";
-                argv[idx++] = "--max-count";
-                argv[idx++] = max_cnt_arg;
                 if (context_lines > 0) {
                     argv[idx++] = "-C";
                     argv[idx++] = ctx_arg;
@@ -1636,6 +1732,11 @@ exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csi
         }
         close(out_pipe[1]);
         if (pid > 0) {
+            tbuf_t spill_preview = {0};
+            int    spill_fd = -1;
+            size_t spill_bytes = 0;
+            bool   killed_rg = false;
+
             FILE* fp = fdopen(out_pipe[0], "r");
             if (fp) {
                 char*   line = NULL;
@@ -1643,64 +1744,160 @@ exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csi
                 ssize_t len = 0;
                 int     found = 0;
                 int     skipped = 0;
+                tbuf_t  spill_line = {0};
                 while ((len = getline(&line, &cap, fp)) >= 0) {
                     if (len > 0 && line[len - 1] == '\n') {
                         line[len - 1] = '\0';
+                        len--;
                     }
                     if (!line[0]) {
                         continue;
                     }
-                    if (files_only) {
+                    if (truncated) {
+                        if (spill_fd >= 0 && spill_bytes < SEARCH_SPILL_MAX_BYTES) {
+                            size_t wlen = (size_t)len;
+                            if (wlen > SEARCH_SPILL_MAX_BYTES - spill_bytes) {
+                                wlen = SEARCH_SPILL_MAX_BYTES - spill_bytes;
+                            }
+                            spill_write_all(spill_fd, line, wlen);
+                            spill_write_all(spill_fd, "\n", 1);
+                            spill_bytes += wlen + 1;
+                        }
+                        if (spill_bytes >= SEARCH_SPILL_MAX_BYTES) {
+                            kill(pid, SIGTERM);
+                            killed_rg = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    spill_line.len = 0;
+                    if (search_mode == SEARCH_MODE_FILES) {
                         if (skipped < offset) {
                             skipped++;
                             continue;
                         }
+                        const char* rel = make_relative_display(ctx->workspace_root, line);
                         if (found >= max_results) {
+                            tb_append(&spill_line, rel);
+                            tb_append_n(&spill_line, "\n", 1);
                             truncated = true;
-                            break;
+                        } else {
+                            csilk_json_t* m = csilk_json_object();
+                            csilk_json_add_string(m, "file", rel);
+                            csilk_json_add_number(m, "line", 0.0);
+                            csilk_json_add_string(m, "text", "");
+                            csilk_json_array_append(matches, m);
+                            if (spill_preview.len < SEARCH_SPILL_MAX_BYTES) {
+                                tb_append(&spill_preview, rel);
+                                tb_append_n(&spill_preview, "\n", 1);
+                            }
+                            found++;
+                            continue;
                         }
-                        csilk_json_t* m = csilk_json_object();
-                        csilk_json_add_string(
-                            m, "file", make_relative_display(ctx->workspace_root, line));
-                        csilk_json_add_number(m, "line", 0.0);
-                        csilk_json_add_string(m, "text", "");
-                        csilk_json_array_append(matches, m);
-                        found++;
-                        continue;
+                    } else if (search_mode == SEARCH_MODE_COUNT) {
+                        char* fpath = NULL;
+                        int   cnt = 0;
+                        if (!parse_rg_count_line(line, &fpath, &cnt)) {
+                            continue;
+                        }
+                        total_matches += cnt;
+                        if (skipped < offset) {
+                            skipped++;
+                            continue;
+                        }
+                        const char* rel = make_relative_display(ctx->workspace_root, fpath);
+                        char        sbuf[PATH_MAX + 32];
+                        int         sn = snprintf(sbuf, sizeof(sbuf), "%s:%d\n", rel, cnt);
+                        if (found >= max_results) {
+                            if (sn > 0) {
+                                tb_append_n(&spill_line, sbuf, (size_t)sn);
+                            }
+                            truncated = true;
+                        } else {
+                            csilk_json_t* m = csilk_json_object();
+                            csilk_json_add_string(m, "file", rel);
+                            csilk_json_add_number(m, "count", (double)cnt);
+                            csilk_json_array_append(matches, m);
+                            if (spill_preview.len < SEARCH_SPILL_MAX_BYTES && sn > 0) {
+                                tb_append_n(&spill_preview, sbuf, (size_t)sn);
+                            }
+                            found++;
+                            continue;
+                        }
+                    } else {
+                        char*       fpath = NULL;
+                        int         ln = 0;
+                        const char* txt = NULL;
+                        if (!parse_rg_line(line, &fpath, &ln, &txt)) {
+                            continue;
+                        }
+                        if (skipped < offset) {
+                            skipped++;
+                            continue;
+                        }
+                        const char* rel = make_relative_display(ctx->workspace_root, fpath);
+                        char        hdr[PATH_MAX + 32];
+                        int         hn = snprintf(hdr, sizeof(hdr), "%s:%d:", rel, ln);
+                        if (found >= max_results) {
+                            if (hn > 0) {
+                                tb_append_n(&spill_line, hdr, (size_t)hn);
+                            }
+                            tb_append(&spill_line, txt);
+                            tb_append_n(&spill_line, "\n", 1);
+                            truncated = true;
+                        } else {
+                            char txt_buf[304];
+                            snprintf(txt_buf, sizeof(txt_buf), "%s", txt);
+                            csilk_json_t* m = csilk_json_object();
+                            csilk_json_add_string(m, "file", rel);
+                            csilk_json_add_number(m, "line", (double)ln);
+                            csilk_json_add_string(m, "text", txt_buf);
+                            csilk_json_array_append(matches, m);
+                            if (spill_preview.len < SEARCH_SPILL_MAX_BYTES) {
+                                if (hn > 0) {
+                                    tb_append_n(&spill_preview, hdr, (size_t)hn);
+                                }
+                                tb_append(&spill_preview, txt);
+                                tb_append_n(&spill_preview, "\n", 1);
+                            }
+                            found++;
+                            continue;
+                        }
                     }
-                    char*       fpath = NULL;
-                    int         ln = 0;
-                    const char* txt = NULL;
-                    if (!parse_rg_line(line, &fpath, &ln, &txt)) {
-                        continue;
+                    if (truncated && spill_fd < 0) {
+                        snprintf(spill_path, sizeof(spill_path), "/tmp/pico-agent-search-XXXXXX");
+                        spill_fd = mkstemp(spill_path);
+                        if (spill_fd >= 0) {
+                            if (spill_preview.data && spill_preview.len > 0) {
+                                spill_write_all(spill_fd, spill_preview.data, spill_preview.len);
+                                spill_bytes += spill_preview.len;
+                            }
+                            if (spill_bytes < SEARCH_SPILL_MAX_BYTES && spill_line.data &&
+                                spill_line.len > 0) {
+                                spill_write_all(spill_fd, spill_line.data, spill_line.len);
+                                spill_bytes += spill_line.len;
+                            }
+                        } else {
+                            spill_path[0] = '\0';
+                        }
                     }
-                    if (skipped < offset) {
-                        skipped++;
-                        continue;
-                    }
-                    if (found >= max_results) {
-                        truncated = true;
-                        break;
-                    }
-                    char txt_buf[304];
-                    snprintf(txt_buf, sizeof(txt_buf), "%s", txt);
-                    csilk_json_t* m = csilk_json_object();
-                    csilk_json_add_string(
-                        m, "file", make_relative_display(ctx->workspace_root, fpath));
-                    csilk_json_add_number(m, "line", (double)ln);
-                    csilk_json_add_string(m, "text", txt_buf);
-                    csilk_json_array_append(matches, m);
-                    found++;
                 }
+                free(spill_line.data);
                 free(line);
                 fclose(fp);
             } else {
                 close(out_pipe[0]);
             }
+            if (spill_fd >= 0) {
+                close(spill_fd);
+            }
+            free(spill_preview.data);
+
             int status = 0;
             while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
             }
-            if (WIFEXITED(status) && (WEXITSTATUS(status) == 0 || WEXITSTATUS(status) == 1)) {
+            if (killed_rg ||
+                (WIFEXITED(status) && (WEXITSTATUS(status) == 0 || WEXITSTATUS(status) == 1))) {
                 used_rg = true;
             }
         } else {
@@ -1709,26 +1906,43 @@ exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csi
     }
 
     if (!used_rg) {
+        if (spill_path[0]) {
+            unlink(spill_path);
+            spill_path[0] = '\0';
+        }
         csilk_json_free(matches);
         matches = csilk_json_array();
+        total_matches = 0;
         int found = 0;
         search_fallback_walk(ctx->workspace_root,
                              resolved,
                              pattern,
                              case_insensitive,
-                             files_only,
+                             search_mode,
                              1,
                              max_results,
                              &found,
+                             &total_matches,
                              &truncated,
                              matches);
     }
 
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_string(res, "pattern", pattern);
+    csilk_json_add_string(res, "output_mode", output_mode_label);
     csilk_json_add_string(res, "sort_by", sort_by_label);
+    if (search_mode == SEARCH_MODE_COUNT) {
+        csilk_json_add_number(res, "total_matches", (double)total_matches);
+    }
     csilk_json_add_array(res, "matches", matches);
     csilk_json_add_bool(res, "truncated", truncated);
+    if (truncated && spill_path[0]) {
+        csilk_json_add_string(res, "spill_path", spill_path);
+        csilk_json_add_string(
+            res,
+            "hint",
+            "Full matches saved to spill_path; inspect with read_file or narrow search_files.");
+    }
     return ai_tool_json_serialize_free(res);
 }
 
@@ -2637,7 +2851,9 @@ exec_update_plan(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
     csilk_json_free(payload);
 
     if (ctx && ctx->on_plan_update && pjson) {
+        pthread_mutex_lock(&s_plan_cb_lock);
         ctx->on_plan_update(ctx->tool_call_id, pjson, ctx->callback_udata);
+        pthread_mutex_unlock(&s_plan_cb_lock);
     }
     free(pjson);
 
@@ -3425,7 +3641,10 @@ ai_tool_coding_register_all(void)
         ai_schema_add_prop(s, "glob", "string", "Optional ripgrep glob filter, e.g. *.c");
         ai_schema_add_prop(s, "case_insensitive", "boolean", "Case-insensitive matching");
         ai_schema_add_prop(s, "literal", "boolean", "Treat pattern as a fixed literal string (rg -F)");
-        ai_schema_add_prop(s, "files_only", "boolean", "Return matching file paths only (rg -l)");
+        ai_schema_add_prop(s, "files_only", "boolean", "Return matching file paths only (alias for output_mode='files_with_matches')");
+        ai_schema_add_prop(s, "multiline", "boolean", "Enable multiline regex matching across line breaks (rg -U --multiline-dotall)");
+        static const char* const k_out_modes[] = {"content", "files_with_matches", "count"};
+        ai_schema_add_prop_enum(s, "output_mode", "Output mode: 'content' (default), 'files_with_matches', or 'count'", k_out_modes, 3);
         ai_schema_add_prop(s, "context_lines", "integer", "Context lines before/after match (0..5)");
         ai_schema_add_prop(s, "max_results", "integer", "Maximum matches to return (default 50)");
         ai_schema_add_prop(s, "offset", "integer", "Number of initial matches to skip (default 0)");
@@ -3434,7 +3653,7 @@ ai_tool_coding_register_all(void)
         ai_schema_add_required(s, "pattern");
         ai_tool_t t = {
             .name = "search_files",
-            .description = "Search for text or regex patterns across files in the workspace.",
+            .description = "Search for text or regex patterns across files in the workspace. Prefer output_mode='files_with_matches' or 'count' for broad scans; truncated results spill to spill_path.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
@@ -3537,7 +3756,7 @@ ai_tool_coding_register_all(void)
             .risk = AI_RISK_READ_ONLY,
             .is_mutation = false,
             .is_coding_tool = true,
-            .parallel_safe = false,
+            .parallel_safe = true,
             .execute = exec_update_plan,
         };
         ai_tool_register(&t);
