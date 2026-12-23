@@ -371,19 +371,38 @@ toml_parse_value(const char** pp, int depth)
 }
 
 csilk_json_t*
-pico_coding_toml_parse_file(const char* path)
+pico_coding_toml_parse_file_ex(const char* path,
+                               bool        strict,
+                               bool*       out_found,
+                               char*       err_buf,
+                               size_t      err_cap)
 {
+    if (out_found) {
+        *out_found = false;
+    }
+    if (err_buf && err_cap > 0) {
+        err_buf[0] = '\0';
+    }
     if (!path || !path[0]) {
         return NULL;
     }
     FILE* fp = fopen(path, "rb");
     if (!fp) {
+        if (errno != ENOENT && strict && err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "failed to open TOML config %s: %s", path, strerror(errno));
+        }
         return NULL;
+    }
+    if (out_found) {
+        *out_found = true;
     }
     struct stat st;
     if (fstat(fileno(fp), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
         st.st_size > 512 * 1024) {
         fclose(fp);
+        if (strict && err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "invalid TOML config file: %s", path);
+        }
         return NULL;
     }
     char* buf = (char*)malloc((size_t)st.st_size + 1);
@@ -398,9 +417,21 @@ pico_coding_toml_parse_file(const char* path)
     csilk_json_t* root = csilk_json_object();
     csilk_json_t* cur_tbl = root;
     const char*   p = buf;
+    int           line_no = 1;
 
     while (*p) {
-        toml_skip_ws_nl_comments(&p);
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == '#') {
+            if (*p == '#') {
+                while (*p && *p != '\n') {
+                    p++;
+                }
+            } else if (*p == '\n') {
+                line_no++;
+                p++;
+            } else {
+                p++;
+            }
+        }
         if (!*p) {
             break;
         }
@@ -423,6 +454,16 @@ pico_coding_toml_parse_file(const char* path)
                     continue;
                 }
                 break;
+            }
+            toml_skip_ws(&p);
+            bool closed_ok = is_arr_tbl ? (p[0] == ']' && p[1] == ']') : (p[0] == ']');
+            if (strict && (t_cnt == 0 || !closed_ok)) {
+                if (err_buf && err_cap > 0) {
+                    snprintf(err_buf, err_cap, "invalid TOML table header in %s:%d", path, line_no);
+                }
+                csilk_json_free(root);
+                free(buf);
+                return NULL;
             }
             while (*p && *p != '\n') {
                 p++;
@@ -485,6 +526,14 @@ pico_coding_toml_parse_file(const char* path)
         }
         toml_skip_ws(&p);
         if (scnt == 0 || *p != '=') {
+            if (strict) {
+                if (err_buf && err_cap > 0) {
+                    snprintf(err_buf, err_cap, "invalid TOML assignment in %s:%d", path, line_no);
+                }
+                csilk_json_free(root);
+                free(buf);
+                return NULL;
+            }
             while (*p && *p != '\n') {
                 p++;
             }
@@ -492,6 +541,14 @@ pico_coding_toml_parse_file(const char* path)
         }
         p++;
         csilk_json_t* val = toml_parse_value(&p, 0);
+        if (strict && !val) {
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, err_cap, "invalid TOML value in %s:%d", path, line_no);
+            }
+            csilk_json_free(root);
+            free(buf);
+            return NULL;
+        }
         if (val) {
             csilk_json_t* dst = cur_tbl;
             for (size_t i = 0; i + 1 < scnt && dst; i++) {
@@ -510,4 +567,10 @@ pico_coding_toml_parse_file(const char* path)
 
     free(buf);
     return root;
+}
+
+csilk_json_t*
+pico_coding_toml_parse_file(const char* path)
+{
+    return pico_coding_toml_parse_file_ex(path, false, NULL, NULL, 0);
 }

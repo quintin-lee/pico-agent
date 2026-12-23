@@ -500,7 +500,8 @@ pico_coding_config_set_feature(const char* name,
         return -1;
     }
     if (strcmp(name, "web_search") != 0 && strcmp(name, "hooks") != 0 &&
-        strcmp(name, "mcp_pool") != 0 && strcmp(name, "auto_compact") != 0 &&
+        strcmp(name, "mcp_pool") != 0 && strcmp(name, "mcp_lazy_startup") != 0 &&
+        strcmp(name, "auto_compact") != 0 &&
         strcmp(name, "bell") != 0 && strcmp(name, "thinking") != 0 &&
         strcmp(name, "subagents") != 0 && strcmp(name, "memories") != 0) {
         if (err_buf && err_cap > 0) {

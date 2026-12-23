@@ -32,6 +32,8 @@ typedef struct {
     bool                  has_bell;
     bool                  bell;
     bool                  tui_mouse_scroll;
+    bool                  has_tui_alt_screen;
+    bool                  tui_alt_screen;
     char                  tui_theme[24];       /* "" | "codex" | "nord" | "mono" */
     bool                  has_sandbox_network;
     bool                  sandbox_network_access;
@@ -51,6 +53,8 @@ typedef struct {
     bool                  hooks_enabled;
     bool                  has_mcp_pool;
     bool                  mcp_pool;
+    bool                  has_mcp_lazy_startup;
+    bool                  mcp_lazy_startup;
     bool                  has_subagents_enabled;
     bool                  subagents_enabled;
     bool                  has_memories_enabled;
@@ -80,11 +84,36 @@ typedef struct {
     size_t                exec_rule_count;
 } pico_coding_config_t;
 
+typedef struct {
+    bool strict;
+    bool ignore_user_config;
+    bool ignore_rules;
+} pico_coding_config_load_opts_t;
+
+void pico_coding_config_set_default_load_opts(const pico_coding_config_load_opts_t* opts);
+void pico_coding_config_get_default_load_opts(pico_coding_config_load_opts_t* out);
+
 /**
  * @brief Parse a Codex-compatible TOML subset file into a csilk_json_t object tree.
  *        Caller owns the returned object and frees it with csilk_json_free().
  */
 csilk_json_t* pico_coding_toml_parse_file(const char* path);
+csilk_json_t* pico_coding_toml_parse_file_ex(const char* path,
+                                             bool        strict,
+                                             bool*       out_found,
+                                             char*       err_buf,
+                                             size_t      err_cap);
+
+/**
+ * @brief Load layered config with explicit load options (strict, ignore_user_config, ignore_rules).
+ * @return 0 on success, -1 on strict validation/parse error (message written to err_buf).
+ */
+int pico_coding_config_load_ex(const char*                           workspace_root,
+                               const char*                           profile_override,
+                               const pico_coding_config_load_opts_t* opts,
+                               pico_coding_config_t*                 out,
+                               char*                                 err_buf,
+                               size_t                                err_cap);
 
 /**
  * @brief Load layered config from <pico_home>/config.json and

@@ -154,6 +154,19 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
         }
         return -1;
     }
+    if (strcmp(key, "tui.alt_screen") == 0 || strcmp(key, "tui_alt_screen") == 0) {
+        if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0) {
+            cfg->has_tui_alt_screen = true;
+            cfg->tui_alt_screen = true;
+            return 0;
+        }
+        if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0) {
+            cfg->has_tui_alt_screen = true;
+            cfg->tui_alt_screen = false;
+            return 0;
+        }
+        return -1;
+    }
     if (strcmp(key, "tui.theme") == 0 || strcmp(key, "tui_theme") == 0) {
         if (strcasecmp(val, "codex") == 0 || strcasecmp(val, "nord") == 0 ||
             strcasecmp(val, "mono") == 0) {
@@ -376,6 +389,11 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
         if (strcmp(fn, "mcp_pool") == 0) {
             cfg->has_mcp_pool = true;
             cfg->mcp_pool = on;
+            return 0;
+        }
+        if (strcmp(fn, "mcp_lazy_startup") == 0) {
+            cfg->has_mcp_lazy_startup = true;
+            cfg->mcp_lazy_startup = on;
             return 0;
         }
         if (strcmp(fn, "subagents") == 0) {
