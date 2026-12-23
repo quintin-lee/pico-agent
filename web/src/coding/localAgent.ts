@@ -16,6 +16,47 @@ export interface FeatureFlags {
   bell: boolean;
   thinking: boolean;
   subagents?: boolean;
+  memories?: boolean;
+}
+
+export interface WorktreeInfo {
+  name: string;
+  branch: string;
+  path: string;
+  head_commit: string;
+  base_repo: string;
+  is_main: boolean;
+  is_managed: boolean;
+  is_detached: boolean;
+  is_dirty: boolean;
+  dirty_count: number;
+  ahead_count: number;
+  behind_count: number;
+}
+
+export interface LocalMemoryEntry {
+  id: string;
+  scope: 'workspace' | 'global';
+  workspace_root?: string;
+  category: string;
+  content: string;
+  pinned: boolean;
+  updated_at: number;
+}
+
+export interface TurnDoneUsage {
+  total_tokens: number;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  cached_tokens?: number;
+  reasoning_tokens?: number;
+  cost_usd?: number;
+  response_id?: string;
+  last_prompt_tokens?: number;
+  context_tokens?: number;
+  context_window?: number;
+  context_pct?: number;
+  elapsed_ms?: number;
 }
 
 export type SubagentAutoMode = 'off' | 'auto' | 'aggressive';

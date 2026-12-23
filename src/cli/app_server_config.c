@@ -70,6 +70,10 @@ build_features_json_locked(const app_server_t* srv)
                         "subagents",
                         srv->coding_cfg.has_subagents_enabled ? srv->coding_cfg.subagents_enabled
                                                               : true);
+    csilk_json_add_bool(f,
+                        "memories",
+                        srv->coding_cfg.has_memories_enabled ? srv->coding_cfg.memories_enabled
+                                                             : true);
     return f;
 }
 
@@ -512,6 +516,10 @@ app_srv_handle_features_update(app_server_t* srv, const csilk_json_t* id_node, c
     } else if (strcmp(name, "subagents") == 0) {
         srv->coding_cfg.has_subagents_enabled = true;
         srv->coding_cfg.subagents_enabled = enabled;
+    } else if (strcmp(name, "memories") == 0) {
+        srv->coding_cfg.has_memories_enabled = true;
+        srv->coding_cfg.memories_enabled = enabled;
+        coding_context_set_memories_config(enabled, srv->coding_cfg.memories_max_bytes);
     }
     csilk_json_t* f = build_features_json_locked(srv);
     pthread_mutex_unlock(&srv->state_lock);

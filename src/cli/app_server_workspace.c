@@ -49,6 +49,7 @@ app_srv_handle_workspace_set(app_server_t* srv, const csilk_json_t* id_node, con
     pthread_mutex_lock(&srv->state_lock);
     if (next_real[0]) {
         snprintf(srv->workspace_root, sizeof(srv->workspace_root), "%s", next_real);
+        pico_coding_config_load(srv->workspace_root, NULL, &srv->coding_cfg);
     }
     if (sandbox_s && sandbox_s[0]) {
         srv->sandbox = ai_sandbox_mode_from_string(sandbox_s);

@@ -372,6 +372,14 @@ srv_on_done(const ai_runtime_stats_t* stats, void* udata)
     csilk_json_add_number(p, "iterations", stats ? (double)stats->iterations_done : 0);
     csilk_json_add_number(p, "tool_calls", stats ? (double)stats->tool_calls_count : 0);
     csilk_json_add_number(p, "total_tokens", stats ? (double)stats->total_tokens : 0);
+    csilk_json_add_number(p, "prompt_tokens", stats ? (double)stats->prompt_tokens : 0);
+    csilk_json_add_number(p, "completion_tokens", stats ? (double)stats->completion_tokens : 0);
+    csilk_json_add_number(p, "cached_tokens", stats ? (double)stats->cached_tokens : 0);
+    csilk_json_add_number(p, "reasoning_tokens", stats ? (double)stats->reasoning_tokens : 0);
+    csilk_json_add_number(p, "cost_usd", stats ? stats->total_cost : 0.0);
+    if (stats && stats->last_response_id[0]) {
+        csilk_json_add_string(p, "response_id", stats->last_response_id);
+    }
     csilk_json_add_int(p, "last_prompt_tokens", last_pt);
     csilk_json_add_number(p, "context_tokens", (double)eff_tok);
     csilk_json_add_int(p, "context_window", ctx_win);

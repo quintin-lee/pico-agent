@@ -1,6 +1,7 @@
 #include "cli/app_server_priv.h"
 #include "cli/coding_cli.h"
 #include "cli/coding_config.h"
+#include "cli/coding_config_priv.h"
 #include "cli/coding_session.h"
 
 #include "application/ai/config_provider.h"
@@ -357,6 +358,10 @@ pico_app_server_run(int argc, char** argv)
                                   srv.coding_cfg.project_doc_fallback_filenames,
                                   srv.coding_cfg.project_doc_fallback_count);
     coding_context_set_verbosity(srv.coding_cfg.model_verbosity);
+    coding_context_set_memories_config(
+        srv.coding_cfg.has_memories_enabled ? srv.coding_cfg.memories_enabled : true,
+        srv.coding_cfg.memories_max_bytes);
+    pico_coding_config_apply_otel(&srv.coding_cfg);
     if (srv.coding_cfg.web_search_mode[0]) {
         ai_web_search_set_mode(srv.coding_cfg.web_search_mode);
     }
@@ -510,6 +515,28 @@ pico_app_server_run(int argc, char** argv)
             app_srv_handle_subagent_set_auto_mode(&srv, id_node, params);
         } else if (strcmp(method, "review/start") == 0) {
             app_srv_handle_review_start(&srv, id_node, params);
+        } else if (strcmp(method, "worktree/list") == 0) {
+            app_srv_handle_worktree_list(&srv, id_node);
+        } else if (strcmp(method, "worktree/create") == 0) {
+            app_srv_handle_worktree_create(&srv, id_node, params);
+        } else if (strcmp(method, "worktree/diff") == 0) {
+            app_srv_handle_worktree_diff(&srv, id_node, params);
+        } else if (strcmp(method, "worktree/apply") == 0) {
+            app_srv_handle_worktree_apply(&srv, id_node, params);
+        } else if (strcmp(method, "worktree/merge") == 0) {
+            app_srv_handle_worktree_merge(&srv, id_node, params);
+        } else if (strcmp(method, "worktree/remove") == 0) {
+            app_srv_handle_worktree_remove(&srv, id_node, params);
+        } else if (strcmp(method, "worktree/clean") == 0) {
+            app_srv_handle_worktree_clean(&srv, id_node, params);
+        } else if (strcmp(method, "memories/list") == 0) {
+            app_srv_handle_memories_list(&srv, id_node, params);
+        } else if (strcmp(method, "memories/save") == 0) {
+            app_srv_handle_memories_save(&srv, id_node, params);
+        } else if (strcmp(method, "memories/delete") == 0) {
+            app_srv_handle_memories_delete(&srv, id_node, params);
+        } else if (strcmp(method, "memories/clear") == 0) {
+            app_srv_handle_memories_clear(&srv, id_node, params);
         } else if (strcmp(method, "shutdown") == 0) {
             pthread_mutex_lock(&srv.state_lock);
             srv.shutdown_requested = true;

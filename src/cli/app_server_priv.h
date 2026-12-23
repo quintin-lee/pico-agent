@@ -149,3 +149,14 @@ void app_srv_handle_exec_policy_list(app_server_t* srv, const csilk_json_t* id_n
 void app_srv_handle_exec_policy_add(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
 void app_srv_handle_exec_policy_remove(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
 void app_srv_handle_review_start(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_worktree_list(app_server_t* srv, const csilk_json_t* id_node);
+void app_srv_handle_worktree_create(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_worktree_diff(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_worktree_apply(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_worktree_merge(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_worktree_remove(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_worktree_clean(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_memories_list(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_memories_save(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_memories_delete(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_memories_clear(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);

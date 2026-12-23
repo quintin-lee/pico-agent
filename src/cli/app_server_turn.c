@@ -124,6 +124,17 @@ turn_worker_thread(void* arg)
                  sizeof(rctx.disallowed_tools),
                  "delegate_task,spawn_agent,send_to_agent,wait_agent,list_agents,close_agent");
     }
+    bool mem_on = true;
+    pthread_mutex_lock(&srv->state_lock);
+    mem_on = srv->coding_cfg.has_memories_enabled ? srv->coding_cfg.memories_enabled : true;
+    pthread_mutex_unlock(&srv->state_lock);
+    if (!mem_on) {
+        size_t dl = strlen(rctx.disallowed_tools);
+        snprintf(rctx.disallowed_tools + dl,
+                 sizeof(rctx.disallowed_tools) - dl,
+                 "%ssave_memory,list_memories,forget_memory",
+                 dl > 0 ? "," : "");
+    }
     snprintf(rctx.subagent_auto_mode, sizeof(rctx.subagent_auto_mode), "%s", sa_auto_copy);
     snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", job->workspace_root);
     for (size_t ei = 0;
@@ -302,9 +313,16 @@ turn_worker_thread(void* arg)
         smeta.approval = srv->approval;
         smeta.updated_at = (int64_t)time(NULL);
         smeta.total_tokens = rctx.stats.total_tokens;
+        smeta.prompt_tokens = rctx.stats.prompt_tokens;
+        smeta.completion_tokens = rctx.stats.completion_tokens;
+        smeta.cached_tokens = rctx.stats.cached_tokens;
+        smeta.reasoning_tokens = rctx.stats.reasoning_tokens;
         smeta.compact_count = srv->compact_count;
         smeta.last_prompt_tokens = srv->last_prompt_tokens;
         smeta.total_cost = rctx.stats.total_cost;
+        if (rctx.stats.last_response_id[0]) {
+            snprintf(smeta.last_response_id, sizeof(smeta.last_response_id), "%s", rctx.stats.last_response_id);
+        }
         pico_cli_session_save(&smeta, srv->history);
     }
     srv->turn_running = false;
