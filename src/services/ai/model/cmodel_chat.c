@@ -415,14 +415,36 @@ get_or_create_cm_client(ai_cmodel_client_t* st,
 }
 
 
+const ai_cmodel_spec_t*
+ai_cmodel_priv_find_spec(const char* driver_name)
+{
+    return find_spec(driver_name);
+}
+
 int
 ai_cmodel_client_chat(ai_cmodel_client_t*            client,
                       const csilk_ai_chat_request_t* req,
                       csilk_ai_chat_response_t*      res,
                       volatile bool*                 cancel_token)
 {
+    return ai_cmodel_client_chat_ex(client, req, res, NULL, cancel_token);
+}
+
+int
+ai_cmodel_client_chat_ex(ai_cmodel_client_t*            client,
+                         const csilk_ai_chat_request_t* req,
+                         csilk_ai_chat_response_t*      res,
+                         ai_cmodel_chat_ext_t*          ext,
+                         volatile bool*                 cancel_token)
+{
     if (!client || !req || !res) {
         return -1;
+    }
+    if (ext) {
+        ext->cached_tokens = 0;
+        ext->reasoning_tokens = 0;
+        ext->usage_available = false;
+        ext->response_id[0] = '\0';
     }
     if (ai_cmodel_priv_is_cancelled(cancel_token)) {
         res->error_message = strdup("Execution cancelled by client");
@@ -452,6 +474,7 @@ ai_cmodel_client_chat(ai_cmodel_client_t*            client,
     ai_cmodel_call_ctx_t acc = {
         .req = req,
         .res = res,
+        .ext = ext,
         .cancel_token = cancel_token,
         .stream = req->stream,
         .done = false,
@@ -466,7 +489,7 @@ ai_cmodel_client_chat(ai_cmodel_client_t*            client,
     ai_cmodel_req_buf_t req_buf = {0};
     cm_chat_request_t   cm_req;
     if (ai_cmodel_priv_build_request(
-            client->spec, model, req, &cm_req, &req_buf, &res->error_message) != 0) {
+            client->spec, model, req, ext, &cm_req, &req_buf, &res->error_message) != 0) {
         goto cleanup;
     }
 

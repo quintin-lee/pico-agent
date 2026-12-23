@@ -107,10 +107,12 @@ ai_runtime_limits_check_tool_budget(const ai_runtime_limits_t* limits,
 }
 
 void
-ai_runtime_limits_record_tokens(ai_runtime_stats_t* stats,
-                                int                 prompt_tokens,
-                                int                 completion_tokens,
-                                double              cost)
+ai_runtime_limits_record_tokens_ex(ai_runtime_stats_t* stats,
+                                   int                 prompt_tokens,
+                                   int                 cached_tokens,
+                                   int                 completion_tokens,
+                                   int                 reasoning_tokens,
+                                   double              cost)
 {
     if (!stats) {
         return;
@@ -119,8 +121,58 @@ ai_runtime_limits_record_tokens(ai_runtime_stats_t* stats,
         stats->prompt_tokens += prompt_tokens;
         stats->last_prompt_tokens = prompt_tokens;
     }
+    if (cached_tokens > 0) {
+        int clamped = (prompt_tokens > 0 && cached_tokens > prompt_tokens) ? prompt_tokens : cached_tokens;
+        stats->cached_tokens += clamped;
+        stats->last_cached_tokens = clamped;
+    } else if (prompt_tokens > 0) {
+        stats->last_cached_tokens = 0;
+    }
     if (completion_tokens > 0) {
         stats->completion_tokens += completion_tokens;
+    }
+    if (reasoning_tokens > 0) {
+        stats->reasoning_tokens += reasoning_tokens;
+    }
+    stats->total_tokens = stats->prompt_tokens + stats->completion_tokens;
+    if (cost > 0.0) {
+        stats->total_cost += cost;
+    }
+}
+
+void
+ai_runtime_limits_record_tokens(ai_runtime_stats_t* stats,
+                                int                 prompt_tokens,
+                                int                 completion_tokens,
+                                double              cost)
+{
+    ai_runtime_limits_record_tokens_ex(stats, prompt_tokens, 0, completion_tokens, 0, cost);
+}
+
+void
+ai_runtime_limits_record_subagent_tokens_ex(ai_runtime_stats_t* stats,
+                                            int                 prompt_tokens,
+                                            int                 cached_tokens,
+                                            int                 completion_tokens,
+                                            int                 reasoning_tokens,
+                                            double              cost)
+{
+    if (!stats) {
+        return;
+    }
+    /* 子代理累加总消耗，但不覆盖父会话的 last_prompt_tokens / last_cached_tokens 水位 */
+    if (prompt_tokens > 0) {
+        stats->prompt_tokens += prompt_tokens;
+    }
+    if (cached_tokens > 0) {
+        int clamped = (prompt_tokens > 0 && cached_tokens > prompt_tokens) ? prompt_tokens : cached_tokens;
+        stats->cached_tokens += clamped;
+    }
+    if (completion_tokens > 0) {
+        stats->completion_tokens += completion_tokens;
+    }
+    if (reasoning_tokens > 0) {
+        stats->reasoning_tokens += reasoning_tokens;
     }
     stats->total_tokens = stats->prompt_tokens + stats->completion_tokens;
     if (cost > 0.0) {
@@ -134,20 +186,7 @@ ai_runtime_limits_record_subagent_tokens(ai_runtime_stats_t* stats,
                                          int                 completion_tokens,
                                          double              cost)
 {
-    if (!stats) {
-        return;
-    }
-    /* 子代理累加总消耗，但不覆盖父会话的 last_prompt_tokens 上下文水位 */
-    if (prompt_tokens > 0) {
-        stats->prompt_tokens += prompt_tokens;
-    }
-    if (completion_tokens > 0) {
-        stats->completion_tokens += completion_tokens;
-    }
-    stats->total_tokens = stats->prompt_tokens + stats->completion_tokens;
-    if (cost > 0.0) {
-        stats->total_cost += cost;
-    }
+    ai_runtime_limits_record_subagent_tokens_ex(stats, prompt_tokens, 0, completion_tokens, 0, cost);
 }
 
 void

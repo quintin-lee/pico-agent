@@ -48,7 +48,7 @@ static bool loop_append_user_notice(csilk_ai_message_t** msgs_ptr, size_t* mc_pt
 bool
 loop_execute_budget_wrap(csilk_db_pool_t*              pool,
                          ai_runtime_context_t*         ctx,
-                         const loop_exec_env_t*        env,
+                         loop_exec_env_t*              env,
                          csilk_ai_t*                   ai_inst,
                          const char*                   model,
                          bool                          is_openai_driver,
@@ -110,9 +110,15 @@ loop_execute_budget_wrap(csilk_db_pool_t*              pool,
     if (wrap_max_retries > 2) {
         wrap_max_retries = 2;
     }
+    ai_cmodel_chat_ext_t wrap_ext = {
+        .prompt_cache_key = (env && env->prompt_cache_key[0]) ? env->prompt_cache_key : NULL,
+        .enable_prompt_cache = (!ctx->disable_prompt_cache),
+        .responses_store = (env && env->is_responses_driver && !ctx->disable_responses_chaining),
+    };
     int wrap_rc = loop_chat_with_retry(ai_inst,
                                        &wrap_req,
                                        &wrap_res,
+                                       &wrap_ext,
                                        ctx,
                                        env,
                                        bridge,
@@ -123,13 +129,20 @@ loop_execute_budget_wrap(csilk_db_pool_t*              pool,
                                        true,
                                        wrap_max_retries);
     double                   wrap_cost = 0.0;
-    mf_ai_rule_calculate_token_cost(wrap_res.prompt_tokens,
-                                    wrap_res.completion_tokens,
-                                    eff_price_in,
-                                    eff_price_out,
-                                    &wrap_cost);
-    ai_runtime_limits_record_tokens(
-        &ctx->stats, wrap_res.prompt_tokens, wrap_res.completion_tokens, wrap_cost);
+    double                   wrap_cached_price = env ? env->eff_price_cached_in : eff_price_in;
+    mf_ai_rule_calculate_token_cost_ex(wrap_res.prompt_tokens,
+                                       wrap_ext.cached_tokens,
+                                       wrap_res.completion_tokens,
+                                       eff_price_in,
+                                       wrap_cached_price,
+                                       eff_price_out,
+                                       &wrap_cost);
+    ai_runtime_limits_record_tokens_ex(&ctx->stats,
+                                       wrap_res.prompt_tokens,
+                                       wrap_ext.cached_tokens,
+                                       wrap_res.completion_tokens,
+                                       wrap_ext.reasoning_tokens,
+                                       wrap_cost);
     const char* wrap_text =
         (wrap_res.content && wrap_res.content[0]) ? wrap_res.content : bridge->accumulated;
 
@@ -151,9 +164,13 @@ loop_execute_budget_wrap(csilk_db_pool_t*              pool,
         wrap_req.has_enable_thinking = true;
         wrap_req.enable_thinking = false;
         wrap_req.reasoning_effort = NULL;
+        memset(&wrap_ext, 0, sizeof(wrap_ext));
+        wrap_ext.prompt_cache_key = (env && env->prompt_cache_key[0]) ? env->prompt_cache_key : NULL;
+        wrap_ext.enable_prompt_cache = (!ctx->disable_prompt_cache);
         wrap_rc = loop_chat_with_retry(ai_inst,
                                        &wrap_req,
                                        &wrap_res,
+                                       &wrap_ext,
                                        ctx,
                                        env,
                                        bridge,
@@ -164,13 +181,19 @@ loop_execute_budget_wrap(csilk_db_pool_t*              pool,
                                        true,
                                        1);
         double retry_cost = 0.0;
-        mf_ai_rule_calculate_token_cost(wrap_res.prompt_tokens,
-                                        wrap_res.completion_tokens,
-                                        eff_price_in,
-                                        eff_price_out,
-                                        &retry_cost);
-        ai_runtime_limits_record_tokens(
-            &ctx->stats, wrap_res.prompt_tokens, wrap_res.completion_tokens, retry_cost);
+        mf_ai_rule_calculate_token_cost_ex(wrap_res.prompt_tokens,
+                                           wrap_ext.cached_tokens,
+                                           wrap_res.completion_tokens,
+                                           eff_price_in,
+                                           wrap_cached_price,
+                                           eff_price_out,
+                                           &retry_cost);
+        ai_runtime_limits_record_tokens_ex(&ctx->stats,
+                                           wrap_res.prompt_tokens,
+                                           wrap_ext.cached_tokens,
+                                           wrap_res.completion_tokens,
+                                           wrap_ext.reasoning_tokens,
+                                           retry_cost);
         wrap_text =
             (wrap_res.content && wrap_res.content[0]) ? wrap_res.content : bridge->accumulated;
     }
@@ -315,6 +338,8 @@ loop_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
         size_t bytes_saved = 0;
         size_t pruned = coding_compact_micro_ai_messages(env->msgs, env->mc, 6, 1024, &bytes_saved);
         if (pruned > 0) {
+            env->active_response_id[0] = '\0';
+            env->chained_msg_idx = 0;
             size_t new_est = coding_compact_estimate_ai_messages_tokens(env->msgs, env->mc);
             ctx->stats.last_prompt_tokens =
                 coding_compact_adjust_prompt_tokens(ctx->stats.last_prompt_tokens, est_tok, new_est);
@@ -347,6 +372,9 @@ loop_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
         if (coding_compact_ai_messages(&env->msgs, &env->mc, &copts, &cres) == 0 && cres.compacted) {
             (*full_compacts_done)++;
             ctx->stats.last_prompt_tokens = 0;
+            ctx->stats.last_cached_tokens = 0;
+            env->active_response_id[0] = '\0';
+            env->chained_msg_idx = 0;
             if (cbs && cbs->on_compact) {
                 cbs->on_compact(cres.trigger_name,
                                 cres.strategy_name,
@@ -450,11 +478,14 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
             bridge.thinking_accumulated_len = 0;
         }
 
-        /* B. 构建大模型调用请求 */
+        /* B. 构建大模型调用请求（Responses API 轮内增量续传） */
+        bool use_delta = (env.is_responses_driver && !ctx->disable_responses_chaining &&
+                          env.active_response_id[0] && env.chained_msg_idx > 0 &&
+                          env.chained_msg_idx < env.mc);
         csilk_ai_chat_request_t req = {
             .model = env.model,
-            .messages = env.msgs,
-            .message_count = env.mc,
+            .messages = use_delta ? (env.msgs + env.chained_msg_idx) : env.msgs,
+            .message_count = use_delta ? (env.mc - env.chained_msg_idx) : env.mc,
             .temperature = ctx->temperature,
             .top_p = ctx->top_p,
             .max_tokens = loop_effective_max_tokens(env.is_openai_driver, ctx->max_tokens),
@@ -470,11 +501,18 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
             .enable_thinking = ctx->enable_thinking,
             .timeout_ms = env.http_timeout_ms,
         };
+        ai_cmodel_chat_ext_t ext = {
+            .prompt_cache_key = env.prompt_cache_key[0] ? env.prompt_cache_key : NULL,
+            .previous_response_id = use_delta ? env.active_response_id : NULL,
+            .enable_prompt_cache = (!ctx->disable_prompt_cache),
+            .responses_store = (env.is_responses_driver && !ctx->disable_responses_chaining),
+        };
 
         csilk_ai_chat_response_t ai_res = {0};
         int                      rc = loop_chat_with_retry(env.ai_inst,
                                                            &req,
                                                            &ai_res,
+                                                           &ext,
                                                            ctx,
                                                            &env,
                                                            &bridge,
@@ -485,20 +523,45 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
                                                            true,
                                                            loop_effective_max_retries(ctx));
 
-        /* 记录 Token 消耗与费用
-         * 流式模式下部分驱动不报告 usage；用累积缓冲区长度估算 token 兜底预算 */
+        if (rc == 0 && env.is_responses_driver && !ctx->disable_responses_chaining &&
+            ext.response_id[0]) {
+            snprintf(env.active_response_id, sizeof(env.active_response_id), "%s", ext.response_id);
+            snprintf(ctx->stats.last_response_id,
+                     sizeof(ctx->stats.last_response_id),
+                     "%s",
+                     ext.response_id);
+            env.chained_msg_idx = env.mc;
+        } else if (rc != 0) {
+            env.active_response_id[0] = '\0';
+            env.chained_msg_idx = 0;
+        }
+
+        /* 记录精确或估算兜底的 Token 消耗与含缓存折扣费用 */
         int est_prompt = ai_res.prompt_tokens;
+        int est_cached = ext.cached_tokens;
         int est_completion = ai_res.completion_tokens;
-        if (req.stream && est_completion == 0 &&
-            (bridge.accumulated_len > 0 || bridge.thinking_accumulated_len > 0)) {
-            /* 粗略估算：英文约 4 chars/token，中文约 1.5 chars/token，取保守 2.5 */
+        int est_reasoning = ext.reasoning_tokens;
+        if (rc == 0 && !ext.usage_available && est_prompt == 0 && est_completion == 0) {
+            ctx->stats.estimated_fallback_calls++;
+            est_prompt = (int)coding_compact_estimate_ai_messages_tokens(env.msgs, env.mc);
+            if (bridge.accumulated_len > 0 || bridge.thinking_accumulated_len > 0) {
+                est_completion =
+                    (int)((bridge.accumulated_len + bridge.thinking_accumulated_len) / 2 + 1);
+            }
+        } else if (req.stream && est_completion == 0 &&
+                   (bridge.accumulated_len > 0 || bridge.thinking_accumulated_len > 0)) {
             est_completion = (int)((bridge.accumulated_len + bridge.thinking_accumulated_len) / 2 + 1);
         }
         double step_cost = 0.0;
-        mf_ai_rule_calculate_token_cost(
-            est_prompt, est_completion, env.eff_price_in, env.eff_price_out, &step_cost);
-        ai_runtime_limits_record_tokens(
-            &ctx->stats, est_prompt, est_completion, step_cost);
+        mf_ai_rule_calculate_token_cost_ex(est_prompt,
+                                           est_cached,
+                                           est_completion,
+                                           env.eff_price_in,
+                                           env.eff_price_cached_in,
+                                           env.eff_price_out,
+                                           &step_cost);
+        ai_runtime_limits_record_tokens_ex(
+            &ctx->stats, est_prompt, est_cached, est_completion, est_reasoning, step_cost);
 
         /* 客户端断开或用户主动取消 → 协作取消 */
         if (loop_is_cancelled(ctx->cancel_token)) {
@@ -728,6 +791,7 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
                         env.eff_price_out,
                         ctx->stats.prompt_tokens,
                         ctx->stats.completion_tokens,
+                        &ctx->stats,
                         &status);
 
     /* 终态通知 */

@@ -45,24 +45,65 @@ mf_ai_rule_clamp_context_size(int requested_size)
 }
 
 int
+mf_ai_rule_calculate_token_cost_ex(int64_t prompt_tokens,
+                                   int64_t cached_tokens,
+                                   int64_t completion_tokens,
+                                   double  prompt_unit_price,
+                                   double  cached_prompt_unit_price,
+                                   double  completion_unit_price,
+                                   double* out_cost)
+{
+    if (!out_cost) {
+        return -1;
+    }
+    if (prompt_tokens < 0 || cached_tokens < 0 || completion_tokens < 0 ||
+        prompt_unit_price < 0 || cached_prompt_unit_price < 0 || completion_unit_price < 0) {
+        return -1;
+    }
+    int64_t eff_cached = cached_tokens > prompt_tokens ? prompt_tokens : cached_tokens;
+    int64_t uncached = prompt_tokens - eff_cached;
+    double  cost = (uncached * prompt_unit_price + eff_cached * cached_prompt_unit_price +
+                    completion_tokens * completion_unit_price) /
+                   1000000.0;
+    *out_cost = cost;
+    return 0;
+}
+
+int
 mf_ai_rule_calculate_token_cost(int64_t prompt_tokens,
                                 int64_t completion_tokens,
                                 double  prompt_unit_price,
                                 double  completion_unit_price,
                                 double* out_cost)
 {
-    if (!out_cost) {
-        return -1;
-    }
-    if (prompt_tokens < 0 || completion_tokens < 0 || prompt_unit_price < 0 ||
-        completion_unit_price < 0) {
-        return -1;
-    }
+    return mf_ai_rule_calculate_token_cost_ex(prompt_tokens,
+                                              0,
+                                              completion_tokens,
+                                              prompt_unit_price,
+                                              prompt_unit_price,
+                                              completion_unit_price,
+                                              out_cost);
+}
 
-    double cost =
-        (prompt_tokens * prompt_unit_price + completion_tokens * completion_unit_price) / 1000000.0;
-    *out_cost = cost;
-    return 0;
+double
+mf_ai_rule_cached_input_multiplier(const char* model, const char* driver)
+{
+    if (driver && (strstr(driver, "anthropic") || strstr(driver, "claude") ||
+                   strstr(driver, "dashscope"))) {
+        return 0.10;
+    }
+    if (driver && strstr(driver, "gemini")) {
+        return 0.25;
+    }
+    if (model) {
+        if (strstr(model, "claude") || strstr(model, "deepseek")) {
+            return 0.10;
+        }
+        if (strstr(model, "gemini")) {
+            return 0.25;
+        }
+    }
+    return 0.50;
 }
 
 int
@@ -79,18 +120,57 @@ mf_ai_rule_model_prices(const char*   provider,
     if ((provider_in && *provider_in < 0.0) || (provider_out && *provider_out < 0.0)) {
         return -1;
     }
-    /* 默认价表（与既有 trace 估算口径一致；4o-mini 必须先于 gpt-4o 判定） */
+    /* 默认价表（按更具体的型号先匹配） */
     double in_p = 0.50;
     double out_p = 1.50;
-    if (model && strstr(model, "gpt-4o-mini")) {
+    if (model && (strstr(model, "gpt-4o-mini") || strstr(model, "4o-mini"))) {
         in_p = 0.15;
         out_p = 0.60;
-    } else if (model && strstr(model, "4o-mini")) {
-        in_p = 0.15;
-        out_p = 0.60;
-    } else if ((model && strstr(model, "gpt-4o")) || (model && strstr(model, "gpt-4"))) {
+    } else if (model && strstr(model, "gpt-4.1-mini")) {
+        in_p = 0.40;
+        out_p = 1.60;
+    } else if (model && strstr(model, "gpt-4.1-nano")) {
+        in_p = 0.10;
+        out_p = 0.40;
+    } else if (model && strstr(model, "gpt-4.1")) {
+        in_p = 2.00;
+        out_p = 8.00;
+    } else if (model && strstr(model, "gpt-5-mini")) {
+        in_p = 0.25;
+        out_p = 2.00;
+    } else if (model && strstr(model, "gpt-5")) {
+        in_p = 1.25;
+        out_p = 10.00;
+    } else if (model && (strstr(model, "o3-mini") || strstr(model, "o4-mini"))) {
+        in_p = 1.10;
+        out_p = 4.40;
+    } else if (model && strstr(model, "o1-mini")) {
+        in_p = 1.10;
+        out_p = 4.40;
+    } else if (model && strstr(model, "o3")) {
+        in_p = 2.00;
+        out_p = 8.00;
+    } else if (model && strstr(model, "o1")) {
+        in_p = 15.00;
+        out_p = 60.00;
+    } else if (model && (strstr(model, "gpt-4o") || strstr(model, "gpt-4"))) {
         in_p = 2.50;
         out_p = 10.00;
+    } else if (model && strstr(model, "claude") && strstr(model, "opus")) {
+        in_p = 15.00;
+        out_p = 75.00;
+    } else if (model && strstr(model, "claude") && strstr(model, "haiku")) {
+        in_p = 0.80;
+        out_p = 4.00;
+    } else if (model && strstr(model, "claude")) {
+        in_p = 3.00;
+        out_p = 15.00;
+    } else if (model && strstr(model, "gemini-2.5-pro")) {
+        in_p = 1.25;
+        out_p = 10.00;
+    } else if (model && (strstr(model, "gemini-2.5-flash") || strstr(model, "gemini-2.0-flash"))) {
+        in_p = 0.15;
+        out_p = 0.60;
     } else if ((provider && strstr(provider, "deepseek")) || (model && strstr(model, "deepseek"))) {
         in_p = 0.14;
         out_p = 0.28;

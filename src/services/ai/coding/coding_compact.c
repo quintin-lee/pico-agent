@@ -57,7 +57,8 @@ compute_split_end_generic(size_t                          n,
         return sys_end;
     }
     size_t non_sys = n - sys_end;
-    int    ctx_win = coding_compact_resolve_context_window(opts ? opts->context_window : 0);
+    int    ctx_win = coding_compact_resolve_context_window_for_model(
+        opts ? opts->context_window : 0, opts ? opts->model : NULL);
     size_t keep_budget = (opts && opts->keep_recent_tokens > 0)
                              ? opts->keep_recent_tokens
                              : ((size_t)ctx_win / 6 < 16000 ? (size_t)ctx_win / 6 : 16000);

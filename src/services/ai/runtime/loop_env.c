@@ -18,6 +18,7 @@
 #include "services/ai/coding/coding_local_mcp.h"
 #include "services/ai/coding/coding_skills.h"
 #include "services/ai/coding/coding_subagent.h"
+#include "services/ai/trace/otel.h"
 #include "services/ai/ai_tools.h"
 #include "common/http_safety.h"
 #include "domain/ai/rules.h"
@@ -180,6 +181,26 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
     const char* dname = env->prov ? ai_provider_resolve_driver(env->prov) : "";
     bool        is_ollama = (strcmp(dname, "ollama") == 0);
     env->is_openai_driver = (strcmp(dname, "openai") == 0);
+    env->is_responses_driver = (strcmp(dname, "openai_responses") == 0);
+    if (ctx->prompt_cache_key[0]) {
+        snprintf(env->prompt_cache_key, sizeof(env->prompt_cache_key), "%s", ctx->prompt_cache_key);
+    } else if (!ctx->disable_prompt_cache) {
+        uint64_t    h = 1469598103934665603ULL;
+        const char* parts[3] = {
+            ctx->compact_session_id[0] ? ctx->compact_session_id : "nosess",
+            ctx->workspace_root[0] ? ctx->workspace_root : "nows",
+            env->prov ? env->prov->id : "noprov",
+        };
+        for (int pi = 0; pi < 3; pi++) {
+            for (const unsigned char* s = (const unsigned char*)parts[pi]; *s; s++) {
+                h ^= (uint64_t)(*s);
+                h *= 1099511628211ULL;
+            }
+            h ^= 0xffULL;
+            h *= 1099511628211ULL;
+        }
+        snprintf(env->prompt_cache_key, sizeof(env->prompt_cache_key), "pico-v1-%016llx", (unsigned long long)h);
+    }
     if (!env->prov || (!has_resolved_key && !is_ollama)) {
         explicit_bzero(resolved_key, sizeof(resolved_key));
         ai_runtime_status_set(&status,
@@ -209,6 +230,8 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
                             env->prov->price_output > 0.0 ? &env->prov->price_output : NULL,
                             &env->eff_price_in,
                             &env->eff_price_out);
+    env->eff_price_cached_in =
+        env->eff_price_in * mf_ai_rule_cached_input_multiplier(env->model, dname);
 
     /* 3. 构造 AI 驱动实例 */
     if (env->prov->base_url[0]) {
@@ -395,20 +418,31 @@ loop_persist_assistant_message(csilk_db_pool_t*              pool,
 /* -------------------------------------------------------------------------- */
 
 void
-loop_finalize_trace(ai_trace_t*          trace,
-                    int                  auto_created_trace,
-                    csilk_db_pool_t*     pool,
-                    double               eff_price_in,
-                    double               eff_price_out,
-                    int64_t              prompt_tokens,
-                    int64_t              completion_tokens,
-                    ai_runtime_status_t* status)
+loop_finalize_trace(ai_trace_t*               trace,
+                    int                       auto_created_trace,
+                    csilk_db_pool_t*          pool,
+                    double                    eff_price_in,
+                    double                    eff_price_out,
+                    int64_t                   prompt_tokens,
+                    int64_t                   completion_tokens,
+                    const ai_runtime_stats_t* stats,
+                    ai_runtime_status_t*      status)
 {
     if (!trace) {
         return;
     }
     ai_trace_set_price(trace, eff_price_in, eff_price_out);
     ai_trace_calculate_tokens_and_cost(trace, prompt_tokens, completion_tokens);
+    if (stats) {
+        trace->cached_tokens = stats->cached_tokens;
+        trace->reasoning_tokens = stats->reasoning_tokens;
+        if (stats->finish_reason[0]) {
+            snprintf(trace->finish_reason, sizeof(trace->finish_reason), "%s", stats->finish_reason);
+        }
+        if (stats->total_cost > 0.0) {
+            trace->cost_usd = stats->total_cost;
+        }
+    }
     if (status && status->code != AI_RUNTIME_ERR_OK) {
         char err_full[768];
         if (status->detail[0] && strcmp(status->detail, status->message) != 0) {
@@ -423,6 +457,7 @@ loop_finalize_trace(ai_trace_t*          trace,
     if (pool) {
         mf_ai_trace_save(pool, trace);
     }
+    ai_otel_export_trace(trace);
     if (auto_created_trace == 1) {
         ai_trace_destroy(trace);
     }

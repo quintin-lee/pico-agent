@@ -559,26 +559,20 @@ loop_env_build_messages(const ai_runtime_context_t* ctx, loop_exec_env_t* env)
                      strstr(env->msgs[0].content, "[AVAILABLE SUBAGENT ROLES]") == NULL)
                         ? subagents_l1
                         : "";
-                const char* rh_block =
-                    (routing_hint &&
-                     strstr(env->msgs[0].content, "[SUBAGENT AUTO-ROUTING HINT]") == NULL)
-                        ? routing_hint
-                        : "";
                 if (guard[0] != '\0' || sk_block[0] != '\0' || ws_block[0] != '\0' ||
-                    sa_block[0] != '\0' || rh_block[0] != '\0') {
+                    sa_block[0] != '\0') {
                     size_t nlen = strlen(env->msgs[0].content) + strlen(guard) + strlen(sk_block) +
-                                  strlen(ws_block) + strlen(sa_block) + strlen(rh_block) + 1;
+                                  strlen(ws_block) + strlen(sa_block) + 1;
                     char*  combined = (char*)malloc(nlen);
                     if (combined) {
                         snprintf(combined,
                                  nlen,
-                                 "%s%s%s%s%s%s",
+                                 "%s%s%s%s%s",
                                  env->msgs[0].content,
                                  guard,
                                  sk_block,
                                  ws_block,
-                                 sa_block,
-                                 rh_block);
+                                 sa_block);
                         free((void*)env->msgs[0].content);
                         env->msgs[0].content = combined;
                     }
@@ -604,21 +598,19 @@ loop_env_build_messages(const ai_runtime_context_t* ctx, loop_exec_env_t* env)
             const char* sk_block = skills_l1 ? skills_l1 : "";
             const char* ws_block = ws_prompt ? ws_prompt : "";
             const char* sa_block = subagents_l1 ? subagents_l1 : "";
-            const char* rh_block = routing_hint ? routing_hint : "";
             size_t      total_sys_len =
                 strlen(base_prompt) + strlen(guard) + strlen(sk_block) + strlen(ws_block) +
-                strlen(sa_block) + strlen(rh_block) + 1;
+                strlen(sa_block) + 1;
             char* sys_full = (char*)malloc(total_sys_len);
             if (sys_full) {
                 snprintf(sys_full,
                          total_sys_len,
-                         "%s%s%s%s%s%s",
+                         "%s%s%s%s%s",
                          base_prompt,
                          guard,
                          sk_block,
                          ws_block,
-                         sa_block,
-                         rh_block);
+                         sa_block);
                 env->msgs[0] = (csilk_ai_message_t){
                     .role = "system",
                     .content = sys_full,
@@ -640,6 +632,24 @@ loop_env_build_messages(const ai_runtime_context_t* ctx, loop_exec_env_t* env)
                 };
                 if (strcmp(env->msgs[i + 1].role, "assistant") == 0) {
                     loop_copy_json_tool_calls(item, &env->msgs[i + 1]);
+                }
+            }
+        }
+        /* 将易变的 routing_hint 附加到最后一条 user 消息，避免污染 system prompt 破坏 prefix cache */
+        if (routing_hint && routing_hint[0]) {
+            for (size_t i = env->mc; i > 0; i--) {
+                size_t idx = i - 1;
+                if (env->msgs[idx].role && strcmp(env->msgs[idx].role, "user") == 0 &&
+                    env->msgs[idx].content &&
+                    strstr(env->msgs[idx].content, "[SUBAGENT AUTO-ROUTING HINT]") == NULL) {
+                    size_t ulen = strlen(env->msgs[idx].content) + strlen(routing_hint) + 1;
+                    char*  ucomb = (char*)malloc(ulen);
+                    if (ucomb) {
+                        snprintf(ucomb, ulen, "%s%s", env->msgs[idx].content, routing_hint);
+                        free((void*)env->msgs[idx].content);
+                        env->msgs[idx].content = ucomb;
+                    }
+                    break;
                 }
             }
         }

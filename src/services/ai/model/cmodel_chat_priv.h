@@ -42,6 +42,7 @@ struct ai_cmodel_client {
 typedef struct {
     const csilk_ai_chat_request_t* req;
     csilk_ai_chat_response_t*      res;
+    ai_cmodel_chat_ext_t*          ext;
     volatile bool*                 cancel_token;
     bool                           stream;
     bool                           done;
@@ -65,15 +66,17 @@ typedef struct {
 } ai_cmodel_req_buf_t;
 
 /* Exported by cmodel_chat.c */
-bool  ai_cmodel_priv_is_cancelled(volatile bool* cancel_token);
-char* ai_cmodel_priv_dup_view(cm_str_view_t v);
-bool  ai_cmodel_priv_append_view(char** buf, size_t* len, cm_str_view_t chunk);
-char* ai_cmodel_priv_format_error(cm_status_t status, const cm_error_t* err);
+const ai_cmodel_spec_t* ai_cmodel_priv_find_spec(const char* driver_name);
+bool                    ai_cmodel_priv_is_cancelled(volatile bool* cancel_token);
+char*                   ai_cmodel_priv_dup_view(cm_str_view_t v);
+bool                    ai_cmodel_priv_append_view(char** buf, size_t* len, cm_str_view_t chunk);
+char*                   ai_cmodel_priv_format_error(cm_status_t status, const cm_error_t* err);
 
 /* Exported by cmodel_chat_codec.c */
 int  ai_cmodel_priv_build_request(const ai_cmodel_spec_t*        spec,
                                   const char*                    model,
                                   const csilk_ai_chat_request_t* req,
+                                  const ai_cmodel_chat_ext_t*    ext,
                                   cm_chat_request_t*             out_cm_req,
                                   ai_cmodel_req_buf_t*           out_buf,
                                   char**                         out_err_msg);

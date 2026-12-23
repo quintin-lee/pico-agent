@@ -1257,8 +1257,9 @@ main(void)
         pthread_mutex_lock(&g_mock.lock);
         assert(strstr(g_mock.last_system_prompt, "[AVAILABLE SUBAGENT ROLES]") != NULL);
         assert(strstr(g_mock.last_system_prompt, "[AUTONOMOUS DELEGATION POLICY]") != NULL);
-        assert(strstr(g_mock.last_system_prompt, "[SUBAGENT AUTO-ROUTING HINT]") != NULL);
-        assert(strstr(g_mock.last_system_prompt, "spawn_parallel") != NULL);
+        assert(strstr(g_mock.last_system_prompt, "[SUBAGENT AUTO-ROUTING HINT]") == NULL);
+        assert(strstr(g_mock.last_messages_dump, "[SUBAGENT AUTO-ROUTING HINT]") != NULL);
+        assert(strstr(g_mock.last_messages_dump, "spawn_parallel") != NULL);
         pthread_mutex_unlock(&g_mock.lock);
 
         /* Case B: trivial prompt -> roles + policy, NO routing hint */

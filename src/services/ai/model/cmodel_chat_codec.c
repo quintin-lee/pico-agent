@@ -51,13 +51,37 @@ map_tool_choice(const char* tool_choice)
     return tc;
 }
 
-static char*
-build_provider_options_json(const ai_cmodel_spec_t* spec, const csilk_ai_chat_request_t* req)
+static void
+copy_str_view_to_buf(cm_str_view_t v, char* out, size_t cap)
 {
+    if (!out || cap == 0 || !v.data || v.len == 0) {
+        return;
+    }
+    size_t n = v.len < cap - 1 ? v.len : cap - 1;
+    memcpy(out, v.data, n);
+    out[n] = '\0';
+}
+
+static char*
+build_provider_options_json(const ai_cmodel_spec_t*        spec,
+                            const csilk_ai_chat_request_t* req,
+                            const ai_cmodel_chat_ext_t*    ext)
+{
+    if (!spec || !req || !spec->options_ns) {
+        return NULL;
+    }
+    bool has_cache_key = (ext && ext->enable_prompt_cache && ext->prompt_cache_key &&
+                          ext->prompt_cache_key[0]);
+    bool has_prev_resp = (spec->protocol == CM_PROTOCOL_OPENAI_RESPONSES && ext &&
+                          ext->previous_response_id && ext->previous_response_id[0]);
+    bool has_store = (spec->protocol == CM_PROTOCOL_OPENAI_RESPONSES && ext && ext->responses_store);
+    bool has_anth_cache = (spec->protocol == CM_PROTOCOL_ANTHROPIC && ext && ext->enable_prompt_cache);
+
     bool need_opts = (req->user && req->user[0]) ||
                      (req->reasoning_effort && req->reasoning_effort[0]) ||
-                     req->has_enable_thinking || req->chat_template_kwargs != NULL;
-    if (!need_opts || !spec->options_ns) {
+                     req->has_enable_thinking || req->chat_template_kwargs != NULL ||
+                     has_cache_key || has_prev_resp || has_store || has_anth_cache;
+    if (!need_opts) {
         return NULL;
     }
 
@@ -73,7 +97,34 @@ build_provider_options_json(const ai_cmodel_spec_t* spec, const csilk_ai_chat_re
         csilk_json_add_string(ns, "user", req->user);
     }
     if (req->reasoning_effort && req->reasoning_effort[0]) {
-        csilk_json_add_string(ns, "reasoning_effort", req->reasoning_effort);
+        if (spec->protocol == CM_PROTOCOL_OPENAI_RESPONSES) {
+            csilk_json_t* reasoning = csilk_json_object();
+            if (reasoning) {
+                csilk_json_add_string(reasoning, "effort", req->reasoning_effort);
+                csilk_json_add_string(reasoning, "summary", "auto");
+                csilk_json_add_object(ns, "reasoning", reasoning);
+            }
+        } else {
+            csilk_json_add_string(ns, "reasoning_effort", req->reasoning_effort);
+        }
+    }
+    if (has_cache_key &&
+        (spec->protocol == CM_PROTOCOL_OPENAI_RESPONSES ||
+         spec->protocol == CM_PROTOCOL_OPENAI_CHAT)) {
+        csilk_json_add_string(ns, "prompt_cache_key", ext->prompt_cache_key);
+    }
+    if (has_prev_resp) {
+        csilk_json_add_string(ns, "previous_response_id", ext->previous_response_id);
+    }
+    if (has_store) {
+        csilk_json_add_bool(ns, "store", true);
+    }
+    if (has_anth_cache) {
+        csilk_json_t* cc = csilk_json_object();
+        if (cc) {
+            csilk_json_add_string(cc, "type", "ephemeral");
+            csilk_json_add_object(ns, "cache_control", cc);
+        }
     }
     if (req->has_enable_thinking) {
         if (spec->protocol == CM_PROTOCOL_OLLAMA) {
@@ -104,6 +155,18 @@ build_provider_options_json(const ai_cmodel_spec_t* spec, const csilk_ai_chat_re
     char* out = csilk_json_serialize(root, NULL);
     csilk_json_free(root);
     return out;
+}
+
+char*
+ai_cmodel_build_provider_options_json(const char*                    driver_name,
+                                      const csilk_ai_chat_request_t* req,
+                                      const ai_cmodel_chat_ext_t*    ext)
+{
+    const ai_cmodel_spec_t* spec = ai_cmodel_priv_find_spec(driver_name);
+    if (!spec || !req) {
+        return NULL;
+    }
+    return build_provider_options_json(spec, req, ext);
 }
 
 static bool
@@ -138,7 +201,9 @@ append_tool_call(csilk_ai_chat_response_t* res, const cm_tool_call_t* src)
 }
 
 static int
-copy_sync_response(const cm_chat_response_t* cm_resp, csilk_ai_chat_response_t* res)
+copy_sync_response(const cm_chat_response_t* cm_resp,
+                   csilk_ai_chat_response_t* res,
+                   ai_cmodel_chat_ext_t*     ext)
 {
     const cm_message_t* msg = cm_chat_response_get_message(cm_resp);
     if (msg) {
@@ -169,6 +234,17 @@ copy_sync_response(const cm_chat_response_t* cm_resp, csilk_ai_chat_response_t* 
         res->completion_tokens =
             u->output_tokens > (uint64_t)INT_MAX ? INT_MAX : (int)u->output_tokens;
         res->total_tokens = u->total_tokens > (uint64_t)INT_MAX ? INT_MAX : (int)u->total_tokens;
+        if (ext) {
+            ext->usage_available = true;
+            ext->cached_tokens =
+                u->cached_tokens > (uint64_t)INT_MAX ? INT_MAX : (int)u->cached_tokens;
+            ext->reasoning_tokens =
+                u->reasoning_tokens > (uint64_t)INT_MAX ? INT_MAX : (int)u->reasoning_tokens;
+        }
+    }
+    if (ext) {
+        copy_str_view_to_buf(
+            cm_chat_response_get_request_id(cm_resp), ext->response_id, sizeof(ext->response_id));
     }
     return 0;
 }
@@ -183,6 +259,10 @@ ai_cmodel_priv_on_stream_event(const cm_event_t* event, void* userdata)
     if (ai_cmodel_priv_is_cancelled(acc->cancel_token)) {
         acc->cancelled = true;
         return CM_STREAM_STOP;
+    }
+
+    if (acc->ext && event->request_id.data && event->request_id.len > 0 && !acc->ext->response_id[0]) {
+        copy_str_view_to_buf(event->request_id, acc->ext->response_id, sizeof(acc->ext->response_id));
     }
 
     switch (event->type) {
@@ -248,6 +328,13 @@ ai_cmodel_priv_on_stream_event(const cm_event_t* event, void* userdata)
                 u->output_tokens > (uint64_t)INT_MAX ? INT_MAX : (int)u->output_tokens;
             acc->res->total_tokens =
                 u->total_tokens > (uint64_t)INT_MAX ? INT_MAX : (int)u->total_tokens;
+            if (acc->ext) {
+                acc->ext->usage_available = true;
+                acc->ext->cached_tokens =
+                    u->cached_tokens > (uint64_t)INT_MAX ? INT_MAX : (int)u->cached_tokens;
+                acc->ext->reasoning_tokens =
+                    u->reasoning_tokens > (uint64_t)INT_MAX ? INT_MAX : (int)u->reasoning_tokens;
+            }
         }
         break;
     }
@@ -277,7 +364,7 @@ ai_cmodel_priv_on_async_done(cm_request_t*             request,
         acc->cancelled = true;
     }
     if (!acc->stream && status == CM_OK && response && acc->res) {
-        if (copy_sync_response(response, acc->res) != 0) {
+        if (copy_sync_response(response, acc->res, acc->ext) != 0) {
             acc->oom = true;
         }
     } else if (status != CM_OK && !acc->err_msg) {
@@ -290,6 +377,7 @@ int
 ai_cmodel_priv_build_request(const ai_cmodel_spec_t*        spec,
                              const char*                    model,
                              const csilk_ai_chat_request_t* req,
+                             const ai_cmodel_chat_ext_t*    ext,
                              cm_chat_request_t*             out_cm_req,
                              ai_cmodel_req_buf_t*           out_buf,
                              char**                         out_err_msg)
@@ -425,7 +513,7 @@ ai_cmodel_priv_build_request(const ai_cmodel_spec_t*        spec,
         out_cm_req->options.stop_sequence_count = req->stop_count;
     }
 
-    out_buf->prov_opts = build_provider_options_json(spec, req);
+    out_buf->prov_opts = build_provider_options_json(spec, req, ext);
     if (out_buf->prov_opts) {
         out_cm_req->provider_options_json = cm_str_from_cstr(out_buf->prov_opts);
     }

@@ -20,6 +20,23 @@ extern "C" {
 
 typedef struct ai_cmodel_client ai_cmodel_client_t;
 
+/**
+ * @brief Extended request/response metadata carried alongside csilk_ai_chat_*
+ *        without modifying upstream csilk-ai or cmodel ABI.
+ */
+typedef struct {
+    /* Request extensions */
+    const char* prompt_cache_key;
+    const char* previous_response_id;
+    bool        enable_prompt_cache;
+    bool        responses_store;
+    /* Response outputs */
+    int         cached_tokens;
+    int         reasoning_tokens;
+    bool        usage_available;
+    char        response_id[128];
+} ai_cmodel_chat_ext_t;
+
 bool ai_cmodel_driver_supported(const char* driver_name);
 
 ai_cmodel_client_t* ai_cmodel_client_create(const char* driver_name,
@@ -32,6 +49,19 @@ int ai_cmodel_client_chat(ai_cmodel_client_t*            client,
                           const csilk_ai_chat_request_t* req,
                           csilk_ai_chat_response_t*      res,
                           volatile bool*                 cancel_token);
+
+int ai_cmodel_client_chat_ex(ai_cmodel_client_t*            client,
+                             const csilk_ai_chat_request_t* req,
+                             csilk_ai_chat_response_t*      res,
+                             ai_cmodel_chat_ext_t*          ext,
+                             volatile bool*                 cancel_token);
+
+/**
+ * @brief Build provider_options_json for a driver/request/extension tuple (heap-allocated or NULL).
+ */
+char* ai_cmodel_build_provider_options_json(const char*                    driver_name,
+                                            const csilk_ai_chat_request_t* req,
+                                            const ai_cmodel_chat_ext_t*    ext);
 
 #ifdef __cplusplus
 }

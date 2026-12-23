@@ -58,8 +58,13 @@ typedef struct {
     ai_provider_t*         prov;
     const char*            model;
     bool                   is_openai_driver;
+    bool                   is_responses_driver;
     double                 eff_price_in;
+    double                 eff_price_cached_in;
     double                 eff_price_out;
+    char                   prompt_cache_key[128];
+    char                   active_response_id[128];
+    size_t                 chained_msg_idx;
     csilk_ai_t*            ai_inst;
     ai_cmodel_client_t*    cmodel_client;
     const csilk_ai_tool_t* tools;
@@ -136,14 +141,15 @@ void loop_persist_assistant_message(csilk_db_pool_t*              pool,
                                     const ai_runtime_callbacks_t* cbs,
                                     void*                         user_data);
 
-void loop_finalize_trace(ai_trace_t*          trace,
-                         int                  auto_created_trace,
-                         csilk_db_pool_t*     pool,
-                         double               eff_price_in,
-                         double               eff_price_out,
-                         int64_t              prompt_tokens,
-                         int64_t              completion_tokens,
-                         ai_runtime_status_t* status);
+void loop_finalize_trace(ai_trace_t*               trace,
+                         int                       auto_created_trace,
+                         csilk_db_pool_t*          pool,
+                         double                    eff_price_in,
+                         double                    eff_price_out,
+                         int64_t                   prompt_tokens,
+                         int64_t                   completion_tokens,
+                         const ai_runtime_stats_t* stats,
+                         ai_runtime_status_t*      status);
 
 void loop_notify_final_status(const ai_runtime_status_t*    status,
                               const ai_runtime_stats_t*     stats,
@@ -209,7 +215,7 @@ int loop_effective_max_tokens(bool is_openai_driver, int requested_max_tokens);
 
 bool loop_execute_budget_wrap(csilk_db_pool_t*              pool,
                               ai_runtime_context_t*         ctx,
-                              const loop_exec_env_t*        env,
+                              loop_exec_env_t*              env,
                               csilk_ai_t*                   ai_inst,
                               const char*                   model,
                               bool                          is_openai_driver,
@@ -243,8 +249,9 @@ int  loop_effective_max_retries(const ai_runtime_context_t* ctx);
 int  loop_chat_with_retry(csilk_ai_t*                   ai_inst,
                           csilk_ai_chat_request_t*      req,
                           csilk_ai_chat_response_t*     out_res,
+                          ai_cmodel_chat_ext_t*         ext,
                           ai_runtime_context_t*         ctx,
-                          const loop_exec_env_t*        env,
+                          loop_exec_env_t*              env,
                           loop_stream_bridge_t*         bridge,
                           const ai_runtime_callbacks_t* cbs,
                           void*                         user_data,

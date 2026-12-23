@@ -37,8 +37,17 @@ ai_provider_normalize_driver(const char* driver)
     if (strcasecmp(driver, "openai") == 0) {
         return "openai";
     }
-    if (strcasecmp(driver, "anthropic") == 0) {
+    if (strcasecmp(driver, "openai_responses") == 0 || strcasecmp(driver, "responses") == 0) {
+        return "openai_responses";
+    }
+    if (strcasecmp(driver, "anthropic") == 0 || strcasecmp(driver, "claude") == 0) {
         return "anthropic";
+    }
+    if (strcasecmp(driver, "gemini") == 0) {
+        return "gemini";
+    }
+    if (strcasecmp(driver, "dashscope") == 0) {
+        return "dashscope";
     }
     if (strcasecmp(driver, "ollama") == 0) {
         return "ollama";
@@ -58,15 +67,43 @@ ai_model_resolve_driver(const char* provider_id, const char* base_url)
             starts_with_ci(provider_id, "ollama_")) {
             return "ollama";
         }
+        if (strcasecmp(provider_id, "openai_responses") == 0 ||
+            strcasecmp(provider_id, "responses") == 0) {
+            return "openai_responses";
+        }
         if (strcasecmp(provider_id, "anthropic") == 0 || strcasecmp(provider_id, "claude") == 0 ||
             starts_with_ci(provider_id, "anthropic-") ||
             starts_with_ci(provider_id, "anthropic_") || starts_with_ci(provider_id, "claude-") ||
             starts_with_ci(provider_id, "claude_")) {
             return "anthropic";
         }
+        if (strcasecmp(provider_id, "gemini") == 0 || starts_with_ci(provider_id, "gemini-") ||
+            starts_with_ci(provider_id, "gemini_")) {
+            return "gemini";
+        }
+        if (strcasecmp(provider_id, "dashscope") == 0 ||
+            starts_with_ci(provider_id, "dashscope-") ||
+            starts_with_ci(provider_id, "dashscope_")) {
+            return "dashscope";
+        }
     }
-    if (base_url && base_url[0] && contains_ci(base_url, "api.anthropic.com")) {
-        return "anthropic";
+    if (base_url && base_url[0]) {
+        if (contains_ci(base_url, "api.anthropic.com")) {
+            return "anthropic";
+        }
+        if (contains_ci(base_url, "generativelanguage.googleapis.com")) {
+            return "gemini";
+        }
+        if (contains_ci(base_url, "dashscope.aliyuncs.com")) {
+            return "dashscope";
+        }
+        size_t blen = strlen(base_url);
+        while (blen > 0 && base_url[blen - 1] == '/') {
+            blen--;
+        }
+        if (blen >= 10 && strncasecmp(base_url + blen - 10, "/responses", 10) == 0) {
+            return "openai_responses";
+        }
     }
     return "openai";
 }
@@ -116,18 +153,23 @@ ai_model_build_chat_url(const ai_provider_t* provider, char* out_url, size_t sz)
     }
     const char* dname = ai_provider_resolve_driver(provider);
     bool        is_anthropic = (strcmp(dname, "anthropic") == 0);
+    bool        is_responses = (strcmp(dname, "openai_responses") == 0);
     const char* base = provider->base_url;
     if (!base || !base[0]) {
         base = is_anthropic ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1";
     }
 
-    const char* endpoint = is_anthropic ? "messages" : "chat/completions";
-    size_t      len = strlen(base);
-    if (len > 0 && base[len - 1] == '/') {
-        snprintf(out_url, sz, "%s%s", base, endpoint);
-    } else {
-        snprintf(out_url, sz, "%s/%s", base, endpoint);
+    size_t len = strlen(base);
+    while (len > 0 && base[len - 1] == '/') {
+        len--;
     }
+    if (is_responses && len >= 10 && strncasecmp(base + len - 10, "/responses", 10) == 0) {
+        snprintf(out_url, sz, "%.*s", (int)len, base);
+        return 0;
+    }
+
+    const char* endpoint = is_anthropic ? "messages" : (is_responses ? "responses" : "chat/completions");
+    snprintf(out_url, sz, "%.*s/%s", (int)len, base, endpoint);
     return 0;
 }
 

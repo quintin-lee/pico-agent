@@ -23,6 +23,22 @@ int mf_ai_rule_calculate_token_cost(int64_t prompt_tokens,
                                     double  prompt_unit_price,
                                     double  completion_unit_price,
                                     double* out_cost);
+
+/**
+ * @brief 计算含 Prompt Cache 折扣的 Token 成本 (USD)
+ */
+int mf_ai_rule_calculate_token_cost_ex(int64_t prompt_tokens,
+                                       int64_t cached_tokens,
+                                       int64_t completion_tokens,
+                                       double  prompt_unit_price,
+                                       double  cached_prompt_unit_price,
+                                       double  completion_unit_price,
+                                       double* out_cost);
+
+/**
+ * @brief 返回模型的默认缓存命中输入单价系数 (relative to prompt_unit_price)
+ */
+double mf_ai_rule_cached_input_multiplier(const char* model, const char* driver);
 /**
  * @brief 解析供应商/模型的有效每百万 Token 价格（USD）
  *

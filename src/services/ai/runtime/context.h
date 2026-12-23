@@ -43,6 +43,10 @@ typedef struct {
     bool   disable_stream;
     bool   has_max_retries;
     int    max_retries;
+    char   prompt_cache_key[128];
+    char   previous_response_id[128];
+    bool   disable_prompt_cache;
+    bool   disable_responses_chaining;
 
     /* 6. 限制、统计与取消 */
     ai_runtime_limits_t limits;

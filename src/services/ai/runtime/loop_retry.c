@@ -411,6 +411,7 @@ loop_invoke_chat_gated(const loop_exec_env_t*    env,
                        csilk_ai_t*               ai_inst,
                        csilk_ai_chat_request_t*  req,
                        csilk_ai_chat_response_t* out_res,
+                       ai_cmodel_chat_ext_t*     ext,
                        volatile bool*            cancel_token)
 {
     if (!loop_llm_gate_acquire(cancel_token)) {
@@ -418,7 +419,7 @@ loop_invoke_chat_gated(const loop_exec_env_t*    env,
         return -1;
     }
     int rc = (env && env->cmodel_client)
-                 ? ai_cmodel_client_chat(env->cmodel_client, req, out_res, cancel_token)
+                 ? ai_cmodel_client_chat_ex(env->cmodel_client, req, out_res, ext, cancel_token)
                  : csilk_ai_chat(ai_inst, req, out_res);
     loop_llm_gate_release();
     if (rc == 0) {
@@ -441,8 +442,9 @@ int
 loop_chat_with_retry(csilk_ai_t*                   ai_inst,
                      csilk_ai_chat_request_t*      req,
                      csilk_ai_chat_response_t*     out_res,
+                     ai_cmodel_chat_ext_t*         ext,
                      ai_runtime_context_t*         ctx,
-                     const loop_exec_env_t*        env,
+                     loop_exec_env_t*              env,
                      loop_stream_bridge_t*         bridge,
                      const ai_runtime_callbacks_t* cbs,
                      void*                         user_data,
@@ -452,9 +454,23 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
                      int                           max_retries)
 {
     volatile bool* cancel_tok = ctx ? ctx->cancel_token : NULL;
-    int rc = loop_invoke_chat_gated(env, ai_inst, req, out_res, cancel_tok);
+    csilk_ai_chat_request_t full_req = *req;
+    int rc = loop_invoke_chat_gated(env, ai_inst, req, out_res, ext, cancel_tok);
     int overflow_attempts = 0;
     for (int attempt = 0; rc != 0 && attempt < max_retries; attempt++) {
+        /* 任何重试均失效 Responses API 增量链路，回退全量消息 */
+        if (env) {
+            env->active_response_id[0] = '\0';
+            env->chained_msg_idx = 0;
+        }
+        if (ext) {
+            ext->previous_response_id = NULL;
+        }
+        if (msgs_pptr && *msgs_pptr && mc_ptr) {
+            full_req.messages = *msgs_pptr;
+            full_req.message_count = *mc_ptr;
+            *req = full_req;
+        }
         const char* emsg =
             (out_res->error_message && out_res->error_message[0]) ? out_res->error_message : "";
         if ((bridge && bridge->accumulated_len > 0) || loop_is_cancelled(cancel_tok)) {
@@ -493,6 +509,7 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
             }
             if (ctx) {
                 ctx->stats.last_prompt_tokens = 0;
+                ctx->stats.last_cached_tokens = 0;
             }
             if (cbs && cbs->on_compact) {
                 cbs->on_compact("overflow",
@@ -514,9 +531,11 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
             }
             req->messages = *msgs_pptr;
             req->message_count = *mc_ptr;
+            full_req.messages = *msgs_pptr;
+            full_req.message_count = *mc_ptr;
             csilk_ai_chat_response_free(out_res);
             memset(out_res, 0, sizeof(*out_res));
-            rc = loop_invoke_chat_gated(env, ai_inst, req, out_res, cancel_tok);
+            rc = loop_invoke_chat_gated(env, ai_inst, req, out_res, ext, cancel_tok);
             continue;
         }
         if (is_non_retryable_runtime_error(emsg)) {
@@ -536,7 +555,7 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
         if (loop_is_cancelled(cancel_tok)) {
             break;
         }
-        rc = loop_invoke_chat_gated(env, ai_inst, req, out_res, cancel_tok);
+        rc = loop_invoke_chat_gated(env, ai_inst, req, out_res, ext, cancel_tok);
     }
     return rc;
 }
