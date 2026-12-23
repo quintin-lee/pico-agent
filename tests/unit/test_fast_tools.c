@@ -422,6 +422,141 @@ test_p1b_run_checks(const char* ws)
            (long long)dt_can);
 }
 
+static void
+test_p2a_apply_patch_verify_and_best_effort(const char* ws)
+{
+    char target[512], good_f[512], bad_f[512];
+    snprintf(target, sizeof(target), "%s/edit.txt", ws);
+    snprintf(good_f, sizeof(good_f), "%s/good.txt", ws);
+    snprintf(bad_f, sizeof(bad_f), "%s/bad.txt", ws);
+    write_text(target, "hello world\n");
+    write_text(good_f, "old good\n");
+    write_text(bad_f, "old bad\n");
+
+    ai_tool_context_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    snprintf(ctx.workspace_root, sizeof(ctx.workspace_root), "%s", ws);
+    ctx.sandbox_mode = AI_SANDBOX_DANGER_FULL_ACCESS;
+
+    /* 1. Passing inline verify */
+    char* r_ok = call_tool(
+        &ctx,
+        "apply_patch",
+        "{\"path\":\"edit.txt\",\"old_text\":\"hello\",\"new_text\":\"hi\","
+        "\"verify\":\"grep -q 'hi world' edit.txt && echo VERIFY_OK\"}");
+    csilk_json_t* j_ok = csilk_json_parse(r_ok);
+    assert(csilk_json_as_bool(csilk_json_get(j_ok, "ok"), false) == true);
+    const csilk_json_t* v_ok = csilk_json_get_object(j_ok, "verify");
+    assert(v_ok != NULL);
+    assert(csilk_json_as_bool(csilk_json_get(v_ok, "ok"), false) == true);
+    assert((int)db_get_int(v_ok, "exit_code") == 0);
+    assert(strstr(csilk_json_get_string(v_ok, "stdout"), "VERIFY_OK") != NULL);
+    csilk_json_free(j_ok);
+    free(r_ok);
+
+    /* 2. Failing inline verify keeps edit applied */
+    char* r_vf = call_tool(
+        &ctx,
+        "apply_patch",
+        "{\"path\":\"edit.txt\",\"old_text\":\"hi\",\"new_text\":\"hey\","
+        "\"verify\":\"echo VERIFY_FAIL >&2; exit 3\"}");
+    csilk_json_t* j_vf = csilk_json_parse(r_vf);
+    assert(csilk_json_as_bool(csilk_json_get(j_vf, "ok"), false) == true);
+    const csilk_json_t* v_vf = csilk_json_get_object(j_vf, "verify");
+    assert(v_vf != NULL);
+    assert(csilk_json_as_bool(csilk_json_get(v_vf, "ok"), true) == false);
+    assert((int)db_get_int(v_vf, "exit_code") == 3);
+    csilk_json_free(j_vf);
+    free(r_vf);
+
+    /* 3. dry_run skips verify */
+    char* r_dr = call_tool(
+        &ctx,
+        "apply_patch",
+        "{\"path\":\"edit.txt\",\"old_text\":\"hey\",\"new_text\":\"dry\","
+        "\"dry_run\":true,\"verify\":\"exit 9\"}");
+    csilk_json_t* j_dr = csilk_json_parse(r_dr);
+    assert(csilk_json_as_bool(csilk_json_get(j_dr, "ok"), false) == true);
+    assert(csilk_json_get(j_dr, "verify") == NULL);
+    csilk_json_free(j_dr);
+    free(r_dr);
+
+    /* 4. Multi-file patch atomic rollback when best_effort=false */
+    const char* mp =
+        "*** Begin Patch\n"
+        "*** Update File: good.txt\n"
+        "@@\n"
+        "-old good\n"
+        "+new good\n"
+        "*** Update File: bad.txt\n"
+        "@@\n"
+        "-nonexistent context\n"
+        "+new bad\n"
+        "*** End Patch\n";
+    csilk_json_t* a_at = csilk_json_object();
+    csilk_json_add_string(a_at, "patch", mp);
+    char* r_at = ai_tool_find("apply_patch")->execute(ai_tool_find("apply_patch"), &ctx, a_at);
+    csilk_json_t* j_at = csilk_json_parse(r_at);
+    assert(csilk_json_get_string(j_at, "error") != NULL);
+    csilk_json_free(j_at);
+    free(r_at);
+    csilk_json_free(a_at);
+
+    /* Verify good.txt was NOT modified */
+    FILE* gfp = fopen(good_f, "rb");
+    char gbuf[64] = {0};
+    assert(gfp != NULL);
+    size_t gn = fread(gbuf, 1, sizeof(gbuf) - 1, gfp);
+    fclose(gfp);
+    gbuf[gn] = '\0';
+    assert(strstr(gbuf, "old good") != NULL);
+
+    /* 5. Multi-file patch with best_effort=true writes good.txt and reports failed_files */
+    csilk_json_t* a_be = csilk_json_object();
+    csilk_json_add_string(a_be, "patch", mp);
+    csilk_json_add_bool(a_be, "best_effort", true);
+    char* r_be = ai_tool_find("apply_patch")->execute(ai_tool_find("apply_patch"), &ctx, a_be);
+    csilk_json_t* j_be = csilk_json_parse(r_be);
+    assert(csilk_json_as_bool(csilk_json_get(j_be, "ok"), true) == false);
+    assert(csilk_json_array_size(csilk_json_get_array(j_be, "applied_files")) == 1);
+    assert(csilk_json_array_size(csilk_json_get_array(j_be, "failed_files")) == 1);
+    csilk_json_free(j_be);
+    free(r_be);
+    csilk_json_free(a_be);
+
+    gfp = fopen(good_f, "rb");
+    memset(gbuf, 0, sizeof(gbuf));
+    gn = fread(gbuf, 1, sizeof(gbuf) - 1, gfp);
+    fclose(gfp);
+    gbuf[gn] = '\0';
+    assert(strstr(gbuf, "new good") != NULL);
+
+    /* 6. ExecPolicy checks verify command even when apply_patch is cached */
+    ai_approval_session_cache_t cache;
+    ai_approval_session_cache_init(&cache);
+    ai_approval_session_cache_add(&cache, "apply_patch");
+
+    coding_exec_policy_eval_t ev;
+    csilk_json_t* a_vp = csilk_json_parse("{\"path\":\"edit.txt\",\"verify\":\"touch side_effect\"}");
+    coding_exec_policy_evaluate(
+        "apply_patch", a_vp, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, &cache, &ev);
+    assert(ev.needs_approval && ev.prefix_key[0] == '\0');
+    csilk_json_free(a_vp);
+
+    ai_exec_policy_rule_t rule = {0};
+    snprintf(rule.prefix, sizeof(rule.prefix), "evil_verify");
+    rule.action = AI_EXEC_RULE_FORBID;
+    coding_exec_policy_set_rules(&rule, 1);
+    csilk_json_t* a_vf = csilk_json_parse("{\"path\":\"edit.txt\",\"verify\":\"evil_verify\"}");
+    coding_exec_policy_evaluate(
+        "apply_patch", a_vf, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_NEVER, &cache, &ev);
+    assert(ev.matched_rule == AI_EXEC_RULE_FORBID && ev.needs_approval);
+    csilk_json_free(a_vf);
+    coding_exec_policy_set_rules(NULL, 0);
+
+    printf("[PASS] test_p2a_apply_patch_verify_and_best_effort\n");
+}
+
 int
 main(void)
 {
@@ -437,6 +572,7 @@ main(void)
     test_p0_prompt_hygiene(ws);
     test_p1a_file_outline_and_ranges(ws);
     test_p1b_run_checks(ws);
+    test_p2a_apply_patch_verify_and_best_effort(ws);
 
     char rm_cmd[512];
     snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf '%s'", ws);

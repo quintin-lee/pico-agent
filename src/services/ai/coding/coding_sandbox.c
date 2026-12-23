@@ -3518,9 +3518,40 @@ coding_exec_policy_evaluate(const char*                  tool_name,
     }
 
     if (strcmp(tool_name, "apply_patch") == 0) {
+        const char* verify_cmd = args ? csilk_json_get_string(args, "verify") : NULL;
         snprintf(out->prefix_key, sizeof(out->prefix_key), "apply_patch");
         if (sandbox_mode == AI_SANDBOX_READ_ONLY) {
             return; /* tool itself returns explicit read-only sandbox error */
+        }
+        if (verify_cmd && verify_cmd[0]) {
+            csilk_json_t* v_args = csilk_json_object();
+            csilk_json_add_string(v_args, "command", verify_cmd);
+            coding_exec_policy_eval_t v_ev;
+            coding_exec_policy_evaluate(
+                "shell_exec", v_args, sandbox_mode, policy, cache, &v_ev);
+            csilk_json_free(v_args);
+            if (v_ev.matched_rule == AI_EXEC_RULE_FORBID) {
+                out->matched_rule = AI_EXEC_RULE_FORBID;
+                out->needs_approval = true;
+                out->is_dangerous = v_ev.is_dangerous;
+                out->prefix_key[0] = '\0';
+                snprintf(out->reason,
+                         sizeof(out->reason),
+                         "%s",
+                         v_ev.reason[0] ? v_ev.reason
+                                        : "apply_patch verify command forbidden by exec_policy");
+                return;
+            }
+            if (v_ev.needs_approval || v_ev.is_dangerous) {
+                out->needs_approval = true;
+                out->is_dangerous = v_ev.is_dangerous;
+                out->prefix_key[0] = '\0';
+                snprintf(out->reason,
+                         sizeof(out->reason),
+                         "apply_patch with verify command: %.180s",
+                         v_ev.reason[0] ? v_ev.reason : verify_cmd);
+                return;
+            }
         }
         if (policy == AI_APPROVAL_NEVER || policy == AI_APPROVAL_ON_FAILURE) {
             return;

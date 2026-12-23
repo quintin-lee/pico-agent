@@ -2133,7 +2133,59 @@ typedef struct {
     char*           diff;
     int             added;
     int             removed;
+    bool            failed;
+    char            error[512];
 } codex_file_op_t;
+
+static int64_t rc_now_ms(void);
+
+static void
+run_apply_patch_verify(const ai_tool_context_t* ctx,
+                       const char*              verify_cmd,
+                       int                      timeout_ms,
+                       csilk_json_t*            res)
+{
+    if (!ctx || !verify_cmd || !verify_cmd[0] || !res) {
+        return;
+    }
+    if (timeout_ms <= 0) {
+        timeout_ms = 60000;
+    }
+    if (timeout_ms > 180000) {
+        timeout_ms = 180000;
+    }
+    bool allow_net = coding_sandbox_get_default_network_access();
+    int64_t t0 = rc_now_ms();
+    coding_shell_result_t sres;
+    coding_shell_run_ex(ctx->workspace_root,
+                        (const char* const*)ctx->extra_writable_dirs,
+                        ctx->extra_writable_dir_count,
+                        NULL,
+                        verify_cmd,
+                        ctx->sandbox_mode,
+                        allow_net,
+                        timeout_ms,
+                        ctx->cancel_token,
+                        NULL,
+                        NULL,
+                        &sres);
+    int64_t dt = rc_now_ms() - t0;
+    bool ok = (!sres.timed_out && !sres.cancelled && sres.exit_code == 0);
+    csilk_json_t* vo = csilk_json_object();
+    csilk_json_add_string(vo, "command", verify_cmd);
+    csilk_json_add_bool(vo, "ok", ok);
+    csilk_json_add_number(vo, "exit_code", (double)sres.exit_code);
+    csilk_json_add_bool(vo, "timed_out", sres.timed_out);
+    csilk_json_add_bool(vo, "cancelled", sres.cancelled);
+    csilk_json_add_number(vo, "duration_ms", (double)dt);
+    csilk_json_add_string(vo, "stdout", sres.stdout_buf ? sres.stdout_buf : "");
+    csilk_json_add_string(vo, "stderr", sres.stderr_buf ? sres.stderr_buf : "");
+    if (sres.log_path[0]) {
+        csilk_json_add_string(vo, "log_path", sres.log_path);
+    }
+    coding_shell_result_free(&sres);
+    csilk_json_add_object(res, "verify", vo);
+}
 
 static void
 codex_ops_free(codex_file_op_t* ops, size_t count)
@@ -2150,7 +2202,12 @@ codex_ops_free(codex_file_op_t* ops, size_t count)
 }
 
 static char*
-apply_codex_patch(const ai_tool_context_t* ctx, const char* patch, bool dry_run)
+apply_codex_patch(const ai_tool_context_t* ctx,
+                  const char*              patch,
+                  bool                     dry_run,
+                  bool                     best_effort,
+                  const char*              verify_cmd,
+                  int                      verify_timeout_ms)
 {
     bool       allow_git_write = (ctx->sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS);
     line_vec_t pl = split_lines(patch, NULL);
@@ -2249,9 +2306,10 @@ apply_codex_patch(const ai_tool_context_t* ctx, const char* patch, bool dry_run)
         return ai_tool_json_error("patch contains no file operations", 0);
     }
 
-    /* Phase A: validate ALL paths and compute ALL new contents in memory before touching disk */
+    /* Phase A: validate paths and compute new contents in memory before touching disk */
     for (size_t i = 0; i < op_count; i++) {
         codex_file_op_t* op = &ops[i];
+        err_buf[0] = '\0';
         if (coding_resolve_path_ex(ctx->workspace_root,
                                    (const char* const*)ctx->extra_writable_dirs,
                                    ctx->extra_writable_dir_count,
@@ -2263,6 +2321,11 @@ apply_codex_patch(const ai_tool_context_t* ctx, const char* patch, bool dry_run)
                                    sizeof(op->resolved),
                                    err_buf,
                                    sizeof(err_buf)) != 0) {
+            if (best_effort) {
+                op->failed = true;
+                snprintf(op->error, sizeof(op->error), "%s", err_buf[0] ? err_buf : "invalid write path");
+                continue;
+            }
             codex_ops_free(ops, op_count);
             return ai_tool_json_error(err_buf[0] ? err_buf : "invalid write path", 0);
         }
@@ -2278,6 +2341,11 @@ apply_codex_patch(const ai_tool_context_t* ctx, const char* patch, bool dry_run)
                                        sizeof(op->move_resolved),
                                        err_buf,
                                        sizeof(err_buf)) != 0) {
+                if (best_effort) {
+                    op->failed = true;
+                    snprintf(op->error, sizeof(op->error), "%s", err_buf[0] ? err_buf : "invalid move target path");
+                    continue;
+                }
                 codex_ops_free(ops, op_count);
                 return ai_tool_json_error(err_buf[0] ? err_buf : "invalid move target path", 0);
             }
@@ -2309,12 +2377,22 @@ apply_codex_patch(const ai_tool_context_t* ctx, const char* patch, bool dry_run)
         } else if (op->kind == CODEX_OP_DELETE) {
             if (access(op->resolved, F_OK) != 0) {
                 snprintf(err_buf, sizeof(err_buf), "delete target does not exist: %.200s", op->path);
+                if (best_effort) {
+                    op->failed = true;
+                    snprintf(op->error, sizeof(op->error), "%s", err_buf);
+                    continue;
+                }
                 codex_ops_free(ops, op_count);
                 return ai_tool_json_error(err_buf, 0);
             }
             op->orig_content = read_entire_file(op->resolved, 8 * 1024 * 1024, NULL);
             if (!op->orig_content) {
                 snprintf(err_buf, sizeof(err_buf), "failed to read delete target: %.200s", op->path);
+                if (best_effort) {
+                    op->failed = true;
+                    snprintf(op->error, sizeof(op->error), "%s", err_buf);
+                    continue;
+                }
                 codex_ops_free(ops, op_count);
                 return ai_tool_json_error(err_buf, 0);
             }
@@ -2324,6 +2402,11 @@ apply_codex_patch(const ai_tool_context_t* ctx, const char* patch, bool dry_run)
         } else if (op->kind == CODEX_OP_UPDATE) {
             if (access(op->resolved, F_OK) != 0) {
                 snprintf(err_buf, sizeof(err_buf), "update target does not exist: %.200s", op->path);
+                if (best_effort) {
+                    op->failed = true;
+                    snprintf(op->error, sizeof(op->error), "%s", err_buf);
+                    continue;
+                }
                 codex_ops_free(ops, op_count);
                 return ai_tool_json_error(err_buf, 0);
             }
@@ -2331,11 +2414,21 @@ apply_codex_patch(const ai_tool_context_t* ctx, const char* patch, bool dry_run)
             op->orig_content = read_entire_file(op->resolved, 8 * 1024 * 1024, &orig_len);
             if (!op->orig_content) {
                 snprintf(err_buf, sizeof(err_buf), "failed to read update target: %.200s", op->path);
+                if (best_effort) {
+                    op->failed = true;
+                    snprintf(op->error, sizeof(op->error), "%s", err_buf);
+                    continue;
+                }
                 codex_ops_free(ops, op_count);
                 return ai_tool_json_error(err_buf, 0);
             }
             if (buffer_looks_binary(op->orig_content, orig_len)) {
                 snprintf(err_buf, sizeof(err_buf), "binary file cannot be patched as text: %.200s", op->path);
+                if (best_effort) {
+                    op->failed = true;
+                    snprintf(op->error, sizeof(op->error), "%s", err_buf);
+                    continue;
+                }
                 codex_ops_free(ops, op_count);
                 return ai_tool_json_error(err_buf, 0);
             }
@@ -2348,6 +2441,11 @@ apply_codex_patch(const ai_tool_context_t* ctx, const char* patch, bool dry_run)
                                                sizeof(err_buf));
             free(body_text);
             if (prc != 0) {
+                if (best_effort) {
+                    op->failed = true;
+                    snprintf(op->error, sizeof(op->error), "%s", err_buf[0] ? err_buf : "patch failed");
+                    continue;
+                }
                 char msg[600];
                 snprintf(msg,
                          sizeof(msg),
@@ -2362,21 +2460,43 @@ apply_codex_patch(const ai_tool_context_t* ctx, const char* patch, bool dry_run)
         }
     }
 
-    /* Phase B: commit all validated operations (or report preview if dry_run) */
+    /* Phase B: commit validated operations (or report preview if dry_run) */
     csilk_json_t* files_arr = csilk_json_array();
+    csilk_json_t* applied_arr = csilk_json_array();
+    csilk_json_t* failed_arr = csilk_json_array();
     tbuf_t        all_diff = {0};
     int           total_added = 0;
     int           total_removed = 0;
+    int           applied_count = 0;
+    int           failed_count = 0;
 
     for (size_t i = 0; i < op_count; i++) {
         codex_file_op_t* op = &ops[i];
-        const char*      dest = op->has_move ? op->move_resolved : op->resolved;
-        const char*      disp = make_relative_display(ctx->workspace_root, dest);
+        if (op->failed) {
+            csilk_json_t* fo = csilk_json_object();
+            csilk_json_add_string(fo, "path", op->path ? op->path : "");
+            csilk_json_add_string(fo, "error", op->error[0] ? op->error : "patch failed");
+            csilk_json_array_append(failed_arr, fo);
+            failed_count++;
+            continue;
+        }
+        const char* dest = op->has_move ? op->move_resolved : op->resolved;
+        const char* disp = make_relative_display(ctx->workspace_root, dest);
         if (!dry_run) {
             if (op->kind == CODEX_OP_DELETE) {
                 if (unlink(op->resolved) != 0) {
                     snprintf(err_buf, sizeof(err_buf), "failed to delete file: %.200s", op->path);
+                    if (best_effort) {
+                        csilk_json_t* fo = csilk_json_object();
+                        csilk_json_add_string(fo, "path", disp);
+                        csilk_json_add_string(fo, "error", err_buf);
+                        csilk_json_array_append(failed_arr, fo);
+                        failed_count++;
+                        continue;
+                    }
                     csilk_json_free(files_arr);
+                    csilk_json_free(applied_arr);
+                    csilk_json_free(failed_arr);
                     free(all_diff.data);
                     codex_ops_free(ops, op_count);
                     return ai_tool_json_error(err_buf, 0);
@@ -2385,7 +2505,17 @@ apply_codex_patch(const ai_tool_context_t* ctx, const char* patch, bool dry_run)
                 if (ensure_parent_dirs(dest) != 0 ||
                     write_file_atomic(dest, op->new_content, op->new_len) != 0) {
                     snprintf(err_buf, sizeof(err_buf), "failed to write file: %.200s", disp);
+                    if (best_effort) {
+                        csilk_json_t* fo = csilk_json_object();
+                        csilk_json_add_string(fo, "path", disp);
+                        csilk_json_add_string(fo, "error", err_buf);
+                        csilk_json_array_append(failed_arr, fo);
+                        failed_count++;
+                        continue;
+                    }
                     csilk_json_free(files_arr);
+                    csilk_json_free(applied_arr);
+                    csilk_json_free(failed_arr);
                     free(all_diff.data);
                     codex_ops_free(ops, op_count);
                     return ai_tool_json_error(err_buf, 0);
@@ -2396,6 +2526,8 @@ apply_codex_patch(const ai_tool_context_t* ctx, const char* patch, bool dry_run)
             }
         }
         csilk_json_array_append(files_arr, csilk_json_string_new(disp));
+        csilk_json_array_append(applied_arr, csilk_json_string_new(disp));
+        applied_count++;
         total_added += op->added;
         total_removed += op->removed;
         if (op->diff && op->diff[0]) {
@@ -2411,15 +2543,28 @@ apply_codex_patch(const ai_tool_context_t* ctx, const char* patch, bool dry_run)
     codex_ops_free(ops, op_count);
 
     csilk_json_t* res = csilk_json_object();
-    csilk_json_add_bool(res, "ok", true);
+    csilk_json_add_bool(res, "ok", failed_count == 0);
     if (dry_run) {
         csilk_json_add_bool(res, "dry_run", true);
     }
+    if (best_effort) {
+        csilk_json_add_bool(res, "best_effort", true);
+    }
     csilk_json_add_array(res, "files", files_arr);
+    csilk_json_add_array(res, "applied_files", applied_arr);
+    if (best_effort || failed_count > 0) {
+        csilk_json_add_array(res, "failed_files", failed_arr);
+    } else {
+        csilk_json_free(failed_arr);
+    }
     csilk_json_add_number(res, "lines_added", (double)total_added);
     csilk_json_add_number(res, "lines_removed", (double)total_removed);
     csilk_json_add_string(res, "diff", all_diff.data ? all_diff.data : "");
     free(all_diff.data);
+    if (!dry_run && verify_cmd && verify_cmd[0] && applied_count > 0 &&
+        !(ctx->cancel_token && *ctx->cancel_token)) {
+        run_apply_patch_verify(ctx, verify_cmd, verify_timeout_ms, res);
+    }
     return ai_tool_json_serialize_free(res);
 }
 
@@ -2430,10 +2575,13 @@ exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
     if (ctx->sandbox_mode == AI_SANDBOX_READ_ONLY) {
         return ai_tool_json_error("sandbox_mode is read-only; apply_patch is blocked", 0);
     }
-    bool dry_run = csilk_json_as_bool(csilk_json_get(args, "dry_run"), false);
+    bool        dry_run = csilk_json_as_bool(csilk_json_get(args, "dry_run"), false);
+    bool        best_effort = csilk_json_as_bool(csilk_json_get(args, "best_effort"), false);
+    const char* verify_cmd = csilk_json_get_string(args, "verify");
+    int         verify_timeout_ms = (int)db_get_int(args, "verify_timeout_ms");
     const char* patch = csilk_json_get_string(args, "patch");
     if (patch && strstr(patch, "*** Begin Patch") != NULL) {
-        return apply_codex_patch(ctx, patch, dry_run);
+        return apply_codex_patch(ctx, patch, dry_run, best_effort, verify_cmd, verify_timeout_ms);
     }
 
     const char* rel_path = csilk_json_get_string(args, "path");
@@ -2491,6 +2639,10 @@ exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
         csilk_json_add_number(res, "lines_removed", (double)removed);
         csilk_json_add_string(res, "diff", diff ? diff : "");
         free(diff);
+        if (!dry_run && verify_cmd && verify_cmd[0] &&
+            !(ctx->cancel_token && *ctx->cancel_token)) {
+            run_apply_patch_verify(ctx, verify_cmd, verify_timeout_ms, res);
+        }
         return ai_tool_json_serialize_free(res);
     }
 
@@ -2581,6 +2733,10 @@ exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
     csilk_json_add_number(res, "lines_removed", (double)removed);
     csilk_json_add_string(res, "diff", diff ? diff : "");
     free(diff);
+    if (!dry_run && verify_cmd && verify_cmd[0] &&
+        !(ctx->cancel_token && *ctx->cancel_token)) {
+        run_apply_patch_verify(ctx, verify_cmd, verify_timeout_ms, res);
+    }
     return ai_tool_json_serialize_free(res);
 }
 
@@ -4243,9 +4399,12 @@ ai_tool_coding_register_all(void)
         ai_schema_add_prop(s, "replace_all", "boolean", "Replace all occurrences of old_text");
         ai_schema_add_prop(s, "delete", "boolean", "Delete the single target file specified by path");
         ai_schema_add_prop(s, "dry_run", "boolean", "Validate and return diff preview without modifying files on disk");
+        ai_schema_add_prop(s, "best_effort", "boolean", "For multi-file *** Begin Patch: apply valid files and report failed_files instead of rolling back the whole batch");
+        ai_schema_add_prop(s, "verify", "string", "Optional shell verification command to run immediately in the sandbox after applying non-dry-run edits");
+        ai_schema_add_prop(s, "verify_timeout_ms", "integer", "Timeout in ms for the inline verify command (default 60000, max 180000)");
         ai_tool_t t = {
             .name = "apply_patch",
-            .description = "Atomically edit, create, move, or delete workspace files via exact replacement, unified diff, or Codex multi-file patch.",
+            .description = "Atomically edit, create, move, or delete workspace files via exact replacement, unified diff, or Codex multi-file patch. Supports optional inline `verify` command and `best_effort` multi-file mode.",
             .parameters_schema = s,
             .permission = AI_PERM_WRITE,
             .risk = AI_RISK_MEDIUM,
