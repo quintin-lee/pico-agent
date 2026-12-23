@@ -1,7 +1,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include "config/secret.h"
+#include "infrastructure/config/secret.h"
 
 #include <stdio.h>
 #include <stdlib.h>

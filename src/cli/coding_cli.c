@@ -20,7 +20,7 @@
 #include "services/ai/runtime/loop.h"
 #include "services/ai/tools/registry.h"
 #include "services/ai/tools/web_search_tool.h"
-#include "services/ai_tools.h"
+#include "services/ai/ai_tools.h"
 
 #include <curl/curl.h>
 #include <errno.h>

@@ -18,7 +18,7 @@
 #include "services/ai/coding/coding_local_mcp.h"
 #include "services/ai/coding/coding_skills.h"
 #include "services/ai/coding/coding_subagent.h"
-#include "services/ai_tools.h"
+#include "services/ai/ai_tools.h"
 #include "common/http_safety.h"
 #include "domain/ai/rules.h"
 #include "infrastructure/repositories/ai_session_repo_impl.h"

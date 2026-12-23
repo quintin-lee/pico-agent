@@ -7,7 +7,7 @@
 #include "services/ai/tools/context.h"
 #include "services/ai/tools/dispatcher.h"
 #include "services/ai/tools/registry.h"
-#include "services/ai_tools.h"
+#include "services/ai/ai_tools.h"
 
 #include <arpa/inet.h>
 #include <assert.h>

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 cache_val() {
@@ -41,8 +41,8 @@ if nm -u "$CSILK_BUILD_DIR/libcsilk-db.a" 2>/dev/null | grep -q 'PQconnectdb'; t
   EXTRA_DB_LIBS+=(-lpq)
 fi
 
-echo "[1/2] Compiling tests/test_compact.c..."
-TEST_BIN="/tmp/pico-test-compact"
+echo "[1/2] Compiling tests/unit/test_subagent.c..."
+TEST_BIN="/tmp/pico-test-subagent"
 gcc $C_STD_FLAG -Wall -Wextra -D_GNU_SOURCE \
   ${SAN_FLAGS} \
   -I"$ROOT/src" \
@@ -50,7 +50,7 @@ gcc $C_STD_FLAG -Wall -Wextra -D_GNU_SOURCE \
   -I"$CSILK_BUILD_DIR/include" \
   -I"$CSILK_AI_ROOT/packages/ai/include" \
   -I"$CMODEL_ROOT/include" \
-  "$ROOT/tests/test_compact.c" \
+  "$ROOT/tests/unit/test_subagent.c" \
   $(find "$ROOT/build/CMakeFiles/pico-agent.dir/src" -name '*.o' ! -name 'main.c.o') \
   -L"$CSILK_BUILD_DIR" \
   -L"$CSILK_AI_BUILD_DIR" \
@@ -73,7 +73,7 @@ gcc $C_STD_FLAG -Wall -Wextra -D_GNU_SOURCE \
   -Wl,--allow-shlib-undefined -Wl,-E \
   -o "$TEST_BIN"
 
-echo "[2/2] Running test_compact..."
+echo "[2/2] Running test_subagent..."
 "$TEST_BIN"
 rm -f "$TEST_BIN"
-echo "Compact verification PASSED."
+echo "Subagent verification PASSED."

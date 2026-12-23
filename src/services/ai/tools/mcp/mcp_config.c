@@ -1,5 +1,5 @@
 #include "services/ai/tools/mcp/mcp_config.h"
-#include "config/secret.h"
+#include "infrastructure/config/secret.h"
 #include <stdlib.h>
 #include <string.h>
 

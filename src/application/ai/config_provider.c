@@ -1,7 +1,7 @@
 #include "application/ai/config_provider.h"
 #include "infrastructure/repositories/ai_settings_repo_impl.h"
 #include "services/ai/model/provider.h"
-#include "config/secret.h"
+#include "infrastructure/config/secret.h"
 #include "common/db.h"
 #include <stdio.h>
 #include <stdlib.h>

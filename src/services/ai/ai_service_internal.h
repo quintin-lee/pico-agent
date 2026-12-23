@@ -1,7 +1,7 @@
 #pragma once
 
-#include "services/ai_service.h"
-#include "services/ai_tools.h"
+#include "services/ai/ai_service.h"
+#include "services/ai/ai_tools.h"
 #include "services/ai/model/provider.h"
 #include "services/ai/model/vision.h"
 #include "services/ai/runtime/runtime.h"
@@ -18,8 +18,8 @@
 #include "common/ctx.h"
 #include "csilk/drivers/ai.h"
 #include "common/sse.h"
-#include "config/key_manager.h"
-#include "config/secret.h"
+#include "infrastructure/config/key_manager.h"
+#include "infrastructure/config/secret.h"
 #include "csilk/core/server/server.h"
 #include "services/ai/runtime/fast_json.h"
 #include "services/ai/tools/mcp/mcp_stdio_pool.h"

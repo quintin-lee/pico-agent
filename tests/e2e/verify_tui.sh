@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 cache_val() {
@@ -41,7 +41,7 @@ if nm -u "$CSILK_BUILD_DIR/libcsilk-db.a" 2>/dev/null | grep -q 'PQconnectdb'; t
   EXTRA_DB_LIBS+=(-lpq)
 fi
 
-echo "[1/6] Compiling & running tests/test_cli_vibe.c..."
+echo "[1/6] Compiling & running tests/unit/test_cli_vibe.c..."
 TEST_BIN="/tmp/pico-test-cli-vibe"
 gcc $C_STD_FLAG -Wall -Wextra -D_GNU_SOURCE \
   ${SAN_FLAGS} \
@@ -50,7 +50,7 @@ gcc $C_STD_FLAG -Wall -Wextra -D_GNU_SOURCE \
   -I"$CSILK_BUILD_DIR/include" \
   -I"$CSILK_AI_ROOT/packages/ai/include" \
   -I"$CMODEL_ROOT/include" \
-  "$ROOT/tests/test_cli_vibe.c" \
+  "$ROOT/tests/unit/test_cli_vibe.c" \
   $(find "$ROOT/build/CMakeFiles/pico-agent.dir/src" -name '*.o' ! -name 'main.c.o') \
   -L"$CSILK_BUILD_DIR" \
   -L"$CSILK_AI_BUILD_DIR" \
@@ -927,6 +927,6 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
 PY
 
 echo "[6/6] Running E2E real-PTY + mock-LLM TUI suite..."
-python3 "$ROOT/tests/verify_tui_e2e.py" "$ROOT"
+python3 "$ROOT/tests/e2e/verify_tui_e2e.py" "$ROOT"
 
 echo "TUI & vibe-coding CLI verification PASSED."

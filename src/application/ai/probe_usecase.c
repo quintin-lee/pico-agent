@@ -2,7 +2,7 @@
 #include "application/ai/config_provider.h"
 #include "services/ai/model/provider.h"
 #include "common/http_safety.h"
-#include "config/key_manager.h"
+#include "infrastructure/config/key_manager.h"
 #include "csilk/drivers/ai.h"
 #include <curl/curl.h>
 #include <time.h>

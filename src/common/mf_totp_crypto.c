@@ -1,5 +1,5 @@
 #include "common/mf_totp_crypto.h"
-#include "config/secret.h"
+#include "infrastructure/config/secret.h"
 #include "csilk/core/primitives/codec.h"
 #include "middlewares/payload_crypto_middleware.h"
 #include <openssl/crypto.h>

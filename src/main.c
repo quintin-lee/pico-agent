@@ -12,7 +12,7 @@
 #include "cli/coding_cli.h"
 #include "cli/mcp_server.h"
 #include "cli/runner_client.h"
-#include "config/secret.h"
+#include "infrastructure/config/secret.h"
 #include "interfaces/http/server_bootstrap.h"
 
 #include "csilk/csilk.h"

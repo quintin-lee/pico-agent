@@ -18,7 +18,7 @@
 #include "services/ai/runtime/limits.h"
 #include "services/ai/trace/trace.h"
 #include "services/ai/tools/mcp/mcp_bridge.h"
-#include "services/ai_service.h"
+#include "services/ai/ai_service.h"
 #include "common/db.h"
 #include <stdbool.h>
 #include <stdint.h>

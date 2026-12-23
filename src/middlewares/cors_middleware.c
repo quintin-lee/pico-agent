@@ -6,7 +6,7 @@
  */
 
 #include "middlewares/cors_middleware.h"
-#include "config/secret.h"
+#include "infrastructure/config/secret.h"
 #include <string.h>
 #include <stdlib.h>
 

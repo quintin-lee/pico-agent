@@ -4,7 +4,7 @@
 #include "services/ai/tools/mcp/mcp_config.h"
 #include "domain/mcp/rules.h"
 #include "common/http_safety.h"
-#include "config/secret.h"
+#include "infrastructure/config/secret.h"
 #include "csilk/core/server/server.h"
 #include <curl/curl.h>
 

@@ -4,7 +4,7 @@
 #include "common/ctx.h"
 #include "common/jwt.h"
 #include "common/db.h"
-#include "services/ai_tools.h"
+#include "services/ai/ai_tools.h"
 #include "services/ai/policy/policy.h"
 #include "services/ai/tools/dispatcher.h"
 #include "services/ai/tools/registry.h"

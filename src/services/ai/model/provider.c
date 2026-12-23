@@ -1,6 +1,6 @@
 #include "services/ai/model/provider.h"
 #include "common/http_safety.h"
-#include "config/secret.h"
+#include "infrastructure/config/secret.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>

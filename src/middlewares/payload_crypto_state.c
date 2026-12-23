@@ -4,7 +4,7 @@
  */
 
 #include "middlewares/payload_crypto_state.h"
-#include "config/secret.h"
+#include "infrastructure/config/secret.h"
 #include "middlewares/payload_crypto_middleware.h"
 #include <limits.h>
 #include <openssl/crypto.h>

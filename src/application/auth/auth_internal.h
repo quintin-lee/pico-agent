@@ -7,7 +7,7 @@
 #include "common/http_safety.h"
 #include "common/jwt.h"
 #include "common/legacy_bcrypt.h"
-#include "config/key_manager.h"
+#include "infrastructure/config/key_manager.h"
 #include "csilk/core/primitives/codec.h"
 #include "common/mf_totp.h"
 #include "common/mf_totp_crypto.h"

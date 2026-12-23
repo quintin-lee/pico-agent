@@ -1,7 +1,7 @@
 #include "services/ai/memory/summary_internal.h"
 #include "services/ai/model/provider.h"
 #include "services/ai/tools/mask.h"
-#include "services/ai_service.h"
+#include "services/ai/ai_service.h"
 #include "common/ai_config.h"
 #include "common/db.h"
 #include "common/http_safety.h"

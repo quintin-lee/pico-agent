@@ -1,4 +1,4 @@
-#include "services/ai_service_internal.h"
+#include "services/ai/ai_service_internal.h"
 #include "services/ai/runner/runner_broker.h"
 #include "services/ai/memory/user_memory.h"
 #include "services/ai/model/provider.h"

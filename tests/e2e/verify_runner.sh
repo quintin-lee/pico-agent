@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 cache_val() {
@@ -44,7 +44,7 @@ fi
 echo "[1/4] Checking runner CLI help..."
 ./build/pico-agent runner --help | grep -q "pico-agent runner"
 
-echo "[2/4] Compiling & running tests/test_runner_broker.c..."
+echo "[2/4] Compiling & running tests/unit/test_runner_broker.c..."
 TEST_BIN="/tmp/pico-test-runner-broker"
 gcc $C_STD_FLAG -Wall -Wextra -D_GNU_SOURCE \
   ${SAN_FLAGS} \
@@ -53,7 +53,7 @@ gcc $C_STD_FLAG -Wall -Wextra -D_GNU_SOURCE \
   -I"$CSILK_BUILD_DIR/include" \
   -I"$CSILK_AI_ROOT/packages/ai/include" \
   -I"$CMODEL_ROOT/include" \
-  "$ROOT/tests/test_runner_broker.c" \
+  "$ROOT/tests/unit/test_runner_broker.c" \
   $(find "$ROOT/build/CMakeFiles/pico-agent.dir/src" -name '*.o' ! -name 'main.c.o') \
   -L"$CSILK_BUILD_DIR" \
   -L"$CSILK_AI_BUILD_DIR" \

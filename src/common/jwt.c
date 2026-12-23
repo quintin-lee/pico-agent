@@ -7,7 +7,7 @@
  */
 
 #include "jwt.h"
-#include "config/secret.h"
+#include "infrastructure/config/secret.h"
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <stdio.h>

@@ -6,7 +6,7 @@
  * 作为应用启动配置流程与底层 common/db 模块之间的适配层。
  */
 
-#include "config/db_config.h"
+#include "infrastructure/config/db_config.h"
 #include "common/db.h"
 #include <stdio.h>
 

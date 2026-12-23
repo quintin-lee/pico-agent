@@ -10,7 +10,7 @@
 #include "common/db.h"
 #include "common/jwt.h"
 #include "common/token_version_cache.h"
-#include "config/secret.h"
+#include "infrastructure/config/secret.h"
 #include "csilk/crypto/crypto.h"
 #include <string.h>
 #include <stdlib.h>

@@ -18,7 +18,7 @@
 #include "services/ai/tools/dispatcher.h"
 #include "services/ai/tools/registry.h"
 #include "services/ai/tools/web_search_tool.h"
-#include "services/ai_tools.h"
+#include "services/ai/ai_tools.h"
 
 #include <assert.h>
 #include <fcntl.h>

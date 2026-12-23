@@ -1,5 +1,5 @@
 #include "services/ai/workflow/executor.h"
-#include "services/ai_service.h"
+#include "services/ai/ai_service.h"
 #include "infrastructure/repositories/ai_session_repo_impl.h"
 #include "common/db.h"
 #include "common/sse.h"

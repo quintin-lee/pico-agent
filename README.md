@@ -320,25 +320,25 @@ On startup, `serve` automatically applies SQLite migrations under `sql/migration
 ## Verification & Testing
 
 ```bash
-# Unit tests, real-PTY checks, CLI subcommands, and mock-LLM E2E TUI suite (tests/verify_tui_e2e.py)
-./tests/verify_tui.sh
+# Unit tests, real-PTY checks, CLI subcommands, and mock-LLM E2E TUI suite (tests/e2e/verify_tui_e2e.py)
+./tests/e2e/verify_tui.sh
 
 # Subagent engine, custom definitions, async parallel/multi-turn/steering, limits, tool filtering, and fork_context
-./tests/verify_subagent.sh
+./tests/e2e/verify_subagent.sh
 
 # Coding core, tools, patch engine, sandbox/bwrap, ExecPolicy/.rules, trust gating, TOML config, prompts/skills, local MCP, and subagent suite
-./tests/verify_commit1.sh
+./tests/e2e/verify_coding_core.sh
 
 # app-server JSON-RPC parity suite (plus optional Rust/Web checks)
-./tests/verify_commit2.sh
+./tests/e2e/verify_app_server.sh
 
 # Runner broker and integration checks
-./tests/verify_commit3.sh
+./tests/e2e/verify_runner.sh
 
 # Memory safety checks (ASan + UBSan; custom flags also accepted, e.g. PICO_SANITIZE=address)
 PICO_SANITIZE=ON ./scripts/build.sh
 ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 \
 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
-./tests/verify_tui.sh
+./tests/e2e/verify_tui.sh
 # Restore a normal build: PICO_SANITIZE=OFF ./scripts/build.sh
 ```

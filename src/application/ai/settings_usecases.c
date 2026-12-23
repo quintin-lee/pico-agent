@@ -8,8 +8,8 @@
 #include "common/ai_config.h"
 #include "common/http_safety.h"
 #include "common/db.h"
-#include "config/key_manager.h"
-#include "config/secret.h"
+#include "infrastructure/config/key_manager.h"
+#include "infrastructure/config/secret.h"
 #include "csilk/csilk.h"
 #include <pthread.h>
 #include <stdio.h>

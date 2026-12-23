@@ -1,4 +1,4 @@
-#include "services/ai_service_internal.h"
+#include "services/ai/ai_service_internal.h"
 #include "common/sse_async.h"
 #include "services/ai/memory/memory_distill.h"
 #include "services/ai/memory/memory_sync.h"

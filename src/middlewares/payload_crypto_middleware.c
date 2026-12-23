@@ -6,7 +6,7 @@
 #include "middlewares/payload_crypto_middleware.h"
 #include "common/request_body.h"
 #include "common/response.h"
-#include "config/key_manager.h"
+#include "infrastructure/config/key_manager.h"
 #include "csilk/core/primitives/codec.h"
 #include "middlewares/payload_crypto_state.h"
 #include <ctype.h>

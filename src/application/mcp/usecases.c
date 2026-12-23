@@ -5,7 +5,7 @@
 #include "domain/mcp/repository.h"
 #include "infrastructure/repositories/mcp_server_repo_impl.h"
 #include "services/ai/tools/mcp/mcp_stdio_pool.h"
-#include "config/secret.h"
+#include "infrastructure/config/secret.h"
 #include "common/db.h"
 #include <stdio.h>
 #include <stdlib.h>

@@ -13,7 +13,7 @@
 #include "common/response.h"
 #include "common/ctx.h"
 #include "common/jwt.h"
-#include "config/secret.h"
+#include "infrastructure/config/secret.h"
 #include "csilk/core/ctx/context.h"
 #include "csilk/core/ctx/response.h"
 #include <pthread.h>

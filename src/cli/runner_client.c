@@ -6,7 +6,7 @@
 #include "services/ai/coding/coding_types.h"
 #include "services/ai/policy/permission.h"
 #include "services/ai/tools/registry.h"
-#include "services/ai_tools.h"
+#include "services/ai/ai_tools.h"
 
 #include <curl/curl.h>
 #include <limits.h>

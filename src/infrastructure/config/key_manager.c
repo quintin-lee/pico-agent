@@ -3,8 +3,8 @@
  * @brief RSA 密钥对生命周期管理、双槽平滑轮换与非对称加解密实现
  */
 
-#include "config/key_manager.h"
-#include "config/secret.h"
+#include "infrastructure/config/key_manager.h"
+#include "infrastructure/config/secret.h"
 #include "common/response.h"
 #include "csilk/crypto/cipher.h"
 #include "csilk/drivers/cipher.h"

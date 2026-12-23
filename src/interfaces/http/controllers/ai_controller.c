@@ -2,7 +2,7 @@
 #include "application/ai/usecases.h"
 #include "application/ai/probe_usecase.h"
 #include "application/auth/usecases.h"
-#include "services/ai_service.h"
+#include "services/ai/ai_service.h"
 #include "services/ai_workflow_service.h"
 #include "services/ai/tools/dispatcher.h"
 #include "services/ai/tools/registry.h"

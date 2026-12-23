@@ -11,7 +11,7 @@
 #include "services/ai/tools/registry.h"
 #include "services/ai/coding/coding_hooks.h"
 #include "services/ai/coding/coding_sandbox.h"
-#include "services/ai_tools.h"
+#include "services/ai/ai_tools.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

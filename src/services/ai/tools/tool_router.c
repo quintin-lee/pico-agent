@@ -27,7 +27,7 @@
 
 #include "services/ai/tools/tool_router.h"
 
-#include "config/secret.h"
+#include "infrastructure/config/secret.h"
 #include "csilk/csilk.h"
 
 #include <pthread.h>

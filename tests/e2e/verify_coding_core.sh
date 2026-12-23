@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 cache_val() {
@@ -41,8 +41,13 @@ if nm -u "$CSILK_BUILD_DIR/libcsilk-db.a" 2>/dev/null | grep -q 'PQconnectdb'; t
   EXTRA_DB_LIBS+=(-lpq)
 fi
 
-echo "[1/2] Compiling tests/test_codex_parity.c..."
-TEST_BIN="/tmp/pico-test-codex-parity"
+echo "[1/3] Checking CLI help outputs..."
+./build/pico-agent exec --help | grep -q "pico-agent exec"
+./build/pico-agent cli --help | grep -q "pico-agent cli"
+./build/pico-agent --help | grep -q "exec"
+
+echo "[2/3] Compiling tests/unit/test_coding_core.c..."
+TEST_BIN="/tmp/pico-test-coding-core"
 gcc $C_STD_FLAG -Wall -Wextra -D_GNU_SOURCE \
   ${SAN_FLAGS} \
   -I"$ROOT/src" \
@@ -50,7 +55,7 @@ gcc $C_STD_FLAG -Wall -Wextra -D_GNU_SOURCE \
   -I"$CSILK_BUILD_DIR/include" \
   -I"$CSILK_AI_ROOT/packages/ai/include" \
   -I"$CMODEL_ROOT/include" \
-  "$ROOT/tests/test_codex_parity.c" \
+  "$ROOT/tests/unit/test_coding_core.c" \
   $(find "$ROOT/build/CMakeFiles/pico-agent.dir/src" -name '*.o' ! -name 'main.c.o') \
   -L"$CSILK_BUILD_DIR" \
   -L"$CSILK_AI_BUILD_DIR" \
@@ -73,7 +78,8 @@ gcc $C_STD_FLAG -Wall -Wextra -D_GNU_SOURCE \
   -Wl,--allow-shlib-undefined -Wl,-E \
   -o "$TEST_BIN"
 
-echo "[2/2] Running test_codex_parity..."
+echo "[3/3] Running test_coding_core..."
 "$TEST_BIN"
 rm -f "$TEST_BIN"
-echo "Codex parity verification PASSED."
+"$ROOT/tests/e2e/verify_subagent.sh"
+echo "Commit 1 verification PASSED."

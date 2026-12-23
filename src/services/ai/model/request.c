@@ -1,5 +1,5 @@
 #include "services/ai/model/request.h"
-#include "services/ai_tools.h"
+#include "services/ai/ai_tools.h"
 #include <stdlib.h>
 
 csilk_json_t*
