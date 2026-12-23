@@ -43,6 +43,22 @@ tui_on_text_chunk(const char* chunk, void* udata)
     pthread_mutex_lock(&app->state_lock);
     if (!app->has_active_asst || app->active_asst_idx >= app->entry_count ||
         app->entries[app->active_asst_idx].kind != ENTRY_ASSISTANT) {
+        const char* p = chunk;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+            p++;
+        }
+        if (*p == '\0') {
+            pthread_mutex_unlock(&app->state_lock);
+            return;
+        }
+        /* Trim leading blank lines while preserving indent on the first non-blank line */
+        const char* line_start = chunk;
+        for (const char* q = chunk; q < p; q++) {
+            if (*q == '\r' || *q == '\n') {
+                line_start = q + 1;
+            }
+        }
+        chunk = line_start;
         if (app->active_asst_acc.len > 0) {
             sb_append(&app->active_asst_acc, "\n\n");
         }
@@ -101,10 +117,11 @@ tui_on_tool_call(const char* id, const char* name, const char* args_json, void* 
     app->entries[idx].elapsed_ms = -1;
     snprintf(app->active_status_text,
              sizeof(app->active_status_text),
-             "Running %s%s%.60s",
+             "Running %s%s%s",
              display_name,
              summary[0] ? ": " : "",
              summary);
+    tui_utf8_trim_incomplete_tail(app->active_status_text);
     app->dirty = true;
     pthread_mutex_unlock(&app->state_lock);
     tui_wake(app);
@@ -205,7 +222,8 @@ tui_on_plan_update(const char* call_id, const char* plan_json, void* udata)
         }
         if (total > 0) {
             if (active) {
-                snprintf(summary, sizeof(summary), "Plan %zu/%zu · %.80s", done, total, active);
+                snprintf(summary, sizeof(summary), "Plan %zu/%zu · %s", done, total, active);
+                tui_utf8_trim_incomplete_tail(summary);
             } else {
                 snprintf(summary, sizeof(summary), "Plan %zu/%zu", done, total);
             }

@@ -59,6 +59,8 @@ extern size_t utf8_next_char(const char* s, size_t len, size_t pos, int* out_wid
 extern size_t utf8_prev_char(const char* s, size_t pos);
 extern int utf8_display_width(const char* s, size_t len);
 extern int sb_append_clipped(sbuf_t* dst, const char* plain, int max_cols);
+extern int sb_append_clipped_ellipsis(sbuf_t* dst, const char* plain, int max_cols);
+extern void tui_utf8_trim_incomplete_tail(char* buf);
 extern void tui_sanitize_plain(const char* src, size_t len, sbuf_t* out, bool keep_newlines);
 
 /* ── Rendered line list ───────────────────────────────────────────────── */
@@ -375,7 +377,9 @@ extern void tui_fatal_sig_handler(int sig);
 
 /* ── Additional helpers & lines ───────────────────────────────────────── */
 
+extern void vl_push_wrapped_cont(vlines_t* vl, const char* first_prefix, const char* cont_prefix, const char* style, const char* text, int max_cols);
 extern void vl_push_wrapped(vlines_t* vl, const char* prefix, const char* style, const char* text, int max_cols);
+extern void vl_push_wrapped_styled_cont(vlines_t* vl, const char* first_prefix, const char* cont_prefix, const char* prefix_style, const char* styled_text, int max_cols);
 extern void vl_push_wrapped_styled(vlines_t* vl, const char* prefix, const char* prefix_style, const char* styled_text, int max_cols);
 extern bool tui_is_running(tui_app_t* app);
 extern const char* tui_sandbox_backend_label(const tui_app_t* app);

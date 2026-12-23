@@ -32,16 +32,18 @@ vl_free(vlines_t* vl)
 }
 
 void
-vl_push_wrapped(vlines_t*   vl,
-                const char* prefix,
-                const char* style,
-                const char* text,
-                int         max_cols)
+vl_push_wrapped_cont(vlines_t*   vl,
+                     const char* first_prefix,
+                     const char* cont_prefix,
+                     const char* style,
+                     const char* text,
+                     int         max_cols)
 {
     if (max_cols < 12) {
         max_cols = 12;
     }
-    const char* pfx = prefix ? prefix : "";
+    const char* fpfx = first_prefix ? first_prefix : "";
+    const char* cpfx = cont_prefix ? cont_prefix : fpfx;
     const char* sty = style ? style : "";
     const char* raw = text ? text : "";
     sbuf_t      san = {0};
@@ -50,20 +52,26 @@ vl_push_wrapped(vlines_t*   vl,
         tui_sanitize_plain(raw, strlen(raw), &san, true);
         src = san.data ? san.data : "";
     }
-    int pfx_w = utf8_display_width(pfx, strlen(pfx));
-    int avail = max_cols - pfx_w;
-    if (avail < 4) {
-        avail = 4;
+    int fpfx_w = utf8_display_width(fpfx, strlen(fpfx));
+    int cpfx_w = utf8_display_width(cpfx, strlen(cpfx));
+    int favail = max_cols - fpfx_w;
+    int cavail = max_cols - cpfx_w;
+    if (favail < 4) {
+        favail = 4;
+    }
+    if (cavail < 4) {
+        cavail = 4;
     }
 
     if (src[0] == '\0') {
         sbuf_t b = {0};
-        sb_printf(&b, "%s%s%s", sty, pfx, ANSI_RESET);
+        sb_printf(&b, "%s%s%s", sty, fpfx, ANSI_RESET);
         vl_push_owned(vl, b.data ? b.data : strdup(""));
         sb_free(&san);
         return;
     }
 
+    bool        first_line = true;
     const char* p = src;
     while (*p) {
         const char* nl = strchr(p, '\n');
@@ -73,14 +81,18 @@ vl_push_wrapped(vlines_t*   vl,
         }
 
         if (seg_len == 0) {
-            sbuf_t b = {0};
+            const char* pfx = first_line ? fpfx : cpfx;
+            sbuf_t      b = {0};
             sb_printf(&b, "%s%s%s", sty, pfx, ANSI_RESET);
             vl_push_owned(vl, b.data ? b.data : strdup(""));
+            first_line = false;
         } else {
             size_t pos = 0;
             while (pos < seg_len) {
-                size_t start = pos;
-                int    cur_w = 0;
+                const char* pfx = first_line ? fpfx : cpfx;
+                int         avail = first_line ? favail : cavail;
+                size_t      start = pos;
+                int         cur_w = 0;
                 while (pos < seg_len) {
                     int    cw = 0;
                     size_t next = utf8_next_char(p, seg_len, pos, &cw);
@@ -102,6 +114,7 @@ vl_push_wrapped(vlines_t*   vl,
                 sb_append_n(&b, p + start, pos - start);
                 sb_append(&b, ANSI_RESET);
                 vl_push_owned(vl, b.data ? b.data : strdup(""));
+                first_line = false;
             }
         }
         if (!nl) {
@@ -113,38 +126,60 @@ vl_push_wrapped(vlines_t*   vl,
 }
 
 void
-vl_push_wrapped_styled(vlines_t*   vl,
-                       const char* prefix,
-                       const char* prefix_style,
-                       const char* styled_text,
-                       int         max_cols)
+vl_push_wrapped(vlines_t*   vl,
+                const char* prefix,
+                const char* style,
+                const char* text,
+                int         max_cols)
+{
+    vl_push_wrapped_cont(vl, prefix, prefix, style, text, max_cols);
+}
+
+void
+vl_push_wrapped_styled_cont(vlines_t*   vl,
+                            const char* first_prefix,
+                            const char* cont_prefix,
+                            const char* prefix_style,
+                            const char* styled_text,
+                            int         max_cols)
 {
     if (max_cols < 12) {
         max_cols = 12;
     }
-    const char* pfx = prefix ? prefix : "";
+    const char* fpfx = first_prefix ? first_prefix : "";
+    const char* cpfx = cont_prefix ? cont_prefix : fpfx;
     const char* psty = prefix_style ? prefix_style : "";
     const char* src = styled_text ? styled_text : "";
-    int         pfx_w = utf8_display_width(pfx, strlen(pfx));
-    int         avail = max_cols - pfx_w;
-    if (avail < 4) {
-        avail = 4;
+    int         fpfx_w = utf8_display_width(fpfx, strlen(fpfx));
+    int         cpfx_w = utf8_display_width(cpfx, strlen(cpfx));
+    int         favail = max_cols - fpfx_w;
+    int         cavail = max_cols - cpfx_w;
+    if (favail < 4) {
+        favail = 4;
+    }
+    if (cavail < 4) {
+        cavail = 4;
     }
 
     size_t len = strlen(src);
     size_t pos = 0;
     sbuf_t line = {0};
     int    cur_w = 0;
+    int    avail = favail;
+    bool   first_line = true;
     bool   started = false;
-    char   active_sgr[64] = {0};
+    char   active_sgr[96] = {0};
+    size_t active_sgr_len = 0;
 
     while (pos < len) {
         if (!started) {
+            const char* pfx = first_line ? fpfx : cpfx;
+            avail = first_line ? favail : cavail;
             sb_append(&line, psty);
             sb_append(&line, pfx);
             sb_append(&line, ANSI_RESET);
-            if (active_sgr[0]) {
-                sb_append(&line, active_sgr);
+            if (active_sgr_len > 0) {
+                sb_append_n(&line, active_sgr, active_sgr_len);
             }
             started = true;
             cur_w = 0;
@@ -157,11 +192,14 @@ vl_push_wrapped_styled(vlines_t*   vl,
             if (j < len) {
                 size_t slen = j - pos + 1;
                 sb_append_n(&line, src + pos, slen);
-                if (slen == 4 && memcmp(src + pos, "\x1b[0m", 4) == 0) {
+                if ((slen == 4 && memcmp(src + pos, "\x1b[0m", 4) == 0) ||
+                    (slen == 3 && memcmp(src + pos, "\x1b[m", 3) == 0)) {
                     active_sgr[0] = '\0';
-                } else if (slen < sizeof(active_sgr)) {
-                    memcpy(active_sgr, src + pos, slen);
-                    active_sgr[slen] = '\0';
+                    active_sgr_len = 0;
+                } else if (active_sgr_len + slen < sizeof(active_sgr)) {
+                    memcpy(active_sgr + active_sgr_len, src + pos, slen);
+                    active_sgr_len += slen;
+                    active_sgr[active_sgr_len] = '\0';
                 }
                 pos = j + 1;
                 continue;
@@ -177,6 +215,7 @@ vl_push_wrapped_styled(vlines_t*   vl,
             vl_push_owned(vl, line.data ? line.data : strdup(""));
             line = (sbuf_t){0};
             started = false;
+            first_line = false;
             continue;
         }
         sb_append_n(&line, src + pos, next - pos);
@@ -186,8 +225,18 @@ vl_push_wrapped_styled(vlines_t*   vl,
 
     if (!started) {
         sb_append(&line, psty);
-        sb_append(&line, pfx);
+        sb_append(&line, fpfx);
     }
     sb_append(&line, ANSI_RESET);
     vl_push_owned(vl, line.data ? line.data : strdup(""));
+}
+
+void
+vl_push_wrapped_styled(vlines_t*   vl,
+                       const char* prefix,
+                       const char* prefix_style,
+                       const char* styled_text,
+                       int         max_cols)
+{
+    vl_push_wrapped_styled_cont(vl, prefix, prefix, prefix_style, styled_text, max_cols);
 }

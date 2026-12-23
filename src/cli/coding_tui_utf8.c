@@ -117,6 +117,145 @@ sb_append_clipped(sbuf_t* dst, const char* plain, int max_cols)
     return col;
 }
 
+int
+sb_append_clipped_ellipsis(sbuf_t* dst, const char* plain, int max_cols)
+{
+    if (!plain || max_cols <= 0) {
+        return 0;
+    }
+    size_t len = strlen(plain);
+    size_t pos = 0;
+    int    total_w = 0;
+    while (pos < len) {
+        if (plain[pos] == '\n' || plain[pos] == '\r') {
+            break;
+        }
+        if (plain[pos] == '\t') {
+            total_w += 4;
+            pos++;
+            continue;
+        }
+        if ((unsigned char)plain[pos] < 0x20 || (unsigned char)plain[pos] == 0x7f) {
+            pos++;
+            continue;
+        }
+        int    cw = 0;
+        size_t next = utf8_next_char(plain, len, pos, &cw);
+        if (next <= pos) {
+            break;
+        }
+        total_w += cw;
+        pos = next;
+    }
+    if (total_w <= max_cols) {
+        return sb_append_clipped(dst, plain, max_cols);
+    }
+
+    int ell_w = utf8_display_width("…", 3);
+    if (ell_w <= 0) {
+        ell_w = 1;
+    }
+    if (max_cols < ell_w) {
+        return 0;
+    }
+    if (max_cols == ell_w) {
+        sb_append_n(dst, "…", 3);
+        return ell_w;
+    }
+
+    int    budget = max_cols - ell_w;
+    size_t start_dst_len = dst->len;
+    size_t last_ns_len = start_dst_len;
+    int    last_ns_col = 0;
+    bool   saw_ns = false;
+    int    col = 0;
+    pos = 0;
+    while (pos < len) {
+        if (plain[pos] == '\n' || plain[pos] == '\r') {
+            break;
+        }
+        if (plain[pos] == '\t') {
+            int take = (budget - col < 4) ? (budget - col) : 4;
+            if (take <= 0) {
+                break;
+            }
+            for (int k = 0; k < take; k++) {
+                sb_append_n(dst, " ", 1);
+            }
+            col += take;
+            pos++;
+            continue;
+        }
+        if ((unsigned char)plain[pos] < 0x20 || (unsigned char)plain[pos] == 0x7f) {
+            pos++;
+            continue;
+        }
+        int    cw = 0;
+        size_t next = utf8_next_char(plain, len, pos, &cw);
+        if (next <= pos) {
+            break;
+        }
+        if (col + cw > budget) {
+            break;
+        }
+        bool is_sp = (next - pos == 1 && plain[pos] == ' ');
+        sb_append_n(dst, plain + pos, next - pos);
+        col += cw;
+        if (!is_sp) {
+            saw_ns = true;
+            last_ns_len = dst->len;
+            last_ns_col = col;
+        }
+        pos = next;
+    }
+    if (saw_ns && last_ns_len < dst->len) {
+        dst->len = last_ns_len;
+        if (dst->data) {
+            dst->data[dst->len] = '\0';
+        }
+        col = last_ns_col;
+    }
+    sb_append_n(dst, "…", 3);
+    return col + ell_w;
+}
+
+void
+tui_utf8_trim_incomplete_tail(char* buf)
+{
+    if (!buf) {
+        return;
+    }
+    size_t len = strlen(buf);
+    if (len == 0) {
+        return;
+    }
+    size_t i = len;
+    while (i > 0 && ((unsigned char)buf[i - 1] & 0xC0) == 0x80) {
+        i--;
+    }
+    if (i == 0) {
+        buf[0] = '\0';
+        return;
+    }
+    unsigned char lead = (unsigned char)buf[i - 1];
+    size_t        need = 1;
+    if ((lead & 0x80) == 0x00) {
+        need = 1;
+    } else if ((lead & 0xE0) == 0xC0) {
+        need = 2;
+    } else if ((lead & 0xF0) == 0xE0) {
+        need = 3;
+    } else if ((lead & 0xF8) == 0xF0) {
+        need = 4;
+    } else {
+        buf[i - 1] = '\0';
+        return;
+    }
+    if (len - (i - 1) < need) {
+        buf[i - 1] = '\0';
+    }
+}
+
 void
 tui_sanitize_plain(const char* src, size_t len, sbuf_t* out, bool keep_newlines)
 {
