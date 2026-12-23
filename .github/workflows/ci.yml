@@ -14,8 +14,21 @@ permissions:
 
 jobs:
   backend:
+    name: backend (${{ matrix.name }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: release
+            sanitize: OFF
+            asan_options: ""
+            ubsan_options: ""
+          - name: sanitize
+            sanitize: ON
+            asan_options: "detect_leaks=1:abort_on_error=1"
+            ubsan_options: "halt_on_error=1:print_stacktrace=1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -124,6 +137,7 @@ jobs:
         run: |
           cmake -S . -B build \
             -DCMAKE_BUILD_TYPE=Release \
+            -DPICO_SANITIZE="${{ matrix.sanitize }}" \
             -DCSILK_ROOT="$DEPS_ROOT/csilk" \
             -DCSILK_BUILD_DIR="$DEPS_ROOT/csilk/build" \
             -DCSILK_AI_ROOT="$DEPS_ROOT/csilk-ai" \
@@ -133,6 +147,9 @@ jobs:
           cmake --build build --parallel "$(nproc)"
 
       - name: Run test suite
+        env:
+          ASAN_OPTIONS: ${{ matrix.asan_options }}
+          UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
         run: bash tests/verify_tui.sh
 
   web:

@@ -17,6 +17,22 @@
 #define LOCAL_MCP_MAX_TOOL_FILTERS 32
 #define LOCAL_MCP_LLM_TOOL_NAME_MAX 64
 
+/* csilk_json_add_string() 不复制 key，动态栈缓冲需要用对象添加路径让 csilk 复制 key。 */
+static void
+local_mcp_json_add_string_copy(csilk_json_t* obj, const char* key, const char* value)
+{
+    if (!obj || !key) {
+        return;
+    }
+    csilk_json_t* item = csilk_json_string_new(value);
+    if (!item) {
+        return;
+    }
+    if (!csilk_json_add_object(obj, key, item)) {
+        csilk_json_free(item);
+    }
+}
+
 typedef struct {
     char llm_name[LOCAL_MCP_LLM_TOOL_NAME_MAX + 1];
     char server_name[128];
@@ -706,7 +722,7 @@ coding_local_mcp_add_server_ex(const char*        name,
             }
             memcpy(k, env_kvs[i], kl);
             k[kl] = '\0';
-            csilk_json_add_string(env_obj, k, eq + 1);
+            local_mcp_json_add_string_copy(env_obj, k, eq + 1);
         }
         csilk_json_add_object(entry, "env", env_obj);
     }
@@ -734,7 +750,7 @@ coding_local_mcp_add_server_ex(const char*        name,
             while (*val == ' ' || *val == '\t') {
                 val++;
             }
-            csilk_json_add_string(hdr_obj, k, val);
+            local_mcp_json_add_string_copy(hdr_obj, k, val);
         }
         csilk_json_add_object(entry, "headers", hdr_obj);
     }

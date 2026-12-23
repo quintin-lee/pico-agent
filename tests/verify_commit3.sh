@@ -25,6 +25,12 @@ CMODEL_ROOT="${CMODEL_ROOT:-$ROOT/../cmod}"
 CMODEL_BUILD_DIR="${CMODEL_BUILD_DIR:-$(cache_val CMODEL_BUILD_DIR)}"
 CMODEL_BUILD_DIR="${CMODEL_BUILD_DIR:-$CMODEL_ROOT/build/lib}"
 
+PICO_SANITIZE_FLAGS="${PICO_SANITIZE_FLAGS:-$(cache_val PICO_SANITIZE_FLAGS)}"
+SAN_FLAGS=""
+if [[ -n "$PICO_SANITIZE_FLAGS" ]]; then
+  SAN_FLAGS="-fsanitize=$PICO_SANITIZE_FLAGS -fno-omit-frame-pointer -g"
+fi
+
 EXTRA_DB_LIBS=()
 if nm -u "$CSILK_BUILD_DIR/libcsilk-db.a" 2>/dev/null | grep -q 'PQconnectdb'; then
   EXTRA_DB_LIBS+=(-lpq)
@@ -36,6 +42,7 @@ echo "[1/4] Checking runner CLI help..."
 echo "[2/4] Compiling & running tests/test_runner_broker.c..."
 TEST_BIN="/tmp/pico-test-runner-broker"
 gcc -std=c23 -Wall -Wextra -D_GNU_SOURCE \
+  ${SAN_FLAGS} \
   -I"$ROOT/src" \
   -I"$CSILK_ROOT/include" \
   -I"$CSILK_BUILD_DIR/include" \

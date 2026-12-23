@@ -10,6 +10,22 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
+# ── 内存安全检查（ASan / UBSan）────────────────────────────────────────
+# PICO_SANITIZE=ON 展开为 address,undefined；也可传自定义列表（如 "address"）。
+# 解析后的 flags 写入缓存 PICO_SANITIZE_FLAGS，供 tests/verify_*.sh 手工编译测试时复用。
+set(PICO_SANITIZE "OFF" CACHE STRING "Enable sanitizers (ON = address,undefined, custom list, or OFF)")
+string(TOUPPER "${PICO_SANITIZE}" _pico_sanitize_upper)
+if(PICO_SANITIZE AND NOT _pico_sanitize_upper STREQUAL "OFF")
+  if(_pico_sanitize_upper STREQUAL "ON")
+    set(_pico_sanitize_flags "address,undefined")
+  else()
+    set(_pico_sanitize_flags "${PICO_SANITIZE}")
+  endif()
+else()
+  set(_pico_sanitize_flags "")
+endif()
+set(PICO_SANITIZE_FLAGS "${_pico_sanitize_flags}" CACHE STRING "Resolved sanitizer flags" FORCE)
+
 # ── 依赖查找 ────────────────────────────────────────────────────────────
 # 通过自定义 Find 模块以 find_package 方式定位 csilk / csilk-ai / cmod，
 # 路径由缓存变量（CSILK_ROOT / CSILK_BUILD_DIR / CSILK_AI_ROOT /
@@ -34,6 +50,17 @@ target_compile_options(pico-agent PRIVATE
   -fstack-protector-strong -Wformat -Wformat-security
   -D_FORTIFY_SOURCE=2 -D_GNU_SOURCE
 )
+
+if(PICO_SANITIZE_FLAGS)
+  target_compile_options(pico-agent PRIVATE
+    "-fsanitize=${PICO_SANITIZE_FLAGS}"
+    -fno-omit-frame-pointer
+    -g
+  )
+  target_link_options(pico-agent PRIVATE
+    "-fsanitize=${PICO_SANITIZE_FLAGS}"
+  )
+endif()
 
 target_include_directories(pico-agent PRIVATE
   "${CMAKE_SOURCE_DIR}/src"

@@ -334,4 +334,11 @@ On startup, `serve` automatically applies SQLite migrations under `sql/migration
 
 # Runner broker and integration checks
 ./tests/verify_commit3.sh
+
+# Memory safety checks (ASan + UBSan; custom flags also accepted, e.g. PICO_SANITIZE=address)
+PICO_SANITIZE=ON ./scripts/build.sh
+ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+./tests/verify_tui.sh
+# Restore a normal build: PICO_SANITIZE=OFF ./scripts/build.sh
 ```
