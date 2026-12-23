@@ -703,8 +703,8 @@ ai_chat_async_run(csilk_ctx_t* c, void* raw)
             ai_approval_session_cache_init(&approval_cache);
             rctx.approval_cache = &approval_cache;
             has_approval_cache = true;
-            if (rctx.limits.max_iterations <= 10) {
-                rctx.limits.max_iterations = 40;
+            if (rctx.limits.max_iterations <= 0 || rctx.limits.max_iterations == 10) {
+                rctx.limits.max_iterations = AI_CODING_DEFAULT_MAX_TURNS;
             }
         }
         free(rinfo);

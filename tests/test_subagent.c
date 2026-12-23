@@ -42,6 +42,10 @@ typedef struct {
     bool            saw_fork_marker;
     bool            saw_steer_marker;
     bool            saw_nested_call;
+    bool            saw_wrap_notice;
+    bool            saw_wrap_without_tools;
+    bool            saw_wrap_think_disabled;
+    int             wrap_think_only_attempts;
     int             max_msg_count;
 } mock_llm_t;
 
@@ -124,6 +128,37 @@ send_text_completion(int fd, const char* text)
     csilk_json_t* msg = csilk_json_object();
     csilk_json_add_string(msg, "role", "assistant");
     csilk_json_add_string(msg, "content", text ? text : "");
+    csilk_json_add_object(ch, "message", msg);
+    csilk_json_add_string(ch, "finish_reason", "stop");
+    csilk_json_array_append(choices, ch);
+    csilk_json_add_array(root, "choices", choices);
+    csilk_json_t* usage = csilk_json_object();
+    csilk_json_add_int(usage, "prompt_tokens", 12);
+    csilk_json_add_int(usage, "completion_tokens", 8);
+    csilk_json_add_int(usage, "total_tokens", 20);
+    csilk_json_add_object(root, "usage", usage);
+    char* s = csilk_json_serialize(root, NULL);
+    csilk_json_free(root);
+    if (s) {
+        send_chat_json(fd, s);
+        free(s);
+    }
+}
+
+static void
+send_thinking_only_completion(int fd, const char* reasoning)
+{
+    csilk_json_t* root = csilk_json_object();
+    csilk_json_add_string(root, "id", "chatcmpl-mock-think");
+    csilk_json_add_string(root, "object", "chat.completion");
+    csilk_json_add_string(root, "model", "mock-model");
+    csilk_json_t* choices = csilk_json_array();
+    csilk_json_t* ch = csilk_json_object();
+    csilk_json_add_int(ch, "index", 0);
+    csilk_json_t* msg = csilk_json_object();
+    csilk_json_add_string(msg, "role", "assistant");
+    csilk_json_add_string(msg, "content", "");
+    csilk_json_add_string(msg, "reasoning_content", reasoning ? reasoning : "thinking...");
     csilk_json_add_object(ch, "message", msg);
     csilk_json_add_string(ch, "finish_reason", "stop");
     csilk_json_array_append(choices, ch);
@@ -394,6 +429,54 @@ handle_client_conn(void* arg)
     } else if (strstr(all_users, "SCENARIO_HOLD_CONC") != NULL) {
         usleep(350000);
         send_text_completion(cfd, "HOLD_DONE");
+    } else if (strstr(all_users, "BUDGET_WRAP_THINK_ONLY_TEST") != NULL) {
+        bool has_wrap_notice = (strstr(all_users, "[Runtime notice] Execution limit reached") != NULL);
+        if (has_wrap_notice) {
+            const csilk_json_t* ctk = csilk_json_get_object(req, "chat_template_kwargs");
+            const csilk_json_t* et = ctk ? csilk_json_get(ctk, "enable_thinking") : NULL;
+            bool think_disabled = (et && csilk_json_is_bool(et) && !csilk_json_bool_value(et));
+            pthread_mutex_lock(&g_mock.lock);
+            g_mock.saw_wrap_notice = true;
+            if (!tools || csilk_json_array_size(tools) == 0) {
+                g_mock.saw_wrap_without_tools = true;
+            }
+            if (think_disabled) {
+                g_mock.saw_wrap_think_disabled = true;
+            }
+            g_mock.wrap_think_only_attempts++;
+            int attempt = g_mock.wrap_think_only_attempts;
+            pthread_mutex_unlock(&g_mock.lock);
+            if (attempt == 1 && !think_disabled) {
+                send_thinking_only_completion(cfd, "still planning before summarizing");
+            } else if (think_disabled) {
+                send_text_completion(cfd, "BUDGET_WRAP_THINK_RECOVERED");
+            } else {
+                send_text_completion(cfd, "UNEXPECTED_WRAP_STATE");
+            }
+        } else {
+            char cid[32];
+            snprintf(cid, sizeof(cid), "call_bw_t_%d", tool_msg_cnt + 1);
+            char args[64];
+            snprintf(args, sizeof(args), "{\"path\":\".\",\"offset\":%d}", tool_msg_cnt + 1);
+            send_tool_call_completion(cfd, cid, "list_dir", args);
+        }
+    } else if (strstr(all_users, "BUDGET_WRAP_TEST") != NULL) {
+        bool has_wrap_notice = (strstr(all_users, "[Runtime notice] Execution limit reached") != NULL);
+        if (has_wrap_notice) {
+            pthread_mutex_lock(&g_mock.lock);
+            g_mock.saw_wrap_notice = true;
+            if (!tools || csilk_json_array_size(tools) == 0) {
+                g_mock.saw_wrap_without_tools = true;
+            }
+            pthread_mutex_unlock(&g_mock.lock);
+            send_text_completion(cfd, "BUDGET_WRAP_SUMMARY_OK");
+        } else {
+            char cid[32];
+            snprintf(cid, sizeof(cid), "call_bw_%d", tool_msg_cnt + 1);
+            char args[64];
+            snprintf(args, sizeof(args), "{\"path\":\".\",\"offset\":%d}", tool_msg_cnt + 1);
+            send_tool_call_completion(cfd, cid, "list_dir", args);
+        }
     } else {
         send_text_completion(cfd, "MOCK_OK");
     }
@@ -1246,6 +1329,75 @@ main(void)
         assert(strcmp(cfg.subagent_auto_mode, "off") == 0);
         coding_subagent_set_auto_mode(CODING_SUBAGENT_AUTO_BALANCED);
         printf("[PASS] 16. Layered config, override & persistence for subagents.auto_mode\n");
+    }
+
+    /* 17. Budget wrap-up convergence: notice + no tools + thinking-only fallback */
+    {
+        /* Case A: max_iterations=2 exhausted by tool calls -> wrap-up summary succeeds */
+        pthread_mutex_lock(&g_mock.lock);
+        g_mock.saw_wrap_notice = false;
+        g_mock.saw_wrap_without_tools = false;
+        pthread_mutex_unlock(&g_mock.lock);
+
+        ai_runtime_context_t rctx;
+        ai_runtime_context_init(&rctx);
+        rctx.user_id = 1;
+        rctx.enable_coding_tools = true;
+        rctx.disable_stream = true;
+        rctx.limits.max_iterations = 2;
+        snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", ws);
+        snprintf(rctx.provider_id, sizeof(rctx.provider_id), "mock");
+        snprintf(rctx.model_name, sizeof(rctx.model_name), "parent-model");
+        csilk_json_t* u = csilk_json_object();
+        csilk_json_add_string(u, "role", "user");
+        csilk_json_add_string(u, "content", "BUDGET_WRAP_TEST");
+        csilk_json_array_append(rctx.messages, u);
+
+        ai_runtime_result_t rres = ai_runtime_execute_with_callbacks(NULL, &rctx, NULL, NULL, NULL);
+        assert(rres.status.code == AI_RUNTIME_ERR_OK);
+        assert(strcmp(rres.stats.finish_reason, "budget") == 0);
+        assert(rres.final_content != NULL && strstr(rres.final_content, "BUDGET_WRAP_SUMMARY_OK") != NULL);
+        pthread_mutex_lock(&g_mock.lock);
+        assert(g_mock.saw_wrap_notice == true);
+        assert(g_mock.saw_wrap_without_tools == true);
+        pthread_mutex_unlock(&g_mock.lock);
+        free(rres.final_content);
+        ai_runtime_context_free(&rctx);
+
+        /* Case B: first wrap-up returns reasoning_content only -> retries once with enable_thinking=false */
+        pthread_mutex_lock(&g_mock.lock);
+        g_mock.saw_wrap_notice = false;
+        g_mock.saw_wrap_without_tools = false;
+        g_mock.saw_wrap_think_disabled = false;
+        g_mock.wrap_think_only_attempts = 0;
+        pthread_mutex_unlock(&g_mock.lock);
+
+        ai_runtime_context_init(&rctx);
+        rctx.user_id = 1;
+        rctx.enable_coding_tools = true;
+        rctx.disable_stream = true;
+        rctx.limits.max_iterations = 2;
+        snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", ws);
+        snprintf(rctx.provider_id, sizeof(rctx.provider_id), "mock");
+        snprintf(rctx.model_name, sizeof(rctx.model_name), "parent-model");
+        u = csilk_json_object();
+        csilk_json_add_string(u, "role", "user");
+        csilk_json_add_string(u, "content", "BUDGET_WRAP_THINK_ONLY_TEST");
+        csilk_json_array_append(rctx.messages, u);
+
+        rres = ai_runtime_execute_with_callbacks(NULL, &rctx, NULL, NULL, NULL);
+        assert(rres.status.code == AI_RUNTIME_ERR_OK);
+        assert(strcmp(rres.stats.finish_reason, "budget") == 0);
+        assert(rres.final_content != NULL && strstr(rres.final_content, "BUDGET_WRAP_THINK_RECOVERED") != NULL);
+        pthread_mutex_lock(&g_mock.lock);
+        assert(g_mock.saw_wrap_notice == true);
+        assert(g_mock.saw_wrap_without_tools == true);
+        assert(g_mock.saw_wrap_think_disabled == true);
+        assert(g_mock.wrap_think_only_attempts == 2);
+        pthread_mutex_unlock(&g_mock.lock);
+        free(rres.final_content);
+        ai_runtime_context_free(&rctx);
+        printf("[PASS] 17. Budget wrap-up convergence & thinking-only fallback E2E\n");
     }
 
     ai_tool_context_free(ctx);

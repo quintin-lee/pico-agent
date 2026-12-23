@@ -2248,7 +2248,7 @@ tui_turn_worker(void* arg)
     rctx.sandbox_mode = app->sandbox;
     rctx.approval_policy = app->approval;
     rctx.approval_cache = &app->approval_cache;
-    rctx.limits.max_iterations = app->max_turns > 0 ? app->max_turns : 40;
+    rctx.limits.max_iterations = app->max_turns > 0 ? app->max_turns : AI_CODING_DEFAULT_MAX_TURNS;
     rctx.limits.token_budget = 0;
     rctx.limits.tool_budget = rctx.limits.max_iterations * 6 > 120 ? rctx.limits.max_iterations * 6 : 120;
     rctx.cancel_token = &app->turn_cancel;
@@ -2327,6 +2327,15 @@ tui_turn_worker(void* arg)
         sb_clear(&app->last_failed_prompt);
         sb_clear(&app->last_failed_display_prompt);
         app->last_failed_image_count = 0;
+        if (strcmp(rctx.stats.finish_reason, "budget") == 0) {
+            char bmsg[256];
+            snprintf(bmsg,
+                     sizeof(bmsg),
+                     "Turn limit reached (%d/%d). Send 'continue' to keep going, or adjust max_turns (--max-turns N / pico-agent config set max_turns N).",
+                     rctx.stats.iterations_done,
+                     rctx.limits.max_iterations);
+            tui_add_entry_locked(app, ENTRY_SYSTEM, "", bmsg);
+        }
     } else if (!was_cancelled) {
         app->last_turn_failed = true;
         sb_clear(&app->last_failed_prompt);
@@ -2345,8 +2354,17 @@ tui_turn_worker(void* arg)
             app->last_failed_images[ii][PATH_MAX - 1] = '\0';
         }
         app->last_failed_history_len = pre_turn_hist_len;
-        tui_add_entry_locked(
-            app, ENTRY_SYSTEM, "", "Model call failed. Type /retry (or press Alt+R) to retry.");
+        if (strstr(status.detail, "Max turns reached") != NULL ||
+            strstr(status.message, "Max iterations") != NULL) {
+            tui_add_entry_locked(
+                app,
+                ENTRY_SYSTEM,
+                "",
+                "Turn limit reached without a final summary. Send 'continue' or raise max_turns (--max-turns N / pico-agent config set max_turns N).");
+        } else {
+            tui_add_entry_locked(
+                app, ENTRY_SYSTEM, "", "Model call failed. Type /retry (or press Alt+R) to retry.");
+        }
     }
     free(prompt_for_retry);
     int64_t dur_ms = (app->turn_started_ms > 0) ? (tui_monotonic_ms() - app->turn_started_ms) : 0;
@@ -4554,6 +4572,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
                  "Provider/Model:   %s / %s (effort: %s)\n"
                  "Sandbox/Approval: %s / %s (%s, net: %s)\n"
                  "Web search:       %s | Auto-compact: %d%% | Bell: %s | Mouse: %s\n"
+                 "Max turns:        %d\n"
                  "Env policy:       %s | ExecPolicy rules: %zu | History: %s\n"
                  "Verbosity:        %s | Doc budget: %d bytes\n"
                  "Notify hook:      %s\n"
@@ -4569,6 +4588,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
                  app->auto_compact_pct > 0 ? app->auto_compact_pct : 0,
                  app->enable_bell ? "on" : "off",
                  app->mouse_scroll_enabled ? "on" : "off",
+                 app->max_turns > 0 ? app->max_turns : AI_CODING_DEFAULT_MAX_TURNS,
                  ai_env_policy_mode_to_string(ep.mode),
                  rcnt,
                  app->history_disabled ? "none" : "save-all",
@@ -9075,7 +9095,7 @@ pico_tui_run(const pico_tui_options_t* opts)
     snprintf(app.workspace_root, sizeof(app.workspace_root), "%s", opts->workspace_root);
     app.sandbox = opts->sandbox;
     app.approval = opts->approval;
-    app.max_turns = opts->max_turns > 0 ? opts->max_turns : 40;
+    app.max_turns = opts->max_turns > 0 ? opts->max_turns : AI_CODING_DEFAULT_MAX_TURNS;
     app.context_window = opts->context_window;
     app.ephemeral = opts->ephemeral;
     app.extra_writable_dir_count = 0;

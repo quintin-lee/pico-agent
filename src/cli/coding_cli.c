@@ -259,7 +259,7 @@ print_exec_usage(void)
            "  --effort <level>       Reasoning effort: auto | low | medium | high\n"
            "  -p, --profile <name>   Load named profile from config.json\n"
            "  -c <key=value>         Override config setting (repeatable)\n"
-           "  --max-turns <n>        Max agent iterations (default: 40)\n"
+           "  --max-turns <n>        Max agent iterations (default: 100)\n"
            "  --config <path>        Path to ai.json config file\n"
            "  --ephemeral            Do not persist session to disk\n"
            "  -o, --output-last-message <file>\n"
@@ -295,7 +295,7 @@ print_cli_usage(void)
            "  --effort <level>       Reasoning effort: auto | low | medium | high\n"
            "  -p, --profile <name>   Load named profile from config.json\n"
            "  -c <key=value>         Override config setting (repeatable)\n"
-           "  --max-turns <n>        Max agent iterations (default: 40)\n"
+           "  --max-turns <n>        Max agent iterations (default: 100)\n"
            "  --config <path>        Path to ai.json config file\n"
            "  --thinking             Enable reasoning/thinking output\n"
            "  --search               Enable web_search / fetch_webpage tools\n"
@@ -322,7 +322,7 @@ parse_cli_opts(int argc, char** argv, cli_opts_t* opts, bool allow_positional)
     opts->cwd = ".";
     opts->sandbox = AI_SANDBOX_WORKSPACE_WRITE;
     opts->approval = AI_APPROVAL_ON_REQUEST;
-    opts->max_turns = 40;
+    opts->max_turns = AI_CODING_DEFAULT_MAX_TURNS;
 
     for (int i = 0; i < argc; i++) {
         const char* a = argv[i];
@@ -395,7 +395,7 @@ parse_cli_opts(int argc, char** argv, cli_opts_t* opts, bool allow_positional)
             opts->output_schema_path = argv[++i];
         } else if (strcmp(a, "--max-turns") == 0 && i + 1 < argc) {
             int mt = atoi(argv[++i]);
-            if (mt > 0 && mt <= 200) {
+            if (mt > 0 && mt <= AI_CODING_MAX_TURNS_LIMIT) {
                 opts->max_turns = mt;
                 opts->has_max_turns = true;
             }
@@ -1638,7 +1638,7 @@ pico_cli_run_exec(int argc, char** argv)
         opts.cwd = ".";
         opts.sandbox = AI_SANDBOX_WORKSPACE_WRITE;
         opts.approval = AI_APPROVAL_ON_REQUEST;
-        opts.max_turns = 40;
+        opts.max_turns = AI_CODING_DEFAULT_MAX_TURNS;
         const char* pos1 = NULL;
         const char* pos2 = NULL;
         for (int i = 0; i < argc; i++) {
@@ -2760,7 +2760,7 @@ run_resume_or_fork(int argc, char** argv, bool is_fork)
     opts.cwd = ".";
     opts.sandbox = AI_SANDBOX_WORKSPACE_WRITE;
     opts.approval = AI_APPROVAL_ON_REQUEST;
-    opts.max_turns = 40;
+    opts.max_turns = AI_CODING_DEFAULT_MAX_TURNS;
     opts.fork_session = is_fork;
 
     for (int i = 0; i < argc; i++) {
@@ -3326,7 +3326,7 @@ pico_cli_run_review(int argc, char** argv)
             opts.output_last_message = argv[++i];
         } else if (strcmp(a, "--max-turns") == 0 && i + 1 < argc) {
             int mt = atoi(argv[++i]);
-            if (mt > 0 && mt <= 200) {
+            if (mt > 0 && mt <= AI_CODING_MAX_TURNS_LIMIT) {
                 opts.max_turns = mt;
                 opts.has_max_turns = true;
             }
@@ -4030,7 +4030,7 @@ pico_cli_run_config(int argc, char** argv)
                  strcmp(key, "history.persistence") == 0)
             printf("%s\n", cfg.history_disabled ? "none" : "save-all");
         else if (strcmp(key, "notify") == 0) printf("%s\n", cfg.notify_cmd);
-        else if (strcmp(key, "max_turns") == 0) printf("%d\n", cfg.max_turns > 0 ? cfg.max_turns : 40);
+        else if (strcmp(key, "max_turns") == 0) printf("%d\n", cfg.max_turns > 0 ? cfg.max_turns : AI_CODING_DEFAULT_MAX_TURNS);
         else if (strcmp(key, "context_window") == 0) printf("%d\n", cfg.context_window > 0 ? cfg.context_window : 128000);
         else if (strcmp(key, "auto_compact_pct") == 0) printf("%d\n", cfg.auto_compact_pct == 0 ? 80 : (cfg.auto_compact_pct < 0 ? 0 : cfg.auto_compact_pct));
         else if (strcmp(key, "env_policy") == 0 || strcmp(key, "shell_environment_policy") == 0) printf("%s\n", ai_env_policy_mode_to_string(cfg.env_policy.mode));
@@ -4373,7 +4373,7 @@ pico_cli_run_config(int argc, char** argv)
                               cfg.history_disabled ? "none" : "save-all");
         csilk_json_add_string(o, "notify", cfg.notify_cmd);
         csilk_json_add_string(o, "env_policy", ai_env_policy_mode_to_string(cfg.env_policy.mode));
-        csilk_json_add_int(o, "max_turns", cfg.max_turns > 0 ? cfg.max_turns : 40);
+        csilk_json_add_int(o, "max_turns", cfg.max_turns > 0 ? cfg.max_turns : AI_CODING_DEFAULT_MAX_TURNS);
         csilk_json_add_int(o, "context_window", cfg.context_window > 0 ? cfg.context_window : 128000);
         csilk_json_add_int(o, "exec_policy_rules", (int64_t)cfg.exec_rule_count);
         csilk_json_add_string(o, "trust_level", cfg.workspace_trust_level[0] ? cfg.workspace_trust_level : "unset");
@@ -4410,7 +4410,7 @@ pico_cli_run_config(int argc, char** argv)
     printf("  history:           %s\n", cfg.history_disabled ? "none" : "save-all");
     printf("  notify:            %s\n", cfg.notify_cmd[0] ? cfg.notify_cmd : "(none)");
     printf("  env_policy:        %s\n", ai_env_policy_mode_to_string(cfg.env_policy.mode));
-    printf("  max_turns:         %d\n", cfg.max_turns > 0 ? cfg.max_turns : 40);
+    printf("  max_turns:         %d\n", cfg.max_turns > 0 ? cfg.max_turns : AI_CODING_DEFAULT_MAX_TURNS);
     printf("  context_window:    %d\n", cfg.context_window > 0 ? cfg.context_window : 128000);
     printf("  exec_policy_rules: %zu\n", cfg.exec_rule_count);
     printf("  trust_level:       %s\n", cfg.workspace_trust_level[0] ? cfg.workspace_trust_level : "unset");

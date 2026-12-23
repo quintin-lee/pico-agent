@@ -596,7 +596,7 @@ handle_tools_call(const mcp_srv_opts_t* opts,
     rctx.sandbox_mode = eff_sb;
     rctx.approval_policy = eff_ap;
     rctx.disable_stream = true;
-    rctx.limits.max_iterations = cfg.max_turns > 0 ? cfg.max_turns : 40;
+    rctx.limits.max_iterations = cfg.max_turns > 0 ? cfg.max_turns : AI_CODING_DEFAULT_MAX_TURNS;
     rctx.limits.tool_budget = rctx.limits.max_iterations * 6 > 120 ? rctx.limits.max_iterations * 6 : 120;
     if (eff_prov && eff_prov[0]) {
         snprintf(rctx.provider_id, sizeof(rctx.provider_id), "%s", eff_prov);

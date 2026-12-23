@@ -3342,9 +3342,9 @@ ai_tool_coding_register_all(void)
         csilk_json_t* s = ai_schema_create_object();
         ai_schema_add_prop(s, "path", "string", "File path relative to workspace root");
         ai_schema_add_prop(s, "start_line", "integer", "1-based start line (default 1)");
-        ai_schema_add_prop(s, "end_line", "integer", "1-based inclusive end line (optional)");
+        ai_schema_add_prop(s, "end_line", "integer", "1-based inclusive end line (optional; default reads 400 lines, up to 2000 lines per call)");
         ai_schema_add_prop(s, "offset", "integer", "Alias for start_line (1-based line offset)");
-        ai_schema_add_prop(s, "limit", "integer", "Optional maximum number of lines to read from start_line/offset");
+        ai_schema_add_prop(s, "limit", "integer", "Optional maximum number of lines to read from start_line/offset (default 400, max 2000)");
         static const char* const k_read_modes[] = {"slice", "indentation"};
         ai_schema_add_prop_enum(s, "mode", "Read mode: 'slice' (default) or 'indentation' block extraction", k_read_modes, 2);
         {
@@ -3360,7 +3360,7 @@ ai_tool_coding_register_all(void)
         ai_schema_add_required(s, "path");
         ai_tool_t t = {
             .name = "read_file",
-            .description = "Read a text file in the workspace with 1-based line numbers.",
+            .description = "Read a text file in the workspace with 1-based line numbers (default 400 lines, max 2000 lines per call). For large files, prefer search_files to locate symbols or batch parallel read_file calls.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,

@@ -13,6 +13,7 @@
 #include "services/ai/memory/summary.h"
 #include "services/ai/policy/policy.h"
 #include "services/ai/coding/coding_compact.h"
+#include "services/ai/coding/coding_types.h"
 #include "services/ai/tools/dispatcher.h"
 #include "services/ai/tools/registry.h"
 #include "services/ai/tools/mcp/mcp_bridge.h"
@@ -44,6 +45,7 @@ loop_effective_max_tokens(bool is_openai_driver, int requested_max_tokens)
 }
 
 static int loop_retry_max_attempts(void);
+static bool loop_append_user_notice(csilk_ai_message_t** msgs_ptr, size_t* mc_ptr, const char* text);
 static int loop_chat_with_retry(csilk_ai_t*                   ai_inst,
                                 csilk_ai_chat_request_t*      req,
                                 csilk_ai_chat_response_t*     out_res,
@@ -60,14 +62,16 @@ static int loop_chat_with_retry(csilk_ai_t*                   ai_inst,
 bool
 loop_execute_budget_wrap(csilk_db_pool_t*              pool,
                          ai_runtime_context_t*         ctx,
+                         const loop_exec_env_t*        env,
                          csilk_ai_t*                   ai_inst,
                          const char*                   model,
                          bool                          is_openai_driver,
-                         csilk_ai_message_t*           msgs,
-                         size_t                        mc,
+                         csilk_ai_message_t**          msgs_pptr,
+                         size_t*                       mc_ptr,
                          int                           http_timeout_ms,
                          double                        eff_price_in,
                          double                        eff_price_out,
+                         const char*                   limit_reason,
                          loop_stream_bridge_t*         bridge,
                          csilk_json_t*                 tc_record,
                          const ai_runtime_callbacks_t* cbs,
@@ -75,17 +79,31 @@ loop_execute_budget_wrap(csilk_db_pool_t*              pool,
                          ai_runtime_status_t*          status)
 {
     /* 取消已置位时跳过收敛调用，避免在已取消状态下仍发起额外模型请求 */
-    if (ctx->cancel_token && *(ctx->cancel_token)) {
+    if (!msgs_pptr || !mc_ptr || (ctx->cancel_token && *(ctx->cancel_token))) {
         return false;
     }
     if (bridge->accumulated) {
         bridge->accumulated[0] = '\0';
         bridge->accumulated_len = 0;
     }
+    if (bridge->thinking_accumulated) {
+        bridge->thinking_accumulated[0] = '\0';
+        bridge->thinking_accumulated_len = 0;
+    }
+    char wrap_notice[768];
+    snprintf(wrap_notice,
+             sizeof(wrap_notice),
+             "[Runtime notice] Execution limit reached (%s). Tools are now disabled for this final "
+             "response. Do NOT attempt any tool calls. Concisely summarize: (1) what you have "
+             "inspected or completed so far, (2) what remains unfinished, and (3) concrete next "
+             "steps so the user can continue.",
+             (limit_reason && limit_reason[0]) ? limit_reason : "execution budget reached");
+    (void)loop_append_user_notice(msgs_pptr, mc_ptr, wrap_notice);
+
     csilk_ai_chat_request_t wrap_req = {
         .model = model,
-        .messages = msgs,
-        .message_count = mc,
+        .messages = *msgs_pptr,
+        .message_count = *mc_ptr,
         .temperature = ctx->temperature,
         .top_p = ctx->top_p,
         .max_tokens = loop_effective_max_tokens(is_openai_driver, ctx->max_tokens),
@@ -95,7 +113,7 @@ loop_execute_budget_wrap(csilk_db_pool_t*              pool,
         .user_data = bridge,
         .tools = NULL,
         .tool_count = 0,
-        .tool_choice = "none",
+        .tool_choice = NULL,
         .reasoning_effort = ctx->reasoning_effort[0] ? ctx->reasoning_effort : NULL,
         .has_enable_thinking = ctx->has_enable_thinking,
         .enable_thinking = ctx->enable_thinking,
@@ -110,13 +128,13 @@ loop_execute_budget_wrap(csilk_db_pool_t*              pool,
                                        &wrap_req,
                                        &wrap_res,
                                        ctx,
-                                       NULL,
+                                       env,
                                        bridge,
                                        cbs,
                                        user_data,
-                                       NULL,
-                                       NULL,
-                                       false,
+                                       msgs_pptr,
+                                       mc_ptr,
+                                       true,
                                        wrap_max_retries);
     double                   wrap_cost = 0.0;
     mf_ai_rule_calculate_token_cost(wrap_res.prompt_tokens,
@@ -126,8 +144,52 @@ loop_execute_budget_wrap(csilk_db_pool_t*              pool,
                                     &wrap_cost);
     ai_runtime_limits_record_tokens(
         &ctx->stats, wrap_res.prompt_tokens, wrap_res.completion_tokens, wrap_cost);
-    const char* wrap_text = wrap_res.content ? wrap_res.content : bridge->accumulated;
-    bool        success = false;
+    const char* wrap_text =
+        (wrap_res.content && wrap_res.content[0]) ? wrap_res.content : bridge->accumulated;
+
+    /* 思考模型在收敛调用时可能仅输出 reasoning_content 而无正文；关闭 thinking 重试一次 */
+    if (wrap_rc == 0 && (!wrap_text || !wrap_text[0]) &&
+        !(ctx->cancel_token && *(ctx->cancel_token))) {
+        csilk_ai_chat_response_free(&wrap_res);
+        memset(&wrap_res, 0, sizeof(wrap_res));
+        if (bridge->accumulated) {
+            bridge->accumulated[0] = '\0';
+            bridge->accumulated_len = 0;
+        }
+        if (bridge->thinking_accumulated) {
+            bridge->thinking_accumulated[0] = '\0';
+            bridge->thinking_accumulated_len = 0;
+        }
+        wrap_req.messages = *msgs_pptr;
+        wrap_req.message_count = *mc_ptr;
+        wrap_req.has_enable_thinking = true;
+        wrap_req.enable_thinking = false;
+        wrap_req.reasoning_effort = NULL;
+        wrap_rc = loop_chat_with_retry(ai_inst,
+                                       &wrap_req,
+                                       &wrap_res,
+                                       ctx,
+                                       env,
+                                       bridge,
+                                       cbs,
+                                       user_data,
+                                       msgs_pptr,
+                                       mc_ptr,
+                                       true,
+                                       1);
+        double retry_cost = 0.0;
+        mf_ai_rule_calculate_token_cost(wrap_res.prompt_tokens,
+                                        wrap_res.completion_tokens,
+                                        eff_price_in,
+                                        eff_price_out,
+                                        &retry_cost);
+        ai_runtime_limits_record_tokens(
+            &ctx->stats, wrap_res.prompt_tokens, wrap_res.completion_tokens, retry_cost);
+        wrap_text =
+            (wrap_res.content && wrap_res.content[0]) ? wrap_res.content : bridge->accumulated;
+    }
+
+    bool success = false;
     if (wrap_rc == 0 && wrap_text && wrap_text[0]) {
         if (!wrap_req.stream && cbs && cbs->on_text_chunk) {
             cbs->on_text_chunk(wrap_text, user_data);
@@ -691,8 +753,9 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
 
     int max_turns = (ctx->limits.max_iterations > 0) ? ctx->limits.max_iterations : 10;
     if (ctx->enable_coding_tools) {
-        if (max_turns <= 10) {
-            max_turns = 40;
+        if (ctx->limits.max_iterations <= 0 || ctx->limits.max_iterations == 10) {
+            max_turns = AI_CODING_DEFAULT_MAX_TURNS;
+            ctx->limits.max_iterations = max_turns;
         }
         if (ctx->limits.token_budget == 32768) {
             ctx->limits.token_budget = 0;
@@ -737,6 +800,10 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
         if (bridge.accumulated) {
             bridge.accumulated[0] = '\0';
             bridge.accumulated_len = 0;
+        }
+        if (bridge.thinking_accumulated) {
+            bridge.thinking_accumulated[0] = '\0';
+            bridge.thinking_accumulated_len = 0;
         }
 
         /* B. 构建大模型调用请求 */
@@ -819,8 +886,9 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
 
         /* C. 模型输出最终文本（无后续工具调用） */
         if (ai_res.tool_call_count == 0) {
-            const char* final_text =
-                ai_res.content ? ai_res.content : (bridge.accumulated ? bridge.accumulated : "");
+            const char* final_text = (ai_res.content && ai_res.content[0])
+                                         ? ai_res.content
+                                         : (bridge.accumulated ? bridge.accumulated : "");
             const char* final_thinking =
                 (bridge.thinking_accumulated && bridge.thinking_accumulated[0])
                     ? bridge.thinking_accumulated
@@ -949,10 +1017,16 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
     }
 
     if (!got_text && status.code == AI_RUNTIME_ERR_OK) {
+        char max_detail[256];
+        snprintf(max_detail,
+                 sizeof(max_detail),
+                 "Max turns reached (%d/%d) — reply 'continue' or raise max_turns (--max-turns N / pico-agent config set max_turns N)",
+                 ctx->stats.iterations_done,
+                 max_turns);
         ai_runtime_status_set(&status,
                               AI_RUNTIME_ERR_TIMEOUT,
                               "Execution finished without final text response",
-                              "Max turns reached");
+                              max_detail);
     }
 
     /* 预算/轮数耗尽 → 追加一次无工具收敛调用 */
@@ -962,14 +1036,16 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
         !(ctx->cancel_token && *(ctx->cancel_token))) {
         if (loop_execute_budget_wrap(pool,
                                      ctx,
+                                     &env,
                                      env.ai_inst,
                                      env.model,
                                      env.is_openai_driver,
-                                     env.msgs,
-                                     env.mc,
+                                     &env.msgs,
+                                     &env.mc,
                                      env.http_timeout_ms,
                                      env.eff_price_in,
                                      env.eff_price_out,
+                                     status.detail[0] ? status.detail : status.message,
                                      &bridge,
                                      tc_record,
                                      cbs,

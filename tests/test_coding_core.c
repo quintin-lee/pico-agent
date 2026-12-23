@@ -487,6 +487,10 @@ main(void)
     assert(pico_coding_config_apply_override(&ccfg, "model=override-model") == 0);
     assert(pico_coding_config_apply_override(&ccfg, "effort=high") == 0);
     assert(pico_coding_config_apply_override(&ccfg, "thinking=true") == 0);
+    assert(pico_coding_config_apply_override(&ccfg, "max_turns=500") == 0);
+    assert(ccfg.max_turns == 500);
+    assert(pico_coding_config_apply_override(&ccfg, "max_turns=1001") != 0);
+    assert(pico_coding_config_apply_override(&ccfg, "max_turns=0") != 0);
     assert(strcmp(ccfg.model, "override-model") == 0);
     assert(strcmp(ccfg.reasoning_effort, "high") == 0);
     assert(ccfg.has_thinking && ccfg.enable_thinking);

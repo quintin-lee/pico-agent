@@ -292,7 +292,7 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
     const csilk_json_t* mt = csilk_json_get(obj, "max_turns");
     if (mt && csilk_json_is_number(mt)) {
         int v = (int)csilk_json_as_int64(mt, 0);
-        if (v > 0 && v <= 200) {
+        if (v > 0 && v <= AI_CODING_MAX_TURNS_LIMIT) {
             cfg->max_turns = v;
         }
     }
@@ -1712,7 +1712,7 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
     }
     if (strcmp(key, "max_turns") == 0) {
         int v = atoi(val);
-        if (v <= 0 || v > 200) {
+        if (v <= 0 || v > AI_CODING_MAX_TURNS_LIMIT) {
             return -1;
         }
         cfg->max_turns = v;

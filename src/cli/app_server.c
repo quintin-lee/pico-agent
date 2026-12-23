@@ -646,6 +646,7 @@ turn_worker_thread(void* arg)
              srv->coding_cfg.has_subagent_auto_mode ? srv->coding_cfg.subagent_auto_mode : "auto");
     int    cfg_cw = srv->coding_cfg.context_window;
     int    cfg_ac_pct = srv->coding_cfg.auto_compact_pct;
+    int    cfg_max_turns = srv->coding_cfg.max_turns;
     int    last_pt = srv->last_prompt_tokens;
     char   plan_copy[4096];
     char   touched_copy[2048];
@@ -725,7 +726,9 @@ turn_worker_thread(void* arg)
     rctx.sandbox_mode = job->sandbox;
     rctx.approval_policy = job->approval;
     rctx.approval_cache = &srv->approval_cache;
-    rctx.limits.max_iterations = 40;
+    rctx.limits.max_iterations = cfg_max_turns > 0 ? cfg_max_turns : AI_CODING_DEFAULT_MAX_TURNS;
+    rctx.limits.token_budget = 0;
+    rctx.limits.tool_budget = rctx.limits.max_iterations * 6 > 120 ? rctx.limits.max_iterations * 6 : 120;
     rctx.cancel_token = &srv->turn_cancel;
     if (job->provider[0]) {
         snprintf(rctx.provider_id, sizeof(rctx.provider_id), "%s", job->provider);
