@@ -434,6 +434,7 @@ extern bool is_exact_slash_cmd(const char* line);
 extern void tui_request_cancel_active(tui_app_t* app, bool add_notice);
 extern void tui_handle_slash(tui_app_t* app, const char* line);
 extern bool tui_handle_slash_ops(tui_app_t* app, const char* line);
+extern bool tui_handle_slash_runtime(tui_app_t* app, const char* line);
 extern void tui_submit_input(tui_app_t* app);
 
 /* ── Rendering ────────────────────────────────────────────────────────── */
@@ -442,6 +443,16 @@ extern void tui_render_banner_card(vlines_t* vl, const tui_app_t* app, int max_c
 extern void tui_render_diff_lines(vlines_t* vl, const char* title, const char* diff, int max_cols, bool expand);
 extern void tui_render_plan_lines(vlines_t* vl, const char* plan_json, int max_cols);
 extern void tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols);
+extern void tui_render_build_overlay_lines_locked(tui_app_t*  app,
+                                                  vlines_t*   ap_lines,
+                                                  int         cols,
+                                                  const char* accent,
+                                                  int*        out_ap_fb_cursor_col);
+extern void tui_render_build_transcript_lines_locked(tui_app_t* app,
+                                                     vlines_t*  vl,
+                                                     int        cols,
+                                                     bool       show_think,
+                                                     bool       expand);
 extern void tui_render_frame(tui_app_t* app);
 
 /* ── Input events, editing & dispatch ─────────────────────────────────── */
