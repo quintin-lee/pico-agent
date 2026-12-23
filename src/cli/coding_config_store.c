@@ -1,4 +1,5 @@
 #include "cli/coding_config_priv.h"
+#include "services/ai/coding/coding_worktree.h"
 #include "services/ai/coding/coding_sandbox.h"
 
 #include <ctype.h>
@@ -57,6 +58,46 @@ pico_cfg_lookup_trust_in_doc(const csilk_json_t* doc, const char* ws_canon)
     return NULL;
 }
 
+static const char*
+lookup_trust_across_sources(const char* ws_canon)
+{
+    const char* level = NULL;
+    char        pico_home[PATH_MAX];
+    if (pico_cfg_get_pico_home(pico_home, sizeof(pico_home))) {
+        char path[PATH_MAX];
+        if (snprintf(path, sizeof(path), "%s/config.json", pico_home) < (int)sizeof(path)) {
+            csilk_json_t* doc = pico_cfg_read_json_file(path);
+            const char*   tl = pico_cfg_lookup_trust_in_doc(doc, ws_canon);
+            if (tl) {
+                level = tl;
+            }
+            csilk_json_free(doc);
+        }
+        if (!level && snprintf(path, sizeof(path), "%s/config.toml", pico_home) < (int)sizeof(path)) {
+            csilk_json_t* doc = pico_coding_toml_parse_file(path);
+            const char*   tl = pico_cfg_lookup_trust_in_doc(doc, ws_canon);
+            if (tl) {
+                level = tl;
+            }
+            csilk_json_free(doc);
+        }
+    }
+    if (!level && !getenv("PICO_AGENT_HOME")) {
+        const char* home = getenv("HOME");
+        char        path[PATH_MAX];
+        if (home && home[0] &&
+            snprintf(path, sizeof(path), "%s/.codex/config.toml", home) < (int)sizeof(path)) {
+            csilk_json_t* doc = pico_coding_toml_parse_file(path);
+            const char*   tl = pico_cfg_lookup_trust_in_doc(doc, ws_canon);
+            if (tl) {
+                level = tl;
+            }
+            csilk_json_free(doc);
+        }
+    }
+    return level;
+}
+
 const char*
 pico_coding_config_get_trust(const char* workspace_root, char* out_buf, size_t cap)
 {
@@ -69,39 +110,16 @@ pico_coding_config_get_trust(const char* workspace_root, char* out_buf, size_t c
     }
     char ws_canon[PATH_MAX];
     pico_cfg_canonicalize_ws(workspace_root, ws_canon, sizeof(ws_canon));
-    char pico_home[PATH_MAX];
-    if (pico_cfg_get_pico_home(pico_home, sizeof(pico_home))) {
-        char path[PATH_MAX];
-        if (snprintf(path, sizeof(path), "%s/config.json", pico_home) < (int)sizeof(path)) {
-            csilk_json_t* doc = pico_cfg_read_json_file(path);
-            const char*   tl = pico_cfg_lookup_trust_in_doc(doc, ws_canon);
-            if (tl) {
-                level = tl;
-            }
-            csilk_json_free(doc);
-        }
-        if (strcmp(level, "unset") == 0 &&
-            snprintf(path, sizeof(path), "%s/config.toml", pico_home) < (int)sizeof(path)) {
-            csilk_json_t* doc = pico_coding_toml_parse_file(path);
-            const char*   tl = pico_cfg_lookup_trust_in_doc(doc, ws_canon);
-            if (tl) {
-                level = tl;
-            }
-            csilk_json_free(doc);
+    const char* tl = lookup_trust_across_sources(ws_canon);
+    if (!tl) {
+        /* 仅当 worktree 本身未显式配置且通过双向 gitdir 校验时，安全继承主仓库信任状态 */
+        char main_repo[PATH_MAX];
+        if (coding_worktree_resolve_verified_main_repo(ws_canon, main_repo, sizeof(main_repo))) {
+            tl = lookup_trust_across_sources(main_repo);
         }
     }
-    if (strcmp(level, "unset") == 0 && !getenv("PICO_AGENT_HOME")) {
-        const char* home = getenv("HOME");
-        char path[PATH_MAX];
-        if (home && home[0] &&
-            snprintf(path, sizeof(path), "%s/.codex/config.toml", home) < (int)sizeof(path)) {
-            csilk_json_t* doc = pico_coding_toml_parse_file(path);
-            const char*   tl = pico_cfg_lookup_trust_in_doc(doc, ws_canon);
-            if (tl) {
-                level = tl;
-            }
-            csilk_json_free(doc);
-        }
+    if (tl) {
+        level = tl;
     }
     if (out_buf && cap > 0) {
         snprintf(out_buf, cap, "%s", level);
@@ -484,7 +502,7 @@ pico_coding_config_set_feature(const char* name,
     if (strcmp(name, "web_search") != 0 && strcmp(name, "hooks") != 0 &&
         strcmp(name, "mcp_pool") != 0 && strcmp(name, "auto_compact") != 0 &&
         strcmp(name, "bell") != 0 && strcmp(name, "thinking") != 0 &&
-        strcmp(name, "subagents") != 0) {
+        strcmp(name, "subagents") != 0 && strcmp(name, "memories") != 0) {
         if (err_buf && err_cap > 0) {
             snprintf(err_buf, err_cap, "unknown feature: %s", name);
         }

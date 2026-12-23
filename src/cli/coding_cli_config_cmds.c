@@ -824,7 +824,7 @@ pico_cli_run_features(int argc, char** argv)
                    "  pico-agent features [list] [-C <dir>] [--json]\n"
                    "  pico-agent features enable <name> [--workspace -C <dir>]\n"
                    "  pico-agent features disable <name> [--workspace -C <dir>]\n"
-                   "Features: web_search, hooks, mcp_pool, auto_compact, bell, thinking, subagents\n");
+                   "Features: web_search, hooks, mcp_pool, auto_compact, bell, thinking, subagents, memories\n");
             return 0;
         } else if ((strcmp(a, "-C") == 0 || strcmp(a, "--cwd") == 0) && i + 1 < argc) {
             cwd = argv[++i];

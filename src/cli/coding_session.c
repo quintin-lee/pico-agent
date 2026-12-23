@@ -386,6 +386,27 @@ pico_cli_session_save(const pico_cli_session_meta_t* meta, const csilk_json_t* h
     csilk_json_add_number(root, "updated_at_ms", (double)ts_ms);
     csilk_json_add_number(root, "message_count", (double)msg_count);
     csilk_json_add_number(root, "total_tokens", (double)meta->total_tokens);
+    if (meta->prompt_tokens > 0) {
+        csilk_json_add_number(root, "prompt_tokens", (double)meta->prompt_tokens);
+    }
+    if (meta->completion_tokens > 0) {
+        csilk_json_add_number(root, "completion_tokens", (double)meta->completion_tokens);
+    }
+    if (meta->cached_tokens > 0) {
+        csilk_json_add_number(root, "cached_tokens", (double)meta->cached_tokens);
+    }
+    if (meta->reasoning_tokens > 0) {
+        csilk_json_add_number(root, "reasoning_tokens", (double)meta->reasoning_tokens);
+    }
+    if (meta->last_response_id[0]) {
+        csilk_json_add_string(root, "last_response_id", meta->last_response_id);
+    }
+    if (meta->worktree_base_repo[0]) {
+        csilk_json_add_string(root, "worktree_base_repo", meta->worktree_base_repo);
+    }
+    if (meta->worktree_name[0]) {
+        csilk_json_add_string(root, "worktree_name", meta->worktree_name);
+    }
     csilk_json_add_number(root, "compact_count", (double)meta->compact_count);
     csilk_json_add_number(root, "last_prompt_tokens", (double)meta->last_prompt_tokens);
     csilk_json_add_number(root, "total_cost", meta->total_cost);
@@ -505,6 +526,15 @@ parse_session_meta(const csilk_json_t* root, pico_cli_session_meta_t* out_meta)
     if ((s = csilk_json_get_string(root, "forked_from")) != NULL) {
         snprintf(out_meta->forked_from, sizeof(out_meta->forked_from), "%s", s);
     }
+    if ((s = csilk_json_get_string(root, "worktree_base_repo")) != NULL) {
+        snprintf(out_meta->worktree_base_repo, sizeof(out_meta->worktree_base_repo), "%s", s);
+    }
+    if ((s = csilk_json_get_string(root, "worktree_name")) != NULL) {
+        snprintf(out_meta->worktree_name, sizeof(out_meta->worktree_name), "%s", s);
+    }
+    if ((s = csilk_json_get_string(root, "last_response_id")) != NULL) {
+        snprintf(out_meta->last_response_id, sizeof(out_meta->last_response_id), "%s", s);
+    }
     s = csilk_json_get_string(root, "sandbox");
     out_meta->sandbox = s ? ai_sandbox_mode_from_string(s) : AI_SANDBOX_WORKSPACE_WRITE;
     s = csilk_json_get_string(root, "approval");
@@ -517,6 +547,10 @@ parse_session_meta(const csilk_json_t* root, pico_cli_session_meta_t* out_meta)
     }
     out_meta->message_count = (int)db_get_int(root, "message_count");
     out_meta->total_tokens = (int)db_get_int(root, "total_tokens");
+    out_meta->prompt_tokens = (int)db_get_int(root, "prompt_tokens");
+    out_meta->completion_tokens = (int)db_get_int(root, "completion_tokens");
+    out_meta->cached_tokens = (int)db_get_int(root, "cached_tokens");
+    out_meta->reasoning_tokens = (int)db_get_int(root, "reasoning_tokens");
     out_meta->compact_count = (int)db_get_int(root, "compact_count");
     out_meta->last_prompt_tokens = (int)db_get_int(root, "last_prompt_tokens");
     csilk_json_t* cost_v = csilk_json_get(root, "total_cost");

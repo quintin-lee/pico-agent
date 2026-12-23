@@ -364,6 +364,11 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
             cfg->subagents_enabled = on;
             return 0;
         }
+        if (strcmp(fn, "memories") == 0) {
+            cfg->has_memories_enabled = true;
+            cfg->memories_enabled = on;
+            return 0;
+        }
         if (strcmp(fn, "auto_compact") == 0) {
             cfg->auto_compact_pct = on ? 80 : -1;
             return 0;
@@ -379,6 +384,27 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
             return 0;
         }
         return -1;
+    }
+    if (strcmp(key, "memories.max_bytes") == 0) {
+        int mb = atoi(val);
+        if (mb >= 512 && mb <= 32768) {
+            cfg->memories_max_bytes = mb;
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "otel.exporter") == 0) {
+        snprintf(cfg->otel_exporter, sizeof(cfg->otel_exporter), "%s", val);
+        return 0;
+    }
+    if (strcmp(key, "otel.endpoint") == 0) {
+        snprintf(cfg->otel_endpoint, sizeof(cfg->otel_endpoint), "%s", val);
+        return 0;
+    }
+    if (strcmp(key, "otel.log_user_prompt") == 0) {
+        cfg->otel_log_user_prompt =
+            (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0);
+        return 0;
     }
     return -1;
 }

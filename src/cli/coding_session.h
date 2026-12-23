@@ -27,6 +27,8 @@ typedef struct {
     char                 git_branch[128];
     char                 git_commit[48];
     char                 forked_from[64];
+    char                 worktree_base_repo[PATH_MAX];
+    char                 worktree_name[128];
     ai_sandbox_mode_t    sandbox;
     ai_approval_policy_t approval;
     int64_t              created_at;
@@ -34,9 +36,14 @@ typedef struct {
     int64_t              updated_at_ms;
     int                  message_count;
     int                  total_tokens;
+    int                  prompt_tokens;
+    int                  completion_tokens;
+    int                  cached_tokens;
+    int                  reasoning_tokens;
     int                  compact_count;
     int                  last_prompt_tokens;
     double               total_cost;
+    char                 last_response_id[128];
 } pico_cli_session_meta_t;
 
 void pico_cli_session_generate_id(char* out, size_t cap);

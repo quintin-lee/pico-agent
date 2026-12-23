@@ -1,4 +1,5 @@
 #include "cli/coding_config_priv.h"
+#include "services/ai/coding/coding_worktree.h"
 #include "services/ai/coding/coding_sandbox.h"
 
 #include <ctype.h>
@@ -825,6 +826,7 @@ apply_json_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restri
             add_or_replace_rule(cfg, pfx, parsed_act, just);
         }
     }
+    pico_cfg_apply_extra_layer(obj, cfg, restricted);
 }
 
 void
@@ -898,6 +900,14 @@ pico_coding_config_load(const char*           workspace_root,
         const char*         tl = NULL;
         for (int ti = 0; ti < 3 && !tl; ti++) {
             tl = pico_cfg_lookup_trust_in_doc(trust_docs[ti], ws_canon);
+        }
+        if (!tl) {
+            char main_repo[PATH_MAX];
+            if (coding_worktree_resolve_verified_main_repo(ws_canon, main_repo, sizeof(main_repo))) {
+                for (int ti = 0; ti < 3 && !tl; ti++) {
+                    tl = pico_cfg_lookup_trust_in_doc(trust_docs[ti], main_repo);
+                }
+            }
         }
         if (tl && strcmp(tl, "trusted") == 0) {
             snprintf(out->workspace_trust_level, sizeof(out->workspace_trust_level), "trusted");
