@@ -348,10 +348,11 @@ def build_prompt(row: dict[str, Any]) -> str:
         f"## Problem Statement\n\n{row['problem_statement'].strip()}\n\n"
         "## Instructions\n"
         "1. Explore the repository and locate the root cause of the problem.\n"
-        "2. Implement a clean, minimal, well-scoped fix directly in the repository source files.\n"
-        "3. Verify your changes as best you can without leaving temporary files or debug scripts behind.\n"
-        "4. Do NOT run `git commit` or modify git history/remotes.\n"
-        "5. In your final response, concisely summarize the root cause and the exact files/changes made.\n"
+        "2. Implement a clean, minimal, well-scoped fix directly in the repository source files early—do NOT exhaust the turn budget on environment setup.\n"
+        "3. This runs in an offline sandbox with no outbound network and read-only $HOME/system paths; do NOT run pip/apt/pacman installs or curl/wget/git-fetch.\n"
+        "4. Verify your changes as best you can with existing tooling without leaving temporary files or debug scripts behind.\n"
+        "5. Do NOT run `git commit` or modify git history/remotes.\n"
+        "6. In your final response, concisely summarize the root cause and the exact files/changes made.\n"
     )
 
 
@@ -572,6 +573,16 @@ def run_pico_instance(
 
     env = os.environ.copy()
     env["PICO_AGENT_HOME"] = str(pico_home)
+    # Strip the eval harness's own .venv/bin from PATH so workspace shells resolve system Python
+    venv_bin = str(Path(sys.executable).resolve().parent)
+    harness_venv_bin = str((Path(__file__).resolve().parent / ".venv" / "bin").resolve())
+    path_parts = env.get("PATH", "").split(os.pathsep)
+    cleaned_parts = [
+        p for p in path_parts
+        if p and str(Path(p).resolve()) not in {venv_bin, harness_venv_bin}
+    ]
+    env["PATH"] = os.pathsep.join(cleaned_parts)
+    env.pop("VIRTUAL_ENV", None)
 
     timed_out = False
     exit_code: int | None = None

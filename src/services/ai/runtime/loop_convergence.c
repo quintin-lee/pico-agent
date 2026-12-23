@@ -227,6 +227,24 @@ loop_execute_budget_wrap(csilk_db_pool_t*              pool,
 
 
 static bool
+loop_tool_result_is_env_blocker(const char* content)
+{
+    if (!content || !content[0]) {
+        return false;
+    }
+    return strstr(content, "NewConnectionError") != NULL ||
+           strstr(content, "NameResolutionError") != NULL ||
+           strstr(content, "Temporary failure in name resolution") != NULL ||
+           strstr(content, "Could not resolve host") != NULL ||
+           strstr(content, "Network is unreachable") != NULL ||
+           strstr(content, "not writable by the current user") != NULL ||
+           strstr(content, "externally-managed-environment") != NULL ||
+           strstr(content, "No module named pip") != NULL ||
+           strstr(content, "cannot perform this operation unless you are root") != NULL ||
+           strstr(content, "Read-only file system") != NULL;
+}
+
+static bool
 loop_tool_result_is_error(const char* content)
 {
     if (!content || !content[0]) {
@@ -445,6 +463,9 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
     int consecutive_same_err = 0;
     int consecutive_all_err_turns = 0;
     int doom_nudges = 0;
+    int env_blocker_hits = 0;
+    int env_nudges = 0;
+    bool budget_warned = false;
     snprintf(ctx->stats.finish_reason, sizeof(ctx->stats.finish_reason), "stop");
 
     /* Same-argument tool call deduplication table within a single run */
@@ -677,10 +698,38 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
         size_t appended_tool_msgs = (env.mc > mc_before_dispatch) ? (env.mc - mc_before_dispatch) : 0;
         if (appended_tool_msgs > 0 && !(ctx->cancel_token && *(ctx->cancel_token))) {
             size_t err_cnt = 0;
+            bool   saw_patch_ok = false;
+            bool   saw_env_blocker = false;
             for (size_t k = mc_before_dispatch; k < env.mc; k++) {
                 if (loop_tool_result_is_error(env.msgs[k].content)) {
                     err_cnt++;
                 }
+                if (loop_tool_result_is_env_blocker(env.msgs[k].content)) {
+                    saw_env_blocker = true;
+                }
+            }
+            for (size_t ci = 0; ci < n_calls; ci++) {
+                if (env.msgs[asst_idx].tool_calls[ci].name &&
+                    strcmp(env.msgs[asst_idx].tool_calls[ci].name, "apply_patch") == 0 &&
+                    err_cnt == 0) {
+                    saw_patch_ok = true;
+                }
+            }
+            if (saw_patch_ok) {
+                env_blocker_hits = 0;
+            } else if (saw_env_blocker) {
+                env_blocker_hits++;
+            }
+            if (env_blocker_hits >= 3 && env_nudges < 2) {
+                env_nudges++;
+                env_blocker_hits = 0;
+                (void)loop_append_user_notice(
+                    &env.msgs,
+                    &env.mc,
+                    "[Runtime notice] Repeated commands hit offline/read-only sandbox constraints "
+                    "(network disabled, $HOME/system paths read-only, or pip unavailable). "
+                    "Do NOT retry pip/npm/apt/pacman installs or curl/wget/network commands; "
+                    "proceed directly with minimal source edits and local/stdlib verification.");
             }
             if (err_cnt == appended_tool_msgs) {
                 consecutive_all_err_turns++;
@@ -720,6 +769,26 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
             }
         }
         ctx->stats.iterations_done++;
+        if (ctx->enable_coding_tools && !budget_warned && max_turns >= 6 &&
+            !(ctx->cancel_token && *(ctx->cancel_token))) {
+            int rem = max_turns - ctx->stats.iterations_done;
+            int warn_rem = max_turns / 6;
+            if (warn_rem < 3) warn_rem = 3;
+            if (warn_rem > 6) warn_rem = 6;
+            if (rem == warn_rem) {
+                budget_warned = true;
+                char bnotice[320];
+                snprintf(bnotice,
+                         sizeof(bnotice),
+                         "[Runtime notice] Only %d turns remaining before the execution budget ends (%d/%d). "
+                         "Stop exploratory or environment-setup loops immediately: apply your minimal code fix "
+                         "now if not yet written, run a fast verification check, and provide your concise final response.",
+                         rem,
+                         ctx->stats.iterations_done,
+                         max_turns);
+                (void)loop_append_user_notice(&env.msgs, &env.mc, bnotice);
+            }
+        }
     }
 
     if (!got_text && status.code == AI_RUNTIME_ERR_OK) {
