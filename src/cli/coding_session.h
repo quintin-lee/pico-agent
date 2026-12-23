@@ -58,6 +58,9 @@ int  pico_cli_session_find_latest(const char* workspace_root, char* out_id, size
 int  pico_cli_session_list(const char*              workspace_root_filter,
                            pico_cli_session_meta_t* out_items,
                            size_t                   max_items);
+int  pico_cli_rollout_append(const char*         session_id,
+                             const char*         event_type,
+                             const csilk_json_t* payload);
 
 /* -------------------------------------------------------------------------- */
 /* Per-turn file snapshot undo stack (/undo)                                  */
@@ -80,6 +83,10 @@ typedef struct {
     size_t            cap;
     size_t            history_len_before;
     char              label[96];
+    bool              is_git_snapshot;
+    bool              had_mutation;
+    char              ghost_tree[64];
+    char              workspace_root[PATH_MAX];
 } pico_undo_turn_t;
 
 typedef struct {
@@ -96,6 +103,16 @@ void pico_undo_begin_turn(pico_undo_stack_t* st, size_t history_len_before);
 void pico_undo_begin_turn_labeled(pico_undo_stack_t* st,
                                   size_t             history_len_before,
                                   const char*        label);
+void pico_undo_begin_turn_git(pico_undo_stack_t* st,
+                              size_t             history_len_before,
+                              const char*        label,
+                              const char*        workspace_root);
+void pico_undo_mark_mutation(pico_undo_stack_t* st);
+void pico_undo_snapshot_file_ex(pico_undo_stack_t* st,
+                                const char*        workspace_root,
+                                const char* const* extra_writable_dirs,
+                                size_t             extra_writable_dir_count,
+                                const char*        rel_path);
 void pico_undo_snapshot_file(pico_undo_stack_t* st,
                              const char*        workspace_root,
                              const char*        rel_path);
@@ -114,6 +131,8 @@ int  pico_undo_rewind_to(pico_undo_stack_t* st,
                          size_t             summary_cap,
                          size_t*            out_history_len_before);
 void pico_undo_format_touched_files(const pico_undo_stack_t* st, char* out, size_t cap);
+csilk_json_t* pico_undo_checkpoints_to_json(const pico_undo_stack_t* st);
+int  pico_undo_checkpoints_from_json(pico_undo_stack_t* st, const csilk_json_t* arr);
 
 /* -------------------------------------------------------------------------- */
 /* @file mentions & workspace file discovery                                  */

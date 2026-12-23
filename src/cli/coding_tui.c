@@ -2269,10 +2269,11 @@ tui_turn_worker(void* arg)
     }
 
     size_t pre_turn_hist_len = csilk_json_array_size(app->history);
-    pico_undo_begin_turn_labeled(&app->undo_stack,
-                                 pre_turn_hist_len,
-                                 app->active_display_prompt.data ? app->active_display_prompt.data
-                                                                 : app->active_prompt.data);
+    pico_undo_begin_turn_git(&app->undo_stack,
+                             pre_turn_hist_len,
+                             app->active_display_prompt.data ? app->active_display_prompt.data
+                                                             : app->active_prompt.data,
+                             app->workspace_root);
     app->turn_had_patch_success = false;
 
     csilk_json_t* umsg = csilk_json_object();
@@ -2309,10 +2310,9 @@ tui_turn_worker(void* arg)
 
     pthread_mutex_lock(&app->state_lock);
     if (app->turn_had_patch_success) {
-        pico_undo_commit_turn(&app->undo_stack);
-    } else {
-        pico_undo_discard_turn(&app->undo_stack);
+        pico_undo_mark_mutation(&app->undo_stack);
     }
+    pico_undo_commit_turn(&app->undo_stack);
     app->turn_had_patch_success = false;
     if (app->restore_sandbox_after_turn) {
         app->sandbox = app->saved_sandbox_before_turn;

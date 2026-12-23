@@ -789,7 +789,8 @@ turn_worker_thread(void* arg)
     free(prompt_hook_ctx);
 
     pthread_mutex_lock(&srv->state_lock);
-    pico_undo_begin_turn(&srv->undo_stack, csilk_json_array_size(srv->history));
+    pico_undo_begin_turn_git(
+        &srv->undo_stack, csilk_json_array_size(srv->history), user_content, srv->workspace_root);
     csilk_json_t* umsg = csilk_json_object();
     csilk_json_add_string(umsg, "role", "user");
     csilk_json_add_string(umsg, "content", user_content);
@@ -828,10 +829,9 @@ turn_worker_thread(void* arg)
 
     pthread_mutex_lock(&srv->state_lock);
     if (job->had_patch_success) {
-        pico_undo_commit_turn(&srv->undo_stack);
-    } else {
-        pico_undo_discard_turn(&srv->undo_stack);
+        pico_undo_mark_mutation(&srv->undo_stack);
     }
+    pico_undo_commit_turn(&srv->undo_stack);
     if (job->accumulated && job->accumulated[0]) {
         csilk_json_t* amsg = csilk_json_object();
         csilk_json_add_string(amsg, "role", "assistant");

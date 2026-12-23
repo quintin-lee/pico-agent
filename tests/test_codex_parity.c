@@ -1163,6 +1163,78 @@ test_commit3_toml_and_subagents(void)
     printf("  [PASS] Commit 3 TOML array-of-tables/multiline/escapes & .codex/agents/*.toml\n");
 }
 
+static void
+test_commit4_git_ghost_undo_and_checkpoints(void)
+{
+    char tmpl[] = "/tmp/pico-c4-git-XXXXXX";
+    char* ws = mkdtemp(tmpl);
+    assert(ws != NULL);
+
+    char cmd[1024];
+    snprintf(cmd,
+             sizeof(cmd),
+             "git -C '%s' init -q && "
+             "git -C '%s' config user.email t@example.com && "
+             "git -C '%s' config user.name tester && "
+             "printf 'orig-a\\n' > '%s/a.txt' && "
+             "printf 'orig-b\\n' > '%s/b.txt' && "
+             "git -C '%s' add a.txt b.txt && "
+             "git -C '%s' commit -q -m init",
+             ws, ws, ws, ws, ws, ws, ws);
+    assert(system(cmd) == 0);
+
+    char path_a[512], path_b[512], path_u[512];
+    snprintf(path_a, sizeof(path_a), "%s/a.txt", ws);
+    snprintf(path_b, sizeof(path_b), "%s/b.txt", ws);
+    snprintf(path_u, sizeof(path_u), "%s/untracked.txt", ws);
+
+    pico_undo_stack_t undo;
+    pico_undo_stack_init(&undo);
+    pico_undo_begin_turn_git(&undo, 2, "shell edits", ws);
+    assert(undo.pending.is_git_snapshot == true);
+    assert(strlen(undo.pending.ghost_tree) == 40);
+
+    /* Simulate shell_exec mutations (modify tracked, delete tracked, create untracked) */
+    write_text(path_a, "modified-by-shell\n");
+    assert(unlink(path_b) == 0);
+    write_text(path_u, "brand-new-untracked\n");
+
+    pico_undo_commit_turn(&undo);
+    assert(undo.turn_count == 1);
+
+    /* Serialize & reload checkpoint metadata */
+    csilk_json_t* cps = pico_undo_checkpoints_to_json(&undo);
+    assert(cps != NULL && csilk_json_array_size(cps) == 1);
+
+    char   sum[512] = {0};
+    size_t hlen = 0;
+    int    restored = pico_undo_pop_and_restore(&undo, sum, sizeof(sum), &hlen);
+    assert(restored >= 1);
+    assert(hlen == 2);
+
+    FILE* fp = fopen(path_a, "rb");
+    assert(fp != NULL);
+    char buf[64] = {0};
+    size_t rn = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    assert(rn > 0 && strcmp(buf, "orig-a\n") == 0);
+    assert(access(path_b, F_OK) == 0);
+    assert(access(path_u, F_OK) != 0);
+
+    /* Test reload from serialized checkpoint JSON */
+    pico_undo_stack_t undo2;
+    pico_undo_stack_init(&undo2);
+    assert(pico_undo_checkpoints_from_json(&undo2, cps) == 1);
+    assert(undo2.turn_count == 1 && undo2.turns[0].is_git_snapshot);
+    csilk_json_free(cps);
+    pico_undo_stack_free(&undo2);
+    pico_undo_stack_free(&undo);
+
+    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", ws);
+    assert(system(cmd) == 0);
+    printf("  [PASS] Commit 4 Git ghost-tree undo/rewind & checkpoint persistence\n");
+}
+
 int
 main(void)
 {
@@ -1185,6 +1257,7 @@ main(void)
     test_commit1_security_hardening();
     test_commit2_coding_fixes();
     test_commit3_toml_and_subagents();
+    test_commit4_git_ghost_undo_and_checkpoints();
     printf("ALL CODEX PARITY PHASE 1, 2 & 3 TESTS PASSED.\n");
     return 0;
 }

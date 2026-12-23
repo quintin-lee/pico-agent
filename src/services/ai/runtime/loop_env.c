@@ -320,6 +320,64 @@ loop_norm_role(const char* r)
     return "user";
 }
 
+static void
+loop_copy_json_tool_calls(const csilk_json_t* item, csilk_ai_message_t* dst)
+{
+    if (!item || !dst) {
+        return;
+    }
+    const csilk_json_t* tc_arr = csilk_json_get_array(item, "tool_calls");
+    if (!tc_arr || !csilk_json_is_array(tc_arr)) {
+        return;
+    }
+    size_t n = csilk_json_array_size(tc_arr);
+    if (n == 0) {
+        return;
+    }
+    csilk_ai_tool_call_t* calls = (csilk_ai_tool_call_t*)calloc(n, sizeof(csilk_ai_tool_call_t));
+    if (!calls) {
+        return;
+    }
+    size_t out_n = 0;
+    for (size_t i = 0; i < n; i++) {
+        const csilk_json_t* tc = csilk_json_array_get(tc_arr, i);
+        if (!tc || !csilk_json_is_object(tc)) {
+            continue;
+        }
+        const csilk_json_t* fn = csilk_json_get_object(tc, "function");
+        const char*         id = csilk_json_get_string(tc, "id");
+        const char*         name = csilk_json_get_string(tc, "name");
+        const char*         args = csilk_json_get_string(tc, "arguments");
+        if (fn) {
+            if (!name || !name[0]) {
+                name = csilk_json_get_string(fn, "name");
+            }
+            if (!args || !args[0]) {
+                args = csilk_json_get_string(fn, "arguments");
+            }
+        }
+        if (!name || !name[0]) {
+            continue;
+        }
+        calls[out_n].id = strdup((id && id[0]) ? id : "");
+        calls[out_n].name = strdup(name);
+        calls[out_n].arguments = strdup((args && args[0]) ? args : "{}");
+        if (!calls[out_n].id || !calls[out_n].name || !calls[out_n].arguments) {
+            free(calls[out_n].id);
+            free(calls[out_n].name);
+            free(calls[out_n].arguments);
+            break;
+        }
+        out_n++;
+    }
+    if (out_n > 0) {
+        dst->tool_calls = calls;
+        dst->tool_call_count = out_n;
+    } else {
+        free(calls);
+    }
+}
+
 /* -------------------------------------------------------------------------- */
 /* 环境准备 / 清理                                                              */
 /* -------------------------------------------------------------------------- */
@@ -674,6 +732,9 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
                     .content = rc ? strdup(rc) : strdup(""),
                     .tool_call_id = (tcid && tcid[0]) ? strdup(tcid) : NULL,
                 };
+                if (strcmp(env->msgs[i].role, "assistant") == 0) {
+                    loop_copy_json_tool_calls(item, &env->msgs[i]);
+                }
             }
             if (env->msgs[0].content) {
                 const char* guard = (strstr(env->msgs[0].content, "<untrusted_tool_result>") == NULL)
@@ -782,6 +843,9 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
                     .content = rc ? strdup(rc) : strdup(""),
                     .tool_call_id = (tcid && tcid[0]) ? strdup(tcid) : NULL,
                 };
+                if (strcmp(env->msgs[i + 1].role, "assistant") == 0) {
+                    loop_copy_json_tool_calls(item, &env->msgs[i + 1]);
+                }
             }
         }
     } else {

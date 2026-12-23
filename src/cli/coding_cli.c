@@ -1189,7 +1189,8 @@ run_single_turn(const char*                  workspace_root,
     }
 
     if (undo_stack) {
-        pico_undo_begin_turn(undo_stack, csilk_json_array_size(history));
+        pico_undo_begin_turn_git(
+            undo_stack, csilk_json_array_size(history), prompt, workspace_root);
     }
 
     csilk_json_t* user_msg = csilk_json_object();
@@ -1242,10 +1243,9 @@ run_single_turn(const char*                  workspace_root,
 
     if (undo_stack) {
         if (st.had_patch_success) {
-            pico_undo_commit_turn(undo_stack);
-        } else {
-            pico_undo_discard_turn(undo_stack);
+            pico_undo_mark_mutation(undo_stack);
         }
+        pico_undo_commit_turn(undo_stack);
     }
 
     if (st.accumulated && st.accumulated[0]) {
