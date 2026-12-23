@@ -727,12 +727,18 @@ pico_cli_osc52_copy(const char* text, size_t len)
     if (len > PICO_OSC52_MAX_BYTES) {
         len = PICO_OSC52_MAX_BYTES;
     }
-    size_t   b64_len = ((len + 2) / 3) * 4;
-    char*    buf = (char*)malloc(b64_len + 32);
+    size_t      b64_len = ((len + 2) / 3) * 4;
+    const char* tmux = getenv("TMUX");
+    bool        in_tmux = (tmux && tmux[0] != '\0');
+    char*       buf = (char*)malloc(b64_len + 48);
     if (!buf) {
         return;
     }
     size_t pos = 0;
+    if (in_tmux) {
+        memcpy(buf + pos, "\x1bPtmux;\x1b", 8);
+        pos += 8;
+    }
     memcpy(buf + pos, "\x1b]52;c;", 7);
     pos += 7;
     for (size_t i = 0; i < len; i += 3) {
@@ -749,6 +755,10 @@ pico_cli_osc52_copy(const char* text, size_t len)
         buf[pos++] = (i + 2 < len) ? k_b64[v & 0x3F] : '=';
     }
     buf[pos++] = '\x07';
+    if (in_tmux) {
+        memcpy(buf + pos, "\x1b\\", 2);
+        pos += 2;
+    }
     ssize_t ignored = write(STDOUT_FILENO, buf, pos);
     (void)ignored;
     free(buf);
