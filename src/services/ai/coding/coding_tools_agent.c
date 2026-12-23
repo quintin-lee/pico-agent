@@ -1,3 +1,4 @@
+#include "services/ai/coding/coding_hooks.h"
 #include "services/ai/coding/coding_tools_priv.h"
 #include "services/ai/coding/coding_bg_proc.h"
 #include "services/ai/coding/coding_image.h"
@@ -584,6 +585,36 @@ coding_tool_exec_request_user_input(const ai_tool_t*         tool,
     if (!qjson) {
         return ai_tool_json_error("out of memory serializing questions", 0);
     }
+
+    char* elicit_content = NULL;
+    coding_hook_elicit_action_t eact = coding_hooks_run_elicitation(
+        ctx->workspace_root, "request_user_input", "Interactive user input requested", qjson, &elicit_content);
+    if (eact == CODING_HOOK_ELICIT_DECLINE || eact == CODING_HOOK_ELICIT_CANCEL) {
+        free(elicit_content);
+        free(qjson);
+        csilk_json_t* res = csilk_json_object();
+        csilk_json_add_bool(res, "ok", false);
+        csilk_json_add_bool(res, "cancelled", true);
+        csilk_json_add_string(res, "error", "elicitation declined by hook");
+        return ai_tool_json_serialize_free(res);
+    }
+    if (eact == CODING_HOOK_ELICIT_ACCEPT && elicit_content && elicit_content[0]) {
+        free(qjson);
+        csilk_json_t* res = csilk_json_object();
+        csilk_json_add_bool(res, "ok", true);
+        csilk_json_t* parsed = csilk_json_parse(elicit_content);
+        if (parsed) {
+            csilk_json_add_object(res, "answers", parsed);
+        } else {
+            csilk_json_add_string(res, "answers", elicit_content);
+        }
+        free(elicit_content);
+        return ai_tool_json_serialize_free(res);
+    }
+    free(elicit_content);
+
+    coding_hooks_run_notification(
+        ctx->workspace_root, "", "elicitation_dialog", "request_user_input", "Waiting for user input");
 
     char ans_buf[4096] = {0};
     int  rc = ctx->on_user_input_request(

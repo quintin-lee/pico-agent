@@ -86,8 +86,25 @@ typedef struct {
     size_t post_compact_count;
     char   session_start[AI_MAX_HOOK_CMDS][512];
     size_t session_start_count;
+    char   session_end[AI_MAX_HOOK_CMDS][512];
+    size_t session_end_count;
     char   user_prompt_submit[AI_MAX_HOOK_CMDS][512];
     size_t user_prompt_submit_count;
+    char   subagent_start[AI_MAX_HOOK_CMDS][512];
+    char   subagent_start_matchers[AI_MAX_HOOK_CMDS][128];
+    size_t subagent_start_count;
+    char   subagent_stop[AI_MAX_HOOK_CMDS][512];
+    char   subagent_stop_matchers[AI_MAX_HOOK_CMDS][128];
+    size_t subagent_stop_count;
+    char   permission_request[AI_MAX_HOOK_CMDS][512];
+    char   permission_request_matchers[AI_MAX_HOOK_CMDS][128];
+    size_t permission_request_count;
+    char   notification[AI_MAX_HOOK_CMDS][512];
+    char   notification_matchers[AI_MAX_HOOK_CMDS][128];
+    size_t notification_count;
+    char   elicitation[AI_MAX_HOOK_CMDS][512];
+    char   elicitation_matchers[AI_MAX_HOOK_CMDS][128];
+    size_t elicitation_count;
 } ai_coding_hooks_t;
 
 typedef struct {

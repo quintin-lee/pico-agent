@@ -74,7 +74,10 @@ coding_hooks_total_count(void)
     pthread_mutex_lock(&s_hooks_lock);
     size_t n = s_hooks.pre_tool_use_count + s_hooks.post_tool_use_count + s_hooks.stop_count +
                s_hooks.pre_compact_count + s_hooks.post_compact_count +
-               s_hooks.session_start_count + s_hooks.user_prompt_submit_count;
+               s_hooks.session_start_count + s_hooks.session_end_count +
+               s_hooks.user_prompt_submit_count + s_hooks.subagent_start_count +
+               s_hooks.subagent_stop_count + s_hooks.permission_request_count +
+               s_hooks.notification_count + s_hooks.elicitation_count;
     pthread_mutex_unlock(&s_hooks_lock);
     return n;
 }

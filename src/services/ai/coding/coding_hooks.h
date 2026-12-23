@@ -151,6 +151,80 @@ void coding_hooks_run_post_compact(const char* workspace_root,
                                    size_t      tokens_after,
                                    const char* summary_preview);
 
+typedef enum {
+    CODING_HOOK_PERM_UNDECIDED = 0,
+    CODING_HOOK_PERM_ALLOW = 1,
+    CODING_HOOK_PERM_DENY = 2,
+} coding_hook_perm_decision_t;
+
+typedef enum {
+    CODING_HOOK_ELICIT_UNDECIDED = 0,
+    CODING_HOOK_ELICIT_ACCEPT = 1,
+    CODING_HOOK_ELICIT_DECLINE = 2,
+    CODING_HOOK_ELICIT_CANCEL = 3,
+} coding_hook_elicit_action_t;
+
+/**
+ * @brief Run SessionEnd hooks on session shutdown/reset/switch (observational).
+ */
+void coding_hooks_run_session_end(const char* workspace_root,
+                                  const char* session_id,
+                                  const char* reason);
+
+/**
+ * @brief Run SubagentStart hooks (matcher on role). Exit 2 or JSON block/deny blocks launch.
+ *        Optional additionalContext/systemMessage is returned via out_additional_context.
+ */
+bool coding_hooks_run_subagent_start(const char* workspace_root,
+                                     const char* agent_id,
+                                     const char* role,
+                                     const char* prompt,
+                                     char**      out_additional_context,
+                                     char*       out_block_reason,
+                                     size_t      reason_cap);
+
+/**
+ * @brief Run SubagentStop hooks when a subagent completes/fails/cancels (observational).
+ */
+void coding_hooks_run_subagent_stop(const char* workspace_root,
+                                    const char* agent_id,
+                                    const char* role,
+                                    const char* status,
+                                    int         turns_completed,
+                                    int         total_tokens,
+                                    const char* summary);
+
+/**
+ * @brief Run PermissionRequest hooks before prompting the user for approval (matcher on tool_name).
+ *        Returns ALLOW/DENY if decided by a hook, or UNDECIDED to fall back to UI prompt.
+ *        NOTE: Callers MUST enforce AI_EXEC_RULE_FORBID unconditionally before this hook.
+ */
+coding_hook_perm_decision_t coding_hooks_run_permission_request(const char* workspace_root,
+                                                                const char* tool_name,
+                                                                const char* target,
+                                                                const char* args_json,
+                                                                char*       out_reason,
+                                                                size_t      reason_cap);
+
+/**
+ * @brief Run Notification hooks on turn done, approval wait, input wait, subagent events.
+ */
+void coding_hooks_run_notification(const char* workspace_root,
+                                   const char* session_id,
+                                   const char* notif_type,
+                                   const char* title,
+                                   const char* message);
+
+/**
+ * @brief Run Elicitation hooks before presenting an MCP elicitation or request_user_input prompt.
+ *        If ACCEPT is returned and the hook supplied content, *out_content_json holds a heap JSON string.
+ */
+coding_hook_elicit_action_t coding_hooks_run_elicitation(const char* workspace_root,
+                                                         const char* server_name,
+                                                         const char* message,
+                                                         const char* schema_json,
+                                                         char**      out_content_json);
+
 #ifdef __cplusplus
 }
 #endif

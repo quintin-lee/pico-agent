@@ -1,3 +1,4 @@
+#include "services/ai/coding/coding_hooks.h"
 #include "services/ai/coding/coding_subagent_priv.h"
 #include "services/ai/runtime/context.h"
 #include "services/ai/runtime/loop.h"
@@ -361,6 +362,80 @@ coding_sa_run_turn(int                  slot_idx,
         pthread_mutex_unlock(&g_coding_sa_lock);
     }
 
+    char* sa_hook_ctx = NULL;
+    char  sa_hook_block[512] = {0};
+    if (!coding_hooks_run_subagent_start(sub.workspace_root,
+                                         start_info.agent_id,
+                                         start_info.role,
+                                         start_info.task_preview,
+                                         &sa_hook_ctx,
+                                         sa_hook_block,
+                                         sizeof(sa_hook_block))) {
+        free(sa_hook_ctx);
+        coding_subagent_info_t blk_info;
+        bool                   emit_blk = false;
+        pthread_mutex_lock(&g_coding_sa_lock);
+        s = &g_coding_sa_slots[slot_idx];
+        if (s->used && s->generation == gen) {
+            s->status = CODING_SUBAGENT_FAILED;
+            snprintf(s->error,
+                     sizeof(s->error),
+                     "%s",
+                     sa_hook_block[0] ? sa_hook_block : "Blocked by SubagentStart hook");
+            s->updated_at = coding_sa_now_unix();
+            s->finished_at = s->updated_at;
+            if (!is_sync) {
+                s->thread_exited = true;
+            }
+            coding_sa_slot_snapshot_info_locked(s, &blk_info);
+            emit_blk = true;
+            pthread_cond_broadcast(&g_coding_sa_cond);
+        }
+        pthread_mutex_unlock(&g_coding_sa_lock);
+        if (emit_blk) {
+            coding_hooks_run_subagent_stop(sub.workspace_root,
+                                           blk_info.agent_id,
+                                           blk_info.role,
+                                           "failed",
+                                           blk_info.turns_completed,
+                                           blk_info.total_tokens,
+                                           blk_info.error);
+            coding_sa_emit_event("failed", &blk_info, blk_info.error);
+        }
+        ai_runtime_context_free(&sub);
+        return;
+    }
+    if (sa_hook_ctx && sa_hook_ctx[0]) {
+        if (!sub.messages) {
+            sub.messages = csilk_json_array();
+        }
+        size_t nmsg = csilk_json_array_size(sub.messages);
+        bool   injected = false;
+        for (size_t mi = nmsg; mi > 0; mi--) {
+            csilk_json_t* m = (csilk_json_t*)csilk_json_array_get(sub.messages, mi - 1);
+            const char*   role = m ? csilk_json_get_string(m, "role") : NULL;
+            const char*   cnt = m ? csilk_json_get_string(m, "content") : NULL;
+            if (role && strcmp(role, "user") == 0 && cnt) {
+                size_t nlen = strlen(sa_hook_ctx) + strlen(cnt) + 48;
+                char*  merged = (char*)malloc(nlen);
+                if (merged) {
+                    snprintf(merged, nlen, "[SubagentStart hook context]\n%s\n\n%s", sa_hook_ctx, cnt);
+                    csilk_json_replace_object(m, "content", csilk_json_string_new(merged));
+                    free(merged);
+                    injected = true;
+                }
+                break;
+            }
+        }
+        if (!injected) {
+            csilk_json_t* hm = csilk_json_object();
+            csilk_json_add_string(hm, "role", "user");
+            csilk_json_add_string(hm, "content", sa_hook_ctx);
+            csilk_json_array_append(sub.messages, hm);
+        }
+    }
+    free(sa_hook_ctx);
+
     coding_sa_emit_event("started", &start_info, start_info.role);
 
     subagent_cb_ctx_t cb_ctx = {
@@ -479,10 +554,31 @@ coding_sa_run_turn(int                  slot_idx,
     }
     pthread_mutex_unlock(&g_coding_sa_lock);
 
+    char sub_ws_copy[PATH_MAX];
+    snprintf(sub_ws_copy, sizeof(sub_ws_copy), "%s", sub.workspace_root);
+    char sa_summary[512];
+    snprintf(sa_summary,
+             sizeof(sa_summary),
+             "%s",
+             end_info.error[0]
+                 ? end_info.error
+                 : (res.final_content ? res.final_content : end_info.task_preview));
     free(res.final_content);
     ai_runtime_context_free(&sub);
 
     if (emit_end) {
+        coding_hooks_run_subagent_stop(sub_ws_copy,
+                                       end_info.agent_id,
+                                       end_info.role,
+                                       coding_subagent_status_to_string(end_info.status),
+                                       end_info.turns_completed,
+                                       end_info.total_tokens,
+                                       sa_summary);
+        coding_hooks_run_notification(sub_ws_copy,
+                                      end_info.agent_id,
+                                      "subagent_stop",
+                                      end_info.role,
+                                      coding_subagent_status_to_string(end_info.status));
         coding_sa_emit_event(end_ev, &end_info, end_info.error[0] ? end_info.error : end_info.role);
     }
 }

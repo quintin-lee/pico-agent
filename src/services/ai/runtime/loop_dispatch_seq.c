@@ -2,6 +2,7 @@
  * @file loop_dispatch_seq.c
  * @brief AI Runtime serial tool dispatch: PreToolUse hook, exec_policy validation, approval confirmation and sandbox escalation retry.
  */
+#include "services/ai/coding/coding_tools.h"
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/runtime/loop.h"
 #include "services/ai/policy/policy.h"
@@ -138,9 +139,8 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                                         "workspace or runner configured\"}");
                     executed = 0;
                 } else if (loop_dispatch_call_seen(seen_hashes, *seen_count, call_hash) &&
-                           strcmp(tc->name, "shell_exec") != 0 &&
-                           strcmp(tc->name, "shell_start") != 0 &&
-                           strcmp(tc->name, "shell_poll") != 0 &&
+                           !coding_tool_is_shell_exec_family(tc->name) &&
+                           !coding_tool_is_shell_poll_family(tc->name) &&
                            strcmp(tc->name, "shell_stop") != 0 &&
                            strcmp(tc->name, "apply_patch") != 0 &&
                            strcmp(tc->name, "update_plan") != 0 &&
@@ -151,10 +151,13 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                                         "result or answer directly\"}");
                     executed = 0;
                 } else {
-                    const char* sh_cmd = ((strcmp(tc->name, "shell_exec") == 0 ||
-                                           strcmp(tc->name, "shell_start") == 0) && args)
-                                             ? csilk_json_get_string(args, "command")
-                                             : NULL;
+                    const char* sh_cmd = NULL;
+                    if (coding_tool_is_shell_exec_family(tc->name) && args) {
+                        sh_cmd = csilk_json_get_string(args, "command");
+                        if (!sh_cmd || !sh_cmd[0]) {
+                            sh_cmd = csilk_json_get_string(args, "cmd");
+                        }
+                    }
                     if (sh_cmd && coding_exec_policy_match_rule(sh_cmd) == AI_EXEC_RULE_FORBID) {
                         result_str = strdup("{\"error\":\"exec_policy_forbidden\",\"reason\":\"Command blocked by configured exec_policy rule\"}");
                         executed = 0;
@@ -185,9 +188,11 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                         if (rep_args && csilk_json_is_object(rep_args)) {
                             csilk_json_free(args);
                             args = rep_args;
-                            if (strcmp(tc->name, "shell_exec") == 0 ||
-                                strcmp(tc->name, "shell_start") == 0) {
+                            if (coding_tool_is_shell_exec_family(tc->name)) {
                                 const char* new_cmd = csilk_json_get_string(args, "command");
+                                if (!new_cmd || !new_cmd[0]) {
+                                    new_cmd = csilk_json_get_string(args, "cmd");
+                                }
                                 if (new_cmd &&
                                     coding_exec_policy_match_rule(new_cmd) == AI_EXEC_RULE_FORBID) {
                                     hook_forbid_rewritten = true;
@@ -217,7 +222,40 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                     bool escalated_approved = false;
                     char feedback[512] = {0};
                     if (need_approval) {
-                        if (cbs && cbs->on_approval_request) {
+                        const char* pr_cmd = args ? csilk_json_get_string(args, "command") : NULL;
+                        if ((!pr_cmd || !pr_cmd[0]) && args) {
+                            pr_cmd = csilk_json_get_string(args, "cmd");
+                        }
+                        const char* pr_target = (pr_cmd && pr_cmd[0])
+                                                    ? pr_cmd
+                                                    : (args ? csilk_json_get_string(args, "path") : NULL);
+                        char pr_reason[512] = {0};
+                        coding_hook_perm_decision_t pr_dec = CODING_HOOK_PERM_UNDECIDED;
+                        /* Security invariant: never let PermissionRequest override AI_EXEC_RULE_FORBID */
+                        if (!(pr_cmd && coding_exec_policy_match_rule(pr_cmd) == AI_EXEC_RULE_FORBID)) {
+                            pr_dec = coding_hooks_run_permission_request(
+                                ctx->workspace_root,
+                                tc->name,
+                                pr_target,
+                                tc->arguments,
+                                pr_reason,
+                                sizeof(pr_reason));
+                        }
+                        if (pr_dec == CODING_HOOK_PERM_ALLOW) {
+                            approved = true;
+                            escalated_approved = true;
+                        } else if (pr_dec == CODING_HOOK_PERM_DENY) {
+                            approved = false;
+                            snprintf(feedback,
+                                     sizeof(feedback),
+                                     "%s",
+                                     pr_reason[0] ? pr_reason : "Denied by PermissionRequest hook");
+                        } else if (cbs && cbs->on_approval_request) {
+                            coding_hooks_run_notification(ctx->workspace_root,
+                                                          "",
+                                                          "permission_prompt",
+                                                          tc->name,
+                                                          reason[0] ? reason : "Approval required");
                             ai_approval_request_t req;
                             memset(&req, 0, sizeof(req));
                             snprintf(req.request_id,
@@ -330,8 +368,7 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                         loop_build_coding_exec_opts(
                             ctx, cbs, user_data, tc_id_copy, extra_ptrs, &coding_opts);
                         bool escalation_denied = false;
-                        if (strcmp(tc->name, "shell_exec") == 0 ||
-                            strcmp(tc->name, "shell_start") == 0) {
+                        if (coding_tool_is_shell_exec_family(tc->name)) {
                             const char* sp = csilk_json_get_string(args, "sandbox_permissions");
                             if (sp && strcmp(sp, "require_escalated") == 0 &&
                                 ctx->sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS) {
@@ -358,7 +395,7 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                                                                   ctx->cancel_token,
                                                                   ctx->metadata,
                                                                   &coding_opts);
-                        if (strcmp(tc->name, "shell_exec") == 0 &&
+                        if (coding_tool_is_shell_oneshot_family(tc->name) &&
                             ctx->approval_policy == AI_APPROVAL_ON_FAILURE &&
                             ctx->sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS &&
                             cbs && cbs->on_approval_request && result_str) {
@@ -387,6 +424,9 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                                              "Command failed inside sandbox under on-failure policy (exit %lld)",
                                              (long long)exit_code);
                                     const char* cmd_s = csilk_json_get_string(args, "command");
+                                    if (!cmd_s || !cmd_s[0]) {
+                                        cmd_s = csilk_json_get_string(args, "cmd");
+                                    }
                                     if (cmd_s) {
                                         snprintf(esc_req.command, sizeof(esc_req.command), "%s", cmd_s);
                                     }
@@ -399,8 +439,30 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
                                     }
                                     ai_approval_decision_t esc_dec = AI_APPROVAL_DENY;
                                     char                   esc_fb[512] = {0};
-                                    int                    earc = cbs->on_approval_request(
-                                        &esc_req, &esc_dec, esc_fb, sizeof(esc_fb), user_data);
+                                    char                   esc_hrsn[256] = {0};
+                                    coding_hook_perm_decision_t esc_hdec = CODING_HOOK_PERM_UNDECIDED;
+                                    if (!(cmd_s && coding_exec_policy_match_rule(cmd_s) == AI_EXEC_RULE_FORBID)) {
+                                        esc_hdec = coding_hooks_run_permission_request(
+                                            ctx->workspace_root,
+                                            tc->name,
+                                            cmd_s,
+                                            tc->arguments,
+                                            esc_hrsn,
+                                            sizeof(esc_hrsn));
+                                    }
+                                    int earc = -1;
+                                    if (esc_hdec == CODING_HOOK_PERM_ALLOW) {
+                                        earc = 0;
+                                        esc_dec = AI_APPROVAL_ALLOW_ONCE;
+                                    } else if (esc_hdec == CODING_HOOK_PERM_DENY) {
+                                        earc = 0;
+                                        esc_dec = AI_APPROVAL_DENY;
+                                        snprintf(esc_fb, sizeof(esc_fb), "%s", esc_hrsn[0] ? esc_hrsn : "Denied by PermissionRequest hook");
+                                    } else {
+                                        coding_hooks_run_notification(ctx->workspace_root, "", "permission_prompt", tc->name, esc_req.reason);
+                                        earc = cbs->on_approval_request(
+                                            &esc_req, &esc_dec, esc_fb, sizeof(esc_fb), user_data);
+                                    }
                                     if (earc == 0 && (esc_dec == AI_APPROVAL_ALLOW_ONCE ||
                                                       esc_dec == AI_APPROVAL_ALLOW_SESSION)) {
                                         csilk_json_t* esc_args = csilk_json_copy(args);
