@@ -262,7 +262,7 @@ print_exec_usage(void)
            "  --effort <level>       Reasoning effort: auto | low | medium | high\n"
            "  -p, --profile <name>   Load named profile from config.json\n"
            "  -c <key=value>         Override config setting (repeatable)\n"
-           "  --max-turns <n>        Max agent iterations (default: 100)\n"
+           "  --max-turns <n>        Max agent iterations (default: %d)\n"
            "  --config <path>        Path to ai.json config file\n"
            "  --ephemeral            Do not persist session to disk\n"
            "  -o, --output-last-message <file>\n"
@@ -276,7 +276,8 @@ print_exec_usage(void)
            "  --json                 Emit NDJSON events on stdout\n"
            "  --experimental-json    Emit Codex-canonical JSONL events (thread/turn/item)\n"
            "  --help                 Show this help message\n"
-           "Tips: Use @path to attach files and $skill-name to invoke local SKILL.md.\n");
+           "Tips: Use @path to attach files and $skill-name to invoke local SKILL.md.\n",
+           AI_CODING_DEFAULT_MAX_TURNS);
 }
 
 static void
@@ -298,7 +299,7 @@ print_cli_usage(void)
            "  --effort <level>       Reasoning effort: auto | low | medium | high\n"
            "  -p, --profile <name>   Load named profile from config.json\n"
            "  -c <key=value>         Override config setting (repeatable)\n"
-           "  --max-turns <n>        Max agent iterations (default: 100)\n"
+           "  --max-turns <n>        Max agent iterations (default: %d)\n"
            "  --config <path>        Path to ai.json config file\n"
            "  --thinking             Enable reasoning/thinking output\n"
            "  --search               Enable web_search / fetch_webpage tools\n"
@@ -315,7 +316,8 @@ print_cli_usage(void)
            "  /diff /undo /compact /status /sessions /resume /fork /skills /mcp /retry\n"
            "  /export /copy /init /clear /exit\n"
            "  !<cmd>                 Run shell command directly in workspace\n"
-           "  @path / $skill         Attach file or local skill into prompt context\n");
+           "  @path / $skill         Attach file or local skill into prompt context\n",
+           AI_CODING_DEFAULT_MAX_TURNS);
 }
 
 static int
@@ -3471,7 +3473,7 @@ pico_cli_run_review(int argc, char** argv)
     opts.approval = AI_APPROVAL_ON_REQUEST;
     opts.has_sandbox = true;
     opts.has_approval = true;
-    opts.max_turns = 20;
+    opts.max_turns = AI_CODING_DEFAULT_MAX_TURNS;
 
     const char* base_ref = NULL;
     const char* commit_sha = NULL;
@@ -3499,7 +3501,8 @@ pico_cli_run_review(int argc, char** argv)
                    "                         Write final review report to file\n"
                    "  --thinking             Enable reasoning/thinking output\n"
                    "  --json                 Emit NDJSON events on stdout\n"
-                   "  --max-turns <n>        Max agent iterations (default: 20)\n");
+                   "  --max-turns <n>        Max agent iterations (default: %d)\n",
+                   AI_CODING_DEFAULT_MAX_TURNS);
             return 0;
         } else if (strcmp(a, "--base") == 0 && i + 1 < argc) {
             base_ref = argv[++i];
