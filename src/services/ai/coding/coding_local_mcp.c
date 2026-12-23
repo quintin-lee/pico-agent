@@ -1157,6 +1157,144 @@ local_mcp_format_llm_name(const char* server_name,
     out[plen + slen] = '\0';
 }
 
+/* HTTP MCP session pool (preserves Mcp-Session-Id across calls) */
+#define LOCAL_MCP_HTTP_POOL_MAX 16
+#define LOCAL_MCP_HTTP_POOL_TTL 1800
+
+typedef struct {
+    bool             used;
+    bool             in_use;
+    char             key[512];
+    int64_t          last_used;
+    mf_mcp_client_t* client;
+} http_pool_slot_t;
+
+static pthread_mutex_t  s_http_pool_lock = PTHREAD_MUTEX_INITIALIZER;
+static http_pool_slot_t s_http_pool[LOCAL_MCP_HTTP_POOL_MAX];
+
+static void
+http_pool_key(const mf_mcp_server_t* srv, char* out, size_t cap)
+{
+    uint64_t h = 1469598103934665603ULL;
+    const char* p = srv->headers_json;
+    while (p && *p) {
+        h ^= (unsigned char)*p++;
+        h *= 1099511628211ULL;
+    }
+    snprintf(out, cap, "%s|%s|%016llx", srv->name, srv->url, (unsigned long long)h);
+}
+
+static void
+http_pool_shutdown(void)
+{
+    pthread_mutex_lock(&s_http_pool_lock);
+    for (int i = 0; i < LOCAL_MCP_HTTP_POOL_MAX; i++) {
+        if (s_http_pool[i].used && !s_http_pool[i].in_use) {
+            mf_mcp_client_free(s_http_pool[i].client);
+            memset(&s_http_pool[i], 0, sizeof(s_http_pool[i]));
+        } else if (s_http_pool[i].used) {
+            s_http_pool[i].key[0] = '\0'; /* mark stale for free on release */
+        }
+    }
+    pthread_mutex_unlock(&s_http_pool_lock);
+}
+
+static mf_mcp_client_t*
+http_pool_acquire(const mf_mcp_server_t* srv, char* out_err, size_t err_cap)
+{
+    char key[512];
+    http_pool_key(srv, key, sizeof(key));
+    int64_t now = (int64_t)time(NULL);
+
+    pthread_mutex_lock(&s_http_pool_lock);
+    for (int i = 0; i < LOCAL_MCP_HTTP_POOL_MAX; i++) {
+        if (!s_http_pool[i].used || s_http_pool[i].in_use) {
+            continue;
+        }
+        if (now - s_http_pool[i].last_used > LOCAL_MCP_HTTP_POOL_TTL) {
+            mf_mcp_client_free(s_http_pool[i].client);
+            memset(&s_http_pool[i], 0, sizeof(s_http_pool[i]));
+            continue;
+        }
+        if (strcmp(s_http_pool[i].key, key) == 0) {
+            s_http_pool[i].in_use = true;
+            s_http_pool[i].last_used = now;
+            mf_mcp_client_t* c = s_http_pool[i].client;
+            pthread_mutex_unlock(&s_http_pool_lock);
+            return c;
+        }
+    }
+    pthread_mutex_unlock(&s_http_pool_lock);
+
+    mf_mcp_client_t* fresh = mf_mcp_client_new(srv);
+    if (!fresh) {
+        if (out_err && err_cap > 0) {
+            snprintf(out_err, err_cap, "failed to allocate local MCP HTTP client");
+        }
+        return NULL;
+    }
+    if (mf_mcp_client_initialize(fresh, out_err, err_cap) != 0) {
+        mf_mcp_client_free(fresh);
+        return NULL;
+    }
+
+    pthread_mutex_lock(&s_http_pool_lock);
+    int slot = -1;
+    int lru = -1;
+    int64_t lru_ts = 0;
+    for (int i = 0; i < LOCAL_MCP_HTTP_POOL_MAX; i++) {
+        if (!s_http_pool[i].used) {
+            slot = i;
+            break;
+        }
+        if (!s_http_pool[i].in_use && (lru < 0 || s_http_pool[i].last_used < lru_ts)) {
+            lru = i;
+            lru_ts = s_http_pool[i].last_used;
+        }
+    }
+    if (slot < 0 && lru >= 0) {
+        mf_mcp_client_free(s_http_pool[lru].client);
+        memset(&s_http_pool[lru], 0, sizeof(s_http_pool[lru]));
+        slot = lru;
+    }
+    if (slot >= 0) {
+        s_http_pool[slot].used = true;
+        s_http_pool[slot].in_use = true;
+        snprintf(s_http_pool[slot].key, sizeof(s_http_pool[slot].key), "%s", key);
+        s_http_pool[slot].last_used = now;
+        s_http_pool[slot].client = fresh;
+    }
+    pthread_mutex_unlock(&s_http_pool_lock);
+    return fresh;
+}
+
+static void
+http_pool_release(mf_mcp_client_t* client, bool discard)
+{
+    if (!client) {
+        return;
+    }
+    bool found = false;
+    pthread_mutex_lock(&s_http_pool_lock);
+    for (int i = 0; i < LOCAL_MCP_HTTP_POOL_MAX; i++) {
+        if (s_http_pool[i].used && s_http_pool[i].client == client) {
+            found = true;
+            if (discard || s_http_pool[i].key[0] == '\0') {
+                mf_mcp_client_free(client);
+                memset(&s_http_pool[i], 0, sizeof(s_http_pool[i]));
+            } else {
+                s_http_pool[i].in_use = false;
+                s_http_pool[i].last_used = (int64_t)time(NULL);
+            }
+            break;
+        }
+    }
+    pthread_mutex_unlock(&s_http_pool_lock);
+    if (!found) {
+        mf_mcp_client_free(client);
+    }
+}
+
 void
 coding_local_mcp_invalidate_cache(void)
 {
@@ -1166,6 +1304,7 @@ coding_local_mcp_invalidate_cache(void)
     memset(&s_cache, 0, sizeof(s_cache));
     pthread_mutex_unlock(&s_cache_lock);
     (void)mf_mcp_stdio_pool_shutdown();
+    http_pool_shutdown();
 }
 
 size_t
@@ -1487,6 +1626,18 @@ coding_local_mcp_dispatch(const char*         workspace_root,
             } else {
                 mf_mcp_stdio_pool_discard(client);
             }
+        }
+        free(args_json);
+    } else if (srv->transport == MCP_TRANSPORT_HTTP && coding_local_mcp_is_pool_enabled()) {
+        for (int attempt = 0; attempt < 2 && !res; attempt++) {
+            err_buf[0] = '\0';
+            mf_mcp_client_t* client = http_pool_acquire(srv, err_buf, sizeof(err_buf));
+            if (!client) {
+                break;
+            }
+            res = mf_mcp_client_call_tool(
+                client, tool_name, args_json ? args_json : "{}", err_buf, sizeof(err_buf));
+            http_pool_release(client, res == NULL);
         }
         free(args_json);
     } else {

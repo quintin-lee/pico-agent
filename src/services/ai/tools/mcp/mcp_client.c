@@ -398,131 +398,172 @@ mf_mcp_client_list_tools(mf_mcp_client_t*       c,
                          mf_mcp_server_tool_t** out_tools,
                          size_t*                out_count)
 {
-    if (!c) {
+    if (!c || !out_tools || !out_count) {
         return -1;
     }
-    char* req = build_request("tools/list", NULL);
-    if (!req) {
-        return -1;
-    }
+    *out_tools = NULL;
+    *out_count = 0;
 
-    char  err[256] = {0};
-    char* resp = NULL;
-    if (c->server->transport == MCP_TRANSPORT_HTTP) {
-        int http_code = 0;
-        resp = mf_mcp_http_call(c, req, c->server->timeout_ms, NULL, err, sizeof(err), &http_code);
-    } else {
-        resp = mf_mcp_stdio_call(c, req, err, sizeof(err));
-    }
-    free(req);
-    if (!resp) {
-        return -1;
-    }
+    mf_mcp_server_tool_t* arr = NULL;
+    size_t                kept = 0;
+    size_t                cap = 0;
+    char*                 cursor = NULL;
 
-    csilk_json_t* rj = csilk_json_parse(resp);
-    free(resp);
-    if (!rj) {
-        return -1;
-    }
-    csilk_json_t* result = csilk_json_get(rj, "result");
-    csilk_json_t* tools_arr = result ? csilk_json_get(result, "tools") : NULL;
-    if (!result || !tools_arr || !csilk_json_is_array(tools_arr)) {
-        csilk_json_free(rj);
-        return -1;
-    }
-
-    size_t count = csilk_json_array_size(tools_arr);
-
-    mf_mcp_server_tool_t* arr = calloc(count + 1, sizeof(mf_mcp_server_tool_t));
-    if (!arr && count > 0) {
-        csilk_json_free(rj);
-        return -1;
-    }
-
-    size_t kept = 0;
-    for (size_t i = 0; i < count; i++) {
-        const csilk_json_t*   t = csilk_json_array_get(tools_arr, i);
-        mf_mcp_server_tool_t* e = &arr[kept];
-        memset(e, 0, sizeof(*e));
-        e->server_id = server_id;
-        e->user_id = user_id;
-
-        const csilk_json_t* name_j = csilk_json_get(t, "name");
-        if (name_j && csilk_json_is_string(name_j)) {
-            snprintf(e->tool_name, sizeof(e->tool_name), "%s", csilk_json_string_value(name_j));
+    for (int page = 0; page < 10; page++) {
+        csilk_json_t* params = NULL;
+        if (cursor && cursor[0]) {
+            params = csilk_json_object();
+            csilk_json_add_string(params, "cursor", cursor);
         }
-        /* 缺 name 的畸形条目直接丢弃：空 tool_name 会生成 "mcp:<id>:" 残缺路由名 */
-        if (!e->tool_name[0]) {
-            continue;
-        }
-        kept++;
-        /* qualified_name = mcp__<serverId>__<sanitized_tool_name> (LLM API safe <=64 chars) */
-        mf_mcp_format_qualified_name(
-            server_id, e->tool_name, e->qualified_name, sizeof(e->qualified_name));
-
-        const csilk_json_t* desc_j = csilk_json_get(t, "description");
-        if (desc_j && csilk_json_is_string(desc_j)) {
-            const char* dv = csilk_json_string_value(desc_j);
-            size_t      dl = strlen(dv);
-            if (dl >= sizeof(e->description)) {
-                dl = sizeof(e->description) - 1;
-            }
-            memcpy(e->description, dv, dl);
+        char* req = build_request("tools/list", params);
+        csilk_json_free(params);
+        free(cursor);
+        cursor = NULL;
+        if (!req) {
+            free(arr);
+            return -1;
         }
 
-        const csilk_json_t* input_j = csilk_json_get(t, "inputSchema");
-        if (input_j) {
-            size_t slen = 0;
-            char*  sstr = csilk_json_serialize(input_j, &slen);
-            size_t cap = sizeof(e->input_schema) - 1;
-            if (sstr) {
-                if (slen <= cap) {
-                    memcpy(e->input_schema, sstr, slen);
-                    e->input_schema[slen] = '\0';
-                } else {
-                    /* 超大 Schema：安全降级为空 Schema 对象，防止产生非法截断破坏 JSON */
-                    snprintf(e->input_schema, sizeof(e->input_schema), "{}");
-                }
-
-                /* is_mutation：inputSchema 内或工具名出现动账/提交类关键词的启发式判定 */
-                char   lower[1024];
-                size_t len = slen < sizeof(lower) - 1 ? slen : sizeof(lower) - 1;
-                for (size_t k = 0; k < len; k++) {
-                    lower[k] = (char)tolower((unsigned char)sstr[k]);
-                }
-                lower[len] = '\0';
-                e->is_mutation =
-                    (strstr(lower, "write") || strstr(lower, "delete") || strstr(lower, "update") ||
-                     strstr(lower, "mutation") || strstr(lower, "submit") ||
-                     strstr(e->tool_name, "delete") || strstr(e->tool_name, "update") ||
-                     strstr(e->tool_name, "create") || strstr(e->tool_name, "insert") ||
-                     strstr(e->tool_name, "send") || strstr(e->tool_name, "submit") ||
-                     strstr(e->tool_name, "publish") || strstr(e->tool_name, "pay") ||
-                     strstr(e->tool_name, "transfer"))
-                        ? 1
-                        : 0;
-                free(sstr);
-            }
-        }
-
-        /* risk_level：按 is_mutation + 名称启发式（设计 §4） */
-        if (e->is_mutation) {
-            snprintf(e->risk_level, sizeof(e->risk_level), "medium");
+        char  err[256] = {0};
+        char* resp = NULL;
+        if (c->server->transport == MCP_TRANSPORT_HTTP) {
+            int http_code = 0;
+            resp = mf_mcp_http_call(
+                c, req, c->server->timeout_ms, NULL, err, sizeof(err), &http_code);
         } else {
-            snprintf(e->risk_level, sizeof(e->risk_level), "low");
+            resp = mf_mcp_stdio_call(c, req, err, sizeof(err));
         }
+        free(req);
+        if (!resp) {
+            free(arr);
+            return -1;
+        }
+
+        csilk_json_t* rj = csilk_json_parse(resp);
+        free(resp);
+        if (!rj) {
+            free(arr);
+            return -1;
+        }
+        csilk_json_t* result = csilk_json_get(rj, "result");
+        csilk_json_t* tools_arr = result ? csilk_json_get(result, "tools") : NULL;
+        if (!result || !tools_arr || !csilk_json_is_array(tools_arr)) {
+            csilk_json_free(rj);
+            free(arr);
+            return -1;
+        }
+
+        size_t count = csilk_json_array_size(tools_arr);
+        if (kept + count + 1 > cap) {
+            size_t ncap = (cap == 0) ? (count + 8) : (cap * 2 + count);
+            mf_mcp_server_tool_t* grown =
+                (mf_mcp_server_tool_t*)realloc(arr, ncap * sizeof(mf_mcp_server_tool_t));
+            if (!grown) {
+                csilk_json_free(rj);
+                free(arr);
+                return -1;
+            }
+            arr = grown;
+            cap = ncap;
+        }
+
         time_t    now = time(NULL);
         struct tm tm;
         gmtime_r(&now, &tm);
         char ts[32] = {0};
-        /* 时间戳格式必须与 mcp_bridge.c 的 TTL 解析器 strptime("%Y-%m-%d %H:%M:%S") 一致：
-           用空格分隔（非 ISO-8601 的 'T'）。若写 'T' 会导致 strptime 解析失败，
-           mcp_tool_is_stale 保守保留（TTL 形同虚设，工具缓存永不过期）。 */
+        /* Match mcp_bridge.c TTL parser strptime("%Y-%m-%d %H:%M:%S") */
         strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tm);
-        snprintf(e->fetched_at, sizeof(e->fetched_at), "%s", ts);
-    }
 
-    csilk_json_free(rj);
+        for (size_t i = 0; i < count; i++) {
+            const csilk_json_t*   t = csilk_json_array_get(tools_arr, i);
+            mf_mcp_server_tool_t* e = &arr[kept];
+            memset(e, 0, sizeof(*e));
+            e->server_id = server_id;
+            e->user_id = user_id;
+
+            const csilk_json_t* name_j = csilk_json_get(t, "name");
+            if (name_j && csilk_json_is_string(name_j)) {
+                snprintf(e->tool_name, sizeof(e->tool_name), "%s", csilk_json_string_value(name_j));
+            }
+            if (!e->tool_name[0]) {
+                continue;
+            }
+            kept++;
+            mf_mcp_format_qualified_name(
+                server_id, e->tool_name, e->qualified_name, sizeof(e->qualified_name));
+
+            const csilk_json_t* desc_j = csilk_json_get(t, "description");
+            if (desc_j && csilk_json_is_string(desc_j)) {
+                const char* dv = csilk_json_string_value(desc_j);
+                size_t      dl = strlen(dv);
+                if (dl >= sizeof(e->description)) {
+                    dl = sizeof(e->description) - 1;
+                }
+                memcpy(e->description, dv, dl);
+            }
+
+            const csilk_json_t* input_j = csilk_json_get(t, "inputSchema");
+            bool                heuristic_mut = false;
+            if (input_j) {
+                size_t slen = 0;
+                char*  sstr = csilk_json_serialize(input_j, &slen);
+                size_t scap = sizeof(e->input_schema) - 1;
+                if (sstr) {
+                    if (slen <= scap) {
+                        memcpy(e->input_schema, sstr, slen);
+                        e->input_schema[slen] = '\0';
+                    } else {
+                        snprintf(e->input_schema, sizeof(e->input_schema), "{}");
+                    }
+                    char   lower[1024];
+                    size_t len = slen < sizeof(lower) - 1 ? slen : sizeof(lower) - 1;
+                    for (size_t k = 0; k < len; k++) {
+                        lower[k] = (char)tolower((unsigned char)sstr[k]);
+                    }
+                    lower[len] = '\0';
+                    heuristic_mut =
+                        (strstr(lower, "write") || strstr(lower, "delete") ||
+                         strstr(lower, "update") || strstr(lower, "mutation") ||
+                         strstr(lower, "submit") || strstr(e->tool_name, "delete") ||
+                         strstr(e->tool_name, "update") || strstr(e->tool_name, "create") ||
+                         strstr(e->tool_name, "insert") || strstr(e->tool_name, "send") ||
+                         strstr(e->tool_name, "submit") || strstr(e->tool_name, "publish") ||
+                         strstr(e->tool_name, "pay") || strstr(e->tool_name, "transfer"));
+                    free(sstr);
+                }
+            }
+
+            /* Prefer MCP ToolAnnotations (readOnlyHint / destructiveHint) over name heuristics */
+            const csilk_json_t* ann = csilk_json_get_object(t, "annotations");
+            const csilk_json_t* ro_hint = ann ? csilk_json_get(ann, "readOnlyHint") : NULL;
+            const csilk_json_t* de_hint = ann ? csilk_json_get(ann, "destructiveHint") : NULL;
+            if (de_hint && csilk_json_is_bool(de_hint) && csilk_json_bool_value(de_hint)) {
+                e->is_mutation = 1;
+                snprintf(e->risk_level, sizeof(e->risk_level), "high");
+            } else if (ro_hint && csilk_json_is_bool(ro_hint)) {
+                e->is_mutation = csilk_json_bool_value(ro_hint) ? 0 : 1;
+                snprintf(e->risk_level, sizeof(e->risk_level), e->is_mutation ? "medium" : "low");
+            } else {
+                e->is_mutation = heuristic_mut ? 1 : 0;
+                snprintf(e->risk_level, sizeof(e->risk_level), e->is_mutation ? "medium" : "low");
+            }
+            snprintf(e->fetched_at, sizeof(e->fetched_at), "%s", ts);
+        }
+
+        const char* next_c = csilk_json_get_string(result, "nextCursor");
+        if (next_c && next_c[0] && count > 0) {
+            cursor = strdup(next_c);
+        }
+        csilk_json_free(rj);
+        if (!cursor) {
+            break;
+        }
+    }
+    free(cursor);
+
+    if (!arr) {
+        arr = (mf_mcp_server_tool_t*)calloc(1, sizeof(mf_mcp_server_tool_t));
+    }
     *out_tools = arr;
     *out_count = kept;
     return 0;
