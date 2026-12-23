@@ -1,34 +1,18 @@
-#include "services/ai/coding/coding_outline.h"
+#include "services/ai/coding/coding_outline_priv.h"
 
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <sys/stat.h>
 
 #define OUTLINE_MAX_FILE_BYTES (16 * 1024 * 1024)
 #define OUTLINE_DEFAULT_MAX_SYMBOLS 120
 #define OUTLINE_HARD_MAX_SYMBOLS 400
 
-typedef struct {
-    char  kind[24];
-    char  name[128];
-    int   start_line;
-    int   end_line;
-    int   level; /* heading level for MD, indent for PY, start depth for braces */
-} outline_sym_t;
-
-typedef struct {
-    outline_sym_t* items;
-    size_t         count;
-    size_t         cap;
-    int            max_symbols;
-    bool           truncated;
-} outline_vec_t;
 
 static void
-ov_free(outline_vec_t* v)
+ov_free(coding_outline_vec_t* v)
 {
     if (!v) {
         return;
@@ -39,8 +23,8 @@ ov_free(outline_vec_t* v)
     v->cap = 0;
 }
 
-static int
-ov_push(outline_vec_t* v, const char* kind, const char* name, int start_line, int end_line, int level)
+int
+coding_outline_vec_push(coding_outline_vec_t* v, const char* kind, const char* name, int start_line, int end_line, int level)
 {
     if (!v || !kind || !name || !name[0]) {
         return -1;
@@ -51,7 +35,7 @@ ov_push(outline_vec_t* v, const char* kind, const char* name, int start_line, in
     }
     if (v->count >= v->cap) {
         size_t ncap = (v->cap == 0) ? 32 : v->cap * 2;
-        outline_sym_t* ni = (outline_sym_t*)realloc(v->items, ncap * sizeof(outline_sym_t));
+        coding_outline_sym_t* ni = (coding_outline_sym_t*)realloc(v->items, ncap * sizeof(coding_outline_sym_t));
         if (!ni) {
             v->truncated = true;
             return -1;
@@ -59,7 +43,7 @@ ov_push(outline_vec_t* v, const char* kind, const char* name, int start_line, in
         v->items = ni;
         v->cap = ncap;
     }
-    outline_sym_t* s = &v->items[v->count];
+    coding_outline_sym_t* s = &v->items[v->count];
     memset(s, 0, sizeof(*s));
     snprintf(s->kind, sizeof(s->kind), "%s", kind);
     snprintf(s->name, sizeof(s->name), "%s", name);
@@ -69,14 +53,8 @@ ov_push(outline_vec_t* v, const char* kind, const char* name, int start_line, in
     return (int)(v->count++);
 }
 
-typedef struct {
-    char** lines;
-    size_t count;
-    size_t cap;
-} file_lines_t;
-
 static void
-fl_free(file_lines_t* fl)
+fl_free(coding_outline_lines_t* fl)
 {
     if (!fl) {
         return;
@@ -103,7 +81,7 @@ buf_looks_binary(const char* data, size_t len)
 }
 
 static int
-load_file_lines(const char* filepath, file_lines_t* fl, char* err_buf, size_t err_cap)
+load_file_lines(const char* filepath, coding_outline_lines_t* fl, char* err_buf, size_t err_cap)
 {
     memset(fl, 0, sizeof(*fl));
     struct stat st;
@@ -183,53 +161,6 @@ load_file_lines(const char* filepath, file_lines_t* fl, char* err_buf, size_t er
     return 0;
 }
 
-static bool
-is_ident_char(unsigned char c)
-{
-    return isalnum(c) || c == '_' || c == '$';
-}
-
-static const char*
-skip_ws(const char* p)
-{
-    while (p && (*p == ' ' || *p == '\t')) {
-        p++;
-    }
-    return p;
-}
-
-static int
-count_indent(const char* line)
-{
-    int ind = 0;
-    for (const char* p = line; *p; p++) {
-        if (*p == ' ') {
-            ind++;
-        } else if (*p == '\t') {
-            ind += 4;
-        } else {
-            return ind;
-        }
-    }
-    return -1; /* blank */
-}
-
-static void
-read_ident(const char* p, char* out, size_t cap)
-{
-    size_t n = 0;
-    while (*p && is_ident_char((unsigned char)*p) && n + 1 < cap) {
-        out[n++] = *p++;
-    }
-    out[n] = '\0';
-}
-
-static bool
-word_match(const char* p, const char* word)
-{
-    size_t wl = strlen(word);
-    return strncmp(p, word, wl) == 0 && !is_ident_char((unsigned char)p[wl]);
-}
 
 static const char*
 get_ext(const char* path)
@@ -243,13 +174,8 @@ get_ext(const char* path)
     return dot ? dot + 1 : "";
 }
 
-typedef struct {
-    bool in_block_comment;
-    char quote; /* 0, '"', '\'' */
-} lex_state_t;
-
-static void
-update_brace_delta(const char* line, lex_state_t* st, int* out_delta, bool* out_saw_open, bool* out_saw_close, bool c_style_comments)
+void
+coding_outline_update_brace_delta(const char* line, coding_outline_lex_t* st, int* out_delta, bool* out_saw_open, bool* out_saw_close, bool c_style_comments)
 {
     int  delta = 0;
     bool saw_open = false;
@@ -319,7 +245,7 @@ is_c_keyword_not_fn(const char* name)
 }
 
 static bool
-c_func_body_follows(const file_lines_t* fl, size_t start_idx, size_t* out_brace_line)
+c_func_body_follows(const coding_outline_lines_t* fl, size_t start_idx, size_t* out_brace_line)
 {
     int parens = 0;
     bool saw_paren = false;
@@ -378,7 +304,7 @@ c_func_body_follows(const file_lines_t* fl, size_t start_idx, size_t* out_brace_
 }
 
 static bool
-try_extract_c_func(const file_lines_t* fl, size_t idx, char* out_name, size_t name_cap)
+try_extract_c_func(const coding_outline_lines_t* fl, size_t idx, char* out_name, size_t name_cap)
 {
     const char* line = fl->lines[idx];
     if (!line[0] || isspace((unsigned char)line[0]) || line[0] == '#' || line[0] == '/' ||
@@ -397,7 +323,7 @@ try_extract_c_func(const file_lines_t* fl, size_t idx, char* out_name, size_t na
         end--;
     }
     const char* start = end;
-    while (start > line && (is_ident_char((unsigned char)start[-1]) || start[-1] == ':')) {
+    while (start > line && (coding_outline_is_ident_char((unsigned char)start[-1]) || start[-1] == ':')) {
         start--;
     }
     if (start == end || isdigit((unsigned char)*start)) {
@@ -421,9 +347,9 @@ try_extract_c_func(const file_lines_t* fl, size_t idx, char* out_name, size_t na
 }
 
 static void
-scan_c_like(const file_lines_t* fl, outline_vec_t* out)
+scan_c_like(const coding_outline_lines_t* fl, coding_outline_vec_t* out)
 {
-    lex_state_t st = {0};
+    coding_outline_lex_t st = {0};
     int         depth = 0;
     int         pending_idx = -1;
     int         pending_target_depth = 0;
@@ -432,14 +358,14 @@ scan_c_like(const file_lines_t* fl, outline_vec_t* out)
 
     for (size_t i = 0; i < fl->count; i++) {
         const char* raw = fl->lines[i];
-        const char* p = skip_ws(raw);
+        const char* p = coding_outline_skip_ws(raw);
         int         line_no = (int)(i + 1);
         int         delta = 0;
         bool        saw_open = false;
         bool        saw_close = false;
         bool        was_in_comment = st.in_block_comment;
 
-        update_brace_delta(raw, &st, &delta, &saw_open, &saw_close, true);
+        coding_outline_update_brace_delta(raw, &st, &delta, &saw_open, &saw_close, true);
         int next_depth = depth + delta;
         if (next_depth < 0) {
             next_depth = 0;
@@ -463,44 +389,44 @@ scan_c_like(const file_lines_t* fl, outline_vec_t* out)
                 }
                 title[tn] = '\0';
                 if (tn >= 3) {
-                    ov_push(out, "section", title, line_no, line_no, 0);
+                    coding_outline_vec_push(out, "section", title, line_no, line_no, 0);
                 }
-            } else if (word_match(p, "typedef")) {
-                const char* q = skip_ws(p + 7);
+            } else if (coding_outline_word_match(p, "typedef")) {
+                const char* q = coding_outline_skip_ws(p + 7);
                 const char* kind = "typedef";
-                if (word_match(q, "struct")) {
+                if (coding_outline_word_match(q, "struct")) {
                     kind = "struct";
-                    q = skip_ws(q + 6);
-                } else if (word_match(q, "enum")) {
+                    q = coding_outline_skip_ws(q + 6);
+                } else if (coding_outline_word_match(q, "enum")) {
                     kind = "enum";
-                    q = skip_ws(q + 4);
-                } else if (word_match(q, "union")) {
+                    q = coding_outline_skip_ws(q + 4);
+                } else if (coding_outline_word_match(q, "union")) {
                     kind = "union";
-                    q = skip_ws(q + 5);
+                    q = coding_outline_skip_ws(q + 5);
                 }
                 if (saw_open && next_depth > 0) {
                     char name[128] = {0};
-                    if (*q && *q != '{' && is_ident_char((unsigned char)*q)) {
-                        read_ident(q, name, sizeof(name));
+                    if (*q && *q != '{' && coding_outline_is_ident_char((unsigned char)*q)) {
+                        coding_outline_read_ident(q, name, sizeof(name));
                     } else {
                         snprintf(name, sizeof(name), "<anonymous>");
                     }
-                    typedef_idx = ov_push(out, kind, name, line_no, line_no, 0);
+                    typedef_idx = coding_outline_vec_push(out, kind, name, line_no, line_no, 0);
                     in_typedef_block = (typedef_idx >= 0);
-                } else if (strcmp(kind, "typedef") != 0 && *q && is_ident_char((unsigned char)*q)) {
+                } else if (strcmp(kind, "typedef") != 0 && *q && coding_outline_is_ident_char((unsigned char)*q)) {
                     char name[128] = {0};
-                    read_ident(q, name, sizeof(name));
-                    ov_push(out, kind, name, line_no, line_no, 0);
+                    coding_outline_read_ident(q, name, sizeof(name));
+                    coding_outline_vec_push(out, kind, name, line_no, line_no, 0);
                 }
-            } else if (word_match(p, "struct") || word_match(p, "enum") ||
-                       word_match(p, "union") || word_match(p, "class")) {
+            } else if (coding_outline_word_match(p, "struct") || coding_outline_word_match(p, "enum") ||
+                       coding_outline_word_match(p, "union") || coding_outline_word_match(p, "class")) {
                 char kind[16] = {0};
-                read_ident(p, kind, sizeof(kind));
-                const char* q = skip_ws(p + strlen(kind));
+                coding_outline_read_ident(p, kind, sizeof(kind));
+                const char* q = coding_outline_skip_ws(p + strlen(kind));
                 char name[128] = {0};
-                read_ident(q, name, sizeof(name));
+                coding_outline_read_ident(q, name, sizeof(name));
                 if (name[0] && (saw_open || strchr(raw, ';') == NULL)) {
-                    int idx_s = ov_push(out, kind, name, line_no, line_no, 0);
+                    int idx_s = coding_outline_vec_push(out, kind, name, line_no, line_no, 0);
                     if (idx_s >= 0 && (saw_open || (i + 1 < fl->count && strchr(fl->lines[i + 1], '{')))) {
                         pending_idx = idx_s;
                         pending_target_depth = 0;
@@ -509,7 +435,7 @@ scan_c_like(const file_lines_t* fl, outline_vec_t* out)
             } else {
                 char fname[128] = {0};
                 if (try_extract_c_func(fl, i, fname, sizeof(fname))) {
-                    int idx_f = ov_push(out, "func", fname, line_no, line_no, 0);
+                    int idx_f = coding_outline_vec_push(out, "func", fname, line_no, line_no, 0);
                     if (idx_f >= 0) {
                         pending_idx = idx_f;
                         pending_target_depth = 0;
@@ -528,9 +454,9 @@ scan_c_like(const file_lines_t* fl, outline_vec_t* out)
                 /* Extract typedef alias after closing '}' */
                 const char* cb = strrchr(raw, '}');
                 if (cb) {
-                    const char* an = skip_ws(cb + 1);
+                    const char* an = coding_outline_skip_ws(cb + 1);
                     char alias[128] = {0};
-                    read_ident(an, alias, sizeof(alias));
+                    coding_outline_read_ident(an, alias, sizeof(alias));
                     if (alias[0]) {
                         snprintf(out->items[typedef_idx].name,
                                  sizeof(out->items[typedef_idx].name),
@@ -547,396 +473,6 @@ scan_c_like(const file_lines_t* fl, outline_vec_t* out)
     }
 }
 
-static void
-scan_js_ts_range(const file_lines_t* fl, size_t start_i, size_t end_i, outline_vec_t* out)
-{
-    lex_state_t st = {0};
-    int         depth = 0;
-    int         open_stack[64];
-    int         stack_top = 0;
-
-    for (size_t i = start_i; i < end_i && i < fl->count; i++) {
-        const char* raw = fl->lines[i];
-        const char* p = skip_ws(raw);
-        int         line_no = (int)(i + 1);
-        int         delta = 0;
-        bool        saw_open = false;
-        bool        saw_close = false;
-        bool        was_in_comment = st.in_block_comment;
-
-        update_brace_delta(raw, &st, &delta, &saw_open, &saw_close, true);
-        int prev_depth = depth;
-        depth += delta;
-        if (depth < 0) {
-            depth = 0;
-        }
-
-        if (!was_in_comment && prev_depth <= 1 && p && p[0]) {
-            const char* q = p;
-            if (word_match(q, "export")) {
-                q = skip_ws(q + 6);
-                if (word_match(q, "default")) {
-                    q = skip_ws(q + 7);
-                }
-            }
-            if (word_match(q, "async")) {
-                q = skip_ws(q + 5);
-            }
-            char kind[24] = {0};
-            char name[128] = {0};
-            if (word_match(q, "function")) {
-                snprintf(kind, sizeof(kind), "function");
-                q = skip_ws(q + 8);
-                if (*q == '*') {
-                    q = skip_ws(q + 1);
-                }
-                read_ident(q, name, sizeof(name));
-            } else if (word_match(q, "class") || word_match(q, "interface") ||
-                       word_match(q, "type") || word_match(q, "enum")) {
-                read_ident(q, kind, sizeof(kind));
-                q = skip_ws(q + strlen(kind));
-                read_ident(q, name, sizeof(name));
-            } else if (prev_depth == 0 && (word_match(q, "const") || word_match(q, "let"))) {
-                size_t kwl = word_match(q, "const") ? 5 : 3;
-                const char* np = skip_ws(q + kwl);
-                read_ident(np, name, sizeof(name));
-                if (name[0] && (strstr(raw, "=>") != NULL || strstr(raw, "function") != NULL)) {
-                    snprintf(kind, sizeof(kind), "func");
-                } else {
-                    name[0] = '\0';
-                }
-            }
-            if (kind[0] && name[0]) {
-                int idx_s = ov_push(out, kind, name, line_no, line_no, prev_depth);
-                if (idx_s >= 0 && saw_open && depth > prev_depth && stack_top < 64) {
-                    open_stack[stack_top++] = idx_s;
-                }
-            }
-        }
-
-        while (stack_top > 0 && depth <= out->items[open_stack[stack_top - 1]].level) {
-            out->items[open_stack[--stack_top]].end_line = line_no;
-        }
-    }
-}
-
-static void
-scan_vue_svelte(const file_lines_t* fl, outline_vec_t* out)
-{
-    size_t script_start = 0;
-    bool   in_script = false;
-    int    block_idx = -1;
-    char   block_end_tag[32] = {0};
-
-    for (size_t i = 0; i < fl->count; i++) {
-        const char* p = skip_ws(fl->lines[i]);
-        int         line_no = (int)(i + 1);
-        if (!in_script && block_idx < 0) {
-            if (strncmp(p, "<template", 9) == 0 && (p[9] == '>' || p[9] == ' ' || p[9] == '\0')) {
-                block_idx = ov_push(out, "section", "template", line_no, line_no, 0);
-                snprintf(block_end_tag, sizeof(block_end_tag), "</template>");
-            } else if (strncmp(p, "<script", 7) == 0 && (p[7] == '>' || p[7] == ' ' || p[7] == '\0')) {
-                block_idx = ov_push(out, "section", "script", line_no, line_no, 0);
-                snprintf(block_end_tag, sizeof(block_end_tag), "</script>");
-                in_script = true;
-                script_start = i + 1;
-            } else if (strncmp(p, "<style", 6) == 0 && (p[6] == '>' || p[6] == ' ' || p[6] == '\0')) {
-                block_idx = ov_push(out, "section", "style", line_no, line_no, 0);
-                snprintf(block_end_tag, sizeof(block_end_tag), "</style>");
-            }
-        } else if (block_end_tag[0] && strstr(p, block_end_tag) != NULL) {
-            if (block_idx >= 0) {
-                out->items[block_idx].end_line = line_no;
-            }
-            if (in_script) {
-                scan_js_ts_range(fl, script_start, i, out);
-                in_script = false;
-            }
-            block_idx = -1;
-            block_end_tag[0] = '\0';
-        }
-    }
-}
-
-static void
-scan_python(const file_lines_t* fl, outline_vec_t* out)
-{
-    int stack[64];
-    int top = 0;
-
-    for (size_t i = 0; i < fl->count; i++) {
-        const char* raw = fl->lines[i];
-        int         ind = count_indent(raw);
-        if (ind < 0) {
-            continue;
-        }
-        const char* p = skip_ws(raw);
-        if (*p == '#') {
-            continue;
-        }
-        int line_no = (int)(i + 1);
-        while (top > 0 && ind <= out->items[stack[top - 1]].level) {
-            out->items[stack[--top]].end_line = line_no - 1;
-        }
-        char kind[16] = {0};
-        char name[128] = {0};
-        if (word_match(p, "async")) {
-            const char* q = skip_ws(p + 5);
-            if (word_match(q, "def")) {
-                snprintf(kind, sizeof(kind), "def");
-                read_ident(skip_ws(q + 3), name, sizeof(name));
-            }
-        } else if (word_match(p, "def")) {
-            snprintf(kind, sizeof(kind), "def");
-            read_ident(skip_ws(p + 3), name, sizeof(name));
-        } else if (word_match(p, "class")) {
-            snprintf(kind, sizeof(kind), "class");
-            read_ident(skip_ws(p + 5), name, sizeof(name));
-        }
-        if (kind[0] && name[0]) {
-            int idx_s = ov_push(out, kind, name, line_no, (int)fl->count, ind);
-            if (idx_s >= 0 && top < 64) {
-                stack[top++] = idx_s;
-            }
-        }
-    }
-    while (top > 0) {
-        out->items[stack[--top]].end_line = (int)fl->count;
-    }
-}
-
-static void
-scan_go(const file_lines_t* fl, outline_vec_t* out)
-{
-    lex_state_t st = {0};
-    int         depth = 0;
-    int         open_idx = -1;
-
-    for (size_t i = 0; i < fl->count; i++) {
-        const char* raw = fl->lines[i];
-        const char* p = skip_ws(raw);
-        int         line_no = (int)(i + 1);
-        int         delta = 0;
-        bool        saw_open = false;
-        bool        saw_close = false;
-        bool        was_in_comment = st.in_block_comment;
-        update_brace_delta(raw, &st, &delta, &saw_open, &saw_close, true);
-        int prev_depth = depth;
-        depth += delta;
-        if (depth < 0) {
-            depth = 0;
-        }
-        if (!was_in_comment && prev_depth == 0 && p && p[0]) {
-            if (word_match(p, "func")) {
-                const char* q = skip_ws(p + 4);
-                if (*q == '(') {
-                    const char* rp = strchr(q, ')');
-                    if (rp) {
-                        q = skip_ws(rp + 1);
-                    }
-                }
-                char name[128] = {0};
-                read_ident(q, name, sizeof(name));
-                if (name[0]) {
-                    int idx_s = ov_push(out, "func", name, line_no, line_no, 0);
-                    if (idx_s >= 0 && saw_open && depth > 0) {
-                        open_idx = idx_s;
-                    }
-                }
-            } else if (word_match(p, "type")) {
-                const char* q = skip_ws(p + 4);
-                char name[128] = {0};
-                read_ident(q, name, sizeof(name));
-                q = skip_ws(q + strlen(name));
-                if (name[0] && (word_match(q, "struct") || word_match(q, "interface"))) {
-                    char kind[16] = {0};
-                    read_ident(q, kind, sizeof(kind));
-                    int idx_s = ov_push(out, kind, name, line_no, line_no, 0);
-                    if (idx_s >= 0 && saw_open && depth > 0) {
-                        open_idx = idx_s;
-                    }
-                }
-            }
-        }
-        if (open_idx >= 0 && saw_close && depth == 0) {
-            out->items[open_idx].end_line = line_no;
-            open_idx = -1;
-        }
-    }
-}
-
-static void
-scan_rust(const file_lines_t* fl, outline_vec_t* out)
-{
-    lex_state_t st = {0};
-    int         depth = 0;
-    int         stack[64];
-    int         top = 0;
-
-    for (size_t i = 0; i < fl->count; i++) {
-        const char* raw = fl->lines[i];
-        const char* p = skip_ws(raw);
-        int         line_no = (int)(i + 1);
-        int         delta = 0;
-        bool        saw_open = false;
-        bool        saw_close = false;
-        bool        was_in_comment = st.in_block_comment;
-        update_brace_delta(raw, &st, &delta, &saw_open, &saw_close, true);
-        int prev_depth = depth;
-        depth += delta;
-        if (depth < 0) {
-            depth = 0;
-        }
-        if (!was_in_comment && prev_depth <= 1 && p && p[0]) {
-            const char* q = p;
-            if (word_match(q, "pub")) {
-                q = skip_ws(q + 3);
-                if (*q == '(') {
-                    const char* rp = strchr(q, ')');
-                    if (rp) {
-                        q = skip_ws(rp + 1);
-                    }
-                }
-            }
-            while (word_match(q, "async") || word_match(q, "unsafe") || word_match(q, "const")) {
-                char skip[16] = {0};
-                read_ident(q, skip, sizeof(skip));
-                q = skip_ws(q + strlen(skip));
-            }
-            char kind[16] = {0};
-            char name[128] = {0};
-            if (word_match(q, "fn") || word_match(q, "struct") || word_match(q, "enum") ||
-                word_match(q, "trait") || word_match(q, "impl")) {
-                read_ident(q, kind, sizeof(kind));
-                q = skip_ws(q + strlen(kind));
-                if (strcmp(kind, "impl") == 0) {
-                    size_t n = 0;
-                    while (*q && *q != '{' && n + 1 < sizeof(name)) {
-                        name[n++] = *q++;
-                    }
-                    while (n > 0 && isspace((unsigned char)name[n - 1])) {
-                        n--;
-                    }
-                    name[n] = '\0';
-                } else {
-                    read_ident(q, name, sizeof(name));
-                }
-            }
-            if (kind[0] && name[0]) {
-                int idx_s = ov_push(out, kind, name, line_no, line_no, prev_depth);
-                if (idx_s >= 0 && saw_open && depth > prev_depth && top < 64) {
-                    stack[top++] = idx_s;
-                }
-            }
-        }
-        while (top > 0 && depth <= out->items[stack[top - 1]].level) {
-            out->items[stack[--top]].end_line = line_no;
-        }
-    }
-}
-
-static void
-scan_markdown(const file_lines_t* fl, outline_vec_t* out)
-{
-    bool in_fence = false;
-    int  stack[8];
-    int  top = 0;
-
-    for (size_t i = 0; i < fl->count; i++) {
-        const char* p = fl->lines[i];
-        if (strncmp(p, "```", 3) == 0 || strncmp(p, "~~~", 3) == 0) {
-            in_fence = !in_fence;
-            continue;
-        }
-        if (in_fence || p[0] != '#') {
-            continue;
-        }
-        int lvl = 0;
-        while (p[lvl] == '#') {
-            lvl++;
-        }
-        if (lvl < 1 || lvl > 6 || p[lvl] != ' ') {
-            continue;
-        }
-        const char* title = skip_ws(p + lvl);
-        if (!title || !title[0]) {
-            continue;
-        }
-        int line_no = (int)(i + 1);
-        while (top > 0 && lvl <= out->items[stack[top - 1]].level) {
-            out->items[stack[--top]].end_line = line_no - 1;
-        }
-        int idx_s = ov_push(out, "heading", title, line_no, (int)fl->count, lvl);
-        if (idx_s >= 0 && top < 8) {
-            stack[top++] = idx_s;
-        }
-    }
-    while (top > 0) {
-        out->items[stack[--top]].end_line = (int)fl->count;
-    }
-}
-
-static void
-scan_json(const file_lines_t* fl, outline_vec_t* out)
-{
-    lex_state_t st = {0};
-    int         depth = 0;
-    int         open_idx = -1;
-
-    for (size_t i = 0; i < fl->count; i++) {
-        const char* raw = fl->lines[i];
-        const char* p = skip_ws(raw);
-        int         line_no = (int)(i + 1);
-        int         prev_depth = depth;
-
-        if (prev_depth == 1 && *p == '"') {
-            const char* q = p + 1;
-            char key[128] = {0};
-            size_t n = 0;
-            while (*q && *q != '"' && n + 1 < sizeof(key)) {
-                key[n++] = *q++;
-            }
-            key[n] = '\0';
-            if (*q == '"' && key[0]) {
-                const char* after = skip_ws(q + 1);
-                if (*after == ':') {
-                    open_idx = ov_push(out, "key", key, line_no, line_no, 1);
-                }
-            }
-        }
-
-        int  delta = 0;
-        bool saw_close = false;
-        for (const char* c = raw; *c; c++) {
-            if (st.quote) {
-                if (*c == '\\' && c[1]) {
-                    c++;
-                    continue;
-                }
-                if (*c == st.quote) {
-                    st.quote = 0;
-                }
-                continue;
-            }
-            if (*c == '"') {
-                st.quote = '"';
-            } else if (*c == '{' || *c == '[') {
-                delta++;
-            } else if (*c == '}' || *c == ']') {
-                delta--;
-                saw_close = true;
-            }
-        }
-        depth += delta;
-        if (depth < 0) {
-            depth = 0;
-        }
-        if (open_idx >= 0 && saw_close && depth <= 1) {
-            out->items[open_idx].end_line = line_no;
-            open_idx = -1;
-        }
-    }
-}
 
 int
 coding_outline_file(const char*    filepath,
@@ -960,38 +496,17 @@ coding_outline_file(const char*    filepath,
         max_symbols = OUTLINE_HARD_MAX_SYMBOLS;
     }
 
-    file_lines_t fl;
+    coding_outline_lines_t fl;
     if (load_file_lines(filepath, &fl, err_buf, err_cap) != 0) {
         return -1;
     }
 
-    outline_vec_t ov;
+    coding_outline_vec_t ov;
     memset(&ov, 0, sizeof(ov));
     ov.max_symbols = max_symbols;
 
     const char* ext = get_ext(filepath);
-    if (strcasecmp(ext, "c") == 0 || strcasecmp(ext, "h") == 0 ||
-        strcasecmp(ext, "cc") == 0 || strcasecmp(ext, "cpp") == 0 ||
-        strcasecmp(ext, "cxx") == 0 || strcasecmp(ext, "hpp") == 0 ||
-        strcasecmp(ext, "hh") == 0) {
-        scan_c_like(&fl, &ov);
-    } else if (strcasecmp(ext, "js") == 0 || strcasecmp(ext, "mjs") == 0 ||
-               strcasecmp(ext, "cjs") == 0 || strcasecmp(ext, "ts") == 0 ||
-               strcasecmp(ext, "tsx") == 0 || strcasecmp(ext, "jsx") == 0) {
-        scan_js_ts_range(&fl, 0, fl.count, &ov);
-    } else if (strcasecmp(ext, "vue") == 0 || strcasecmp(ext, "svelte") == 0) {
-        scan_vue_svelte(&fl, &ov);
-    } else if (strcasecmp(ext, "py") == 0) {
-        scan_python(&fl, &ov);
-    } else if (strcasecmp(ext, "go") == 0) {
-        scan_go(&fl, &ov);
-    } else if (strcasecmp(ext, "rs") == 0) {
-        scan_rust(&fl, &ov);
-    } else if (strcasecmp(ext, "md") == 0 || strcasecmp(ext, "markdown") == 0) {
-        scan_markdown(&fl, &ov);
-    } else if (strcasecmp(ext, "json") == 0) {
-        scan_json(&fl, &ov);
-    } else {
+    if (!coding_outline_scan_non_c_ext(ext, &fl, &ov)) {
         scan_c_like(&fl, &ov);
     }
 
