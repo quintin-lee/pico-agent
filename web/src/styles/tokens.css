@@ -1,0 +1,92 @@
+:root {
+  color-scheme: light;
+  font-family:
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    'PingFang SC',
+    'Microsoft YaHei',
+    sans-serif;
+  font-size: 14px;
+  line-height: 1.55;
+
+  --bg: #ffffff;
+  --bg-sidebar: #f6f7fb;
+  --bg-surface: #f2f4f8;
+  --bg-elevated: #ffffff;
+  --bg-hover: #eaedf5;
+  --text: #111827;
+  --text-muted: #6b7280;
+  --border: #e5e7eb;
+  --border-strong: #d1d5db;
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-soft: #eef2ff;
+  --user-bubble: #eef2ff;
+  --danger: #dc2626;
+  --danger-soft: #fef2f2;
+  --success: #059669;
+  --success-soft: #ecfdf5;
+  --warning: #d97706;
+  --code-bg: #1e2430;
+  --code-head: #283040;
+  --code-text: #e5e7eb;
+  --shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
+  --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --bg: #0f1117;
+    --bg-sidebar: #141720;
+    --bg-surface: #1b202c;
+    --bg-elevated: #1c212e;
+    --bg-hover: #252b3b;
+    --text: #e8ecf4;
+    --text-muted: #939db0;
+    --border: #262c3a;
+    --border-strong: #374151;
+    --accent: #6366f1;
+    --accent-hover: #818cf8;
+    --accent-soft: rgba(99, 102, 241, 0.16);
+    --user-bubble: rgba(99, 102, 241, 0.18);
+    --danger: #f87171;
+    --danger-soft: rgba(248, 113, 113, 0.14);
+    --success: #34d399;
+    --success-soft: rgba(52, 211, 153, 0.14);
+    --warning: #fbbf24;
+    --code-bg: #0b0d12;
+    --code-head: #151923;
+    --code-text: #e5e7eb;
+    --shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+    --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.3);
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0f1117;
+  --bg-sidebar: #141720;
+  --bg-surface: #1b202c;
+  --bg-elevated: #1c212e;
+  --bg-hover: #252b3b;
+  --text: #e8ecf4;
+  --text-muted: #939db0;
+  --border: #262c3a;
+  --border-strong: #374151;
+  --accent: #6366f1;
+  --accent-hover: #818cf8;
+  --accent-soft: rgba(99, 102, 241, 0.16);
+  --user-bubble: rgba(99, 102, 241, 0.18);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --success: #34d399;
+  --success-soft: rgba(52, 211, 153, 0.14);
+  --warning: #fbbf24;
+  --code-bg: #0b0d12;
+  --code-head: #151923;
+  --code-text: #e5e7eb;
+  --shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.3);
+}

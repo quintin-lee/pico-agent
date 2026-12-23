@@ -1,0 +1,35 @@
+/* Mobile Responsive */
+@media (max-width: 768px) {
+  .workspace .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 280px;
+    box-shadow: var(--shadow);
+  }
+
+  .workspace.sidebar-closed .sidebar {
+    transform: translateX(-100%);
+    width: 280px;
+    padding: 12px;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.35);
+    z-index: 15;
+  }
+
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .model-select {
+    max-width: 140px;
+  }
+}
