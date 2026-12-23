@@ -134,20 +134,25 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     assert "pico-agent TUI" in buf, f"Missing TUI header: {buf[:300]!r}"
     assert "workspace-write" in buf, "Missing default sandbox mode in header"
     assert "on-request" in buf, "Missing default approval policy in header"
-    assert "\x1b[?1000h" not in buf, "Default TUI must not enable SGR mouse capture (native drag selection)"
-    assert "\x1b[?1006h" not in buf, "Default TUI must not enable SGR mouse reporting"
+    assert "\x1b[?1000h" in buf, "Default TUI must enable SGR mouse capture"
+    assert "\x1b[?1006h" in buf, "Default TUI must enable SGR mouse reporting"
     assert "\x1b[?2004h" in buf, "Bracketed paste should still be enabled"
-    assert "\x1b[?1007h" in buf, "Default TUI must enable alternate-screen scroll (?1007h) for wheel scrolling"
+    assert "\x1b[?1007h" not in buf, "Default TUI must not enable alternate-screen scroll (?1007h) when SGR mouse capture is on"
 
-    # Toggle SGR mouse capture live via /mouse on and /mouse off
-    os.write(master, b"/mouse on\r")
-    buf += read_for(master, 0.25)
-    assert "SGR mouse capture: ON" in buf, "/mouse on message missing"
-    assert "\x1b[?1000h" in buf, "/mouse on did not enable SGR mouse capture"
+    # Toggle SGR mouse capture live via /mouse off and /mouse on
     os.write(master, b"/mouse off\r")
-    buf += read_for(master, 0.25)
-    assert "SGR mouse capture: OFF" in buf, "/mouse off message missing"
-    assert "\x1b[?1007h" in buf, "/mouse off did not re-enable alternate-scroll (?1007h)"
+    off_chunk = read_for(master, 0.25)
+    buf += off_chunk
+    assert "SGR mouse capture: OFF" in off_chunk, "/mouse off message missing"
+    assert "\x1b[?1000l" in off_chunk, "/mouse off did not disable SGR mouse capture"
+    assert "\x1b[?1006l" in off_chunk, "/mouse off did not disable SGR mouse reporting"
+    assert "\x1b[?1007h" in off_chunk, "/mouse off did not re-enable alternate-scroll (?1007h)"
+    os.write(master, b"/mouse on\r")
+    on_chunk = read_for(master, 0.25)
+    buf += on_chunk
+    assert "SGR mouse capture: ON" in on_chunk, "/mouse on message missing"
+    assert "\x1b[?1000h" in on_chunk, "/mouse on did not enable SGR mouse capture"
+    assert "\x1b[?1006h" in on_chunk, "/mouse on did not enable SGR mouse reporting"
 
     # Shift+Tab cycles mode: EDIT -> AUTO -> PLAN -> EDIT
     os.write(master, b"\x1b[Z")
@@ -310,11 +315,11 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     assert "\x1b[?1007h" in out2, "TUI Ctrl+D did not restore alternate-screen scroll mode"
     print("PTY Ctrl+D exit test PASSED.")
 
-    # Test 2b: Opt-in SGR mouse reporting with -c tui_mouse_scroll=true
+    # Test 2b: Opt-out SGR mouse reporting with -c tui_mouse_scroll=false
     master2b, slave2b = pty.openpty()
     set_winsize(slave2b, 24, 80)
     proc2b = subprocess.Popen(
-        [f"{root}/build/pico-agent", "cli", "--cwd", root, "-c", "tui_mouse_scroll=true"],
+        [f"{root}/build/pico-agent", "cli", "--cwd", root, "-c", "tui_mouse_scroll=false"],
         stdin=slave2b,
         stdout=slave2b,
         stderr=slave2b,
@@ -324,17 +329,18 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     )
     os.close(slave2b)
     out2b = read_for(master2b, 0.5)
-    assert "\x1b[?1049h" in out2b, "Opt-in TUI did not enter alternate screen"
-    assert "\x1b[?1000h" in out2b and "\x1b[?1006h" in out2b, "Opt-in TUI did not enable mouse reporting"
-    assert "pico-agent TUI" in out2b, "Opt-in TUI did not render header"
+    assert "\x1b[?1049h" in out2b, "Opt-out TUI did not enter alternate screen"
+    assert "\x1b[?1007h" in out2b, "Opt-out TUI did not enable alternate-screen scroll (?1007h)"
+    assert "\x1b[?1000h" not in out2b and "\x1b[?1006h" not in out2b, "Opt-out TUI must not enable mouse reporting"
+    assert "pico-agent TUI" in out2b, "Opt-out TUI did not render header"
     os.write(master2b, b"/exit\r")
     tail2b = read_for(master2b, 0.6)
     out2b += tail2b
     os.close(master2b)
     rc2b = proc2b.wait(timeout=5)
-    assert rc2b == 0, f"Opt-in TUI exited with {rc2b}"
-    assert "\x1b[?1049l" in out2b and "\x1b[?1006l" in out2b, "Opt-in TUI did not restore terminal"
-    print("PTY opt-in mouse reporting test PASSED.")
+    assert rc2b == 0, f"Opt-out TUI exited with {rc2b}"
+    assert "\x1b[?1049l" in out2b and "\x1b[?1006l" in out2b, "Opt-out TUI did not restore terminal"
+    print("PTY opt-out mouse reporting test PASSED.")
 
     # Test 2c: Ctrl+Z suspend (SIGSTOP) & SIGCONT resume
     import signal
@@ -592,7 +598,17 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
         r = subprocess.run([bin_path, "config", "profiles", "-C", ws], env=env, capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
 
-        # config tui_mouse_scroll bool set/get/show
+        # config tui_mouse_scroll bool default/set/get/show
+        r = subprocess.run([bin_path, "config", "get", "tui_mouse_scroll", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and r.stdout.strip() == "true", r.stdout
+        r = subprocess.run([bin_path, "config", "set", "tui_mouse_scroll", "false"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([bin_path, "config", "get", "tui_mouse_scroll", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and r.stdout.strip() == "false", r.stdout
+        r = subprocess.run([bin_path, "config", "show", "-C", ws, "--json"], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and json.loads(r.stdout)["tui_mouse_scroll"] is False, r.stdout
+        r = subprocess.run([bin_path, "config", "show", "-C", ws], env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and "tui_mouse_scroll:" in r.stdout and "off" in r.stdout, r.stdout
         r = subprocess.run([bin_path, "config", "set", "tui_mouse_scroll", "true"], env=env, capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
         r = subprocess.run([bin_path, "config", "get", "tui_mouse_scroll", "-C", ws], env=env, capture_output=True, text=True)
@@ -601,10 +617,6 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
         assert r.returncode == 0 and json.loads(r.stdout)["tui_mouse_scroll"] is True, r.stdout
         r = subprocess.run([bin_path, "config", "show", "-C", ws], env=env, capture_output=True, text=True)
         assert r.returncode == 0 and "tui_mouse_scroll:" in r.stdout and "on" in r.stdout, r.stdout
-        r = subprocess.run([bin_path, "config", "set", "tui_mouse_scroll", "false"], env=env, capture_output=True, text=True)
-        assert r.returncode == 0, r.stderr
-        r = subprocess.run([bin_path, "config", "get", "tui_mouse_scroll", "-C", ws], env=env, capture_output=True, text=True)
-        assert r.returncode == 0 and r.stdout.strip() == "false", r.stdout
 
         # Phase 2 Codex config keys: model_verbosity, project_doc_max_bytes, history_persistence, sandbox_network_access
         for k, v in [("model_verbosity", "high"), ("project_doc_max_bytes", "16384"),

@@ -692,7 +692,7 @@ test_codex_toml_config_parity(void)
                "\n"
                "[tui]\n"
                "theme = \"nord\"\n"
-               "mouse_scroll = true\n"
+               "mouse_scroll = false\n"
                "notifications = true\n"
                "\n"
                "[agents]\n"
@@ -717,7 +717,7 @@ test_codex_toml_config_parity(void)
     assert(cfg.has_web_search && cfg.web_search);
     assert(strcmp(cfg.web_search_mode, "live") == 0);
     assert(strcmp(cfg.tui_theme, "nord") == 0);
-    assert(cfg.tui_mouse_scroll == true);
+    assert(cfg.tui_mouse_scroll == false);
     assert(cfg.has_bell && cfg.bell == true);
     assert(cfg.subagent_max_concurrent == 6);
     assert(cfg.subagent_max_depth == 2);
