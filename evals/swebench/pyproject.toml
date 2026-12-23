@@ -1,0 +1,12 @@
+[project]
+name = "pico-agent-swebench"
+version = "0.1.0"
+description = "SWE-bench Verified evaluation harness for pico-agent"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "swebench",
+    "datasets",
+]
+
+[tool.uv]
+package = false
