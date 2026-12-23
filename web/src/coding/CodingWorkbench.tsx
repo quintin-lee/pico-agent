@@ -1538,7 +1538,7 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
                 <div key={s.id} className="wb-drawer-item">
                   <div className="wb-drawer-item-title">{s.title || s.id}</div>
                   <div className="muted-mono">
-                    {s.message_count} msgs · {s.total_tokens} tok
+                    {s.message_count} msgs · {s.total_tokens} tok{s.git_branch ? ` · [${s.git_branch}]` : ''}
                   </div>
                   <div className="wb-drawer-actions">
                     <button type="button" className="btn-secondary btn-sm" onClick={() => void handleResumeSession(s.id)}>
@@ -1609,7 +1609,7 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
                 </div>
                 {doctorReport && (
                   <div className="muted-mono" style={{ marginTop: 6 }}>
-                    bwrap={doctorReport.bwrap_available ? 'ok' : 'off'} · docs={doctorReport.instruction_files} · skills={doctorReport.skills} · prompts={doctorReport.prompts} · rules={doctorReport.exec_policy_rules} · mcp={doctorReport.mcp_servers}
+                    backend={doctorReport.sandbox_backend || (doctorReport.bwrap_available ? 'bwrap' : 'direct')} · landlock={doctorReport.landlock_available ? `abi${doctorReport.landlock_abi ?? 1}` : 'off'} · docs={doctorReport.instruction_files} · skills={doctorReport.skills} · prompts={doctorReport.prompts} · rules={doctorReport.exec_policy_rules} · mcp={doctorReport.mcp_servers}
                   </div>
                 )}
               </div>

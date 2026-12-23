@@ -115,6 +115,18 @@ with tempfile.TemporaryDirectory(prefix="pico-app-srv-") as td:
 
     hk_res = rpc(24, "hooks/list")
     assert hk_res["enabled"] is False and isinstance(hk_res["pre_tool_use"], list)
+    assert isinstance(hk_res.get("session_start"), list) and isinstance(hk_res.get("user_prompt_submit"), list), hk_res
+
+    sb_res = rpc(40, "sandbox/status")
+    assert "sandbox_backend" in sb_res and isinstance(sb_res.get("landlock_available"), bool) and isinstance(sb_res.get("bwrap_available"), bool), sb_res
+
+    ml_res = rpc(41, "model/list")
+    assert isinstance(ml_res.get("models"), list), ml_res
+    for m in ml_res["models"]:
+        assert "context_window" in m and isinstance(m["context_window"], int), m
+
+    ce_res = rpc(42, "command/exec", {"command": "echo codex-rpc-ok"})
+    assert ce_res["exit_code"] == 0 and "codex-rpc-ok" in ce_res["stdout"] and "sandbox_backend" in ce_res, ce_res
 
     wf_res = rpc(25, "workspace/files", {"query": "README"})
     assert isinstance(wf_res["files"], list) and any("README.md" in f for f in wf_res["files"]), wf_res
@@ -139,6 +151,7 @@ with tempfile.TemporaryDirectory(prefix="pico-app-srv-") as td:
 
     doc_res = rpc(32, "doctor/run")
     assert doc_res["workspace_root"] == root and isinstance(doc_res["bwrap_available"], bool), doc_res
+    assert isinstance(doc_res.get("landlock_available"), bool) and "sandbox_backend" in doc_res and isinstance(doc_res.get("context_window"), int), doc_res
     assert isinstance(doc_res["instruction_files"], int) and isinstance(doc_res["exec_policy_rules"], int), doc_res
     assert isinstance(doc_res.get("subagent_defs"), int) and doc_res["subagent_defs"] >= 4, doc_res
 

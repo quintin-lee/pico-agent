@@ -157,7 +157,11 @@ export interface SessionMeta {
   title: string;
   message_count: number;
   updated_at: number;
+  created_at?: number;
   total_tokens: number;
+  git_branch?: string;
+  git_commit?: string;
+  forked_from?: string;
 }
 
 export interface BgProcessInfo {
@@ -209,6 +213,10 @@ export interface DoctorReport {
   ok: boolean;
   workspace_root: string;
   bwrap_available: boolean;
+  landlock_available?: boolean;
+  landlock_abi?: number;
+  sandbox_backend?: string;
+  context_window?: number;
   trust_level: string;
   restricted: boolean;
   provider_ready: boolean;
@@ -250,6 +258,9 @@ export interface LocalAgentInitResult {
   context_pct?: number;
   trust_level?: string;
   bwrap_available?: boolean;
+  landlock_available?: boolean;
+  landlock_abi?: number;
+  sandbox_backend?: string;
   git_branch?: string;
   git_status?: string;
   default_provider?: string;
