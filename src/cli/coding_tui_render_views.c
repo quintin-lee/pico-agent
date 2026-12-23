@@ -239,6 +239,196 @@ tui_render_build_overlay_lines_locked(tui_app_t*  app,
 
 }
 
+static bool
+is_whitespace_only(const char* s)
+{
+    if (!s) {
+        return true;
+    }
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') {
+        s++;
+    }
+    return *s == '\0';
+}
+
+static void
+vl_ensure_blank_sep(vlines_t* vl)
+{
+    if (vl && vl->count > 0 && vl->items[vl->count - 1].text &&
+        vl->items[vl->count - 1].text[0] != '\0') {
+        vl_push_owned(vl, strdup(""));
+    }
+}
+
+static bool
+has_following_plan_entry(const tui_app_t* app, size_t idx)
+{
+    if (!app) {
+        return false;
+    }
+    for (size_t k = idx + 1; k < app->entry_count; k++) {
+        const tui_entry_t* ke = &app->entries[k];
+        if (ke->kind == ENTRY_PLAN) {
+            return true;
+        }
+        if (ke->kind == ENTRY_USER) {
+            return false;
+        }
+        if (ke->kind == ENTRY_ASSISTANT && !is_whitespace_only(ke->text.data)) {
+            return false;
+        }
+    }
+    return false;
+}
+
+static void
+tui_sanitize_single_line(const char* src, sbuf_t* out)
+{
+    sbuf_t clean = {0};
+    tui_sanitize_plain(src ? src : "", src ? strlen(src) : 0, &clean, true);
+    const char* s = clean.data ? clean.data : "";
+    bool        in_sp = true;
+    for (size_t i = 0; i < clean.len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '\r' || c == '\n' || c == '\t' || c == ' ') {
+            if (!in_sp) {
+                sb_append_n(out, " ", 1);
+                in_sp = true;
+            }
+        } else {
+            sb_append_n(out, s + i, 1);
+            in_sp = false;
+        }
+    }
+    while (out->len > 0 && out->data && out->data[out->len - 1] == ' ') {
+        out->len--;
+        out->data[out->len] = '\0';
+    }
+    sb_free(&clean);
+}
+
+static void
+tui_render_tool_entry_header(vlines_t* vl, const tui_entry_t* e, int cols, bool expand)
+{
+    const char* icon = e->done ? (e->is_err ? "✗" : "✓") : "⟳";
+    const char* icon_sty = e->is_err ? (ANSI_BOLD ANSI_RED) : (e->done ? ANSI_GREEN : ANSI_YELLOW);
+    const char* name_sty = e->is_err ? (ANSI_BOLD ANSI_RED) : ANSI_BOLD;
+
+    sbuf_t title_clean = {0};
+    tui_sanitize_single_line(e->title, &title_clean);
+    const char* title = (title_clean.data && title_clean.len > 0) ? title_clean.data : "tool";
+
+    sbuf_t args_clean = {0};
+    tui_sanitize_single_line(e->args, &args_clean);
+    const char* args = (args_clean.data && args_clean.len > 0) ? args_clean.data : "";
+
+    char dur[32] = {0};
+    if (e->done && e->elapsed_ms >= 0) {
+        if (e->elapsed_ms < 1000) {
+            snprintf(dur, sizeof(dur), " (%lldms)", (long long)e->elapsed_ms);
+        } else {
+            snprintf(dur, sizeof(dur), " (%.1fs)", (double)e->elapsed_ms / 1000.0);
+        }
+    }
+
+    /* Split optional leading [badge] token (e.g. [explorer]) */
+    const char* badge_end = NULL;
+    const char* rest = args;
+    if (args[0] == '[') {
+        const char* rb = strchr(args + 1, ']');
+        if (rb && (size_t)(rb - args) < 32 && (rb[1] == '\0' || rb[1] == ' ')) {
+            badge_end = rb + 1;
+            rest = badge_end;
+            while (*rest == ' ') {
+                rest++;
+            }
+        }
+    }
+
+    if (!expand) {
+        int icon_w = utf8_display_width(icon, strlen(icon));
+        int title_w = utf8_display_width(title, strlen(title));
+        int dur_w = utf8_display_width(dur, strlen(dur));
+        int fixed_w = 2 + icon_w + 1 + title_w + dur_w;
+        if (fixed_w <= cols) {
+            sbuf_t line = {0};
+            sb_append(&line, "  ");
+            sb_append(&line, icon_sty);
+            sb_append(&line, icon);
+            sb_append(&line, ANSI_RESET " ");
+            sb_append(&line, name_sty);
+            sb_append(&line, title);
+            sb_append(&line, ANSI_RESET);
+
+            int avail = cols - fixed_w - 1;
+            if (args[0] && avail > 0) {
+                sb_append_n(&line, " ", 1);
+                if (badge_end) {
+                    size_t blen = (size_t)(badge_end - args);
+                    char   badge_buf[40];
+                    if (blen >= sizeof(badge_buf)) {
+                        blen = sizeof(badge_buf) - 1;
+                    }
+                    memcpy(badge_buf, args, blen);
+                    badge_buf[blen] = '\0';
+                    sb_append(&line, ANSI_CYAN);
+                    int bw = sb_append_clipped_ellipsis(&line, badge_buf, avail);
+                    sb_append(&line, ANSI_RESET);
+                    if (rest[0] && avail - bw >= 2) {
+                        sb_append_n(&line, " ", 1);
+                        sb_append(&line, ANSI_DIM);
+                        (void)sb_append_clipped_ellipsis(&line, rest, avail - bw - 1);
+                        sb_append(&line, ANSI_RESET);
+                    }
+                } else {
+                    (void)sb_append_clipped_ellipsis(&line, args, avail);
+                }
+            }
+            if (dur[0]) {
+                sb_append(&line, ANSI_DIM);
+                sb_append(&line, dur);
+                sb_append(&line, ANSI_RESET);
+            }
+            vl_push_owned(vl, line.data ? line.data : strdup(""));
+            sb_free(&title_clean);
+            sb_free(&args_clean);
+            return;
+        }
+    }
+
+    sbuf_t full = {0};
+    sb_append(&full, icon_sty);
+    sb_append(&full, icon);
+    sb_append(&full, ANSI_RESET " ");
+    sb_append(&full, name_sty);
+    sb_append(&full, title);
+    sb_append(&full, ANSI_RESET);
+    if (args[0]) {
+        sb_append_n(&full, " ", 1);
+        if (badge_end) {
+            sb_append(&full, ANSI_CYAN);
+            sb_append_n(&full, args, (size_t)(badge_end - args));
+            sb_append(&full, ANSI_RESET);
+            if (rest[0]) {
+                sb_append(&full, " " ANSI_DIM);
+                sb_append(&full, rest);
+                sb_append(&full, ANSI_RESET);
+            }
+        } else {
+            sb_append(&full, args);
+        }
+    }
+    if (dur[0]) {
+        sb_append(&full, ANSI_DIM);
+        sb_append(&full, dur);
+        sb_append(&full, ANSI_RESET);
+    }
+    vl_push_wrapped_styled_cont(vl, "  ", "    ", "", full.data ? full.data : "", cols);
+    sb_free(&full);
+    sb_free(&title_clean);
+    sb_free(&args_clean);
+}
+
 void
 tui_render_build_transcript_lines_locked(tui_app_t* app,
                                          vlines_t*  vl,
@@ -249,6 +439,9 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
     if (!app || !vl) {
         return;
     }
+    bool agent_header_shown = false;
+    int  prev_block = 0; /* 0=none, 1=banner/user, 2=assistant, 3=tools, 4=plan/diff/compact, 5=system/error */
+
     for (size_t i = 0; i < app->entry_count; i++) {
         tui_entry_t* e = &app->entries[i];
         e->render_line_start = (int)vl->count;
@@ -278,7 +471,7 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
                 }
                 char   sum[256];
                 size_t pos = 0;
-                pos += (size_t)snprintf(sum + pos, sizeof(sum) - pos, "✓ Explored ");
+                pos += (size_t)snprintf(sum + pos, sizeof(sum) - pos, "Explored ");
                 bool need_comma = false;
                 if (reads > 0 && pos < sizeof(sum)) {
                     pos += (size_t)snprintf(
@@ -314,7 +507,21 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
                 if (pos < sizeof(sum)) {
                     snprintf(sum + pos, sizeof(sum) - pos, " — Ctrl+O expand");
                 }
-                vl_push_wrapped(vl, "  ", ANSI_DIM, sum, cols);
+                if (!agent_header_shown) {
+                    vl_ensure_blank_sep(vl);
+                    vl_push_wrapped(vl, "", ANSI_BOLD ANSI_GREEN, "◆ Agent", cols);
+                    agent_header_shown = true;
+                    prev_block = 0;
+                } else if (prev_block != 3) {
+                    vl_ensure_blank_sep(vl);
+                }
+                sbuf_t estyled = {0};
+                sb_append(&estyled, ANSI_GREEN "✓ " ANSI_RESET ANSI_DIM);
+                sb_append(&estyled, sum);
+                sb_append(&estyled, ANSI_RESET);
+                vl_push_wrapped_styled_cont(vl, "  ", "    ", "", estyled.data ? estyled.data : "", cols);
+                sb_free(&estyled);
+                prev_block = 3;
                 i = j - 1;
                 continue;
             }
@@ -322,43 +529,59 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
         switch (e->kind) {
         case ENTRY_BANNER:
             tui_render_banner_card(vl, app, cols);
-            vl_push_owned(vl, strdup(""));
+            agent_header_shown = false;
+            prev_block = 1;
             break;
         case ENTRY_USER:
-            vl_push_wrapped(vl, "› ", ANSI_BOLD ANSI_CYAN, e->text.data ? e->text.data : "", cols);
-            vl_push_owned(vl, strdup(""));
+            vl_ensure_blank_sep(vl);
+            vl_push_wrapped_cont(vl, "› ", "  ", ANSI_BOLD ANSI_CYAN, e->text.data ? e->text.data : "", cols);
+            agent_header_shown = false;
+            prev_block = 1;
             break;
         case ENTRY_ASSISTANT:
-            tui_render_assistant_markdown(vl, e->text.data ? e->text.data : "", cols);
-            vl_push_owned(vl, strdup(""));
+            if (is_whitespace_only(e->text.data)) {
+                break;
+            }
+            if (!agent_header_shown) {
+                vl_ensure_blank_sep(vl);
+                vl_push_wrapped(vl, "", ANSI_BOLD ANSI_GREEN, "◆ Agent", cols);
+                agent_header_shown = true;
+                prev_block = 0;
+            } else {
+                vl_ensure_blank_sep(vl);
+            }
+            tui_render_assistant_markdown(vl, e->text.data, cols, false);
+            prev_block = 2;
             break;
         case ENTRY_THINKING:
-            if (show_think && e->text.data && e->text.len > 0) {
-                vl_push_wrapped(vl, "  · thinking: ", ANSI_DIM, e->text.data, cols);
+            if (show_think && !is_whitespace_only(e->text.data)) {
+                if (!agent_header_shown) {
+                    vl_ensure_blank_sep(vl);
+                    vl_push_wrapped(vl, "", ANSI_BOLD ANSI_GREEN, "◆ Agent", cols);
+                    agent_header_shown = true;
+                    prev_block = 0;
+                } else if (prev_block != 3) {
+                    vl_ensure_blank_sep(vl);
+                }
+                vl_push_wrapped_cont(vl, "  · thinking: ", "    ", ANSI_DIM, e->text.data, cols);
+                prev_block = 3;
             }
             break;
         case ENTRY_TOOL: {
-            char dur[32] = {0};
-            if (e->done && e->elapsed_ms >= 0) {
-                if (e->elapsed_ms < 1000) {
-                    snprintf(dur, sizeof(dur), " (%lldms)", (long long)e->elapsed_ms);
-                } else {
-                    snprintf(dur, sizeof(dur), " (%.1fs)", (double)e->elapsed_ms / 1000.0);
-                }
+            if (!expand && e->done && !e->is_err &&
+                strcmp(e->title, "update_plan") == 0 &&
+                has_following_plan_entry(app, i)) {
+                break;
             }
-            char head[800];
-            snprintf(head,
-                     sizeof(head),
-                     "%s %s %s%s",
-                     e->done ? (e->is_err ? "✗" : "✓") : "⟳",
-                     e->title,
-                     e->args,
-                     dur);
-            vl_push_wrapped(vl,
-                            "  ",
-                            e->is_err ? ANSI_RED : (e->done ? ANSI_GREEN : ANSI_YELLOW),
-                            head,
-                            cols);
+            if (!agent_header_shown) {
+                vl_ensure_blank_sep(vl);
+                vl_push_wrapped(vl, "", ANSI_BOLD ANSI_GREEN, "◆ Agent", cols);
+                agent_header_shown = true;
+                prev_block = 0;
+            } else if (prev_block != 3) {
+                vl_ensure_blank_sep(vl);
+            }
+            tui_render_tool_entry_header(vl, e, cols, expand);
             if (e->output.data && e->output.len > 0 && (expand || e->is_err || !e->done)) {
                 const char* op = e->output.data;
                 size_t      olen = e->output.len;
@@ -381,19 +604,37 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
                 vl_push_wrapped(vl, "    │ ", ANSI_DIM, op + tail_start, cols);
             }
             if (e->done && e->text.data && e->text.len > 0 && (expand || e->is_err)) {
-                vl_push_wrapped(vl, "    → ", e->is_err ? ANSI_RED : ANSI_DIM, e->text.data, cols);
+                vl_push_wrapped_cont(vl, "    → ", "      ", e->is_err ? ANSI_RED : ANSI_DIM, e->text.data, cols);
             }
+            prev_block = 3;
             break;
         }
         case ENTRY_DIFF:
+            if (!agent_header_shown) {
+                vl_ensure_blank_sep(vl);
+                vl_push_wrapped(vl, "", ANSI_BOLD ANSI_GREEN, "◆ Agent", cols);
+                agent_header_shown = true;
+                prev_block = 0;
+            } else {
+                vl_ensure_blank_sep(vl);
+            }
             tui_render_diff_lines(vl, e->title, e->text.data ? e->text.data : "", cols, expand);
-            vl_push_owned(vl, strdup(""));
+            prev_block = 4;
             break;
         case ENTRY_PLAN:
+            if (!agent_header_shown) {
+                vl_ensure_blank_sep(vl);
+                vl_push_wrapped(vl, "", ANSI_BOLD ANSI_GREEN, "◆ Agent", cols);
+                agent_header_shown = true;
+                prev_block = 0;
+            } else {
+                vl_ensure_blank_sep(vl);
+            }
             tui_render_plan_lines(vl, e->text.data ? e->text.data : "", cols);
-            vl_push_owned(vl, strdup(""));
+            prev_block = 4;
             break;
         case ENTRY_COMPACT: {
+            vl_ensure_blank_sep(vl);
             char hdr[220];
             snprintf(hdr,
                      sizeof(hdr),
@@ -403,16 +644,21 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
             if (expand && e->text.data && e->text.len > 0) {
                 vl_push_wrapped(vl, "  │ ", ANSI_DIM, e->text.data, cols);
             }
-            vl_push_owned(vl, strdup(""));
+            prev_block = 4;
             break;
         }
         case ENTRY_ERROR:
-            vl_push_wrapped(vl, "✗ ", ANSI_BOLD ANSI_RED, e->text.data ? e->text.data : "", cols);
-            vl_push_owned(vl, strdup(""));
+            vl_ensure_blank_sep(vl);
+            vl_push_wrapped_cont(vl, "✗ ", "  ", ANSI_BOLD ANSI_RED, e->text.data ? e->text.data : "", cols);
+            prev_block = 5;
             break;
         case ENTRY_SYSTEM:
         default:
+            if (prev_block == 1 || prev_block == 2 || prev_block == 4) {
+                vl_ensure_blank_sep(vl);
+            }
             vl_push_wrapped(vl, "  ", ANSI_DIM, e->text.data ? e->text.data : "", cols);
+            prev_block = 5;
             break;
         }
     }

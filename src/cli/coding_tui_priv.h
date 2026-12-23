@@ -454,7 +454,7 @@ extern void tui_submit_input(tui_app_t* app);
 extern void tui_render_banner_card(vlines_t* vl, const tui_app_t* app, int max_cols);
 extern void tui_render_diff_lines(vlines_t* vl, const char* title, const char* diff, int max_cols, bool expand);
 extern void tui_render_plan_lines(vlines_t* vl, const char* plan_json, int max_cols);
-extern void tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols);
+extern void tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool show_header);
 extern void tui_render_build_overlay_lines_locked(tui_app_t*  app,
                                                   vlines_t*   ap_lines,
                                                   int         cols,

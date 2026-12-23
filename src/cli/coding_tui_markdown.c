@@ -560,37 +560,96 @@ format_code_line(const char* line, const char* lang, sbuf_t* out)
     sb_free(&clean);
 }
 
+static void
+tui_md_sanitize_single_line(const char* src, sbuf_t* out)
+{
+    sbuf_t clean = {0};
+    tui_sanitize_plain(src ? src : "", src ? strlen(src) : 0, &clean, true);
+    const char* s = clean.data ? clean.data : "";
+    bool        in_sp = true;
+    for (size_t i = 0; i < clean.len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '\r' || c == '\n' || c == '\t' || c == ' ') {
+            if (!in_sp) {
+                sb_append_n(out, " ", 1);
+                in_sp = true;
+            }
+        } else {
+            sb_append_n(out, s + i, 1);
+            in_sp = false;
+        }
+    }
+    while (out->len > 0 && out->data && out->data[out->len - 1] == ' ') {
+        out->len--;
+        out->data[out->len] = '\0';
+    }
+    sb_free(&clean);
+}
+
 void
 tui_render_plan_lines(vlines_t* vl, const char* plan_json, int max_cols)
 {
-    csilk_json_t* parsed = (plan_json && plan_json[0]) ? csilk_json_parse(plan_json) : NULL;
-    const char*   expl = (parsed && csilk_json_is_object(parsed))
-                             ? csilk_json_get_string(parsed, "explanation")
-                             : NULL;
-    char hdr[192];
-    if (expl && expl[0]) {
-        snprintf(hdr, sizeof(hdr), "╭─ Plan · %.120s", expl);
-    } else {
-        snprintf(hdr, sizeof(hdr), "╭─ Plan");
-    }
-    vl_push_wrapped(vl, "  ", ANSI_BOLD ANSI_CYAN, hdr, max_cols);
-
+    csilk_json_t*       parsed = (plan_json && plan_json[0]) ? csilk_json_parse(plan_json) : NULL;
+    const char*         expl = (parsed && csilk_json_is_object(parsed))
+                                   ? csilk_json_get_string(parsed, "explanation")
+                                   : NULL;
     const csilk_json_t* arr = (parsed && csilk_json_is_object(parsed))
                                   ? csilk_json_get_array(parsed, "plan")
                                   : NULL;
-    if (arr) {
-        size_t n = csilk_json_array_size(arr);
-        for (size_t i = 0; i < n; i++) {
+    size_t total = (arr && csilk_json_is_array(arr)) ? csilk_json_array_size(arr) : 0;
+    size_t done = 0;
+    for (size_t i = 0; i < total; i++) {
+        const csilk_json_t* it = csilk_json_array_get(arr, i);
+        const char*         st = it ? csilk_json_get_string(it, "status") : NULL;
+        if (st && strcmp(st, "completed") == 0) {
+            done++;
+        }
+    }
+
+    sbuf_t hdr = {0};
+    if (total > 0) {
+        sb_printf(&hdr, "╭─ Plan (%zu/%zu)", done, total);
+    } else {
+        sb_append(&hdr, "╭─ Plan");
+    }
+    if (expl && expl[0]) {
+        sbuf_t expl_clean = {0};
+        tui_md_sanitize_single_line(expl, &expl_clean);
+        if (expl_clean.len > 0) {
+            sb_append(&hdr, " · ");
+            sb_append_clipped_ellipsis(&hdr, expl_clean.data, 120);
+        }
+        sb_free(&expl_clean);
+    }
+    vl_push_wrapped_cont(vl, "  ", "    ", ANSI_BOLD ANSI_CYAN, hdr.data ? hdr.data : "╭─ Plan", max_cols);
+    sb_free(&hdr);
+
+    if (arr && csilk_json_is_array(arr)) {
+        for (size_t i = 0; i < total; i++) {
             const csilk_json_t* it = csilk_json_array_get(arr, i);
             const char*         step = it ? csilk_json_get_string(it, "step") : "";
             const char*         st = it ? csilk_json_get_string(it, "status") : "pending";
+            sbuf_t              sclean = {0};
+            tui_md_sanitize_single_line(step ? step : "", &sclean);
+            sbuf_t styled = {0};
             if (st && strcmp(st, "completed") == 0) {
-                vl_push_wrapped(vl, "  │ ✔ ", ANSI_GREEN, step ? step : "", max_cols);
+                sb_append(&styled, ANSI_DIM);
+                sb_append(&styled, sclean.data ? sclean.data : "");
+                sb_append(&styled, ANSI_RESET);
+                vl_push_wrapped_styled_cont(vl, "  │ ✔ ", "  │   ", ANSI_GREEN, styled.data ? styled.data : "", max_cols);
             } else if (st && strcmp(st, "in_progress") == 0) {
-                vl_push_wrapped(vl, "  │ ▶ ", ANSI_BOLD ANSI_CYAN, step ? step : "", max_cols);
+                sb_append(&styled, ANSI_BOLD);
+                sb_append(&styled, sclean.data ? sclean.data : "");
+                sb_append(&styled, ANSI_RESET);
+                vl_push_wrapped_styled_cont(vl, "  │ ▶ ", "  │   ", ANSI_BOLD ANSI_CYAN, styled.data ? styled.data : "", max_cols);
             } else {
-                vl_push_wrapped(vl, "  │ ○ ", ANSI_DIM, step ? step : "", max_cols);
+                sb_append(&styled, ANSI_DIM);
+                sb_append(&styled, sclean.data ? sclean.data : "");
+                sb_append(&styled, ANSI_RESET);
+                vl_push_wrapped_styled_cont(vl, "  │ ○ ", "  │   ", ANSI_DIM, styled.data ? styled.data : "", max_cols);
             }
+            sb_free(&styled);
+            sb_free(&sclean);
         }
     }
     vl_push_wrapped(vl, "  ", ANSI_DIM ANSI_CYAN, "╰─", max_cols);
@@ -598,32 +657,29 @@ tui_render_plan_lines(vlines_t* vl, const char* plan_json, int max_cols)
 }
 
 void
-tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols)
+tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool show_header)
 {
-    vl_push_wrapped(vl, "", ANSI_BOLD ANSI_GREEN, "◆ Agent", max_cols);
-    if (!text || !text[0]) {
+    if (!text) {
         return;
     }
+    const char* chk = text;
+    while (*chk == ' ' || *chk == '\t' || *chk == '\r' || *chk == '\n') {
+        chk++;
+    }
+    if (*chk == '\0') {
+        return;
+    }
+    if (show_header) {
+        vl_push_wrapped(vl, "", ANSI_BOLD ANSI_GREEN, "◆ Agent", max_cols);
+    }
     bool        in_code = false;
-    bool        prev_blank = true;
+    bool        has_content = false;
+    bool        pending_blank = false;
     char        code_lang[32] = {0};
     const char* p = text;
     while (*p) {
         const char* nl = strchr(p, '\n');
         size_t      len = nl ? (size_t)(nl - p) : strlen(p);
-        if (!in_code && nl && memchr(p, '|', len) != NULL) {
-            const char* next_ln = nl + 1;
-            const char* next_nl = strchr(next_ln, '\n');
-            size_t      next_len = next_nl ? (size_t)(next_nl - next_ln) : strlen(next_ln);
-            if (is_md_table_sep_line(next_ln, next_len)) {
-                size_t used = render_md_table(vl, p, max_cols);
-                if (used > 0) {
-                    prev_blank = false;
-                    p += used;
-                    continue;
-                }
-            }
-        }
         if (!in_code) {
             bool is_blank = true;
             for (size_t bi = 0; bi < len; bi++) {
@@ -633,9 +689,8 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols)
                 }
             }
             if (is_blank) {
-                if (!prev_blank) {
-                    vl_push_owned(vl, strdup(""));
-                    prev_blank = true;
+                if (has_content) {
+                    pending_blank = true;
                 }
                 if (!nl) {
                     break;
@@ -644,7 +699,28 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols)
                 continue;
             }
         }
-        prev_blank = false;
+        if (!in_code && nl && memchr(p, '|', len) != NULL) {
+            const char* next_ln = nl + 1;
+            const char* next_nl = strchr(next_ln, '\n');
+            size_t      next_len = next_nl ? (size_t)(next_nl - next_ln) : strlen(next_ln);
+            if (is_md_table_sep_line(next_ln, next_len)) {
+                if (pending_blank) {
+                    vl_push_owned(vl, strdup(""));
+                    pending_blank = false;
+                }
+                size_t used = render_md_table(vl, p, max_cols);
+                if (used > 0) {
+                    has_content = true;
+                    p += used;
+                    continue;
+                }
+            }
+        }
+        if (pending_blank) {
+            vl_push_owned(vl, strdup(""));
+            pending_blank = false;
+        }
+        has_content = true;
         char* line = (char*)malloc(len + 1);
         if (!line) {
             break;
@@ -696,7 +772,7 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols)
         } else if ((line[0] == '-' || line[0] == '*') && line[1] == ' ') {
             sbuf_t styled = {0};
             format_inline_md(line + 2, &styled);
-            vl_push_wrapped_styled(vl, "  • ", ANSI_CYAN, styled.data ? styled.data : "", max_cols);
+            vl_push_wrapped_styled_cont(vl, "  • ", "    ", ANSI_CYAN, styled.data ? styled.data : "", max_cols);
             sb_free(&styled);
         } else if (isdigit((unsigned char)line[0])) {
             size_t di = 0;
@@ -705,10 +781,19 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols)
             }
             if (di > 0 && line[di] == '.' && line[di + 1] == ' ') {
                 char pfx[16];
-                snprintf(pfx, sizeof(pfx), "  %.*s. ", (int)di, line);
+                char cpfx[16];
+                int  plen = snprintf(pfx, sizeof(pfx), "  %.*s. ", (int)di, line);
+                if (plen < 0) {
+                    plen = 0;
+                }
+                if ((size_t)plen >= sizeof(cpfx)) {
+                    plen = (int)sizeof(cpfx) - 1;
+                }
+                memset(cpfx, ' ', (size_t)plen);
+                cpfx[plen] = '\0';
                 sbuf_t styled = {0};
                 format_inline_md(line + di + 2, &styled);
-                vl_push_wrapped_styled(vl, pfx, ANSI_CYAN, styled.data ? styled.data : "", max_cols);
+                vl_push_wrapped_styled_cont(vl, pfx, cpfx, ANSI_CYAN, styled.data ? styled.data : "", max_cols);
                 sb_free(&styled);
             } else {
                 sbuf_t styled = {0};
