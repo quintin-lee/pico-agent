@@ -237,6 +237,7 @@ typedef struct {
     const char*          color_mode;
     bool                 skip_git_repo_check;
     bool                 plain;
+    bool                 verbose;
     bool                 help;
     const char*          output_last_message;
     const char*          output_schema_path;
@@ -275,6 +276,7 @@ print_exec_usage(void)
            "  --skip-git-repo-check  Allow running outside a git repository\n"
            "  --json                 Emit NDJSON events on stdout\n"
            "  --experimental-json    Emit Codex-canonical JSONL events (thread/turn/item)\n"
+           "  -v, --verbose          Show thinking, tool calls, diffs, and progress on stderr\n"
            "  --help                 Show this help message\n"
            "Tips: Use @path to attach files and $skill-name to invoke local SKILL.md.\n",
            AI_CODING_DEFAULT_MAX_TURNS);
@@ -310,6 +312,7 @@ print_cli_usage(void)
            "  --resume <id>          Resume a specific session by ID or prefix\n"
            "  --ephemeral            Do not persist session to disk\n"
            "  --plain                Use line-oriented REPL instead of full-screen TUI\n"
+           "  -v, --verbose          Show thinking, tool calls, diffs, and progress on stderr\n"
            "  --help                 Show this help message\n"
            "Commands:\n"
            "  /help /mode /cwd /sandbox /approval /model /provider /effort /thinking\n"
@@ -427,6 +430,8 @@ parse_cli_opts(int argc, char** argv, cli_opts_t* opts, bool allow_positional)
             opts->skip_git_repo_check = true;
         } else if (strcmp(a, "--plain") == 0) {
             opts->plain = true;
+        } else if (strcmp(a, "-v") == 0 || strcmp(a, "--verbose") == 0) {
+            opts->verbose = true;
         } else if (allow_positional && !opts->prompt) {
             opts->prompt = a;
         } else {
@@ -512,6 +517,7 @@ apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_coding_config_t
 typedef struct {
     bool               json_output;
     bool               codex_events;
+    bool               verbose;
     bool               interactive_tty;
     bool               had_patch_success;
     const char*        workspace_root;
@@ -527,6 +533,7 @@ typedef struct {
 } cli_stream_state_t;
 
 static bool g_cli_codex_events = false;
+static bool g_cli_verbose = false;
 static char g_cli_thread_id[64] = {0};
 
 static const char*
@@ -638,7 +645,7 @@ cli_on_thinking_chunk(const char* chunk, void* udata)
         csilk_json_t* o = csilk_json_object();
         csilk_json_add_string(o, "content", chunk ? chunk : "");
         emit_ndjson_event("thinking", o);
-    } else {
+    } else if (st->verbose) {
         fprintf(stderr, "%s", chunk ? chunk : "");
         fflush(stderr);
     }
@@ -707,7 +714,7 @@ cli_on_tool_call(const char* id, const char* name, const char* args_json, void* 
             csilk_json_add_string(o, "arguments", args_json ? args_json : "");
             emit_ndjson_event("tool_call", o);
         }
-    } else {
+    } else if (st->verbose) {
         char summary[512];
         pico_cli_format_tool_call(name, args_json, summary, sizeof(summary));
         fprintf(stderr, "\n[tool] %s %s\n", name ? name : "", summary);
@@ -728,7 +735,7 @@ cli_on_tool_output_chunk(const char* call_id, const char* stream, const char* ch
         csilk_json_add_string(o, "stream", stream ? stream : "stdout");
         csilk_json_add_string(o, "chunk", chunk ? chunk : "");
         emit_ndjson_event("tool_output", o);
-    } else if (chunk && chunk[0]) {
+    } else if (st->verbose && chunk && chunk[0]) {
         fputs(chunk, stderr);
         fflush(stderr);
     }
@@ -747,7 +754,7 @@ cli_on_file_diff(const char* call_id, const char* path, const char* diff_text, v
         csilk_json_add_string(o, "path", path ? path : "");
         csilk_json_add_string(o, "diff", diff_text ? diff_text : "");
         emit_ndjson_event("tool_diff", o);
-    } else if (diff_text && diff_text[0]) {
+    } else if (st->verbose && diff_text && diff_text[0]) {
         fprintf(stderr, "\n[diff %s]\n%s\n", path ? path : "", diff_text);
         fflush(stderr);
     }
@@ -805,7 +812,7 @@ cli_on_plan_update(const char* call_id, const char* plan_json, void* udata)
             csilk_json_add_string(o, "plan", plan_json);
         }
         emit_ndjson_event("plan_update", o);
-    } else {
+    } else if (st->verbose) {
         csilk_json_t* parsed = csilk_json_parse(plan_json);
         if (parsed && csilk_json_is_object(parsed)) {
             const char*         expl = csilk_json_get_string(parsed, "explanation");
@@ -926,7 +933,7 @@ cli_on_tool_result(const char* id, const char* name, const char* result_json, vo
             csilk_json_add_string(o, "result", result_json ? result_json : "");
             emit_ndjson_event("tool_result", o);
         }
-    } else {
+    } else if (is_err || st->verbose) {
         fprintf(stderr,
                 "[%s] %s: %s\n",
                 is_err ? "fail" : "done",
@@ -1031,7 +1038,7 @@ cli_on_compact(const char* trigger,
             csilk_json_add_string(o, "summary", summary);
         }
         emit_ndjson_event("session.compacted", o);
-    } else {
+    } else if (st->verbose) {
         fprintf(stderr,
                 "\n[compact:%s/%s] %zu %s (~%zu -> ~%zu est. tokens)\n",
                 (trigger && trigger[0]) ? trigger : "mid_turn",
@@ -1058,7 +1065,7 @@ cli_on_retry(int attempt, int max_retries, int delay_ms, const char* reason, voi
         csilk_json_add_number(o, "delay_ms", (double)delay_ms);
         csilk_json_add_string(o, "reason", reason ? reason : "");
         emit_ndjson_event("turn.retry", o);
-    } else {
+    } else if (st->verbose) {
         fprintf(stderr,
                 "\n[retry %d/%d] waiting %.1fs: %s\n",
                 attempt,
@@ -1412,6 +1419,7 @@ run_single_turn(const char*                  workspace_root,
     cli_stream_state_t st = {
         .json_output = json_output,
         .codex_events = json_output && g_cli_codex_events,
+        .verbose = g_cli_verbose,
         .interactive_tty = interactive_tty,
         .had_patch_success = false,
         .workspace_root = workspace_root,
@@ -1924,6 +1932,8 @@ pico_cli_run_exec(int argc, char** argv)
             } else if (strcmp(a, "--search") == 0 || strcmp(a, "--web-search") == 0) {
                 opts.enable_web_search = true;
                 opts.has_web_search = true;
+            } else if (strcmp(a, "-v") == 0 || strcmp(a, "--verbose") == 0) {
+                opts.verbose = true;
             } else if (!pos1) {
                 pos1 = a;
             } else if (!pos2) {
@@ -2070,6 +2080,7 @@ pico_cli_run_exec(int argc, char** argv)
     }
 
     g_cli_codex_events = opts.codex_events;
+    g_cli_verbose = opts.verbose;
     snprintf(g_cli_thread_id, sizeof(g_cli_thread_id), "%s", session_id);
 
     bool               has_tty = (access("/dev/tty", R_OK | W_OK) == 0);
@@ -2261,6 +2272,7 @@ pico_cli_run_exec(int argc, char** argv)
     }
 
     g_cli_codex_events = false;
+    g_cli_verbose = false;
     g_cli_thread_id[0] = '\0';
     csilk_json_free(parsed_output_schema);
     free(last_msg);
@@ -2423,6 +2435,7 @@ run_interactive_with_opts(cli_opts_t* opts)
     }
 
     if (opts->prompt && opts->prompt[0]) {
+        g_cli_verbose = opts->verbose;
         ai_runtime_stats_t st;
         memset(&st, 0, sizeof(st));
         run_single_turn(ws_real,
@@ -2882,6 +2895,7 @@ run_interactive_with_opts(cli_opts_t* opts)
             }
             ai_runtime_stats_t st;
             memset(&st, 0, sizeof(st));
+            g_cli_verbose = opts->verbose;
             snprintf(g_cli_thread_id, sizeof(g_cli_thread_id), "%s", session_id);
             int trc = run_single_turn(ws_real,
                                       opts->extra_writable_dirs,
@@ -3640,6 +3654,7 @@ pico_cli_run_review(int argc, char** argv)
     ai_approval_session_cache_init(&cache);
     csilk_json_t* history = csilk_json_array();
     char*         last_msg = NULL;
+    g_cli_verbose = opts.verbose;
     int           rc = run_single_turn(ws_real,
                                        NULL,
                                        0,

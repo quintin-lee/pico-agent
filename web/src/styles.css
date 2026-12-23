@@ -947,6 +947,16 @@ kbd {
   gap: 8px;
 }
 
+.msg-row .msg-meta {
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.msg-row:hover .msg-meta,
+.msg-row:focus-within .msg-meta {
+  opacity: 0.78;
+}
+
 .msg-action-btn {
   padding: 2px 6px;
   font-size: 11px;
@@ -1025,6 +1035,21 @@ kbd {
 
 .tool-state.done {
   color: var(--success);
+}
+
+.tool-state.err {
+  color: var(--danger, #e5534b);
+}
+
+.tool-arg-summary {
+  color: var(--text-muted);
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
 }
 
 .tool-name {
@@ -1857,18 +1882,57 @@ kbd {
 }
 
 .wb-tool {
-  margin: 8px 0;
+  margin: 6px 0;
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 8px 10px;
+  padding: 0;
   background: var(--bg);
+  overflow: hidden;
+}
+
+.wb-tool-err {
+  border-color: rgba(229, 83, 75, 0.45);
 }
 
 .wb-tool-head {
   display: flex;
-  justify-content: space-between;
   align-items: center;
   gap: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.wb-tool-head::-webkit-details-marker {
+  display: none;
+}
+
+.wb-tool-summary {
+  color: var(--text-muted);
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.wb-tool-body {
+  padding: 0 10px 8px;
+  border-top: 1px solid var(--border);
+}
+
+.wb-tool-result {
+  margin: 6px 0 0;
+  padding: 8px;
+  background: var(--bg-surface);
+  border-radius: 6px;
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .wb-tool-name {

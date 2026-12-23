@@ -933,6 +933,9 @@ def main() -> int:
             s.wait_for("─┼─", timeout=8, start_pos=p)
             s.wait_for("ctx ", timeout=5, start_pos=p)
             assert "╭─" in s.raw.decode("utf-8", errors="replace"), "Missing rounded welcome card"
+            pre_think = strip_ansi(s.text_since(p))
+            assert "[thinking " not in pre_think, "Thinking placeholder should be hidden when toggled off"
+            assert "THINK_MARKER_STEP1" not in pre_think, "Thinking content leaked while toggled off"
             p_think = s.mark()
             s.write(b"\x14")  # Ctrl+T toggle thinking on
             s.wait_for("THINK_MARKER_STEP1", timeout=5, start_pos=p_think)
@@ -955,17 +958,15 @@ def main() -> int:
             s.wait_for("TOOL_FLOW_ALL_DONE", timeout=10, start_pos=p)
             s.wait_for("● AUTO", timeout=5, start_pos=p)
             chunk_plain = strip_ansi(s.text_since(p))
-            assert "RED_ANSI    AFTER_TAB" in chunk_plain, (
-                f"Expected sanitized red text + 4-space tab, got: {chunk_plain[-800:]!r}"
-            )
             assert "\x1b[31mRED_ANSI" not in s.text_since(p), "Raw subprocess ANSI leaked into TUI frame!"
             assert "hello patched" in chunk_plain, "Diff preview missing patched line"
             with open(demo_file, "r", encoding="utf-8") as f:
                 assert f.read() == "hello patched\n", "apply_patch did not modify demo.txt"
-            # Ctrl+O expand toggle
+            # Ctrl+O expand toggle reveals collapsed successful tool output (sanitized)
             p_o = s.mark()
             s.write(b"\x0f")
             s.wait_for("collapse", timeout=3, start_pos=p_o)
+            s.wait_for("RED_ANSI    AFTER_TAB", timeout=4, start_pos=p_o)
             # Real /undo restores demo.txt on disk!
             p_u = s.mark()
             s.write(b"/undo\r")
@@ -1013,7 +1014,7 @@ def main() -> int:
             # Send arrow keys, mouse wheel, Shift+Tab — MUST NOT approve or deny!
             s.write(b"\x1b[A\x1b[B\x1b[<64;10;10M\x1b[<65;10;10M\x1b[Z")
             still = s.read_for(0.35)
-            assert "→ exit 0" not in strip_ansi(still), "Escape sequence leaked and approved tool!"
+            assert "✓ shell_exec" not in strip_ansi(still), "Escape sequence leaked and approved tool!"
             assert "approval_denied" not in strip_ansi(still), "Escape sequence leaked and denied approval!"
             assert len(state.get_requests()) == 1, (
                 f"Expected tool still awaiting approval (1 LLM req), got {len(state.get_requests())}"
@@ -1021,11 +1022,10 @@ def main() -> int:
             # Allow once with [a]
             p2 = s.mark()
             s.write(b"a")
-            s.wait_for("→ exit 0", timeout=8, start_pos=p2)
+            s.wait_for("✓ shell_exec", timeout=8, start_pos=p2)
             # Second shell_exec triggers approval again; allow session with [s]
-            p2b = s.mark()
-            s.wait_for("AP_SESSION_OK", timeout=8, start_pos=p2b)
-            s.wait_for("[a] Allow once", timeout=8, start_pos=p2b)
+            s.wait_for("AP_SESSION_OK", timeout=8, start_pos=p2)
+            s.wait_for("[a] Allow once", timeout=8, start_pos=p2)
             assert len(state.get_requests()) == 2, (
                 f"Expected 2 LLM requests awaiting Call 2 approval, got {len(state.get_requests())}"
             )

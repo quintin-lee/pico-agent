@@ -6219,6 +6219,7 @@ render_assistant_markdown(vlines_t* vl, const char* text, int max_cols)
         return;
     }
     bool        in_code = false;
+    bool        prev_blank = true;
     char        code_lang[32] = {0};
     const char* p = text;
     while (*p) {
@@ -6231,11 +6232,33 @@ render_assistant_markdown(vlines_t* vl, const char* text, int max_cols)
             if (is_md_table_sep_line(next_ln, next_len)) {
                 size_t used = render_md_table(vl, p, max_cols);
                 if (used > 0) {
+                    prev_blank = false;
                     p += used;
                     continue;
                 }
             }
         }
+        if (!in_code) {
+            bool is_blank = true;
+            for (size_t bi = 0; bi < len; bi++) {
+                if (p[bi] != ' ' && p[bi] != '\t' && p[bi] != '\r') {
+                    is_blank = false;
+                    break;
+                }
+            }
+            if (is_blank) {
+                if (!prev_blank) {
+                    vl_push_owned(vl, strdup(""));
+                    prev_blank = true;
+                }
+                if (!nl) {
+                    break;
+                }
+                p = nl + 1;
+                continue;
+            }
+        }
+        prev_blank = false;
         char* line = (char*)malloc(len + 1);
         if (!line) {
             break;
@@ -6902,12 +6925,8 @@ tui_render_frame(tui_app_t* app)
             vl_push_owned(&vl, strdup(""));
             break;
         case ENTRY_THINKING:
-            if (show_think) {
-                vl_push_wrapped(&vl, "  · thinking: ", ANSI_DIM, e->text.data ? e->text.data : "", cols);
-            } else {
-                char sum[96];
-                snprintf(sum, sizeof(sum), "  · [thinking %zu bytes — Ctrl+T to toggle]", e->text.len);
-                vl_push_wrapped(&vl, "", ANSI_DIM, sum, cols);
+            if (show_think && e->text.data && e->text.len > 0) {
+                vl_push_wrapped(&vl, "  · thinking: ", ANSI_DIM, e->text.data, cols);
             }
             break;
         case ENTRY_TOOL: {
@@ -6932,10 +6951,10 @@ tui_render_frame(tui_app_t* app)
                             e->is_err ? ANSI_RED : (e->done ? ANSI_GREEN : ANSI_YELLOW),
                             head,
                             cols);
-            if (e->output.data && e->output.len > 0) {
+            if (e->output.data && e->output.len > 0 && (expand || e->is_err || !e->done)) {
                 const char* op = e->output.data;
                 size_t      olen = e->output.len;
-                int         max_tail = expand ? 100000 : 8;
+                int         max_tail = expand ? 100000 : (e->is_err ? 8 : 4);
                 int         nl_seen = 0;
                 size_t      tail_start = olen;
                 while (tail_start > 0) {
@@ -6953,7 +6972,7 @@ tui_render_frame(tui_app_t* app)
                 }
                 vl_push_wrapped(&vl, "    │ ", ANSI_DIM, op + tail_start, cols);
             }
-            if (e->done && e->text.data && e->text.len > 0) {
+            if (e->done && e->text.data && e->text.len > 0 && (expand || e->is_err)) {
                 vl_push_wrapped(&vl, "    → ", e->is_err ? ANSI_RED : ANSI_DIM, e->text.data, cols);
             }
             break;
@@ -6973,12 +6992,8 @@ tui_render_frame(tui_app_t* app)
                      "──── ✦ %s ────",
                      e->title[0] ? e->title : "Context compacted");
             vl_push_wrapped(&vl, "  ", ANSI_CYAN, hdr, cols);
-            if (e->text.data && e->text.len > 0) {
-                if (expand) {
-                    vl_push_wrapped(&vl, "  │ ", ANSI_DIM, e->text.data, cols);
-                } else {
-                    vl_push_wrapped(&vl, "", ANSI_DIM, "  · [compacted summary — Ctrl+O to expand]", cols);
-                }
+            if (expand && e->text.data && e->text.len > 0) {
+                vl_push_wrapped(&vl, "  │ ", ANSI_DIM, e->text.data, cols);
             }
             vl_push_owned(&vl, strdup(""));
             break;

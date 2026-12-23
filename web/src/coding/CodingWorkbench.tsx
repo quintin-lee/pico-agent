@@ -81,6 +81,41 @@ interface Props {
 let seq = 1;
 const nextKey = (p: string) => `${p}-${seq++}`;
 
+const TOOL_SUMMARY_KEYS = ['path', 'file_path', 'command', 'pattern', 'query', 'task', 'url', 'role'];
+
+function summarizeToolArgs(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || trimmed === '{}') return '';
+  try {
+    const obj = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!obj || typeof obj !== 'object') return '';
+    for (const k of TOOL_SUMMARY_KEYS) {
+      const v = obj[k];
+      if (typeof v === 'string' && v.trim()) {
+        const line = v.trim().replace(/\s+/g, ' ');
+        return line.length > 64 ? `${line.slice(0, 61)}…` : line;
+      }
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+function isToolError(t: CodingToolItem): boolean {
+  if (!t.result) return false;
+  try {
+    const obj = JSON.parse(t.result) as Record<string, unknown>;
+    if (!obj || typeof obj !== 'object') return false;
+    if (obj.ok === false || obj.is_error === true) return true;
+    if (obj.error !== undefined && obj.error !== null && obj.error !== '') return true;
+    if (typeof obj.exit_code === 'number' && obj.exit_code !== 0) return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 function parsePlanPayload(raw: unknown): { explanation: string; steps: PlanStep[] } {
   let obj: Record<string, unknown> | null = null;
   if (typeof raw === 'string') {
@@ -1349,7 +1384,7 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
                       : ''}
                   </span>
                 </div>
-                {m.content && (
+                {m.content.trim().length > 0 && (
                   <details className="wb-compact-details">
                     <summary>查看压缩摘要</summary>
                     <Markdown content={m.content} />
@@ -1359,29 +1394,43 @@ export function CodingWorkbench({ onBackToCloud, onToast }: Props) {
             ) : (
               <div key={m.key} className={`wb-msg wb-msg-${m.role}`}>
                 <div className="wb-msg-role">{m.role === 'user' ? '你' : 'Agent'}</div>
-                {m.thinking && (
+                {m.thinking.trim().length > 0 && (
                   <details className="wb-thinking">
                     <summary>思考过程</summary>
                     <pre>{m.thinking}</pre>
                   </details>
                 )}
-                {m.tools.map((t) => (
-                  <div key={t.id} className={`wb-tool wb-tool-${t.status}`}>
-                    <div className="wb-tool-head">
-                      <span className="wb-tool-name">{t.name}</span>
-                      <span className="muted-mono">{t.status === 'running' ? '执行中…' : '完成'}</span>
-                    </div>
-                    <pre className="wb-tool-args">{t.arguments}</pre>
-                    {t.output && <pre className="terminal-output">{t.output}</pre>}
-                    {t.diff && <DiffViewer diff={t.diff} title={t.diffPath || 'Patch Diff'} />}
-                    {t.result && !t.diff && (
-                      <details className="wb-tool-result">
-                        <summary>结果</summary>
-                        <pre>{t.result.slice(0, 4000)}</pre>
-                      </details>
-                    )}
-                  </div>
-                ))}
+                {m.tools.map((t) => {
+                  const hasErr = isToolError(t);
+                  const argSummary = summarizeToolArgs(t.arguments);
+                  const showArgs = Boolean(t.arguments && t.arguments.trim() !== '{}' && !t.diff);
+                  const showResult = Boolean(t.result && !t.diff);
+                  return (
+                    <details
+                      key={t.id}
+                      className={`wb-tool wb-tool-${t.status}${hasErr ? ' wb-tool-err' : ''}`}
+                      open={t.status === 'running' || hasErr}
+                    >
+                      <summary className="wb-tool-head">
+                        <span className={`tool-state ${t.status === 'running' ? 'running' : hasErr ? 'err' : 'done'}`}>
+                          {t.status === 'running' ? '⟳' : hasErr ? '✗' : '✓'}
+                        </span>
+                        <span className="wb-tool-name">{t.name}</span>
+                        {t.status === 'running' ? (
+                          <span className="muted-mono">执行中…</span>
+                        ) : argSummary ? (
+                          <span className="wb-tool-summary">{argSummary}</span>
+                        ) : null}
+                      </summary>
+                      <div className="wb-tool-body">
+                        {t.diff && <DiffViewer diff={t.diff} title={t.diffPath || 'Patch Diff'} />}
+                        {t.output && <pre className="terminal-output">{t.output}</pre>}
+                        {showArgs && <pre className="wb-tool-args">{t.arguments}</pre>}
+                        {showResult && <pre className="wb-tool-result">{t.result!.slice(0, 4000)}</pre>}
+                      </div>
+                    </details>
+                  );
+                })}
                 {m.content && <Markdown content={m.content} />}
                 {m.streaming && !m.content && m.tools.length === 0 && (
                   <div className="muted">正在思考…</div>

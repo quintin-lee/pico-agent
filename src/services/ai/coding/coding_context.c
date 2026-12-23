@@ -502,7 +502,12 @@ static const char* k_coding_instructions =
     "- If sandbox_mode is `read-only`, stay in analysis/planning mode and do not attempt file mutations.\n"
     "- Respect the configured sandbox mode and approval policy.\n"
     "- Never fabricate tool outputs, file contents, or test results; report exact outcomes.\n"
-    "- Keep changes minimal, clean, and well-verified, and conclude with a concise summary of changed files and verification results.\n";
+    "- Keep changes minimal, clean, and well-verified.\n"
+    "\n[OUTPUT FORMAT]\n"
+    "- Lead directly with the answer, result, or conclusion; skip greetings, filler, and restating the user's request.\n"
+    "- Omit obvious narration of intermediate steps and avoid echoing large unmodified code blocks or raw command logs.\n"
+    "- Use short bullet lists or compact Markdown only when structure aids readability; for simple answers, respond in 1-3 direct sentences.\n"
+    "- For code changes, report only: changed file paths (`path:line` when relevant), what changed, and exact verification outcomes (omit sections with nothing to report).\n";
 
 char*
 coding_build_workspace_prompt(const char*          workspace_root,
@@ -605,7 +610,7 @@ coding_build_workspace_prompt(const char*          workspace_root,
     } else if (strcmp(pers, "pragmatic") == 0) {
         sb_append(&sb,
                   "\n[COMMUNICATION STYLE: pragmatic]\n"
-                  "Be direct, pragmatic, and technically precise. Prioritize verified results and actionable summaries.\n");
+                  "Be direct, pragmatic, and concise. Lead with verified outcomes and skip filler or redundant recap.\n");
     }
 
     if (strcmp(verb, "low") == 0) {

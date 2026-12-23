@@ -78,6 +78,27 @@ function formatPrettyJson(raw?: string): string {
   }
 }
 
+const TOOL_SUMMARY_KEYS = ['path', 'file_path', 'command', 'pattern', 'query', 'task', 'url', 'role'];
+
+function summarizeToolArgs(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || trimmed === '{}') return '';
+  try {
+    const obj = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!obj || typeof obj !== 'object') return '';
+    for (const k of TOOL_SUMMARY_KEYS) {
+      const v = obj[k];
+      if (typeof v === 'string' && v.trim()) {
+        const line = v.trim().replace(/\s+/g, ' ');
+        return line.length > 64 ? `${line.slice(0, 61)}…` : line;
+      }
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
 function hydrateMessage(m: Message): Message {
   const rawTools =
     m._toolCalls ?? parseJsonSafe<ToolCallRecord[]>(m.tool_calls);
@@ -941,7 +962,7 @@ export function Chat({
                 const isUser = m.role === 'user';
                 const isEditing = editingMsgId === m.id && m.id > 0;
                 const isLastAssistant = !isUser && key === lastAssistantKey;
-                const hasThinking = Boolean(m.thinking_content);
+                const hasThinking = Boolean(m.thinking_content?.trim());
                 const hasTools = Boolean(m._toolCalls && m._toolCalls.length > 0);
                 const hasMemories = Boolean(m._memoryRefs && m._memoryRefs.length > 0);
 
@@ -988,10 +1009,7 @@ export function Chat({
                       ) : (
                         <>
                           {!isUser && hasThinking && (
-                            <details
-                              className="thinking-box"
-                              open={Boolean(m._streaming && !m.content)}
-                            >
+                            <details className="thinking-box">
                               <summary>
                                 {m._streaming && !m.content ? '正在思考...' : '思考过程'}
                               </summary>
@@ -1001,41 +1019,47 @@ export function Chat({
 
                           {!isUser && hasTools && (
                             <div className="tool-calls-list">
-                              {m._toolCalls!.map((tc) => (
-                                <details key={tc.id} className="tool-card">
-                                  <summary>
-                                    <span
-                                      className={`tool-state ${tc.status === 'running' ? 'running' : 'done'}`}
-                                    >
-                                      {tc.status === 'running' ? '⟳' : '✓'}
-                                    </span>
-                                    <span className="tool-name">{tc.name}</span>
-                                    <span className="muted">
-                                      {tc.status === 'running' ? '调用中' : '已完成'}
-                                    </span>
-                                  </summary>
-                                  <div className="tool-detail">
-                                    {tc.arguments && (
-                                      <div>
-                                        <span className="tool-label">参数</span>
-                                        <pre>{formatPrettyJson(tc.arguments)}</pre>
-                                      </div>
-                                    )}
-                                    {tc.output && (
-                                      <pre className="terminal-output">{tc.output}</pre>
-                                    )}
-                                    {tc.diff && (
-                                      <DiffViewer diff={tc.diff} title={tc.diffPath || 'Diff'} />
-                                    )}
-                                    {tc.result !== undefined && (
-                                      <div>
-                                        <span className="tool-label">结果</span>
-                                        <pre>{formatPrettyJson(tc.result)}</pre>
-                                      </div>
-                                    )}
-                                  </div>
-                                </details>
-                              ))}
+                              {m._toolCalls!.map((tc) => {
+                                const argSummary = summarizeToolArgs(tc.arguments);
+                                const hasArgs = Boolean(tc.arguments && tc.arguments.trim() !== '{}');
+                                return (
+                                  <details key={tc.id} className="tool-card">
+                                    <summary>
+                                      <span
+                                        className={`tool-state ${tc.status === 'running' ? 'running' : 'done'}`}
+                                      >
+                                        {tc.status === 'running' ? '⟳' : '✓'}
+                                      </span>
+                                      <span className="tool-name">{tc.name}</span>
+                                      {tc.status === 'running' ? (
+                                        <span className="muted">调用中</span>
+                                      ) : argSummary ? (
+                                        <span className="tool-arg-summary">{argSummary}</span>
+                                      ) : null}
+                                    </summary>
+                                    <div className="tool-detail">
+                                      {hasArgs && (
+                                        <div>
+                                          <span className="tool-label">参数</span>
+                                          <pre>{formatPrettyJson(tc.arguments)}</pre>
+                                        </div>
+                                      )}
+                                      {tc.output && (
+                                        <pre className="terminal-output">{tc.output}</pre>
+                                      )}
+                                      {tc.diff && (
+                                        <DiffViewer diff={tc.diff} title={tc.diffPath || 'Diff'} />
+                                      )}
+                                      {tc.result !== undefined && (
+                                        <div>
+                                          <span className="tool-label">结果</span>
+                                          <pre>{formatPrettyJson(tc.result)}</pre>
+                                        </div>
+                                      )}
+                                    </div>
+                                  </details>
+                                );
+                              })}
                             </div>
                           )}
 
