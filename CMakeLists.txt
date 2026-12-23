@@ -40,6 +40,13 @@ find_package(CURL REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
 
+# csilk_db 在构建环境存在 libpq 时会编入 PostgreSQL 驱动，需要同步链接 libpq
+find_library(PQ_LIBRARY NAMES pq libpq)
+set(PICO_EXTRA_DB_LIBS "")
+if(PQ_LIBRARY)
+  list(APPEND PICO_EXTRA_DB_LIBS "${PQ_LIBRARY}")
+endif()
+
 # ── 源文件 ──────────────────────────────────────────────────────────────
 file(GLOB_RECURSE PICO_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.c")
 
@@ -102,6 +109,7 @@ target_link_libraries(pico-agent PRIVATE
   llhttp
   yaml
   sqlite3
+  ${PICO_EXTRA_DB_LIBS}
   Threads::Threads
   ${CMAKE_DL_LIBS}
   m
