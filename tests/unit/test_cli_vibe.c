@@ -9,12 +9,94 @@
 #include "services/ai/policy/permission.h"
 
 #include <assert.h>
+#include <fcntl.h>
 #include <locale.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+static size_t
+strip_ansi_to_buf(const char* src, char* dst, size_t cap)
+{
+    size_t i = 0, o = 0;
+    while (src && src[i] && o + 1 < cap) {
+        if (src[i] == '\x1b' && src[i + 1] == '[') {
+            i += 2;
+            while (src[i] && ((unsigned char)src[i] < 0x40 || (unsigned char)src[i] > 0x7e)) {
+                i++;
+            }
+            if (src[i]) {
+                i++;
+            }
+            continue;
+        }
+        dst[o++] = src[i++];
+    }
+    if (cap > 0) {
+        dst[o] = '\0';
+    }
+    return o;
+}
+
+typedef struct {
+    int saved_fd;
+    int rfd;
+} stdout_capture_t;
+
+static stdout_capture_t
+stdout_capture_begin(void)
+{
+    stdout_capture_t cap = {.saved_fd = -1, .rfd = -1};
+    int              pfd[2];
+    fflush(stdout);
+    assert(pipe(pfd) == 0);
+    int fl = fcntl(pfd[0], F_GETFL, 0);
+    if (fl >= 0) {
+        (void)fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
+    }
+    cap.saved_fd = dup(STDOUT_FILENO);
+    assert(cap.saved_fd >= 0);
+    assert(dup2(pfd[1], STDOUT_FILENO) == STDOUT_FILENO);
+    close(pfd[1]);
+    cap.rfd = pfd[0];
+    return cap;
+}
+
+static size_t
+stdout_capture_end(stdout_capture_t* cap, char* out, size_t out_cap)
+{
+    fflush(stdout);
+    assert(dup2(cap->saved_fd, STDOUT_FILENO) == STDOUT_FILENO);
+    close(cap->saved_fd);
+    cap->saved_fd = -1;
+    size_t total = 0;
+    while (total + 1 < out_cap) {
+        ssize_t n = read(cap->rfd, out + total, out_cap - 1 - total);
+        if (n <= 0) {
+            break;
+        }
+        total += (size_t)n;
+    }
+    close(cap->rfd);
+    cap->rfd = -1;
+    if (out_cap > 0) {
+        out[total] = '\0';
+    }
+    return total;
+}
+
+static void
+restore_env_var(const char* name, const char* saved)
+{
+    if (saved) {
+        setenv(name, saved, 1);
+    } else {
+        unsetenv(name);
+    }
+}
 
 static void
 write_file(const char* path, const char* content, size_t len)
@@ -844,6 +926,27 @@ main(void)
         assert(tui_decode_one_event(mapp, s_up, strlen(s_up), &ev, false) == strlen(s_up));
         assert(ev.kind == EV_MOUSE_LEFT_UP && ev.mouse_col == 24 && ev.mouse_row == 6);
 
+        /* SGR overflow and boundary tests */
+        const char* s_ovf_col = "\x1b[<0;999999999999;5M";
+        assert(tui_decode_one_event(mapp, s_ovf_col, strlen(s_ovf_col), &ev, false) == strlen(s_ovf_col));
+        assert(ev.kind == EV_UNKNOWN_SEQ);
+
+        const char* s_ovf_btn = "\x1b[<99999999999;1;1M";
+        assert(tui_decode_one_event(mapp, s_ovf_btn, strlen(s_ovf_btn), &ev, false) == strlen(s_ovf_btn));
+        assert(ev.kind == EV_UNKNOWN_SEQ);
+
+        const char* s_ovf_row = "\x1b[<0;1;99999999999m";
+        assert(tui_decode_one_event(mapp, s_ovf_row, strlen(s_ovf_row), &ev, false) == strlen(s_ovf_row));
+        assert(ev.kind == EV_UNKNOWN_SEQ);
+
+        const char* s_col_oob = "\x1b[<0;65536;1M";
+        assert(tui_decode_one_event(mapp, s_col_oob, strlen(s_col_oob), &ev, false) == strlen(s_col_oob));
+        assert(ev.kind == EV_UNKNOWN_SEQ);
+
+        const char* s_col_max = "\x1b[<0;65535;65535M";
+        assert(tui_decode_one_event(mapp, s_col_max, strlen(s_col_max), &ev, false) == strlen(s_col_max));
+        assert(ev.kind == EV_MOUSE_LEFT_DOWN && ev.mouse_col == 65535 && ev.mouse_row == 65535);
+
         /* Wheel up/down and right click */
         const char* s_wup = "\x1b[<64;3;4M";
         assert(tui_decode_one_event(mapp, s_wup, strlen(s_wup), &ev, false) == strlen(s_wup));
@@ -887,6 +990,22 @@ main(void)
         assert(out.data && strcmp(out.data, "second line") == 0);
         vl_free(&svl);
 
+        /* Whitespace selection preservation */
+        vlines_t ws_vl = {0};
+        vl_push_owned(&ws_vl, strdup("    "));
+        vl_push_owned(&ws_vl, strdup("foo_bar   (baz)"));
+        vl_push_owned(&ws_vl, strdup("    int x;"));
+        sb_clear(&out);
+        tui_sel_extract_text(&ws_vl, 0, 0, 0, 3, &out);
+        assert(out.data && strcmp(out.data, "    ") == 0);
+        sb_clear(&out);
+        tui_sel_extract_text(&ws_vl, 1, 7, 1, 9, &out);
+        assert(out.data && strcmp(out.data, "   ") == 0);
+        sb_clear(&out);
+        tui_sel_extract_text(&ws_vl, 2, 0, 2, 3, &out);
+        assert(out.data && strcmp(out.data, "    ") == 0);
+        vl_free(&ws_vl);
+
         /* Soft-wrap join without newline and skipping cont_prefix */
         vlines_t wrap_vl = {0};
         vl_push_wrapped_cont(&wrap_vl, "  ", "    ", ANSI_CYAN, "abcdefghij0123456789", 14);
@@ -896,6 +1015,12 @@ main(void)
         sb_clear(&out);
         tui_sel_extract_text(&wrap_vl, 0, 2, (int)wrap_vl.count - 1, 30, &out);
         assert(out.data && strcmp(out.data, "abcdefghij0123456789") == 0);
+        /* Starting selection on continuation line skips continuation prefix */
+        sb_clear(&out);
+        tui_sel_extract_text(&wrap_vl, 1, 0, 1, 9, &out);
+        assert(out.data && out.len > 0);
+        assert(strncmp(out.data, "    ", 4) != 0);
+        assert(strcmp(out.data, "234567") == 0);
         vl_free(&wrap_vl);
 
         /* Highlight injection re-applies reverse video after embedded ANSI reset */
@@ -938,6 +1063,192 @@ main(void)
         assert(tui_sel_find_word_bounds("foo_bar   (baz)", 12, &wc0, &wc1));
         assert(wc0 == 11 && wc1 == 13);
         assert(!tui_sel_find_word_bounds("foo_bar", 20, &wc0, &wc1));
+
+        /* pico_cli_osc52_copy() plain vs tmux DCS passthrough */
+        const char* orig_tmux = getenv("TMUX");
+        char*       saved_tmux = orig_tmux ? strdup(orig_tmux) : NULL;
+        const char* orig_disp = getenv("DISPLAY");
+        char*       saved_disp = orig_disp ? strdup(orig_disp) : NULL;
+        const char* orig_wl = getenv("WAYLAND_DISPLAY");
+        char*       saved_wl = orig_wl ? strdup(orig_wl) : NULL;
+        char        cap_buf[256];
+
+        unsetenv("TMUX");
+        stdout_capture_t cap = stdout_capture_begin();
+        pico_cli_osc52_copy("hi", 2);
+        stdout_capture_end(&cap, cap_buf, sizeof(cap_buf));
+        assert(strcmp(cap_buf, "\x1b]52;c;aGk=\x07") == 0);
+
+        setenv("TMUX", "/tmp/tmux-1000/default,1,0", 1);
+        cap = stdout_capture_begin();
+        pico_cli_osc52_copy("hi", 2);
+        stdout_capture_end(&cap, cap_buf, sizeof(cap_buf));
+        assert(strcmp(cap_buf, "\x1bPtmux;\x1b\x1b]52;c;aGk=\x07\x1b\\") == 0);
+        restore_env_var("TMUX", saved_tmux);
+
+        /* Selection state machine tests (down / drag / up, multi-click, auto-scroll) */
+        unsetenv("DISPLAY");
+        unsetenv("WAYLAND_DISPLAY");
+        pthread_mutex_init(&mapp->state_lock, NULL);
+        mapp->cols = 80;
+        mapp->rows = 24;
+        tui_add_entry_locked(mapp, ENTRY_SYSTEM, "", "x foo_bar baz");
+        for (int li = 1; li <= 8; li++) {
+            char msg[64];
+            snprintf(msg, sizeof(msg), "line %d content", li);
+            tui_add_entry_locked(mapp, ENTRY_SYSTEM, "", msg);
+        }
+        vlines_t tvl = {0};
+        tui_render_build_transcript_lines_locked(mapp, &tvl, 80, false, false);
+        assert(tvl.count >= 6);
+        int target_line = -1;
+        int col_x = -1, col_foo = -1, col_baz = -1, line_end_col = 0;
+        for (size_t i = 0; i < tvl.count; i++) {
+            char plain[256];
+            strip_ansi_to_buf(tvl.items[i].text, plain, sizeof(plain));
+            const char* p = strstr(plain, "x foo_bar baz");
+            if (p) {
+                target_line = (int)i;
+                col_x = (int)(p - plain);
+                col_foo = col_x + 2;
+                col_baz = col_x + 10;
+                line_end_col = (int)strlen(plain);
+                break;
+            }
+        }
+        assert(target_line >= 0);
+        vl_free(&tvl);
+
+        mapp->view_top_row = 3;
+        mapp->view_rows = 4;
+        mapp->view_start_line = target_line;
+        mapp->view_total_lines = 9;
+        mapp->view_has_scroll_bar = false;
+        mapp->scroll_offset = 1;
+        mapp->last_max_scroll = 5;
+        int trow = mapp->view_top_row;
+
+        /* (a) Drag away then back to anchor clears sel_active; release copies nothing */
+        mapp->toast_msg[0] = '\0';
+        cap = stdout_capture_begin();
+        tui_sel_on_mouse_down(mapp, col_foo + 1, trow);
+        tui_sel_on_mouse_drag(mapp, col_foo + 5, trow);
+        assert(mapp->sel_active);
+        tui_sel_on_mouse_drag(mapp, col_foo + 1, trow);
+        assert(!mapp->sel_active);
+        tui_sel_on_mouse_up(mapp, col_foo + 1, trow);
+        stdout_capture_end(&cap, cap_buf, sizeof(cap_buf));
+        assert(cap_buf[0] == '\0');
+        assert(mapp->toast_msg[0] == '\0');
+
+        /* (b) Drag away then release directly at anchor copies nothing */
+        mapp->toast_msg[0] = '\0';
+        mapp->sel_last_click_ms = 0;
+        cap = stdout_capture_begin();
+        tui_sel_on_mouse_down(mapp, col_foo + 1, trow);
+        tui_sel_on_mouse_drag(mapp, col_foo + 5, trow);
+        tui_sel_on_mouse_up(mapp, col_foo + 1, trow);
+        stdout_capture_end(&cap, cap_buf, sizeof(cap_buf));
+        assert(cap_buf[0] == '\0');
+        assert(mapp->toast_msg[0] == '\0');
+
+        /* (c) Normal drag -> release emits OSC52 + Copied toast */
+        mapp->toast_msg[0] = '\0';
+        mapp->sel_last_click_ms = 0;
+        cap = stdout_capture_begin();
+        tui_sel_on_mouse_down(mapp, col_foo + 1, trow);
+        tui_sel_on_mouse_drag(mapp, col_foo + 7, trow);
+        tui_sel_on_mouse_up(mapp, col_foo + 7, trow);
+        stdout_capture_end(&cap, cap_buf, sizeof(cap_buf));
+        assert(strstr(cap_buf, "\x1b]52;c;Zm9vX2Jhcg==\x07") != NULL); /* base64("foo_bar") */
+        assert(strstr(mapp->toast_msg, "Copied 7 chars") != NULL);
+
+        /* (d1) Double-click on multi-char word "foo_bar" */
+        mapp->toast_msg[0] = '\0';
+        mapp->sel_last_click_ms = 0;
+        tui_sel_on_mouse_down(mapp, col_foo + 3, trow);
+        tui_sel_on_mouse_up(mapp, col_foo + 3, trow);
+        tui_sel_on_mouse_down(mapp, col_foo + 3, trow);
+        assert(mapp->sel_click_count == 2 && mapp->sel_active);
+        cap = stdout_capture_begin();
+        tui_sel_on_mouse_up(mapp, col_foo + 3, trow);
+        stdout_capture_end(&cap, cap_buf, sizeof(cap_buf));
+        assert(strstr(cap_buf, "\x1b]52;c;Zm9vX2Jhcg==\x07") != NULL);
+        assert(strstr(mapp->toast_msg, "Copied 7 chars") != NULL);
+
+        /* (d2) Double-click on 1-char word "x" preserves sel_active and copies "x" */
+        mapp->toast_msg[0] = '\0';
+        mapp->sel_last_click_ms = 0;
+        tui_sel_on_mouse_down(mapp, col_x + 1, trow);
+        tui_sel_on_mouse_up(mapp, col_x + 1, trow);
+        tui_sel_on_mouse_down(mapp, col_x + 1, trow);
+        assert(mapp->sel_click_count == 2 && mapp->sel_active);
+        cap = stdout_capture_begin();
+        tui_sel_on_mouse_up(mapp, col_x + 1, trow);
+        stdout_capture_end(&cap, cap_buf, sizeof(cap_buf));
+        assert(strstr(cap_buf, "\x1b]52;c;eA==\x07") != NULL); /* base64("x") */
+        assert(strstr(mapp->toast_msg, "Copied 1 chars") != NULL);
+
+        /* (e) Triple-click selects whole line */
+        mapp->toast_msg[0] = '\0';
+        mapp->sel_last_click_ms = 0;
+        cap = stdout_capture_begin();
+        tui_sel_on_mouse_down(mapp, col_baz + 1, trow);
+        tui_sel_on_mouse_up(mapp, col_baz + 1, trow);
+        tui_sel_on_mouse_down(mapp, col_baz + 1, trow);
+        tui_sel_on_mouse_up(mapp, col_baz + 1, trow);
+        stdout_capture_end(&cap, cap_buf, sizeof(cap_buf));
+        tui_sel_on_mouse_down(mapp, col_baz + 1, trow);
+        assert(mapp->sel_click_count == 3 && mapp->sel_active);
+        cap = stdout_capture_begin();
+        tui_sel_on_mouse_up(mapp, col_baz + 1, trow);
+        stdout_capture_end(&cap, cap_buf, sizeof(cap_buf));
+        assert(strstr(cap_buf, "\x1b]52;c;eCBmb29fYmFyIGJheg==\x07") != NULL); /* base64("x foo_bar baz") */
+
+        /* (f) Click timeout expiry resets sel_click_count to 1 */
+        mapp->sel_last_click_ms -= 500;
+        tui_sel_on_mouse_down(mapp, col_baz + 1, trow);
+        assert(mapp->sel_click_count == 1);
+        tui_sel_on_mouse_up(mapp, col_baz + 1, trow);
+
+        /* (g) Edge auto-scroll during drag above top and below bottom */
+        mapp->view_start_line = 2;
+        mapp->scroll_offset = 1;
+        mapp->last_max_scroll = 5;
+        tui_sel_on_mouse_down(mapp, 3, mapp->view_top_row);
+        tui_sel_on_mouse_drag(mapp, 3, mapp->view_top_row - 1);
+        assert(mapp->scroll_offset == 2 && mapp->view_start_line == 1);
+        assert(mapp->sel_end_line == 1);
+        tui_sel_on_mouse_drag(mapp, 3, mapp->view_top_row + mapp->view_rows);
+        assert(mapp->scroll_offset == 1 && mapp->view_start_line == 2);
+        assert(mapp->sel_end_line == 5);
+        tui_sel_clear(mapp);
+
+        /* (h) Empty selection strictly past end of line shows "Nothing to copy" toast */
+        mapp->view_start_line = target_line;
+        mapp->toast_msg[0] = '\0';
+        mapp->sel_last_click_ms = 0;
+        cap = stdout_capture_begin();
+        tui_sel_on_mouse_down(mapp, line_end_col + 5, trow);
+        tui_sel_on_mouse_drag(mapp, line_end_col + 10, trow);
+        tui_sel_on_mouse_up(mapp, line_end_col + 10, trow);
+        stdout_capture_end(&cap, cap_buf, sizeof(cap_buf));
+        assert(cap_buf[0] == '\0');
+        assert(strstr(mapp->toast_msg, "Nothing to copy") != NULL);
+
+        tui_clip_shutdown(mapp);
+        for (size_t i = 0; i < mapp->entry_count; i++) {
+            sb_free(&mapp->entries[i].text);
+            sb_free(&mapp->entries[i].output);
+        }
+        free(mapp->entries);
+        pthread_mutex_destroy(&mapp->state_lock);
+
+        restore_env_var("DISPLAY", saved_disp);
+        restore_env_var("WAYLAND_DISPLAY", saved_wl);
+        free(saved_tmux);
+        free(saved_disp);
+        free(saved_wl);
 
         free(mapp);
     }

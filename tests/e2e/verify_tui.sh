@@ -140,6 +140,7 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     assert "\x1b[?1002h" in buf, "Default TUI must enable SGR button-event drag tracking"
     assert "\x1b[?1006h" in buf, "Default TUI must enable SGR mouse reporting"
     assert "\x1b[?2004h" in buf, "Bracketed paste should still be enabled"
+    assert "\x1b[?1007l" in buf, "Default TUI must disable alternate-screen scroll (?1007l) when SGR mouse capture is on"
     assert "\x1b[?1007h" not in buf, "Default TUI must not enable alternate-screen scroll (?1007h) when SGR mouse capture is on"
 
     # Toggle SGR mouse capture live via /mouse off and /mouse on
@@ -158,6 +159,7 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     assert "\x1b[?1000h" in on_chunk, "/mouse on did not enable SGR mouse capture"
     assert "\x1b[?1002h" in on_chunk, "/mouse on did not enable SGR drag tracking"
     assert "\x1b[?1006h" in on_chunk, "/mouse on did not enable SGR mouse reporting"
+    assert "\x1b[?1007l" in on_chunk, "/mouse on did not disable alternate-scroll (?1007l)"
 
     # Real-PTY mouse drag selection + auto-copy via OSC52 (and plain click must not emit OSC52)
     import base64
@@ -193,7 +195,44 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     assert "Copied " in up_chunk, f"Footer toast missing after mouse auto-copy: {up_chunk[:300]!r}"
     if expected_snip is not None:
         assert expected_snip in decoded_clip, f"Expected {expected_snip!r} in {decoded_clip!r}"
-    buf += drag_chunk + up_chunk
+
+    # Drag away then back to anchor must NOT copy anything
+    os.write(master, f"\x1b[<0;3;{target_row}M".encode())
+    read_for(master, 0.08)
+    os.write(master, f"\x1b[<32;12;{target_row}M".encode())
+    read_for(master, 0.08)
+    os.write(master, f"\x1b[<32;3;{target_row}M".encode())
+    read_for(master, 0.08)
+    os.write(master, f"\x1b[<0;3;{target_row}m".encode())
+    back_chunk = read_for(master, 0.2)
+    assert "\x1b]52;c;" not in back_chunk, f"Drag back to anchor must not copy: {back_chunk!r}"
+
+    # Double-click on word "capture" on target_row copies exact word
+    if expected_snip is not None:
+        word_pos = None
+        for rnum_s, rcontent in rows_seen:
+            if int(rnum_s) == target_row:
+                plain_r = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", rcontent)
+                idx_w = plain_r.find("capture")
+                if idx_w >= 0:
+                    word_pos = idx_w + 1
+                break
+        if word_pos is not None:
+            os.write(master, f"\x1b[<0;{word_pos};{target_row}M".encode())
+            read_for(master, 0.05)
+            os.write(master, f"\x1b[<0;{word_pos};{target_row}m".encode())
+            read_for(master, 0.05)
+            os.write(master, f"\x1b[<0;{word_pos};{target_row}M".encode())
+            read_for(master, 0.05)
+            os.write(master, f"\x1b[<0;{word_pos};{target_row}m".encode())
+            dclk_chunk = read_for(master, 0.25)
+            m_dclk = re.search(r"\x1b\]52;c;([A-Za-z0-9+/=]+)\x07", dclk_chunk)
+            assert m_dclk is not None, f"Double-click did not emit OSC52 copy: {dclk_chunk[:300]!r}"
+            dclk_text = base64.b64decode(m_dclk.group(1)).decode("utf-8", errors="replace")
+            assert dclk_text == "capture", f"Double-click copied {dclk_text!r}, expected 'capture'"
+            buf += dclk_chunk
+
+    buf += drag_chunk + up_chunk + back_chunk
 
     # Shift+Tab cycles mode: EDIT -> AUTO -> PLAN -> EDIT
     os.write(master, b"\x1b[Z")

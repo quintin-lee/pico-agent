@@ -298,6 +298,28 @@ elapsed_ms_since(const struct timespec* since)
            (int64_t)(now.tv_nsec - since->tv_nsec) / 1000000;
 }
 
+static bool
+parse_sgr_uint(const char* buf, size_t* pos, size_t end, int max_val, int* out)
+{
+    size_t start = *pos;
+    int    val = 0;
+    size_t digits = 0;
+    while (*pos < end && isdigit((unsigned char)buf[*pos])) {
+        int d = buf[*pos] - '0';
+        digits++;
+        if (digits > 5 || val > (max_val - d) / 10) {
+            return false;
+        }
+        val = val * 10 + d;
+        (*pos)++;
+    }
+    if (*pos == start) {
+        return false;
+    }
+    *out = val;
+    return true;
+}
+
 /* Decode one event from buf[0..len).
  * Returns bytes consumed (>0), or 0 if more bytes are needed. */
 size_t
@@ -457,29 +479,14 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
                 if (j < len && (buf[j] == 'M' || buf[j] == 'm')) {
                     int    btn = 0, mx = 0, my = 0;
                     size_t k = 3;
-                    size_t d0 = k;
-                    while (k < j && isdigit((unsigned char)buf[k])) {
-                        btn = btn * 10 + (buf[k] - '0');
-                        k++;
-                    }
-                    bool ok = (k > d0 && k < j && buf[k] == ';');
+                    bool   ok = parse_sgr_uint(buf, &k, j, 9999, &btn) && k < j && buf[k] == ';';
                     if (ok) {
                         k++;
-                        size_t d1 = k;
-                        while (k < j && isdigit((unsigned char)buf[k])) {
-                            mx = mx * 10 + (buf[k] - '0');
-                            k++;
-                        }
-                        ok = (k > d1 && k < j && buf[k] == ';');
+                        ok = parse_sgr_uint(buf, &k, j, 65535, &mx) && k < j && buf[k] == ';';
                     }
                     if (ok) {
                         k++;
-                        size_t d2 = k;
-                        while (k < j && isdigit((unsigned char)buf[k])) {
-                            my = my * 10 + (buf[k] - '0');
-                            k++;
-                        }
-                        ok = (k > d2 && k == j);
+                        ok = parse_sgr_uint(buf, &k, j, 65535, &my) && k == j;
                     }
                     if (!ok) {
                         ev->kind = EV_UNKNOWN_SEQ;

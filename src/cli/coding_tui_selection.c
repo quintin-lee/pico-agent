@@ -1,12 +1,11 @@
 #include "cli/coding_tui_priv.h"
 
 #include <ctype.h>
-#include <errno.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 static size_t
 skip_ansi_seq(const char* s, size_t len, size_t pos, bool* is_sgr)
@@ -252,11 +251,12 @@ tui_sel_extract_text(const vlines_t* vl, int l0, int c0, int l1, int c1, sbuf_t*
             line_c0 = 0;
         }
 
-        bool joined = (li > l0) && vl->items[li - 1].soft_wrapped;
+        bool is_soft_cont = (li > 0) && vl->items[li - 1].soft_wrapped;
+        bool joined = (li > l0) && is_soft_cont;
         if (li > l0 && !joined) {
             sb_append_n(out, "\n", 1);
         }
-        if (joined && line_c0 < (int)vl->items[li].prefix_cols) {
+        if (is_soft_cont && line_c0 < (int)vl->items[li].prefix_cols) {
             line_c0 = (int)vl->items[li].prefix_cols;
         }
 
@@ -289,12 +289,23 @@ tui_sel_extract_text(const vlines_t* vl, int l0, int c0, int l1, int c1, sbuf_t*
             pos = next;
         }
 
-        if (!vl->items[li].soft_wrapped) {
-            while (line_buf.len > 0 && line_buf.data[line_buf.len - 1] == ' ') {
-                line_buf.len--;
-            }
+        if (!vl->items[li].soft_wrapped && line_c1 >= col) {
+            bool has_non_space = false;
             if (line_buf.data) {
-                line_buf.data[line_buf.len] = '\0';
+                for (size_t i = 0; i < line_buf.len; i++) {
+                    if (line_buf.data[i] != ' ') {
+                        has_non_space = true;
+                        break;
+                    }
+                }
+            }
+            if (l0 != l1 || has_non_space) {
+                while (line_buf.len > 0 && line_buf.data[line_buf.len - 1] == ' ') {
+                    line_buf.len--;
+                }
+                if (line_buf.data) {
+                    line_buf.data[line_buf.len] = '\0';
+                }
             }
         }
         if (line_buf.data && line_buf.len > 0) {
@@ -384,46 +395,6 @@ tui_sel_find_word_bounds(const char* ansi_line, int click_col, int* out_c0, int*
         *out_c1 = glyphs[right].end_col - 1;
     }
     free(glyphs);
-    return true;
-}
-
-bool
-tui_copy_to_clipboard(const char* text, size_t len, bool* out_sys_copied)
-{
-    if (out_sys_copied) {
-        *out_sys_copied = false;
-    }
-    if (!text || len == 0) {
-        return false;
-    }
-    pico_cli_osc52_copy(text, len);
-
-    const char* wayland = getenv("WAYLAND_DISPLAY");
-    const char* display = getenv("DISPLAY");
-    const char* clip_cmd = NULL;
-    if (wayland && wayland[0]) {
-        clip_cmd = "command -v wl-copy >/dev/null 2>&1 && wl-copy >/dev/null 2>&1";
-    } else if (display && display[0]) {
-        clip_cmd = "if command -v xclip >/dev/null 2>&1; then xclip -selection clipboard >/dev/null 2>&1; "
-                   "elif command -v xsel >/dev/null 2>&1; then xsel --clipboard --input >/dev/null 2>&1; "
-                   "else false; fi";
-    } else {
-        clip_cmd = "command -v pbcopy >/dev/null 2>&1 && pbcopy >/dev/null 2>&1";
-    }
-
-    bool sys_copied = false;
-    if (clip_cmd) {
-        FILE* cp = popen(clip_cmd, "w");
-        if (cp) {
-            size_t w = fwrite(text, 1, len, cp);
-            if (pclose(cp) == 0 && w == len) {
-                sys_copied = true;
-            }
-        }
-    }
-    if (out_sys_copied) {
-        *out_sys_copied = sys_copied;
-    }
     return true;
 }
 
@@ -550,8 +521,10 @@ tui_sel_on_mouse_drag(tui_app_t* app, int col, int row)
     if (scrolled || line != app->sel_end_line || vcol != app->sel_end_col) {
         app->sel_end_line = line;
         app->sel_end_col = vcol;
-        if (app->sel_end_line != app->sel_anchor_line || app->sel_end_col != app->sel_anchor_col) {
-            app->sel_active = true;
+        bool moved = (app->sel_end_line != app->sel_anchor_line ||
+                      app->sel_end_col != app->sel_anchor_col);
+        app->sel_active = moved;
+        if (moved) {
             app->sel_click_count = 1;
         }
         app->dirty = true;
@@ -577,9 +550,8 @@ tui_sel_on_mouse_up(tui_app_t* app, int col, int row)
         int vcol = col > 0 ? col - 1 : 0;
         app->sel_end_line = line;
         app->sel_end_col = vcol;
-        if (app->sel_end_line != app->sel_anchor_line || app->sel_end_col != app->sel_anchor_col) {
-            app->sel_active = true;
-        }
+        app->sel_active = (app->sel_end_line != app->sel_anchor_line ||
+                           app->sel_end_col != app->sel_anchor_col);
     }
     app->sel_dragging = false;
 
@@ -608,16 +580,21 @@ tui_sel_on_mouse_up(tui_app_t* app, int col, int row)
     pthread_mutex_unlock(&app->state_lock);
 
     if (copied.data && copied.len > 0) {
-        bool   sys_ok = false;
         size_t char_count = count_utf8_chars(copied.data, copied.len);
-        tui_copy_to_clipboard(copied.data, copied.len, &sys_ok);
+        pico_cli_osc52_copy(copied.data, copied.len);
         pthread_mutex_lock(&app->state_lock);
         snprintf(app->toast_msg,
                  sizeof(app->toast_msg),
-                 " Copied %zu chars%s",
-                 char_count,
-                 sys_ok ? " (OSC52 + clipboard)" : " (OSC52)");
+                 " Copied %zu chars (OSC52)",
+                 char_count);
         app->toast_until_ms = tui_monotonic_ms() + 2000;
+        app->dirty = true;
+        pthread_mutex_unlock(&app->state_lock);
+        tui_copy_to_clipboard_async(app, copied.data, copied.len, char_count);
+    } else {
+        pthread_mutex_lock(&app->state_lock);
+        snprintf(app->toast_msg, sizeof(app->toast_msg), " Nothing to copy");
+        app->toast_until_ms = tui_monotonic_ms() + 1500;
         app->dirty = true;
         pthread_mutex_unlock(&app->state_lock);
     }

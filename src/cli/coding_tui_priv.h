@@ -17,6 +17,7 @@
 #include "services/ai/coding/coding_sandbox.h"
 #include "services/ai/coding/coding_context.h"
 
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <ctype.h>
@@ -378,6 +379,16 @@ typedef struct {
     /* Transient footer toast (e.g. "Copied 42 chars") */
     char    toast_msg[128];
     int64_t toast_until_ms;
+
+    /* Async system clipboard worker (protected by state_lock) */
+    pthread_t   clip_thread;
+    bool        clip_thread_valid;
+    bool        clip_worker_running;
+    const char* clip_pending_cmd;
+    char*       clip_pending_text;
+    size_t      clip_pending_len;
+    size_t      clip_pending_chars;
+    uint64_t    clip_req_seq;
 } tui_app_t;
 
 extern void tui_wake(tui_app_t* app);
@@ -618,6 +629,8 @@ extern void tui_sel_append_highlighted_line(sbuf_t* dst, const char* ansi_line, 
 extern void tui_sel_extract_text(const vlines_t* vl, int l0, int c0, int l1, int c1, sbuf_t* out);
 extern bool tui_sel_find_word_bounds(const char* ansi_line, int click_col, int* out_c0, int* out_c1);
 extern bool tui_copy_to_clipboard(const char* text, size_t len, bool* out_sys_copied);
+extern void tui_copy_to_clipboard_async(tui_app_t* app, const char* text, size_t len, size_t char_count);
+extern void tui_clip_shutdown(tui_app_t* app);
 extern void tui_sel_on_mouse_down(tui_app_t* app, int col, int row);
 extern void tui_sel_on_mouse_drag(tui_app_t* app, int col, int row);
 extern void tui_sel_on_mouse_up(tui_app_t* app, int col, int row);

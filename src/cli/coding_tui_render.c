@@ -528,6 +528,10 @@ tui_render_frame(tui_app_t* app)
                     lc0 = 0;
                     lc1 = c1_excl;
                 }
+                if (idx > 0 && vl.items[idx - 1].soft_wrapped &&
+                    lc0 < (int)vl.items[idx].prefix_cols) {
+                    lc0 = (int)vl.items[idx].prefix_cols;
+                }
                 tui_sel_append_highlighted_line(&frame, line_text, lc0, lc1);
             } else {
                 sb_append(&frame, line_text);

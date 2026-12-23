@@ -383,6 +383,7 @@ pico_tui_run(const pico_tui_options_t* opts)
     if (join_needed) {
         pthread_join(app.turn_thread, NULL);
     }
+    tui_clip_shutdown(&app);
 
     g_wake_write_fd = -1;
     tui_restore_terminal();
