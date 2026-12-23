@@ -228,6 +228,98 @@ scan_skills_dir(const char*          base_dir,
     closedir(dir);
 }
 
+static bool
+dir_has_git(const char* dir)
+{
+    char p[PATH_MAX];
+    if (snprintf(p, sizeof(p), "%s/.git", dir) >= (int)sizeof(p)) {
+        return false;
+    }
+    struct stat st;
+    return stat(p, &st) == 0;
+}
+
+static bool
+find_git_root_for_skills(const char* ws_real, char* out_root, size_t cap)
+{
+    char cur[PATH_MAX];
+    if (snprintf(cur, sizeof(cur), "%s", ws_real) >= (int)sizeof(cur)) {
+        return false;
+    }
+    for (int depth = 0; depth < 32; depth++) {
+        if (dir_has_git(cur)) {
+            return snprintf(out_root, cap, "%s", cur) < (int)cap;
+        }
+        char* slash = strrchr(cur, '/');
+        if (!slash) {
+            break;
+        }
+        if (slash == cur) {
+            if (cur[1] == '\0') {
+                break;
+            }
+            cur[1] = '\0';
+        } else {
+            *slash = '\0';
+        }
+    }
+    return false;
+}
+
+static void
+append_skill_resources(const char* skill_md_path, sk_buf_t* out)
+{
+    if (!skill_md_path || !skill_md_path[0] || !out) {
+        return;
+    }
+    char dir[PATH_MAX];
+    if (snprintf(dir, sizeof(dir), "%s", skill_md_path) >= (int)sizeof(dir)) {
+        return;
+    }
+    char* slash = strrchr(dir, '/');
+    if (!slash) {
+        return;
+    }
+    *slash = '\0';
+
+    static const char* const k_subdirs[] = {"scripts", "references", "assets"};
+    size_t found = 0;
+    bool   header_added = false;
+    for (size_t s = 0; s < 3 && found < 24; s++) {
+        char sub[PATH_MAX];
+        if (snprintf(sub, sizeof(sub), "%s/%s", dir, k_subdirs[s]) >= (int)sizeof(sub)) {
+            continue;
+        }
+        DIR* dp = opendir(sub);
+        if (!dp) {
+            continue;
+        }
+        struct dirent* ent;
+        while ((ent = readdir(dp)) != NULL && found < 24) {
+            if (ent->d_name[0] == '.') {
+                continue;
+            }
+            char fpath[PATH_MAX];
+            if (snprintf(fpath, sizeof(fpath), "%s/%s", sub, ent->d_name) >= (int)sizeof(fpath)) {
+                continue;
+            }
+            struct stat st;
+            if (stat(fpath, &st) != 0 || !S_ISREG(st.st_mode)) {
+                continue;
+            }
+            if (!header_added) {
+                sk_buf_append(out, "\n\n[SKILL RESOURCES]\n");
+                header_added = true;
+            }
+            char line[PATH_MAX];
+            snprintf(line, sizeof(line), "- %s/%s\n", k_subdirs[s], ent->d_name);
+            sk_buf_append(out, line);
+            found++;
+        }
+        closedir(dp);
+    }
+}
+
 size_t
 coding_skills_discover(const char*          workspace_root,
                        coding_skill_meta_t* out,
@@ -239,15 +331,39 @@ coding_skills_discover(const char*          workspace_root,
     size_t count = 0;
 
     if (workspace_root && workspace_root[0]) {
-        char d[PATH_MAX];
-        if (snprintf(d, sizeof(d), "%s/.agents/skills", workspace_root) < (int)sizeof(d)) {
-            scan_skills_dir(d, "workspace", out, &count, max_items);
-        }
-        if (snprintf(d, sizeof(d), "%s/.pico-agent/skills", workspace_root) < (int)sizeof(d)) {
-            scan_skills_dir(d, "workspace", out, &count, max_items);
-        }
-        if (snprintf(d, sizeof(d), "%s/.codex/skills", workspace_root) < (int)sizeof(d)) {
-            scan_skills_dir(d, "workspace", out, &count, max_items);
+        char ws_real[PATH_MAX];
+        const char* start_dir = realpath(workspace_root, ws_real) ? ws_real : workspace_root;
+        char git_root[PATH_MAX] = {0};
+        bool has_git = find_git_root_for_skills(start_dir, git_root, sizeof(git_root));
+        char cur[PATH_MAX];
+        if (snprintf(cur, sizeof(cur), "%s", start_dir) < (int)sizeof(cur)) {
+            for (int depth = 0; depth < 32; depth++) {
+                char d[PATH_MAX];
+                if (snprintf(d, sizeof(d), "%s/.agents/skills", cur) < (int)sizeof(d)) {
+                    scan_skills_dir(d, "workspace", out, &count, max_items);
+                }
+                if (snprintf(d, sizeof(d), "%s/.pico-agent/skills", cur) < (int)sizeof(d)) {
+                    scan_skills_dir(d, "workspace", out, &count, max_items);
+                }
+                if (snprintf(d, sizeof(d), "%s/.codex/skills", cur) < (int)sizeof(d)) {
+                    scan_skills_dir(d, "workspace", out, &count, max_items);
+                }
+                if (!has_git || strcmp(cur, git_root) == 0) {
+                    break;
+                }
+                char* slash = strrchr(cur, '/');
+                if (!slash) {
+                    break;
+                }
+                if (slash == cur) {
+                    if (cur[1] == '\0') {
+                        break;
+                    }
+                    cur[1] = '\0';
+                } else {
+                    *slash = '\0';
+                }
+            }
         }
     }
 
@@ -289,7 +405,15 @@ coding_skills_read_content(const char*          workspace_root,
             if (out_meta) {
                 *out_meta = items[i];
             }
-            return read_file_capped(items[i].path, SKILL_MAX_READ_BYTES);
+            char* body = read_file_capped(items[i].path, SKILL_MAX_READ_BYTES);
+            if (!body) {
+                return NULL;
+            }
+            sk_buf_t sb = {0};
+            sk_buf_append(&sb, body);
+            free(body);
+            append_skill_resources(items[i].path, &sb);
+            return sb.data;
         }
     }
     return NULL;
@@ -402,6 +526,7 @@ coding_skills_expand_dollar_mentions(const char* workspace_root,
             snprintf(hdr, sizeof(hdr), "\n\n[INVOKED SKILL: %s]\n", items[i].name);
             sk_buf_append(&extra, hdr);
             sk_buf_append(&extra, content);
+            append_skill_resources(items[i].path, &extra);
             total_extra += strlen(hdr) + strlen(content);
             free(content);
 

@@ -5,6 +5,7 @@
 #include "services/ai/coding/coding_context.h"
 #include "services/ai/coding/coding_hooks.h"
 #include "services/ai/coding/coding_sandbox.h"
+#include "services/ai/coding/coding_skills.h"
 #include "services/ai/coding/coding_subagent.h"
 #include "services/ai/coding/coding_types.h"
 #include "services/ai/model/vision.h"
@@ -1314,6 +1315,77 @@ test_commit6_plan_search_worktree(void)
     printf("  [PASS] Commit 6 Plan mode, cached web search, and subagent worktree schema\n");
 }
 
+static void
+test_commit8_skills_and_file_finder(void)
+{
+    char tmpl[] = "/tmp/pico-c8-XXXXXX";
+    char* ws = mkdtemp(tmpl);
+    assert(ws != NULL);
+
+    char cmd[2048];
+    snprintf(cmd,
+             sizeof(cmd),
+             "git -C '%s' init -q && "
+             "mkdir -p '%s/.agents/skills/parent-skill/scripts' "
+             "'%s/.agents/skills/parent-skill/references' '%s/sub/pkg'",
+             ws, ws, ws, ws);
+    assert(system(cmd) == 0);
+
+    char sk_md[PATH_MAX], sk_sh[PATH_MAX], sk_ref[PATH_MAX], sub_dir[PATH_MAX];
+    snprintf(sk_md, sizeof(sk_md), "%s/.agents/skills/parent-skill/SKILL.md", ws);
+    snprintf(sk_sh, sizeof(sk_sh), "%s/.agents/skills/parent-skill/scripts/helper.sh", ws);
+    snprintf(sk_ref, sizeof(sk_ref), "%s/.agents/skills/parent-skill/references/guide.md", ws);
+    snprintf(sub_dir, sizeof(sub_dir), "%s/sub/pkg", ws);
+    write_text(sk_md, "---\nname: parent-skill\ndescription: Parent test skill\n---\nBody text.\n");
+    write_text(sk_sh, "#!/bin/sh\necho hi\n");
+    write_text(sk_ref, "# Guide\n");
+
+    coding_skill_meta_t skills[16];
+    size_t scnt = coding_skills_discover(sub_dir, skills, 16);
+    bool found_parent = false;
+    for (size_t i = 0; i < scnt; i++) {
+        if (strcmp(skills[i].name, "parent-skill") == 0) {
+            found_parent = true;
+            break;
+        }
+    }
+    assert(found_parent);
+
+    char* body = coding_skills_read_content(sub_dir, "parent-skill", NULL);
+    assert(body != NULL);
+    assert(strstr(body, "[SKILL RESOURCES]") != NULL);
+    assert(strstr(body, "scripts/helper.sh") != NULL);
+    assert(strstr(body, "references/guide.md") != NULL);
+    free(body);
+
+    /* .gitignore-aware workspace file finder */
+    char gi[PATH_MAX], kept[PATH_MAX], ignored[PATH_MAX];
+    snprintf(gi, sizeof(gi), "%s/.gitignore", ws);
+    snprintf(kept, sizeof(kept), "%s/kept.txt", ws);
+    snprintf(ignored, sizeof(ignored), "%s/ignored.log", ws);
+    write_text(gi, "*.log\n");
+    write_text(kept, "ok\n");
+    write_text(ignored, "skip\n");
+
+    char* files[32];
+    size_t fcnt = pico_cli_find_workspace_files(ws, "", files, 32);
+    bool saw_kept = false, saw_ignored = false;
+    for (size_t i = 0; i < fcnt; i++) {
+        if (strcmp(files[i], "kept.txt") == 0) {
+            saw_kept = true;
+        }
+        if (strcmp(files[i], "ignored.log") == 0) {
+            saw_ignored = true;
+        }
+        free(files[i]);
+    }
+    assert(saw_kept && !saw_ignored);
+
+    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", ws);
+    assert(system(cmd) == 0);
+    printf("  [PASS] Commit 8 Skills parent discovery, resources & .gitignore file finder\n");
+}
+
 int
 main(void)
 {
@@ -1338,6 +1410,7 @@ main(void)
     test_commit3_toml_and_subagents();
     test_commit4_git_ghost_undo_and_checkpoints();
     test_commit6_plan_search_worktree();
+    test_commit8_skills_and_file_finder();
     printf("ALL CODEX PARITY PHASE 1, 2 & 3 TESTS PASSED.\n");
     return 0;
 }

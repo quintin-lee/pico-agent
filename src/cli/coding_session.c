@@ -2020,6 +2020,133 @@ fuzzy_subseq_score(const char* rel, const char* query)
     return query[qi] == '\0' ? (score < 21 ? 21 : score) : -1;
 }
 
+static int
+score_file_match(const char* rel, const char* base, const char* query)
+{
+    if (!query || !query[0]) {
+        return 0;
+    }
+    size_t qlen = strlen(query);
+    if (strncasecmp(rel, query, qlen) == 0) {
+        return 0;
+    }
+    if (strncasecmp(base, query, qlen) == 0) {
+        return 10;
+    }
+    if (strcasestr_local(rel, query) != NULL) {
+        return 20;
+    }
+    return fuzzy_subseq_score(rel, query);
+}
+
+static bool
+push_file_cand(file_cand_t** cands, size_t* count, size_t* cap, const char* rel, int score)
+{
+    if (*count >= *cap) {
+        size_t ncap = (*cap == 0) ? 64 : (*cap * 2);
+        file_cand_t* nc = (file_cand_t*)realloc(*cands, ncap * sizeof(file_cand_t));
+        if (!nc) {
+            return false;
+        }
+        *cands = nc;
+        *cap = ncap;
+    }
+    (*cands)[*count].path = strdup(rel);
+    if (!(*cands)[*count].path) {
+        return false;
+    }
+    (*cands)[*count].score = score;
+    (*count)++;
+    return true;
+}
+
+static bool
+scan_files_rg(const char*   root_real,
+              const char*   query,
+              file_cand_t** cands,
+              size_t*       count,
+              size_t*       cap,
+              size_t        hard_limit)
+{
+    int pfd[2];
+    if (pipe(pfd) != 0) {
+        return false;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return false;
+    }
+    if (pid == 0) {
+        close(pfd[0]);
+        if (chdir(root_real) != 0) {
+            _exit(127);
+        }
+        dup2(pfd[1], STDOUT_FILENO);
+        close(pfd[1]);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        char* const argv[] = {
+            (char*)"rg",
+            (char*)"--files",
+            (char*)"--no-ignore-global",
+            (char*)"--color=never",
+            NULL
+        };
+        execvp("rg", argv);
+        _exit(127);
+    }
+    close(pfd[1]);
+    FILE* fp = fdopen(pfd[0], "r");
+    if (!fp) {
+        close(pfd[0]);
+        int st = 0;
+        waitpid(pid, &st, 0);
+        return false;
+    }
+    char*   line = NULL;
+    size_t  lcap = 0;
+    ssize_t n;
+    while (*count < hard_limit && (n = getline(&line, &lcap, fp)) >= 0) {
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) {
+            line[--n] = '\0';
+        }
+        if (n == 0) {
+            continue;
+        }
+        const char* rel = line;
+        if (rel[0] == '.' && rel[1] == '/') {
+            rel += 2;
+        }
+        const char* base = strrchr(rel, '/');
+        base = base ? (base + 1) : rel;
+        int score = score_file_match(rel, base, query);
+        if (score < 0) {
+            continue;
+        }
+        if (!push_file_cand(cands, count, cap, rel, score)) {
+            break;
+        }
+    }
+    free(line);
+    fclose(fp);
+    int st = 0;
+    if (waitpid(pid, &st, 0) != pid) {
+        return false;
+    }
+    if (!WIFEXITED(st)) {
+        return false;
+    }
+    int code = WEXITSTATUS(st);
+    /* rg returns 0 on matches, 1 on no files found, 127 if rg missing */
+    return code == 0 || code == 1;
+}
+
 static void
 scan_files_walk(const char*   root_real,
                 const char*   dir_path,
@@ -2058,35 +2185,13 @@ scan_files_walk(const char*   root_real,
             continue;
         }
         const char* rel = rel_from_root(root_real, full);
-        int         score = 0;
-        if (query && query[0]) {
-            size_t qlen = strlen(query);
-            if (strncasecmp(rel, query, qlen) == 0) {
-                score = 0;
-            } else if (strncasecmp(ent->d_name, query, qlen) == 0) {
-                score = 10;
-            } else if (strcasestr_local(rel, query) != NULL) {
-                score = 20;
-            } else {
-                int fz = fuzzy_subseq_score(rel, query);
-                if (fz < 0) {
-                    continue;
-                }
-                score = fz;
-            }
+        int         score = score_file_match(rel, ent->d_name, query);
+        if (score < 0) {
+            continue;
         }
-        if (*count >= *cap) {
-            size_t ncap = (*cap == 0) ? 64 : (*cap * 2);
-            file_cand_t* nc = (file_cand_t*)realloc(*cands, ncap * sizeof(file_cand_t));
-            if (!nc) {
-                break;
-            }
-            *cands = nc;
-            *cap = ncap;
+        if (!push_file_cand(cands, count, cap, rel, score)) {
+            break;
         }
-        (*cands)[*count].path = strdup(rel);
-        (*cands)[*count].score = score;
-        (*count)++;
     }
     closedir(d);
 }
@@ -2107,7 +2212,13 @@ pico_cli_find_workspace_files(const char* workspace_root,
     file_cand_t* cands = NULL;
     size_t       cnt = 0;
     size_t       cap = 0;
-    scan_files_walk(root_real, root_real, 1, query, &cands, &cnt, &cap, 2000);
+    if (!scan_files_rg(root_real, query, &cands, &cnt, &cap, 2000)) {
+        for (size_t i = 0; i < cnt; i++) {
+            free(cands[i].path);
+        }
+        cnt = 0;
+        scan_files_walk(root_real, root_real, 1, query, &cands, &cnt, &cap, 2000);
+    }
     if (cnt > 1) {
         qsort(cands, cnt, sizeof(file_cand_t), cmp_file_cand);
     }

@@ -593,6 +593,7 @@ typedef struct {
     bool         is_err;
     int64_t      started_ms;
     int64_t      elapsed_ms;
+    int          render_line_start;
     sbuf_t       text;
     sbuf_t       output;
 } tui_entry_t;
@@ -783,6 +784,8 @@ typedef struct {
     atomic_bool  dirty;
     atomic_bool  quit_requested;
     int          scroll_offset;
+    int          scroll_target_entry;
+    char         find_status[256];
     int          last_max_scroll;
     int          last_total_lines;
     bool         show_thinking;
@@ -3796,8 +3799,7 @@ tui_modal_apply_selected(tui_app_t* app)
         size_t idx = (size_t)strtoul(sel.value, NULL, 10);
         pthread_mutex_lock(&app->state_lock);
         if (idx < app->entry_count) {
-            size_t dist = app->entry_count - 1 - idx;
-            app->scroll_offset = (int)(dist * 2);
+            app->scroll_target_entry = (int)idx;
         }
         pthread_mutex_unlock(&app->state_lock);
         app->dirty = true;
@@ -5043,13 +5045,17 @@ tui_handle_slash(tui_app_t* app, const char* line)
                 last_idx = i;
             }
         }
-        if (hits > 0 && app->entry_count > 0) {
-            app->scroll_offset = (int)((app->entry_count - 1 - last_idx) * 2);
-        }
         pthread_mutex_unlock(&app->state_lock);
         char msg[256];
         snprintf(msg, sizeof(msg), "Found %zu match(es) for '%.120s'.", hits, q);
         tui_add_system_msg(app, msg);
+        if (hits > 0) {
+            pthread_mutex_lock(&app->state_lock);
+            app->scroll_target_entry = (int)last_idx;
+            snprintf(app->find_status, sizeof(app->find_status), "%s", msg);
+            pthread_mutex_unlock(&app->state_lock);
+            app->dirty = true;
+        }
         return;
     }
     if (strncmp(line, "/steer ", 7) == 0) {
@@ -5429,7 +5435,11 @@ tui_handle_slash(tui_app_t* app, const char* line)
             if (getenv("WAYLAND_DISPLAY")) {
                 clip_cmd = "command -v wl-copy >/dev/null 2>&1 && wl-copy";
             } else if (getenv("DISPLAY")) {
-                clip_cmd = "command -v xclip >/dev/null 2>&1 && xclip -selection clipboard";
+                clip_cmd = "if command -v xclip >/dev/null 2>&1; then xclip -selection clipboard; "
+                           "elif command -v xsel >/dev/null 2>&1; then xsel --clipboard --input; "
+                           "else false; fi";
+            } else {
+                clip_cmd = "command -v pbcopy >/dev/null 2>&1 && pbcopy";
             }
             bool sys_copied = false;
             if (clip_cmd) {
@@ -6797,10 +6807,12 @@ tui_render_frame(tui_app_t* app)
     /* Build transcript virtual lines */
     vlines_t vl = {0};
     for (size_t i = 0; i < app->entry_count; i++) {
-        const tui_entry_t* e = &app->entries[i];
+        tui_entry_t* e = &app->entries[i];
+        e->render_line_start = (int)vl.count;
         if (!expand && tui_is_exploration_tool_entry(e)) {
             size_t j = i + 1;
             while (j < app->entry_count && tui_is_exploration_tool_entry(&app->entries[j])) {
+                app->entries[j].render_line_start = (int)vl.count;
                 j++;
             }
             if (j - i >= 2) {
@@ -6972,8 +6984,15 @@ tui_render_frame(tui_app_t* app)
 
     int total_lines = (int)vl.count;
     int max_scroll = total_lines > view_rows ? (total_lines - view_rows) : 0;
-    /* Anchor viewport when user is scrolled up and new output streams in below */
-    if (app->scroll_offset > 0 && app->last_total_lines > 0 && total_lines > app->last_total_lines) {
+    if (app->scroll_target_entry >= 0 && (size_t)app->scroll_target_entry < app->entry_count) {
+        int target_line = app->entries[app->scroll_target_entry].render_line_start;
+        int desired_start = target_line > 2 ? target_line - 2 : 0;
+        if (desired_start > max_scroll) {
+            desired_start = max_scroll;
+        }
+        app->scroll_offset = max_scroll - desired_start;
+        app->scroll_target_entry = -1;
+    } else if (app->scroll_offset > 0 && app->last_total_lines > 0 && total_lines > app->last_total_lines) {
         app->scroll_offset += (total_lines - app->last_total_lines);
     }
     app->last_total_lines = total_lines;
@@ -7031,16 +7050,28 @@ tui_render_frame(tui_app_t* app)
     }
 
     /* Transcript viewport rows */
+    if (app->scroll_offset == 0) {
+        app->find_status[0] = '\0';
+    }
     for (int r = 0; r < view_rows && cur_row <= rows; r++) {
         sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
         int idx = start_line + r;
         if (r == view_rows - 1 && app->scroll_offset > 0) {
-            char scmsg[128];
-            snprintf(scmsg,
-                     sizeof(scmsg),
-                     "  [scrolled ↑ %d/%d lines — Wheel/PgDn/End to follow]",
-                     app->scroll_offset,
-                     max_scroll);
+            char scmsg[320];
+            if (app->find_status[0]) {
+                snprintf(scmsg,
+                         sizeof(scmsg),
+                         "  %s [scrolled ↑ %d/%d — End to follow]",
+                         app->find_status,
+                         app->scroll_offset,
+                         max_scroll);
+            } else {
+                snprintf(scmsg,
+                         sizeof(scmsg),
+                         "  [scrolled ↑ %d/%d lines — Wheel/PgDn/End to follow]",
+                         app->scroll_offset,
+                         max_scroll);
+            }
             sb_append(&frame, ANSI_YELLOW);
             sb_append_clipped(&frame, scmsg, cols);
             sb_append(&frame, ANSI_RESET);
@@ -9258,6 +9289,7 @@ pico_tui_run(const pico_tui_options_t* opts)
     pthread_mutex_lock(&app.state_lock);
     tui_add_entry_locked(&app, ENTRY_BANNER, "", "");
     app.scroll_offset = 0;
+    app.scroll_target_entry = -1;
     pthread_mutex_unlock(&app.state_lock);
 
     if (!prov_ready && prov_warn[0]) {
