@@ -35,7 +35,8 @@ RUN apt-get update \
 RUN mkdir -p /deps \
     && git clone --depth 1 --branch v2.0.3      https://github.com/csilk-dev/csilk.git   /deps/csilk \
     && git clone --depth 1 --branch v2.1.1      https://github.com/csilk-dev/csilk-ai.git /deps/csilk-ai \
-    && git clone --depth 1 --branch v0.1.0      https://github.com/csilk-dev/cmod.git     /deps/cmod \
+    && git clone https://github.com/csilk-dev/cmod.git /deps/cmod \
+    && git -C /deps/cmod checkout --detach 4a4f28b727b6b36460e973342e9cfe82c58c27c6 \
     && git clone --depth 1 --branch release/v9.4.1 https://github.com/nodejs/llhttp.git   /deps/llhttp \
     && git clone --depth 1 --branch 0.12.0      https://github.com/ibireme/yyjson.git     /deps/yyjson
 
@@ -79,6 +80,7 @@ RUN cmake -S /deps/csilk -B /deps/csilk/build \
 RUN cmake -S /deps/cmod -B /deps/cmod/build \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/opt/pico-prefix \
+        -DCMAKE_PREFIX_PATH=/opt/pico-prefix \
         -DCMODEL_BUILD_SHARED=OFF \
         -DCMODEL_BUILD_STATIC=ON \
         -DCMODEL_WITH_LIBUV=OFF \

@@ -325,7 +325,10 @@ main(void)
     bool used_llm = true;
     assert(pico_cli_compact_history(&forked_hist, "tests", NULL, NULL, false, &used_llm) == 0);
     assert(!used_llm);
-    assert(csilk_json_array_size(forked_hist) == 5);
+    /* 1 summary + 1 assistant bridge (tail starts with user) + 4 kept messages */
+    assert(csilk_json_array_size(forked_hist) == 6);
+    assert(strcmp(csilk_json_get_string(csilk_json_array_get(forked_hist, 0), "role"), "user") ==
+           0);
     const char* sum_txt = csilk_json_get_string(csilk_json_array_get(forked_hist, 0), "content");
     assert(sum_txt && strstr(sum_txt, "Compacted conversation summary") != NULL &&
            strstr(sum_txt, "focus: tests") != NULL);

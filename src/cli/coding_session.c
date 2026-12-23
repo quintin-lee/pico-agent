@@ -1425,18 +1425,20 @@ pico_undo_pop_and_restore(pico_undo_stack_t* st,
     }
 
     int      restored = 0;
+    bool     ghost_restored = false;
     cs_buf_t sb = {0};
     if (turn.is_git_snapshot && turn.ghost_tree[0] && turn.workspace_root[0]) {
         char gsum[1024] = {0};
         int  gr = git_restore_ghost_tree(turn.workspace_root, turn.ghost_tree, gsum, sizeof(gsum));
         if (gr >= 0) {
             restored = gr;
+            ghost_restored = (gr > 0);
             if (gsum[0]) {
                 cs_buf_append(&sb, gsum);
             }
         }
     }
-    for (size_t i = 0; i < turn.count; i++) {
+    for (size_t i = 0; !ghost_restored && i < turn.count; i++) {
         const pico_undo_file_t* f = &turn.files[i];
         bool ok = false;
         if (f->existed) {
