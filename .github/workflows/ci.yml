@@ -16,12 +16,14 @@ jobs:
   backend:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      DEPS_ROOT: ${{ runner.temp }}/pico-deps
-      INSTALL_PREFIX: ${{ runner.temp }}/pico-prefix
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Configure dependency paths
+        run: |
+          echo "DEPS_ROOT=${RUNNER_TEMP}/pico-deps" >> "$GITHUB_ENV"
+          echo "INSTALL_PREFIX=${RUNNER_TEMP}/pico-prefix" >> "$GITHUB_ENV"
 
       - name: Install system dependencies
         run: |
