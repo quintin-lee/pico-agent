@@ -1,0 +1,384 @@
+#include "cli/coding_config_priv.h"
+#include "services/ai/coding/coding_sandbox.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int
+pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
+{
+    if (!cfg || !kv || !kv[0]) {
+        return -1;
+    }
+    const char* eq = strchr(kv, '=');
+    if (!eq || eq == kv) {
+        return -1;
+    }
+    size_t klen = (size_t)(eq - kv);
+    if (klen >= 64) {
+        return -1;
+    }
+    char key[64];
+    memcpy(key, kv, klen);
+    key[klen] = '\0';
+    const char* val = eq + 1;
+
+    if (strcmp(key, "model") == 0) {
+        snprintf(cfg->model, sizeof(cfg->model), "%s", val);
+        return 0;
+    }
+    if (strcmp(key, "provider") == 0) {
+        snprintf(cfg->provider, sizeof(cfg->provider), "%s", val);
+        return 0;
+    }
+    if (strcmp(key, "reasoning_effort") == 0 || strcmp(key, "effort") == 0) {
+        if (strcmp(val, "auto") != 0 && strcmp(val, "low") != 0 &&
+            strcmp(val, "medium") != 0 && strcmp(val, "high") != 0) {
+            return -1;
+        }
+        snprintf(cfg->reasoning_effort, sizeof(cfg->reasoning_effort), "%s", val);
+        return 0;
+    }
+    if (strcmp(key, "sandbox") == 0 || strcmp(key, "sandbox_mode") == 0) {
+        cfg->has_sandbox = true;
+        cfg->sandbox = ai_sandbox_mode_from_string(val);
+        return 0;
+    }
+    if (strcmp(key, "approval") == 0 || strcmp(key, "approval_policy") == 0) {
+        cfg->has_approval = true;
+        cfg->approval = ai_approval_policy_from_string(val);
+        return 0;
+    }
+    if (strcmp(key, "max_turns") == 0) {
+        int v = atoi(val);
+        if (v <= 0 || v > AI_CODING_MAX_TURNS_LIMIT) {
+            return -1;
+        }
+        cfg->max_turns = v;
+        return 0;
+    }
+    if (strcmp(key, "context_window") == 0) {
+        int v = atoi(val);
+        if (v < 4096) {
+            return -1;
+        }
+        cfg->context_window = v;
+        return 0;
+    }
+    if (strcmp(key, "thinking") == 0 || strcmp(key, "enable_thinking") == 0) {
+        if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0) {
+            cfg->has_thinking = true;
+            cfg->enable_thinking = true;
+            return 0;
+        }
+        if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0) {
+            cfg->has_thinking = true;
+            cfg->enable_thinking = false;
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "add_dir") == 0) {
+        if (!val[0]) {
+            return -1;
+        }
+        pico_cfg_add_extra_dir_unique(cfg, val);
+        return 0;
+    }
+    if (strcmp(key, "web_search") == 0) {
+        if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0) {
+            cfg->has_web_search = true;
+            cfg->web_search = true;
+            return 0;
+        }
+        if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0) {
+            cfg->has_web_search = true;
+            cfg->web_search = false;
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "auto_compact_pct") == 0) {
+        int v = atoi(val);
+        if (v == 0) {
+            cfg->auto_compact_pct = -1;
+            return 0;
+        }
+        if (v < 40 || v > 95) {
+            return -1;
+        }
+        cfg->auto_compact_pct = v;
+        return 0;
+    }
+    if (strcmp(key, "bell") == 0) {
+        if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0) {
+            cfg->has_bell = true;
+            cfg->bell = true;
+            return 0;
+        }
+        if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0) {
+            cfg->has_bell = true;
+            cfg->bell = false;
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "tui_mouse_scroll") == 0 || strcmp(key, "tui.mouse_scroll") == 0) {
+        if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0) {
+            cfg->tui_mouse_scroll = true;
+            return 0;
+        }
+        if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0) {
+            cfg->tui_mouse_scroll = false;
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "tui.theme") == 0 || strcmp(key, "tui_theme") == 0) {
+        if (strcasecmp(val, "codex") == 0 || strcasecmp(val, "nord") == 0 ||
+            strcasecmp(val, "mono") == 0) {
+            snprintf(cfg->tui_theme,
+                     sizeof(cfg->tui_theme),
+                     "%s",
+                     strcasecmp(val, "nord") == 0 ? "nord"
+                                                  : (strcasecmp(val, "mono") == 0 ? "mono" : "codex"));
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "web_search_mode") == 0) {
+        if (strcasecmp(val, "live") == 0 || strcasecmp(val, "cached") == 0) {
+            cfg->has_web_search = true;
+            cfg->web_search = true;
+            snprintf(cfg->web_search_mode,
+                     sizeof(cfg->web_search_mode),
+                     "%s",
+                     strcasecmp(val, "cached") == 0 ? "cached" : "live");
+            return 0;
+        }
+        if (strcasecmp(val, "disabled") == 0 || strcasecmp(val, "off") == 0) {
+            cfg->has_web_search = true;
+            cfg->web_search = false;
+            snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "disabled");
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "agents.max_threads") == 0 || strcmp(key, "agents.max_concurrent") == 0) {
+        int v = atoi(val);
+        if (v < 1 || v > 8) {
+            return -1;
+        }
+        cfg->subagent_max_concurrent = v;
+        return 0;
+    }
+    if (strcmp(key, "agents.max_depth") == 0) {
+        int v = atoi(val);
+        if (v < 1 || v > 3) {
+            return -1;
+        }
+        cfg->subagent_max_depth = v;
+        return 0;
+    }
+    if (strcmp(key, "sandbox_workspace_write.network_access") == 0 ||
+        strcmp(key, "sandbox_network_access") == 0) {
+        if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0) {
+            cfg->has_sandbox_network = true;
+            cfg->sandbox_network_access = true;
+            return 0;
+        }
+        if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0) {
+            cfg->has_sandbox_network = true;
+            cfg->sandbox_network_access = false;
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "sandbox_workspace_write.writable_roots") == 0) {
+        if (!val[0]) {
+            return -1;
+        }
+        pico_cfg_add_extra_dir_unique(cfg, val);
+        return 0;
+    }
+    if (strcmp(key, "project_doc_max_bytes") == 0) {
+        int v = atoi(val);
+        if (v < 4096 || v > 131072) {
+            return -1;
+        }
+        cfg->project_doc_max_bytes = v;
+        return 0;
+    }
+    if (strcmp(key, "model_verbosity") == 0) {
+        if (strcasecmp(val, "low") == 0) {
+            snprintf(cfg->model_verbosity, sizeof(cfg->model_verbosity), "low");
+            return 0;
+        }
+        if (strcasecmp(val, "medium") == 0) {
+            snprintf(cfg->model_verbosity, sizeof(cfg->model_verbosity), "medium");
+            return 0;
+        }
+        if (strcasecmp(val, "high") == 0) {
+            snprintf(cfg->model_verbosity, sizeof(cfg->model_verbosity), "high");
+            return 0;
+        }
+        if (strcasecmp(val, "default") == 0 || strcasecmp(val, "auto") == 0) {
+            cfg->model_verbosity[0] = '\0';
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "hide_agent_reasoning") == 0) {
+        if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0) {
+            cfg->has_thinking = true;
+            cfg->enable_thinking = false;
+            return 0;
+        }
+        if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 || strcasecmp(val, "off") == 0) {
+            cfg->has_thinking = true;
+            cfg->enable_thinking = true;
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "history.persistence") == 0 || strcmp(key, "history_persistence") == 0) {
+        if (strcasecmp(val, "none") == 0) {
+            cfg->history_disabled = true;
+            return 0;
+        }
+        if (strcasecmp(val, "save-all") == 0 || strcasecmp(val, "save_all") == 0) {
+            cfg->history_disabled = false;
+            return 0;
+        }
+        return -1;
+    }
+    if (strcmp(key, "notify") == 0) {
+        snprintf(cfg->notify_cmd, sizeof(cfg->notify_cmd), "%s", val);
+        return 0;
+    }
+    if (strcmp(key, "env_policy") == 0 || strcmp(key, "shell_environment_policy") == 0) {
+        if (strcasecmp(val, "core") != 0 && strcasecmp(val, "all") != 0 &&
+            strcasecmp(val, "none") != 0 && strcasecmp(val, "minimal") != 0) {
+            return -1;
+        }
+        cfg->has_env_policy = true;
+        cfg->env_policy.mode = ai_env_policy_mode_from_string(val);
+        return 0;
+    }
+    if (strcmp(key, "personality") == 0) {
+        if (strcasecmp(val, "pragmatic") != 0 && strcasecmp(val, "friendly") != 0 &&
+            strcasecmp(val, "terse") != 0) {
+            return -1;
+        }
+        snprintf(cfg->personality, sizeof(cfg->personality), "%s", val);
+        return 0;
+    }
+    if (strcmp(key, "developer_instructions") == 0) {
+        snprintf(cfg->developer_instructions, sizeof(cfg->developer_instructions), "%s", val);
+        return 0;
+    }
+    if (strcmp(key, "model_instructions_file") == 0) {
+        snprintf(cfg->model_instructions_file, sizeof(cfg->model_instructions_file), "%s", val);
+        return 0;
+    }
+    if (strcmp(key, "subagents.max_concurrent") == 0) {
+        int v = atoi(val);
+        if (v < 1 || v > 8) {
+            return -1;
+        }
+        cfg->subagent_max_concurrent = v;
+        return 0;
+    }
+    if (strcmp(key, "subagents.max_depth") == 0) {
+        int v = atoi(val);
+        if (v < 1 || v > 3) {
+            return -1;
+        }
+        cfg->subagent_max_depth = v;
+        return 0;
+    }
+    if (strcmp(key, "subagents.default_max_turns") == 0) {
+        int v = atoi(val);
+        if (v < 1 || v > 30) {
+            return -1;
+        }
+        cfg->subagent_default_max_turns = v;
+        return 0;
+    }
+    if (strcmp(key, "subagents.auto_mode") == 0) {
+        if (strcasecmp(val, "off") == 0 || strcasecmp(val, "manual") == 0 ||
+            strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0) {
+            cfg->has_subagent_auto_mode = true;
+            snprintf(cfg->subagent_auto_mode, sizeof(cfg->subagent_auto_mode), "off");
+            return 0;
+        }
+        if (strcasecmp(val, "aggressive") == 0 || strcasecmp(val, "eager") == 0) {
+            cfg->has_subagent_auto_mode = true;
+            snprintf(cfg->subagent_auto_mode, sizeof(cfg->subagent_auto_mode), "aggressive");
+            return 0;
+        }
+        if (strcasecmp(val, "auto") == 0 || strcasecmp(val, "balanced") == 0 ||
+            strcasecmp(val, "on") == 0 || strcasecmp(val, "true") == 0 ||
+            strcmp(val, "1") == 0) {
+            cfg->has_subagent_auto_mode = true;
+            snprintf(cfg->subagent_auto_mode, sizeof(cfg->subagent_auto_mode), "auto");
+            return 0;
+        }
+        return -1;
+    }
+    if (strncmp(key, "features.", 9) == 0) {
+        const char* fn = key + 9;
+        bool        on = false;
+        if (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "on") == 0) {
+            on = true;
+        } else if (strcasecmp(val, "false") == 0 || strcmp(val, "0") == 0 ||
+                   strcasecmp(val, "off") == 0) {
+            on = false;
+        } else {
+            return -1;
+        }
+        if (strcmp(fn, "web_search") == 0) {
+            cfg->has_web_search = true;
+            cfg->web_search = on;
+            return 0;
+        }
+        if (strcmp(fn, "hooks") == 0) {
+            cfg->has_hooks_enabled = true;
+            cfg->hooks_enabled = on;
+            return 0;
+        }
+        if (strcmp(fn, "mcp_pool") == 0) {
+            cfg->has_mcp_pool = true;
+            cfg->mcp_pool = on;
+            return 0;
+        }
+        if (strcmp(fn, "subagents") == 0) {
+            cfg->has_subagents_enabled = true;
+            cfg->subagents_enabled = on;
+            return 0;
+        }
+        if (strcmp(fn, "auto_compact") == 0) {
+            cfg->auto_compact_pct = on ? 80 : -1;
+            return 0;
+        }
+        if (strcmp(fn, "bell") == 0) {
+            cfg->has_bell = true;
+            cfg->bell = on;
+            return 0;
+        }
+        if (strcmp(fn, "thinking") == 0) {
+            cfg->has_thinking = true;
+            cfg->enable_thinking = on;
+            return 0;
+        }
+        return -1;
+    }
+    return -1;
+}
