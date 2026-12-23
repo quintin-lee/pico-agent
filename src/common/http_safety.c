@@ -178,6 +178,23 @@ extract_host_and_port(
 }
 
 bool
+mf_http_env_has_proxy(void)
+{
+    static const char* const k_keys[] = {
+        "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY",
+        "https_proxy", "http_proxy", "all_proxy",
+        NULL
+    };
+    for (int i = 0; k_keys[i]; i++) {
+        const char* v = getenv(k_keys[i]);
+        if (v && v[0]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool
 mf_http_host_is_private_literal(const char* host)
 {
     if (!host || !host[0]) {

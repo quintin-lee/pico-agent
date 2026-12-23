@@ -445,7 +445,7 @@ ai_vision_analyze_images_ex(const ai_provider_t* prov,
     if (mf_http_validate_and_resolve_url(url,
                                          sizeof(url),
                                          ai_provider_allow_local(driver),
-                                         false,
+                                         mf_http_env_has_proxy(),
                                          resolve_entry,
                                          sizeof(resolve_entry)) != 0) {
         explicit_bzero(resolved_key, sizeof(resolved_key));

@@ -344,8 +344,12 @@ ai_memory_distill_enqueue_session(csilk_db_pool_t* pool, int64_t user_id, int64_
     bool        has_key =
         (ai_provider_resolve_api_key(prov, t->api_key, sizeof(t->api_key)) == 0);
     bool url_ok = !prov->base_url[0] ||
-                  (mf_http_validate_and_resolve_url(
-                       prov->base_url, 512, ai_provider_allow_local(dname), false, NULL, 0) == 0);
+                  (mf_http_validate_and_resolve_url(prov->base_url,
+                                                    512,
+                                                    ai_provider_allow_local(dname),
+                                                    mf_http_env_has_proxy(),
+                                                    NULL,
+                                                    0) == 0);
     if ((!has_key && !is_ollama) || !url_ok) {
         ai_config_release(cfg);
         inflight_release(session_id);

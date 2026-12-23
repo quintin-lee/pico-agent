@@ -110,8 +110,12 @@ enqueue_summary_task(csilk_db_pool_t* pool, ai_runtime_context_t* ctx, bool is_t
             (ai_provider_resolve_api_key(prov, prov_api_key, sizeof(prov_api_key)) == 0);
         bool url_ok = true;
         if (prov->base_url[0]) {
-            url_ok = (mf_http_validate_and_resolve_url(
-                          prov->base_url, 512, ai_provider_allow_local(dname), false, NULL, 0) == 0);
+            url_ok = (mf_http_validate_and_resolve_url(prov->base_url,
+                                                       512,
+                                                       ai_provider_allow_local(dname),
+                                                       mf_http_env_has_proxy(),
+                                                       NULL,
+                                                       0) == 0);
         }
         if ((has_resolved || is_ollama) && url_ok) {
             prov_ready = true;

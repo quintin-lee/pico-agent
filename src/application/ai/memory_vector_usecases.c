@@ -382,19 +382,6 @@ is_valid_qdrant_collection(const char* col)
 }
 
 static bool
-env_has_http_proxy(void)
-{
-    const char* keys[] = {"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", NULL};
-    for (int i = 0; keys[i]; i++) {
-        const char* v = getenv(keys[i]);
-        if (v && v[0]) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool
 json_has_nonempty_secret(const csilk_json_t* obj, const char* key, const char* enc_key)
 {
     const char* v1 = enc_key ? csilk_json_get_string(obj, enc_key) : NULL;
@@ -427,7 +414,7 @@ mf_memory_usecase_vector_settings_apply(ai_config_t*        cfg,
         snprintf(cfg->vector.driver, sizeof(cfg->vector.driver), "%s", drv);
     }
 
-    bool has_proxy = env_has_http_proxy();
+    bool has_proxy = mf_http_env_has_proxy();
     char old_endpoint[512];
     char old_emb_base[512];
     snprintf(old_endpoint, sizeof(old_endpoint), "%s", cfg->vector.endpoint);

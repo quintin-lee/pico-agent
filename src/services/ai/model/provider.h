@@ -56,7 +56,19 @@ ai_model_test_provider(const ai_provider_t* provider, const char* model, char* o
 int ai_provider_resolve_api_key(const ai_provider_t* provider, char* out_buf, size_t out_sz);
 
 /**
- * @brief 判断当前 AI 驱动是否允许访问回环/内网地址（ollama 驱动或显式开启 PICO_AGENT_AI_ALLOW_LOCAL=1）
+ * @brief 设置当前进程作为本地运行时（cli/exec/app-server/mcp-server）时的默认 allow_local 策略
+ *
+ * 远端 serve 模式不得调用（保持默认 false）。显式环境变量 PICO_AGENT_AI_ALLOW_LOCAL 优先级高于该默认值。
+ */
+void ai_provider_set_local_runtime_default(bool allow_local);
+
+/**
+ * @brief 判断当前 AI 驱动是否允许访问回环/内网地址
+ *
+ * 优先级：
+ *   1. ollama 驱动始终允许；
+ *   2. 显式环境变量 PICO_AGENT_AI_ALLOW_LOCAL（"1" 或不区分大小写 "true" -> true，其他非空值如 "0" -> false）；
+ *   3. 由 ai_provider_set_local_runtime_default() 设置的本地运行时默认值（默认 false）。
  */
 bool ai_provider_allow_local(const char* driver_name);
 

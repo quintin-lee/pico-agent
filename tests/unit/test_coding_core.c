@@ -1,5 +1,7 @@
 #include "cli/coding_config.h"
 #include "cli/coding_session.h"
+#include "common/http_safety.h"
+#include "services/ai/model/provider.h"
 #include "services/ai/coding/coding_bg_proc.h"
 #include "services/ai/coding/coding_context.h"
 #include "services/ai/coding/coding_hooks.h"
@@ -1910,6 +1912,87 @@ main(void)
         close(lfd);
         pthread_join(srv_thr, NULL);
         printf("[PASS] immediate cancel latency (bg_proc + cmodel stream/sync)\n");
+    }
+
+    /* SSRF / ai_provider_allow_local / mf_http_env_has_proxy */
+    {
+        static const char* const k_saved_env_names[] = {
+            "PICO_AGENT_AI_ALLOW_LOCAL",
+            "HTTPS_PROXY",
+            "HTTP_PROXY",
+            "ALL_PROXY",
+            "https_proxy",
+            "http_proxy",
+            "all_proxy",
+        };
+        const size_t n_env = sizeof(k_saved_env_names) / sizeof(k_saved_env_names[0]);
+        char*        saved_vals[sizeof(k_saved_env_names) / sizeof(k_saved_env_names[0])] = {0};
+        for (size_t i = 0; i < n_env; i++) {
+            const char* cur = getenv(k_saved_env_names[i]);
+            if (cur) {
+                saved_vals[i] = strdup(cur);
+                assert(saved_vals[i] != NULL);
+            }
+            unsetenv(k_saved_env_names[i]);
+        }
+
+        ai_provider_set_local_runtime_default(false);
+        assert(!ai_provider_allow_local("openai"));
+        assert(ai_provider_allow_local("ollama"));
+        setenv("PICO_AGENT_AI_ALLOW_LOCAL", "1", 1);
+        assert(ai_provider_allow_local("openai"));
+        setenv("PICO_AGENT_AI_ALLOW_LOCAL", "true", 1);
+        assert(ai_provider_allow_local("openai"));
+        unsetenv("PICO_AGENT_AI_ALLOW_LOCAL");
+
+        ai_provider_set_local_runtime_default(true);
+        assert(ai_provider_allow_local("openai"));
+        setenv("PICO_AGENT_AI_ALLOW_LOCAL", "0", 1);
+        assert(!ai_provider_allow_local("openai"));
+        unsetenv("PICO_AGENT_AI_ALLOW_LOCAL");
+        ai_provider_set_local_runtime_default(false);
+
+        assert(mf_http_validate_and_resolve_url(
+                   "https://10.252.216.13:8703/qwen4-35b/v1", 512, false, false, NULL, 0) != 0);
+        assert(mf_http_validate_and_resolve_url(
+                   "https://10.252.216.13:8703/qwen4-35b/v1", 512, true, false, NULL, 0) == 0);
+        assert(mf_http_validate_and_resolve_url(
+                   "http://127.0.0.1:8080/v1", 512, false, false, NULL, 0) != 0);
+        assert(mf_http_validate_and_resolve_url(
+                   "http://127.0.0.1:8080/v1", 512, true, false, NULL, 0) == 0);
+        assert(mf_http_validate_and_resolve_url(
+                   "http://169.254.169.254/latest/meta-data/", 512, true, false, NULL, 0) != 0);
+        assert(mf_http_validate_and_resolve_url(
+                   "http://[fe80::1]/v1", 512, true, false, NULL, 0) != 0);
+
+        assert(!mf_http_env_has_proxy());
+        setenv("HTTPS_PROXY", "http://127.0.0.1:8888", 1);
+        assert(mf_http_env_has_proxy());
+        assert(mf_http_validate_and_resolve_url(
+                   "https://nonexistent.invalid/v1",
+                   512,
+                   false,
+                   mf_http_env_has_proxy(),
+                   NULL,
+                   0) == 0);
+        assert(mf_http_validate_and_resolve_url(
+                   "http://169.254.169.254/",
+                   512,
+                   true,
+                   mf_http_env_has_proxy(),
+                   NULL,
+                   0) != 0);
+
+        for (size_t i = 0; i < n_env; i++) {
+            if (saved_vals[i]) {
+                setenv(k_saved_env_names[i], saved_vals[i], 1);
+                free(saved_vals[i]);
+            } else {
+                unsetenv(k_saved_env_names[i]);
+            }
+        }
+        ai_provider_set_local_runtime_default(false);
+        printf("[PASS] ai_provider_allow_local + SSRF + mf_http_env_has_proxy\n");
     }
 
     unsetenv("PICO_AGENT_HOME");

@@ -2,6 +2,7 @@
 #include "common/http_safety.h"
 #include "infrastructure/config/secret.h"
 #include <ctype.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -255,6 +256,16 @@ ai_provider_resolve_api_key(const ai_provider_t* provider, char* out_buf, size_t
     return -1;
 }
 
+static atomic_bool g_ai_provider_local_runtime_allow_local = false;
+
+void
+ai_provider_set_local_runtime_default(bool allow_local)
+{
+    atomic_store_explicit(&g_ai_provider_local_runtime_allow_local,
+                          allow_local,
+                          memory_order_relaxed);
+}
+
 bool
 ai_provider_allow_local(const char* driver_name)
 {
@@ -262,7 +273,11 @@ ai_provider_allow_local(const char* driver_name)
         return true;
     }
     const char* v = config_secret_get("PICO_AGENT_AI_ALLOW_LOCAL", NULL, 0);
-    return v && strcmp(v, "1") == 0;
+    if (v && v[0]) {
+        return strcmp(v, "1") == 0 || strcasecmp(v, "true") == 0;
+    }
+    return atomic_load_explicit(&g_ai_provider_local_runtime_allow_local,
+                                memory_order_relaxed);
 }
 
 static bool

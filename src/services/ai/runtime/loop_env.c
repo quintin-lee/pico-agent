@@ -236,13 +236,18 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
     /* 3. 构造 AI 驱动实例 */
     if (env->prov->base_url[0]) {
         bool allow_local = ai_provider_allow_local(dname);
+        bool has_proxy = mf_http_env_has_proxy();
         if (mf_http_validate_and_resolve_url(
-                env->prov->base_url, 512, allow_local, false, NULL, 0) != 0) {
+                env->prov->base_url, 512, allow_local, has_proxy, NULL, 0) != 0) {
             explicit_bzero(resolved_key, sizeof(resolved_key));
+            const char* detail =
+                allow_local
+                    ? "AI provider base_url failed SSRF validation (invalid URL, blocked link-local/metadata IP, or DNS failure)"
+                    : "AI provider base_url failed SSRF validation (set PICO_AGENT_AI_ALLOW_LOCAL=1 to allow private/local endpoints)";
             ai_runtime_status_set(&status,
                                   AI_RUNTIME_ERR_POLICY,
                                   "Blocked AI base_url",
-                                  "AI provider base_url failed SSRF validation");
+                                  detail);
             if (cbs && cbs->on_error) {
                 cbs->on_error(&status, user_data);
             }

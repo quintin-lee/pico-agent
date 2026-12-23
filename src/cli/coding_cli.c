@@ -17,6 +17,7 @@
 #include "services/ai/coding/coding_types.h"
 #include "services/ai/trace/otel.h"
 #include "cli/coding_config_priv.h"
+#include "services/ai/model/provider.h"
 #include "services/ai/model/vision.h"
 #include "services/ai/policy/permission.h"
 #include "services/ai/runtime/loop.h"
@@ -190,12 +191,14 @@ pico_local_runtime_init(const char* explicit_config_path, char* err_buf, size_t 
     }
     ai_tool_registry_init();
     ai_permission_set_user_role(1, AI_USER_ROLE_ADMIN);
+    ai_provider_set_local_runtime_default(true);
     return 0;
 }
 
 void
 pico_local_runtime_shutdown(void)
 {
+    ai_provider_set_local_runtime_default(false);
     ai_otel_flush_and_shutdown(2000);
     coding_subagent_shutdown_all();
     coding_bg_proc_stop_all();

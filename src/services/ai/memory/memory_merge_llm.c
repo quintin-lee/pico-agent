@@ -82,8 +82,12 @@ resolve_llm_for_merge(char*  dname,
     bool has_key = (ai_provider_resolve_api_key(prov, api_key, key_sz) == 0);
     bool url_ok =
         !prov->base_url[0] ||
-        (mf_http_validate_and_resolve_url(
-             prov->base_url, 512, ai_provider_allow_local(resolved_drv), false, NULL, 0) == 0);
+        (mf_http_validate_and_resolve_url(prov->base_url,
+                                          512,
+                                          ai_provider_allow_local(resolved_drv),
+                                          mf_http_env_has_proxy(),
+                                          NULL,
+                                          0) == 0);
     if ((!has_key && !is_ollama) || !url_ok) {
         explicit_bzero(api_key, key_sz);
         ai_config_release(cfg);

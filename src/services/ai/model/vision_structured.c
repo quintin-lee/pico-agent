@@ -262,7 +262,7 @@ ai_vision_call_structured(const ai_vision_structured_req_t* req,
     char resolve_entry[320] = {0};
     bool allow_local = ai_provider_allow_local(driver);
     if (mf_http_validate_and_resolve_url(
-            url, sizeof(url), allow_local, false, resolve_entry, sizeof(resolve_entry)) != 0) {
+            url, sizeof(url), allow_local, mf_http_env_has_proxy(), resolve_entry, sizeof(resolve_entry)) != 0) {
         explicit_bzero(resolved_key, sizeof(resolved_key));
         if (cfg) {
             ai_config_release(cfg);

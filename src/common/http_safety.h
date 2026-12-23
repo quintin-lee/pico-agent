@@ -40,6 +40,13 @@ typedef struct {
 bool mf_http_host_is_private_literal(const char* host);
 
 /**
+ * @brief 检查环境变量是否配置了非空的 HTTP/HTTPS/ALL 代理
+ *
+ * 依次检查 HTTPS_PROXY、HTTP_PROXY、ALL_PROXY 及其小写形式。
+ */
+bool mf_http_env_has_proxy(void);
+
+/**
  * @brief 校验出站 URL 安全性，并生成用于 CURLOPT_RESOLVE 的 "host:port:ip" 绑定字符串
  *
  * @param[in] url 目标 HTTP/HTTPS URL

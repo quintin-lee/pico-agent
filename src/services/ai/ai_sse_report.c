@@ -128,8 +128,12 @@ ai_service_stream_report_ex(csilk_ctx_t*   c,
     if (prov->base_url[0]) {
         char url_buf[512];
         snprintf(url_buf, sizeof(url_buf), "%s", prov->base_url);
-        if (mf_http_validate_and_resolve_url(
-                url_buf, sizeof(url_buf), ai_provider_allow_local(dname), false, NULL, 0) != 0) {
+        if (mf_http_validate_and_resolve_url(url_buf,
+                                             sizeof(url_buf),
+                                             ai_provider_allow_local(dname),
+                                             mf_http_env_has_proxy(),
+                                             NULL,
+                                             0) != 0) {
             ai_config_release(cfg);
             return 0;
         }
