@@ -225,6 +225,32 @@ main(void)
         &is_err);
     assert(is_err);
 
+    pico_cli_format_tool_call(
+        "update_plan",
+        "{\"explanation\":\"Phase 4\",\"plan\":[{\"step\":\"A\",\"status\":\"completed\"},{\"step\":\"B\",\"status\":\"in_progress\"},{\"step\":\"C\",\"status\":\"pending\"}]}",
+        tbuf,
+        sizeof(tbuf));
+    assert(strstr(tbuf, "1/3 · B") != NULL);
+    assert(strstr(tbuf, "{\"plan\"") == NULL);
+
+    is_err = true;
+    pico_cli_format_tool_result(
+        "update_plan",
+        "{\"ok\":true,\"steps\":3,\"completed\":1}",
+        tbuf,
+        sizeof(tbuf),
+        &is_err);
+    assert(!is_err);
+    assert(strcmp(tbuf, "1/3 completed") == 0);
+
+    pico_cli_format_tool_call(
+        "spawn_agent",
+        "{\"role\":\"explorer\",\"task\":\"Analyze C backend:\\n1. src/domain/\\n2. 中文测试长文本\"}",
+        tbuf,
+        sizeof(tbuf));
+    assert(strstr(tbuf, "[explorer]") != NULL);
+    assert(strchr(tbuf, '\n') == NULL && strchr(tbuf, '\r') == NULL);
+
     /* 6. loop_prepare_env prepends system prompt + AGENTS.md when messages[0] is user */
     char cfg_path[512];
     snprintf(cfg_path, sizeof(cfg_path), "%s/ai.json", ws);

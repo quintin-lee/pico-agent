@@ -1367,6 +1367,9 @@ def main() -> int:
             s.wait_for("Plan complete:", timeout=8, start_pos=p13)
             s.wait_for("● AUTO", timeout=5, start_pos=p13)
             raw13 = s.raw.decode("utf-8", errors="replace")
+            plain13 = strip_ansi(raw13)
+            assert "╭─ Plan (1/3)" in plain13, "Plan progress header missing"
+            assert '{"plan":' not in plain13, "Raw update_plan JSON leaked in collapsed mode"
             assert "Inspect files" in raw13 and "Edit module" in raw13 and "Run verify" in raw13, "Plan steps missing"
             assert "✔" in raw13 and "▶" in raw13 and "○" in raw13, "Plan status markers missing"
             assert "╭─ c" in raw13 and "return" in raw13, "Code block missing"
