@@ -44,6 +44,10 @@ ai_trace_init(ai_trace_t* t, int64_t user_id, int64_t session_id)
     snprintf(t->tool_spans, sizeof(t->tool_spans), "[]");
     snprintf(t->status, sizeof(t->status), "ok");
     clock_gettime(CLOCK_MONOTONIC, &t->t_start);
+    struct timespec wall_ts;
+    if (clock_gettime(CLOCK_REALTIME, &wall_ts) == 0) {
+        t->start_unix_ns = (int64_t)wall_ts.tv_sec * 1000000000LL + (int64_t)wall_ts.tv_nsec;
+    }
 }
 
 /**
@@ -365,6 +369,10 @@ ai_trace_finish(ai_trace_t* t, const char* status, const char* error)
         return;
     }
     clock_gettime(CLOCK_MONOTONIC, &t->t_end);
+    struct timespec wall_ts;
+    if (clock_gettime(CLOCK_REALTIME, &wall_ts) == 0) {
+        t->end_unix_ns = (int64_t)wall_ts.tv_sec * 1000000000LL + (int64_t)wall_ts.tv_nsec;
+    }
     snprintf(t->status, sizeof(t->status), "%s", status ? status : "ok");
     if (error && error[0]) {
         free(t->error_message);

@@ -19,6 +19,7 @@
 #include "middlewares/rate_limit.h"
 #include "middlewares/security_headers_middleware.h"
 #include "services/ai/ai_service.h"
+#include "services/ai/trace/otel.h"
 
 #include "interfaces/http/controllers/ai_controller.h"
 #include "interfaces/http/controllers/ai_mcp_controller.h"
@@ -152,6 +153,7 @@ pico_server_create(const pico_server_options_t* opts,
         goto fail;
     }
     ai_init(pool);
+    ai_otel_init_from_env();
     ai_ready = true;
     if (mf_sse_async_pool_init(0) != 0) {
         set_err(err_buf, err_cap, "Failed to initialize AI SSE worker pool");
@@ -289,6 +291,7 @@ pico_server_destroy(pico_server_t* srv)
         srv->app = NULL;
     }
     ai_shutdown();
+    ai_otel_flush_and_shutdown(2000);
     if (srv->pool) {
         db_wal_checkpoint(srv->pool);
         csilk_db_pool_free(srv->pool);

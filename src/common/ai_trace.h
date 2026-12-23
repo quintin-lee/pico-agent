@@ -30,7 +30,9 @@ typedef struct {
     size_t  output_cap;        /**< 当前输出缓冲区分配容量 (含末尾 '\0') */
     char*   system_prompt;     /**< 动态堆字符串：使用的系统提示词 */
     int     prompt_tokens;     /**< 输入提示词所消耗的 Token 数 */
+    int     cached_tokens;     /**< 缓存命中的输入 Token 数 */
     int     completion_tokens; /**< 模型生成内容所消耗的 Token 数 */
+    int     reasoning_tokens;  /**< 推理 Token 数 */
     int     total_tokens;      /**< 消耗的总 Token 数 (prompt + completion) */
     long    latency_ms;        /**< 请求从发起到完全结束的总耗时（毫秒） */
     long    first_token_ms;    /**< 首字延迟 TTFT (Time to First Token) 耗时（毫秒） */
@@ -43,11 +45,14 @@ typedef struct {
     int             max_tokens;       /**< 最大生成 Token 限制 */
     double          top_p;            /**< 核采样 top_p 参数 */
     char            status[32];       /**< 请求完成状态（"ok", "error"） */
+    char            finish_reason[24]; /**< 结束原因 */
     char*           error_message;    /**< 动态堆字符串：发生错误时的详细异常信息 */
     char*           metadata;         /**< 动态堆字符串：扩展元数据 JSON 字符串 */
     struct timespec t_start;          /**< 请求开始单调时钟时间戳 */
     struct timespec t_first_token;    /**< 接收到首个流式数据块的单调时钟时间戳 */
     struct timespec t_end;            /**< 请求结束单调时钟时间戳 */
+    int64_t         start_unix_ns;    /**< 请求开始墙钟 Unix 纳秒 */
+    int64_t         end_unix_ns;      /**< 请求结束墙钟 Unix 纳秒 */
     int             has_first_token;  /**< 标记是否已记录首字到达 */
     long            accumulated_len;  /**< 累积接收到的输出字符长度 */
     char            tool_spans[3072]; /**< 固定缓冲区：工具函数调用跨度的 JSON 数组字符串 */
