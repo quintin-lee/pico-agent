@@ -1,0 +1,1 @@
+{"type":"object","required":["threadId","sectionId"],"properties":{"threadId":{"type":"string"},"sectionId":{"type":["string","null"]},"beforeThreadId":{"type":["string","null"]}}}

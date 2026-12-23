@@ -28,8 +28,30 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+
+static void
+write_raw_line_locked(app_server_t* srv, const char* s, size_t len)
+{
+    if (srv->transport_write_fd > 0) {
+        size_t off = 0;
+        while (off < len) {
+            ssize_t w = write(srv->transport_write_fd, s + off, len - off);
+            if (w <= 0) {
+                break;
+            }
+            off += (size_t)w;
+        }
+        ssize_t nl_w = write(srv->transport_write_fd, "\n", 1);
+        (void)nl_w;
+    } else {
+        fwrite(s, 1, len, stdout);
+        fputc('\n', stdout);
+        fflush(stdout);
+    }
+}
 
 static void
 write_json_line(app_server_t* srv, csilk_json_t* obj)
@@ -42,23 +64,20 @@ write_json_line(app_server_t* srv, csilk_json_t* obj)
             char fallback[256];
             if (csilk_json_is_number(id_node)) {
                 snprintf(fallback, sizeof(fallback),
-                         "{\"jsonrpc\":\"2.0\",\"id\":%lld,\"error\":{\"code\":-32000,\"message\":\"response serialization failed\"}}\n",
+                         "{\"jsonrpc\":\"2.0\",\"id\":%lld,\"error\":{\"code\":-32000,\"message\":\"response serialization failed\"}}",
                          (long long)csilk_json_as_int64(id_node, 0));
             } else {
                 snprintf(fallback, sizeof(fallback),
-                         "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32000,\"message\":\"response serialization failed (payload too large)\"}}\n");
+                         "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32000,\"message\":\"response serialization failed (payload too large)\"}}");
             }
             pthread_mutex_lock(&srv->stdout_lock);
-            fputs(fallback, stdout);
-            fflush(stdout);
+            write_raw_line_locked(srv, fallback, strlen(fallback));
             pthread_mutex_unlock(&srv->stdout_lock);
         }
         return;
     }
     pthread_mutex_lock(&srv->stdout_lock);
-    fputs(s, stdout);
-    fputc('\n', stdout);
-    fflush(stdout);
+    write_raw_line_locked(srv, s, len);
     pthread_mutex_unlock(&srv->stdout_lock);
     free(s);
 }
@@ -188,6 +207,8 @@ typedef enum {
     RPC_ASYNC_COMMAND_EXEC = 0,
     RPC_ASYNC_SESSION_COMPACT,
     RPC_ASYNC_MCP_TEST,
+    RPC_ASYNC_MCP_TOOL_CALL,
+    RPC_ASYNC_MCP_RESOURCE_READ,
     RPC_ASYNC_GIT_DIFF,
     RPC_ASYNC_DOCTOR_RUN
 } rpc_async_kind_t;
@@ -213,6 +234,12 @@ rpc_async_worker(void* arg)
         break;
     case RPC_ASYNC_MCP_TEST:
         app_srv_handle_mcp_test(srv, job->id_copy, job->params_copy);
+        break;
+    case RPC_ASYNC_MCP_TOOL_CALL:
+        app_srv_handle_mcp_server_tool_call(srv, job->id_copy, job->params_copy);
+        break;
+    case RPC_ASYNC_MCP_RESOURCE_READ:
+        app_srv_handle_mcp_server_resource_read(srv, job->id_copy, job->params_copy);
         break;
     case RPC_ASYNC_GIT_DIFF:
         app_srv_handle_git_diff(srv, job->id_copy);
@@ -274,6 +301,15 @@ spawn_async_rpc(app_server_t*       srv,
 int
 pico_app_server_run(int argc, char** argv)
 {
+    if (argc > 0) {
+        if (strcmp(argv[0], "generate-json-schema") == 0) {
+            return app_srv_run_generate_json_schema(argc - 1, argv + 1);
+        }
+        if (strcmp(argv[0], "generate-ts") == 0) {
+            return app_srv_run_generate_ts(argc - 1, argv + 1);
+        }
+    }
+
     const char*          cwd = ".";
     const char*          profile = NULL;
     const char*          extra_dirs[AI_MAX_EXTRA_WRITABLE_DIRS];
@@ -283,10 +319,30 @@ pico_app_server_run(int argc, char** argv)
     ai_sandbox_mode_t    sandbox = AI_SANDBOX_WORKSPACE_WRITE;
     ai_approval_policy_t approval = AI_APPROVAL_ON_REQUEST;
     const char*          config_path = NULL;
+    const char*          listen_url = NULL;
+    bool                 strict_config = false;
+    bool                 ignore_user_config = false;
+    bool                 ignore_rules = false;
 
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
-            printf("Usage: pico-agent app-server [--cwd <dir>] [--add-dir <dir>] [--profile <name>] [--sandbox <mode>] [--approval <policy>] [--config <path>]\n");
+            printf("Usage: pico-agent app-server [OPTIONS] [COMMAND]\n"
+                   "Commands:\n"
+                   "  generate-json-schema --out <DIR>   Export JSON Schema v2 bundle\n"
+                   "  generate-ts --out <DIR>            Export TypeScript v2 bindings\n"
+                   "Options:\n"
+                   "  --cwd, -C <dir>                    Workspace directory\n"
+                   "  --add-dir <dir>                    Extra writable directory\n"
+                   "  --profile, -p <name>               Config profile\n"
+                   "  --sandbox <mode>                   read-only|workspace-write|danger-full-access\n"
+                   "  --approval <policy>                on-request|on-failure|never\n"
+                   "  --approve-for-me                   Auto-approve inside workspace-write sandbox\n"
+                   "  --strict-config                    Fail on invalid or unknown config fields\n"
+                   "  --ignore-user-config               Do not load user config files\n"
+                   "  --ignore-rules                     Do not load execpolicy .rules files\n"
+                   "  --listen <url>                     stdio:// (default) or unix://PATH\n"
+                   "  --stdio                            Use stdio transport\n"
+                   "  --config <path>                    Explicit ai.json path\n");
             return 0;
         } else if ((strcmp(argv[i], "--cwd") == 0 || strcmp(argv[i], "-C") == 0) && i + 1 < argc) {
             cwd = argv[++i];
@@ -304,10 +360,34 @@ pico_app_server_run(int argc, char** argv)
         } else if (strcmp(argv[i], "--approval") == 0 && i + 1 < argc) {
             approval = ai_approval_policy_from_string(argv[++i]);
             has_ap = true;
+        } else if (strcmp(argv[i], "--approve-for-me") == 0) {
+            approval = AI_APPROVAL_NEVER;
+            has_ap = true;
+            if (!has_sb) {
+                sandbox = AI_SANDBOX_WORKSPACE_WRITE;
+                has_sb = true;
+            }
+        } else if (strcmp(argv[i], "--strict-config") == 0) {
+            strict_config = true;
+        } else if (strcmp(argv[i], "--ignore-user-config") == 0) {
+            ignore_user_config = true;
+        } else if (strcmp(argv[i], "--ignore-rules") == 0) {
+            ignore_rules = true;
+        } else if (strcmp(argv[i], "--listen") == 0 && i + 1 < argc) {
+            listen_url = argv[++i];
+        } else if (strcmp(argv[i], "--stdio") == 0) {
+            listen_url = "stdio://";
         } else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
             config_path = argv[++i];
         }
     }
+
+    pico_coding_config_load_opts_t load_opts = {
+        .strict = strict_config,
+        .ignore_user_config = ignore_user_config,
+        .ignore_rules = ignore_rules,
+    };
+    pico_coding_config_set_default_load_opts(&load_opts);
 
     char ws_real[PATH_MAX];
     if (!realpath(cwd, ws_real)) {
@@ -323,13 +403,21 @@ pico_app_server_run(int argc, char** argv)
 
     app_server_t srv;
     memset(&srv, 0, sizeof(srv));
+    srv.fs_inotify_fd = -1;
+    srv.strict_config = strict_config;
+    srv.ignore_user_config = ignore_user_config;
+    srv.ignore_rules = ignore_rules;
     pthread_mutex_init(&srv.stdout_lock, NULL);
     pthread_mutex_init(&srv.state_lock, NULL);
     pthread_cond_init(&srv.approval_cond, NULL);
     pthread_cond_init(&srv.rpc_workers_cond, NULL);
     pico_cli_session_generate_id(srv.session_id, sizeof(srv.session_id));
     snprintf(srv.workspace_root, sizeof(srv.workspace_root), "%s", ws_real);
-    pico_coding_config_load(ws_real, profile, &srv.coding_cfg);
+    if (pico_coding_config_load_ex(ws_real, profile, &load_opts, &srv.coding_cfg, err_buf, sizeof(err_buf)) != 0) {
+        fprintf(stderr, "app-server: config error: %s\n", err_buf[0] ? err_buf : "invalid config");
+        pico_local_runtime_shutdown();
+        return 1;
+    }
     coding_exec_policy_set_rules(srv.coding_cfg.exec_rules, srv.coding_cfg.exec_rule_count);
     coding_shell_env_policy_set(&srv.coding_cfg.env_policy);
     coding_hooks_set(&srv.coding_cfg.hooks);
@@ -339,6 +427,10 @@ pico_app_server_run(int argc, char** argv)
     if (srv.coding_cfg.has_mcp_pool) {
         coding_local_mcp_set_pool_enabled(srv.coding_cfg.mcp_pool);
     }
+    if (srv.coding_cfg.has_mcp_lazy_startup) {
+        coding_local_mcp_set_lazy_startup(srv.coding_cfg.mcp_lazy_startup);
+    }
+    coding_local_mcp_set_elicitation_handler(app_srv_mcp_elicitation_cb, &srv);
     coding_subagent_set_limits(srv.coding_cfg.subagent_max_concurrent,
                                srv.coding_cfg.subagent_max_depth,
                                srv.coding_cfg.subagent_default_max_turns);
@@ -381,9 +473,39 @@ pico_app_server_run(int argc, char** argv)
     srv.history = csilk_json_array();
     ai_approval_session_cache_init(&srv.approval_cache);
 
+    int         listen_fd = -1;
+    int         client_fd = -1;
+    const char* unix_sock_path = NULL;
+    FILE*       in_fp = stdin;
+    if (listen_url && strncmp(listen_url, "unix://", 7) == 0) {
+        unix_sock_path = listen_url + 7;
+        listen_fd = app_srv_listen_unix(unix_sock_path);
+        if (listen_fd < 0) {
+            fprintf(stderr, "app-server: failed to listen on %s\n", listen_url);
+            pico_local_runtime_shutdown();
+            return 1;
+        }
+        client_fd = accept(listen_fd, NULL, NULL);
+        if (client_fd < 0) {
+            close(listen_fd);
+            (void)unlink(unix_sock_path);
+            pico_local_runtime_shutdown();
+            return 1;
+        }
+        srv.transport_write_fd = client_fd;
+        in_fp = fdopen(dup(client_fd), "r");
+        if (!in_fp) {
+            close(client_fd);
+            close(listen_fd);
+            (void)unlink(unix_sock_path);
+            pico_local_runtime_shutdown();
+            return 1;
+        }
+    }
+
     char*  line = NULL;
     size_t cap = 0;
-    while (getline(&line, &cap, stdin) >= 0) {
+    while (getline(&line, &cap, in_fp) >= 0) {
         size_t len = strlen(line);
         while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
             line[--len] = '\0';
@@ -400,6 +522,29 @@ pico_app_server_run(int argc, char** argv)
         const csilk_json_t* id_node = csilk_json_get(req, "id");
         const char*         method = csilk_json_get_string(req, "method");
         const csilk_json_t* params = csilk_json_get(req, "params");
+
+        /* Client response to a server-initiated request (e.g. mcpServer/elicitation/request) */
+        if ((!method || !method[0]) && id_node &&
+            (csilk_json_get(req, "result") != NULL || csilk_json_get(req, "error") != NULL)) {
+            const char* rid_str = csilk_json_is_string(id_node) ? csilk_json_string_value(id_node) : NULL;
+            if (rid_str && rid_str[0]) {
+                pthread_mutex_lock(&srv.state_lock);
+                if (srv.elicit_active && strcmp(srv.elicit_req_id, rid_str) == 0) {
+                    const csilk_json_t* res_node = csilk_json_get(req, "result");
+                    char* rs = res_node ? csilk_json_serialize(res_node, NULL) : NULL;
+                    snprintf(srv.elicit_response_json,
+                             sizeof(srv.elicit_response_json),
+                             "%s",
+                             rs ? rs : "{\"action\":\"decline\"}");
+                    free(rs);
+                    srv.elicit_resolved = true;
+                    pthread_cond_broadcast(&srv.approval_cond);
+                }
+                pthread_mutex_unlock(&srv.state_lock);
+            }
+            csilk_json_free(req);
+            continue;
+        }
 
         if (!method || !method[0]) {
             app_srv_send_error_with_id(&srv, id_node, -32600, "missing method");
@@ -446,7 +591,7 @@ pico_app_server_run(int argc, char** argv)
         } else if (strcmp(method, "mcp/list") == 0) {
             app_srv_handle_mcp_list(&srv, id_node);
         } else if (strcmp(method, "config/read") == 0) {
-            app_srv_handle_config_read(&srv, id_node);
+            app_srv_handle_config_read(&srv, id_node, params);
         } else if (strcmp(method, "config/update") == 0) {
             app_srv_handle_config_update(&srv, id_node, params);
         } else if (strcmp(method, "config/trust") == 0) {
@@ -537,6 +682,68 @@ pico_app_server_run(int argc, char** argv)
             app_srv_handle_memories_delete(&srv, id_node, params);
         } else if (strcmp(method, "memories/clear") == 0) {
             app_srv_handle_memories_clear(&srv, id_node, params);
+        } else if (strcmp(method, "fs/readFile") == 0) {
+            app_srv_handle_fs_read_file(&srv, id_node, params);
+        } else if (strcmp(method, "fs/writeFile") == 0) {
+            app_srv_handle_fs_write_file(&srv, id_node, params);
+        } else if (strcmp(method, "fs/readDirectory") == 0) {
+            app_srv_handle_fs_read_directory(&srv, id_node, params);
+        } else if (strcmp(method, "fs/createDirectory") == 0) {
+            app_srv_handle_fs_create_directory(&srv, id_node, params);
+        } else if (strcmp(method, "fs/createUniqueDirectory") == 0) {
+            app_srv_handle_fs_create_unique_directory(&srv, id_node, params);
+        } else if (strcmp(method, "fs/getMetadata") == 0) {
+            app_srv_handle_fs_get_metadata(&srv, id_node, params);
+        } else if (strcmp(method, "fs/remove") == 0) {
+            app_srv_handle_fs_remove(&srv, id_node, params);
+        } else if (strcmp(method, "fs/copy") == 0) {
+            app_srv_handle_fs_copy(&srv, id_node, params);
+        } else if (strcmp(method, "fs/watch") == 0) {
+            app_srv_handle_fs_watch(&srv, id_node, params);
+        } else if (strcmp(method, "fs/unwatch") == 0) {
+            app_srv_handle_fs_unwatch(&srv, id_node, params);
+        } else if (strcmp(method, "config/value/write") == 0) {
+            app_srv_handle_config_value_write(&srv, id_node, params);
+        } else if (strcmp(method, "config/batchWrite") == 0) {
+            app_srv_handle_config_batch_write(&srv, id_node, params);
+        } else if (strcmp(method, "config/mcpServer/reload") == 0) {
+            app_srv_handle_config_mcp_reload(&srv, id_node);
+        } else if (strcmp(method, "configRequirements/read") == 0) {
+            app_srv_handle_config_requirements_read(&srv, id_node);
+        } else if (strcmp(method, "thread/attachment/add") == 0) {
+            app_srv_handle_thread_attachment_add(&srv, id_node, params);
+        } else if (strcmp(method, "thread/attachment/list") == 0) {
+            app_srv_handle_thread_attachment_list(&srv, id_node, params);
+        } else if (strcmp(method, "thread/attachment/remove") == 0) {
+            app_srv_handle_thread_attachment_remove(&srv, id_node, params);
+        } else if (strcmp(method, "thread/attachmentOwner/list") == 0) {
+            app_srv_handle_thread_attachment_owner_list(&srv, id_node, params);
+        } else if (strcmp(method, "threadSection/list") == 0) {
+            app_srv_handle_thread_section_list(&srv, id_node, params);
+        } else if (strcmp(method, "threadSection/create") == 0) {
+            app_srv_handle_thread_section_create(&srv, id_node, params);
+        } else if (strcmp(method, "threadSection/update") == 0) {
+            app_srv_handle_thread_section_update(&srv, id_node, params);
+        } else if (strcmp(method, "threadSection/delete") == 0) {
+            app_srv_handle_thread_section_delete(&srv, id_node, params);
+        } else if (strcmp(method, "thread/section/move") == 0) {
+            app_srv_handle_thread_section_move(&srv, id_node, params);
+        } else if (strcmp(method, "thread/goal/get") == 0) {
+            app_srv_handle_thread_goal_get(&srv, id_node, params);
+        } else if (strcmp(method, "thread/goal/set") == 0) {
+            app_srv_handle_thread_goal_set(&srv, id_node, params);
+        } else if (strcmp(method, "thread/goal/clear") == 0) {
+            app_srv_handle_thread_goal_clear(&srv, id_node, params);
+        } else if (strcmp(method, "mcpServer/tool/call") == 0) {
+            spawn_async_rpc(&srv, id_node, params, RPC_ASYNC_MCP_TOOL_CALL);
+        } else if (strcmp(method, "mcpServer/resource/read") == 0) {
+            spawn_async_rpc(&srv, id_node, params, RPC_ASYNC_MCP_RESOURCE_READ);
+        } else if (strcmp(method, "mcpServerStatus/list") == 0) {
+            app_srv_handle_mcp_server_status_list(&srv, id_node, params);
+        } else if (strcmp(method, "mcpServer/oauth/login") == 0) {
+            app_srv_handle_mcp_server_oauth_login(&srv, id_node, params);
+        } else if (strcmp(method, "elicitation/respond") == 0) {
+            app_srv_handle_elicitation_respond(&srv, id_node, params);
         } else if (strcmp(method, "shutdown") == 0) {
             pthread_mutex_lock(&srv.state_lock);
             srv.shutdown_requested = true;
@@ -585,6 +792,9 @@ pico_app_server_run(int argc, char** argv)
         pthread_mutex_unlock(&srv.state_lock);
     }
 
+    coding_hooks_run_session_end(srv.workspace_root, srv.session_id, "shutdown");
+    coding_local_mcp_set_elicitation_handler(NULL, NULL);
+    app_srv_fs_watches_shutdown(&srv);
     coding_subagent_set_event_callback(NULL, NULL);
     coding_subagent_shutdown_all();
     csilk_json_free(srv.history);
@@ -594,6 +804,18 @@ pico_app_server_run(int argc, char** argv)
     pthread_cond_destroy(&srv.approval_cond);
     pthread_mutex_destroy(&srv.state_lock);
     pthread_mutex_destroy(&srv.stdout_lock);
+    if (in_fp && in_fp != stdin) {
+        fclose(in_fp);
+    }
+    if (client_fd >= 0) {
+        close(client_fd);
+    }
+    if (listen_fd >= 0) {
+        close(listen_fd);
+    }
+    if (unix_sock_path) {
+        (void)unlink(unix_sock_path);
+    }
     pico_local_runtime_shutdown();
     return 0;
 }

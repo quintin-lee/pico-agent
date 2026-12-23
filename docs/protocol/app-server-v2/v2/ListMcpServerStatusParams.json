@@ -1,0 +1,1 @@
+{"type":"object","properties":{"cursor":{"type":["string","null"]},"limit":{"type":["integer","null"]}}}

@@ -34,6 +34,10 @@ void
 app_srv_handle_session_reset(app_server_t* srv, const csilk_json_t* id_node)
 {
     pthread_mutex_lock(&srv->state_lock);
+    char old_sid[64];
+    char ws_copy[PATH_MAX];
+    snprintf(old_sid, sizeof(old_sid), "%s", srv->session_id);
+    snprintf(ws_copy, sizeof(ws_copy), "%s", srv->workspace_root);
     csilk_json_free(srv->history);
     srv->history = csilk_json_array();
     pico_cli_session_generate_id(srv->session_id, sizeof(srv->session_id));
@@ -45,12 +49,21 @@ app_srv_handle_session_reset(app_server_t* srv, const csilk_json_t* id_node)
     char sid_copy[64];
     snprintf(sid_copy, sizeof(sid_copy), "%s", srv->session_id);
     pthread_mutex_unlock(&srv->state_lock);
+    if (old_sid[0]) {
+        coding_hooks_run_session_end(ws_copy, old_sid, "reset");
+    }
+    char* hook_ctx = NULL;
+    coding_hooks_run_session_start(ws_copy, sid_copy, "reset", &hook_ctx);
     coding_subagent_shutdown_all();
 
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_bool(res, "ok", true);
     csilk_json_add_string(res, "session_id", sid_copy);
     csilk_json_add_string(res, "threadId", sid_copy);
+    if (hook_ctx && hook_ctx[0]) {
+        csilk_json_add_string(res, "session_start_context", hook_ctx);
+    }
+    free(hook_ctx);
     app_srv_send_result_with_id(srv, id_node, res);
 }
 

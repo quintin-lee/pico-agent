@@ -1,0 +1,1 @@
+{"type":"object","required":["server","tool"],"properties":{"server":{"type":"string"},"tool":{"type":"string"},"threadId":{"type":["string","null"]},"arguments":{}}}

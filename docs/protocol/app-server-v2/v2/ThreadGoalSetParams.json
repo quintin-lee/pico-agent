@@ -1,0 +1,1 @@
+{"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"},"objective":{"type":["string","null"]},"status":{"type":["string","null"],"enum":["active","paused","blocked","usageLimited","budgetLimited","complete",null]},"tokenBudget":{"type":["integer","null"]}}}

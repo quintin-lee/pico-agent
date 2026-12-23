@@ -1,0 +1,1 @@
+{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"recursive":{"type":["boolean","null"]},"force":{"type":["boolean","null"]}}}

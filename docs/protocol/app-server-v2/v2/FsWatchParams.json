@@ -1,0 +1,1 @@
+{"type":"object","required":["path","watchId"],"properties":{"path":{"type":"string"},"watchId":{"type":"string"}}}

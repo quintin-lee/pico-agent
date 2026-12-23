@@ -1,0 +1,1 @@
+{"type":"object","required":["threadId","attachmentType","identityKey","payload"],"properties":{"threadId":{"type":"string"},"attachmentType":{"type":"string"},"identityKey":{"type":"string"},"payload":{}}}

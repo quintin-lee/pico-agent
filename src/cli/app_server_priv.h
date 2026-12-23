@@ -61,6 +61,31 @@ struct app_server_s {
     bool                 input_cancelled;
     char                 input_request_id[64];
     char                 input_answers_json[4096];
+
+    /* Bidirectional MCP elicitation slot */
+    bool                 elicit_active;
+    bool                 elicit_resolved;
+    char                 elicit_req_id[64];
+    char                 elicit_response_json[8192];
+    unsigned             elicit_seq;
+
+    /* fs/watch inotify registry */
+    int                  fs_inotify_fd;
+    pthread_t            fs_watch_thread;
+    bool                 fs_watch_thread_started;
+    bool                 fs_watch_stop;
+    struct {
+        bool active;
+        int  wd;
+        char watch_id[128];
+        char path[PATH_MAX];
+    } fs_watches[32];
+
+    /* Output fd for stdio or unix socket transport */
+    int                  transport_write_fd;
+    bool                 strict_config;
+    bool                 ignore_user_config;
+    bool                 ignore_rules;
 };
 
 
@@ -105,7 +130,7 @@ void app_srv_handle_session_resume(app_server_t* srv, const csilk_json_t* id_nod
 void app_srv_handle_session_fork(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
 void app_srv_handle_skills_list(app_server_t* srv, const csilk_json_t* id_node);
 void app_srv_handle_mcp_list(app_server_t* srv, const csilk_json_t* id_node);
-void app_srv_handle_config_read(app_server_t* srv, const csilk_json_t* id_node);
+void app_srv_handle_config_read(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
 void app_srv_handle_config_update(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
 void app_srv_handle_config_trust(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
 void app_srv_handle_doctor_run(app_server_t* srv, const csilk_json_t* id_node);
@@ -160,3 +185,54 @@ void app_srv_handle_memories_list(app_server_t* srv, const csilk_json_t* id_node
 void app_srv_handle_memories_save(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
 void app_srv_handle_memories_delete(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
 void app_srv_handle_memories_clear(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+
+/* app_server_fs.c */
+void app_srv_fs_watches_shutdown(app_server_t* srv);
+void app_srv_handle_fs_read_file(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_fs_write_file(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_fs_read_directory(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_fs_create_directory(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_fs_create_unique_directory(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_fs_get_metadata(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_fs_remove(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_fs_copy(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_fs_watch(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_fs_unwatch(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+
+/* app_server_config.c v2 */
+void app_srv_handle_config_value_write(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_config_batch_write(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_config_mcp_reload(app_server_t* srv, const csilk_json_t* id_node);
+void app_srv_handle_config_requirements_read(app_server_t* srv, const csilk_json_t* id_node);
+
+/* app_server_thread_ext.c */
+void app_srv_handle_thread_attachment_add(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_thread_attachment_list(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_thread_attachment_remove(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_thread_attachment_owner_list(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_thread_section_list(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_thread_section_create(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_thread_section_update(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_thread_section_delete(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_thread_section_move(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_thread_goal_get(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_thread_goal_set(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_thread_goal_clear(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+
+/* app_server_extensions.c v2 */
+void app_srv_handle_mcp_server_tool_call(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_mcp_server_resource_read(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_mcp_server_status_list(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_mcp_server_oauth_login(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+void app_srv_handle_elicitation_respond(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+int  app_srv_mcp_elicitation_cb(const char* server_name, const char* params_json, char* out_resp, size_t out_cap, void* udata);
+
+/* app_server_schema.c */
+int app_srv_run_generate_json_schema(int argc, char** argv);
+int app_srv_run_generate_ts(int argc, char** argv);
+
+/* app_server_transport.c */
+void app_srv_send_server_request(app_server_t* srv, const char* req_id, const char* method, csilk_json_t* params);
+int  app_srv_listen_unix(const char* sock_path);
+int  pico_remote_run_exec(const char* remote_url, const char* token_env, const char* model, const char* prompt, bool json_out, const char* output_last_msg);
+int  pico_remote_run_repl(const char* remote_url, const char* token_env, const char* model, const char* initial_prompt);

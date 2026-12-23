@@ -71,7 +71,9 @@ app_srv_handle_workspace_set(app_server_t* srv, const csilk_json_t* id_node, con
             }
         }
     }
+    char old_sid_copy[64] = {0};
     if (reset_session) {
+        snprintf(old_sid_copy, sizeof(old_sid_copy), "%s", srv->session_id);
         csilk_json_free(srv->history);
         srv->history = csilk_json_array();
         pico_cli_session_generate_id(srv->session_id, sizeof(srv->session_id));
@@ -85,6 +87,10 @@ app_srv_handle_workspace_set(app_server_t* srv, const csilk_json_t* id_node, con
     ai_sandbox_mode_t    sb = srv->sandbox;
     ai_approval_policy_t ap = srv->approval;
     pthread_mutex_unlock(&srv->state_lock);
+
+    if (reset_session && old_sid_copy[0]) {
+        coding_hooks_run_session_end(ws_copy, old_sid_copy, "workspace_reset");
+    }
 
     char* hook_ctx = NULL;
     if (next_real[0] || reset_session) {

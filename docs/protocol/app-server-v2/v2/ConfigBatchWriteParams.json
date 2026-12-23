@@ -1,0 +1,1 @@
+{"type":"object","required":["edits"],"properties":{"edits":{"type":"array"},"filePath":{"type":["string","null"]},"expectedVersion":{"type":["string","null"]},"reloadUserConfig":{"type":"boolean"}}}

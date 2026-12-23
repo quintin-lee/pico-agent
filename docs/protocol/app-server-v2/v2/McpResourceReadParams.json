@@ -1,0 +1,1 @@
+{"type":"object","required":["server","uri"],"properties":{"server":{"type":"string"},"uri":{"type":"string"},"threadId":{"type":["string","null"]},"originCallId":{"type":["string","null"]}}}

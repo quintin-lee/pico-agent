@@ -271,6 +271,12 @@ turn_worker_thread(void* arg)
                           job->srv->turn_cancel ? "cancelled" : (status.code == AI_RUNTIME_ERR_OK ? "ok" : "error"),
                           rctx.stats.total_tokens,
                           job->accumulated ? job->accumulated : "");
+    coding_hooks_run_notification(
+        job->workspace_root,
+        job->session_id,
+        job->srv->turn_cancel ? "turn_cancelled" : (status.code == AI_RUNTIME_ERR_OK ? "turn_complete" : "turn_error"),
+        "app-server",
+        job->srv->turn_cancel ? "Turn cancelled" : (status.code == AI_RUNTIME_ERR_OK ? "Turn completed" : "Turn failed"));
 
     pthread_mutex_lock(&srv->state_lock);
     if (job->had_patch_success) {

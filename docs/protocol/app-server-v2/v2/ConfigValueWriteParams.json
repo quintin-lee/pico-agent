@@ -1,0 +1,1 @@
+{"type":"object","required":["keyPath","mergeStrategy","value"],"properties":{"keyPath":{"type":"string"},"mergeStrategy":{"type":"string","enum":["replace","upsert"]},"value":{},"filePath":{"type":["string","null"]},"expectedVersion":{"type":["string","null"]}}}

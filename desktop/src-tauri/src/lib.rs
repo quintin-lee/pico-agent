@@ -648,6 +648,36 @@ fn handle_deep_link(app: &tauri::AppHandle, url: &str) {
     focus_main_window(app);
 }
 
+#[tauri::command]
+fn local_agent_respond(
+    state: tauri::State<'_, LocalAgentState>,
+    id: serde_json::Value,
+    result: Option<serde_json::Value>,
+    error: Option<serde_json::Value>,
+) -> Result<(), String> {
+    let mut inner = state
+        .0
+        .lock()
+        .map_err(|_| "local agent state lock poisoned".to_string())?;
+    let stdin = inner
+        .stdin
+        .as_mut()
+        .ok_or_else(|| "local agent is not running".to_string())?;
+    let mut msg = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+    });
+    if let Some(err) = error {
+        msg["error"] = err;
+    } else {
+        msg["result"] = result.unwrap_or_else(|| serde_json::json!({}));
+    }
+    let line = serde_json::to_string(&msg).map_err(|e| e.to_string())?;
+    writeln!(stdin, "{line}")
+        .and_then(|_| stdin.flush())
+        .map_err(|e| format!("failed to write JSON-RPC response: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -677,7 +707,8 @@ pub fn run() {
             local_agent_status,
             local_agent_start,
             local_agent_stop,
-            local_agent_rpc
+            local_agent_rpc,
+            local_agent_respond
         ])
         .setup(|app| {
             let handle = app.handle().clone();

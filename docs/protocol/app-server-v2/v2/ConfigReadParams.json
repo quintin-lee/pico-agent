@@ -1,0 +1,1 @@
+{"type":"object","properties":{"cwd":{"type":["string","null"]},"includeLayers":{"type":"boolean"},"excludeOrigins":{"type":["boolean","null"]}}}

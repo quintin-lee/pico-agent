@@ -1,0 +1,1 @@
+{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"scopes":{"type":["array","null"],"items":{"type":"string"}},"timeoutSecs":{"type":["integer","null"]},"clientRegistration":{"type":["string","null"]},"threadId":{"type":["string","null"]}}}

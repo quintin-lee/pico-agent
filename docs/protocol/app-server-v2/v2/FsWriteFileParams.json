@@ -1,0 +1,1 @@
+{"type":"object","required":["path","dataBase64"],"properties":{"path":{"type":"string"},"dataBase64":{"type":"string"}}}

@@ -1,0 +1,1 @@
+{"type":"object","required":["attachmentType","identityKey"],"properties":{"attachmentType":{"type":"string"},"identityKey":{"type":"string"},"cursor":{"type":["string","null"]},"limit":{"type":["integer","null"]}}}

@@ -1,0 +1,1 @@
+{"type":"object","required":["sectionId","name"],"properties":{"sectionId":{"type":"string"},"name":{"type":"string"},"appearance":{"type":["object","null"]}}}
