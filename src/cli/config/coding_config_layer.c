@@ -27,6 +27,7 @@ pico_cfg_is_known_config_key(const char* k)
         "provider", "model_provider", "model", "reasoning_effort", "model_reasoning_effort",
         "effort", "service_tier", "fast_mode", "model_reasoning_summary", "reasoning_summary",
         "sandbox_mode", "sandbox", "approval_policy", "approval", "max_turns",
+        "auto_continue", "max_segments", "task_timeout_sec", "task_token_budget", "task_cost_budget_usd",
         "context_window", "model_context_window", "thinking", "enable_thinking",
         "hide_agent_reasoning", "web_search", "web_search_mode", "auto_compact_pct",
         "bell", "tui", "tui_mouse_scroll", "tui_alt_screen", "tui_theme",
@@ -97,6 +98,41 @@ pico_cfg_validate_config_layer_strict(const csilk_json_t* obj,
                csilk_json_as_int64(mt, 0) > AI_CODING_MAX_TURNS_LIMIT)) {
         if (err_buf && err_cap > 0) {
             snprintf(err_buf, err_cap, "invalid max_turns in %s", src_path ? src_path : "<config>");
+        }
+        return -1;
+    }
+    const csilk_json_t* ac = csilk_json_get(obj, "auto_continue");
+    if (ac && !pico_cfg_validate_auto_continue_json(ac)) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "invalid auto_continue (expected boolean) in %s", src_path ? src_path : "<config>");
+        }
+        return -1;
+    }
+    const csilk_json_t* ms = csilk_json_get(obj, "max_segments");
+    if (ms && !pico_cfg_validate_max_segments_json(ms)) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "invalid max_segments (expected integer 1..%d) in %s", AI_CODING_MAX_SEGMENTS_LIMIT, src_path ? src_path : "<config>");
+        }
+        return -1;
+    }
+    const csilk_json_t* tto = csilk_json_get(obj, "task_timeout_sec");
+    if (tto && !pico_cfg_validate_task_timeout_sec_json(tto)) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "invalid task_timeout_sec (expected integer 0..604800) in %s", src_path ? src_path : "<config>");
+        }
+        return -1;
+    }
+    const csilk_json_t* ttb = csilk_json_get(obj, "task_token_budget");
+    if (ttb && !pico_cfg_validate_task_token_budget_json(ttb)) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "invalid task_token_budget (expected non-negative integer) in %s", src_path ? src_path : "<config>");
+        }
+        return -1;
+    }
+    const csilk_json_t* tcb = csilk_json_get(obj, "task_cost_budget_usd");
+    if (tcb && !pico_cfg_validate_task_cost_budget_usd_json(tcb)) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "invalid task_cost_budget_usd (expected finite number >= 0) in %s", src_path ? src_path : "<config>");
         }
         return -1;
     }
@@ -269,6 +305,26 @@ pico_cfg_apply_json_layer(const csilk_json_t*   obj,
             cfg->max_turns = v;
             cfg->origin_max_turns = origin;
         }
+    }
+    const csilk_json_t* ac = csilk_json_get(obj, "auto_continue");
+    if (ac && pico_cfg_validate_auto_continue_json(ac)) {
+        cfg->auto_continue = csilk_json_bool_value(ac);
+    }
+    const csilk_json_t* ms = csilk_json_get(obj, "max_segments");
+    if (ms && pico_cfg_validate_max_segments_json(ms)) {
+        cfg->max_segments = (int)csilk_json_number_value(ms);
+    }
+    const csilk_json_t* tto = csilk_json_get(obj, "task_timeout_sec");
+    if (tto && pico_cfg_validate_task_timeout_sec_json(tto)) {
+        cfg->task_timeout_sec = (int)csilk_json_number_value(tto);
+    }
+    const csilk_json_t* ttb = csilk_json_get(obj, "task_token_budget");
+    if (ttb && pico_cfg_validate_task_token_budget_json(ttb)) {
+        cfg->task_token_budget = (int)csilk_json_number_value(ttb);
+    }
+    const csilk_json_t* tcb = csilk_json_get(obj, "task_cost_budget_usd");
+    if (tcb && pico_cfg_validate_task_cost_budget_usd_json(tcb)) {
+        cfg->task_cost_budget_usd = csilk_json_number_value(tcb);
     }
     const csilk_json_t* cw = csilk_json_get(obj, "context_window");
     if (cw && csilk_json_is_number(cw)) {

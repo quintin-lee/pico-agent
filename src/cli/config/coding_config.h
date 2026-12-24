@@ -52,6 +52,11 @@ typedef struct {
     bool                  has_approval;
     ai_approval_policy_t  approval;
     int                   max_turns;
+    bool                  auto_continue;
+    int                   max_segments; /* 0 = unset (effective default 10) */
+    int                   task_timeout_sec;
+    int                   task_token_budget;
+    double                task_cost_budget_usd;
     int                   context_window;
     bool                  has_thinking;
     bool                  enable_thinking;

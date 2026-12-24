@@ -575,6 +575,41 @@ pico_coding_config_set_key(const char* key,
         }
         return -1;
     }
+    bool   ac_bool = false;
+    int    ac_int = 0;
+    double ac_dbl = 0.0;
+    int    ac_kind = 0; /* 1=bool, 2=int, 3=number */
+    if (strcmp(key, "auto_continue") == 0) {
+        if (!pico_cfg_parse_auto_continue_str(value, &ac_bool)) {
+            if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "invalid auto_continue: %s", value);
+            return -1;
+        }
+        ac_kind = 1;
+    } else if (strcmp(key, "max_segments") == 0) {
+        if (!pico_cfg_parse_max_segments_str(value, &ac_int)) {
+            if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "invalid max_segments: %s", value);
+            return -1;
+        }
+        ac_kind = 2;
+    } else if (strcmp(key, "task_timeout_sec") == 0) {
+        if (!pico_cfg_parse_task_timeout_sec_str(value, &ac_int)) {
+            if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "invalid task_timeout_sec: %s", value);
+            return -1;
+        }
+        ac_kind = 2;
+    } else if (strcmp(key, "task_token_budget") == 0) {
+        if (!pico_cfg_parse_task_token_budget_str(value, &ac_int)) {
+            if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "invalid task_token_budget: %s", value);
+            return -1;
+        }
+        ac_kind = 2;
+    } else if (strcmp(key, "task_cost_budget_usd") == 0) {
+        if (!pico_cfg_parse_task_cost_budget_usd_str(value, &ac_dbl)) {
+            if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "invalid task_cost_budget_usd: %s", value);
+            return -1;
+        }
+        ac_kind = 3;
+    }
     char dir[PATH_MAX];
     char cfg_path[PATH_MAX];
     if (resolve_config_target_path(workspace, workspace_root, dir, sizeof(dir),
@@ -600,7 +635,15 @@ pico_coding_config_set_key(const char* key,
         }
     }
     csilk_json_free(doc);
-    csilk_json_add_string(next, key, value);
+    if (ac_kind == 1) {
+        csilk_json_add_bool(next, key, ac_bool);
+    } else if (ac_kind == 2) {
+        csilk_json_add_int(next, key, ac_int);
+    } else if (ac_kind == 3) {
+        csilk_json_add_number(next, key, ac_dbl);
+    } else {
+        csilk_json_add_string(next, key, value);
+    }
     int rc = pico_cfg_write_json_file_atomic(cfg_path, next);
     csilk_json_free(next);
     if (rc != 0 && err_buf && err_cap > 0) {

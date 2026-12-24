@@ -117,6 +117,11 @@ pico_cli_run_config(int argc, char** argv)
             printf("%s\n", cfg.history_disabled ? "none" : "save-all");
         else if (strcmp(key, "notify") == 0) printf("%s\n", cfg.notify_cmd);
         else if (strcmp(key, "max_turns") == 0) printf("%d\n", cfg.max_turns > 0 ? cfg.max_turns : AI_CODING_DEFAULT_MAX_TURNS);
+        else if (strcmp(key, "auto_continue") == 0) printf("%s\n", cfg.auto_continue ? "true" : "false");
+        else if (strcmp(key, "max_segments") == 0) printf("%d\n", cfg.max_segments > 0 ? cfg.max_segments : AI_CODING_DEFAULT_MAX_SEGMENTS);
+        else if (strcmp(key, "task_timeout_sec") == 0) printf("%d\n", cfg.task_timeout_sec > 0 ? cfg.task_timeout_sec : 0);
+        else if (strcmp(key, "task_token_budget") == 0) printf("%d\n", cfg.task_token_budget > 0 ? cfg.task_token_budget : 0);
+        else if (strcmp(key, "task_cost_budget_usd") == 0) printf("%g\n", cfg.task_cost_budget_usd > 0.0 ? cfg.task_cost_budget_usd : 0.0);
         else if (strcmp(key, "context_window") == 0) printf("%d\n", cfg.context_window > 0 ? cfg.context_window : 128000);
         else if (strcmp(key, "auto_compact_pct") == 0) printf("%d\n", cfg.auto_compact_pct == 0 ? 80 : (cfg.auto_compact_pct < 0 ? 0 : cfg.auto_compact_pct));
         else if (strcmp(key, "env_policy") == 0 || strcmp(key, "shell_environment_policy") == 0) printf("%s\n", ai_env_policy_mode_to_string(cfg.env_policy.mode));
@@ -226,6 +231,11 @@ pico_cli_run_config(int argc, char** argv)
         csilk_json_add_string(o, "notify", cfg.notify_cmd);
         csilk_json_add_string(o, "env_policy", ai_env_policy_mode_to_string(cfg.env_policy.mode));
         csilk_json_add_int(o, "max_turns", cfg.max_turns > 0 ? cfg.max_turns : AI_CODING_DEFAULT_MAX_TURNS);
+        csilk_json_add_bool(o, "auto_continue", cfg.auto_continue);
+        csilk_json_add_int(o, "max_segments", cfg.max_segments > 0 ? cfg.max_segments : AI_CODING_DEFAULT_MAX_SEGMENTS);
+        csilk_json_add_int(o, "task_timeout_sec", cfg.task_timeout_sec > 0 ? cfg.task_timeout_sec : 0);
+        csilk_json_add_int(o, "task_token_budget", cfg.task_token_budget > 0 ? cfg.task_token_budget : 0);
+        csilk_json_add_number(o, "task_cost_budget_usd", cfg.task_cost_budget_usd > 0.0 ? cfg.task_cost_budget_usd : 0.0);
         csilk_json_add_int(o, "context_window", cfg.context_window > 0 ? cfg.context_window : 128000);
         csilk_json_add_int(o, "exec_policy_rules", (int64_t)cfg.exec_rule_count);
         csilk_json_add_string(o, "trust_level", cfg.workspace_trust_level[0] ? cfg.workspace_trust_level : "unset");
@@ -276,6 +286,11 @@ pico_cli_run_config(int argc, char** argv)
     printf("  notify:            %s\n", cfg.notify_cmd[0] ? cfg.notify_cmd : "(none)");
     printf("  env_policy:        %s\n", ai_env_policy_mode_to_string(cfg.env_policy.mode));
     printf("  max_turns:         %d\n", cfg.max_turns > 0 ? cfg.max_turns : AI_CODING_DEFAULT_MAX_TURNS);
+    printf("  auto_continue:     %s\n", cfg.auto_continue ? "on" : "off");
+    printf("  max_segments:      %d\n", cfg.max_segments > 0 ? cfg.max_segments : AI_CODING_DEFAULT_MAX_SEGMENTS);
+    printf("  task_timeout_sec:  %d\n", cfg.task_timeout_sec > 0 ? cfg.task_timeout_sec : 0);
+    printf("  task_token_budget: %d\n", cfg.task_token_budget > 0 ? cfg.task_token_budget : 0);
+    printf("  task_cost_usd:     %g\n", cfg.task_cost_budget_usd > 0.0 ? cfg.task_cost_budget_usd : 0.0);
     printf("  context_window:    %d\n", cfg.context_window > 0 ? cfg.context_window : 128000);
     printf("  exec_policy_rules: %zu\n", cfg.exec_rule_count);
     printf("  trust_level:       %s\n", cfg.workspace_trust_level[0] ? cfg.workspace_trust_level : "unset");

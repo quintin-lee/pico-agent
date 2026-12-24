@@ -109,6 +109,46 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
         cfg->origin_max_turns = PICO_CFG_ORIGIN_CLI;
         return 0;
     }
+    if (strcmp(key, "auto_continue") == 0) {
+        bool bv = false;
+        if (!pico_cfg_parse_auto_continue_str(val, &bv)) {
+            return -1;
+        }
+        cfg->auto_continue = bv;
+        return 0;
+    }
+    if (strcmp(key, "max_segments") == 0) {
+        int v = 0;
+        if (!pico_cfg_parse_max_segments_str(val, &v)) {
+            return -1;
+        }
+        cfg->max_segments = v;
+        return 0;
+    }
+    if (strcmp(key, "task_timeout_sec") == 0) {
+        int v = 0;
+        if (!pico_cfg_parse_task_timeout_sec_str(val, &v)) {
+            return -1;
+        }
+        cfg->task_timeout_sec = v;
+        return 0;
+    }
+    if (strcmp(key, "task_token_budget") == 0) {
+        int v = 0;
+        if (!pico_cfg_parse_task_token_budget_str(val, &v)) {
+            return -1;
+        }
+        cfg->task_token_budget = v;
+        return 0;
+    }
+    if (strcmp(key, "task_cost_budget_usd") == 0) {
+        double dv = 0.0;
+        if (!pico_cfg_parse_task_cost_budget_usd_str(val, &dv)) {
+            return -1;
+        }
+        cfg->task_cost_budget_usd = dv;
+        return 0;
+    }
     if (strcmp(key, "context_window") == 0) {
         int v = atoi(val);
         if (v < 4096) {

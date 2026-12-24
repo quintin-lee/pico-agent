@@ -32,3 +32,15 @@ void pico_cfg_apply_json_layer(const csilk_json_t*   obj,
                                bool                  restricted,
                                bool                  ignore_rules,
                                pico_cfg_origin_t     origin);
+
+/* coding_config_runtime.c */
+bool pico_cfg_validate_auto_continue_json(const csilk_json_t* v);
+bool pico_cfg_validate_max_segments_json(const csilk_json_t* v);
+bool pico_cfg_validate_task_timeout_sec_json(const csilk_json_t* v);
+bool pico_cfg_validate_task_token_budget_json(const csilk_json_t* v);
+bool pico_cfg_validate_task_cost_budget_usd_json(const csilk_json_t* v);
+bool pico_cfg_parse_auto_continue_str(const char* s, bool* out);
+bool pico_cfg_parse_max_segments_str(const char* s, int* out);
+bool pico_cfg_parse_task_timeout_sec_str(const char* s, int* out);
+bool pico_cfg_parse_task_token_budget_str(const char* s, int* out);
+bool pico_cfg_parse_task_cost_budget_usd_str(const char* s, double* out);

@@ -254,6 +254,16 @@ coding_cli_config_cmd_set(int argc, char** argv)
     if (strcmp(key, "max_turns") == 0 || strcmp(key, "context_window") == 0 ||
         strcmp(key, "auto_compact_pct") == 0 || strcmp(key, "project_doc_max_bytes") == 0) {
         csilk_json_add_int(next, key, atoi(val));
+    } else if (strcmp(key, "auto_continue") == 0) {
+        csilk_json_add_bool(next, key, tmp.auto_continue);
+    } else if (strcmp(key, "max_segments") == 0) {
+        csilk_json_add_int(next, key, tmp.max_segments);
+    } else if (strcmp(key, "task_timeout_sec") == 0) {
+        csilk_json_add_int(next, key, tmp.task_timeout_sec);
+    } else if (strcmp(key, "task_token_budget") == 0) {
+        csilk_json_add_int(next, key, tmp.task_token_budget);
+    } else if (strcmp(key, "task_cost_budget_usd") == 0) {
+        csilk_json_add_number(next, key, tmp.task_cost_budget_usd);
     } else if (strcmp(key, "web_search") == 0 || strcmp(key, "bell") == 0 ||
                strcmp(key, "thinking") == 0 || strcmp(key, "enable_thinking") == 0 ||
                strcmp(key, "tui_mouse_scroll") == 0 ||
