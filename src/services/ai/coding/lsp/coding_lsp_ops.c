@@ -66,7 +66,27 @@ fetch_diagnostics_after(coding_lsp_client_t* c, const char* ws_root, const char*
             csilk_json_free(resp);
         }
     }
-    if (wait_ms > 0) {
+    if (wait_ms > 0 && c->reader_running) {
+        int64_t deadline = coding_lsp_now_ms() + wait_ms;
+        int64_t settle_deadline = 0;
+        pthread_mutex_lock(&c->state_mu);
+        while (!c->dead) {
+            if (cancel && *cancel) break;
+            if (c->diag_seq > prev_seq && settle_deadline == 0) {
+                settle_deadline = coding_lsp_now_ms() + 25;
+                if (settle_deadline < deadline) deadline = settle_deadline;
+            }
+            int64_t rem = deadline - coding_lsp_now_ms();
+            if (rem <= 0) break;
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            int slice_ms = rem > 25 ? 25 : (int)rem;
+            ts.tv_nsec += (long)slice_ms * 1000000L;
+            while (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
+            (void)pthread_cond_timedwait(&c->diag_cv, &c->state_mu, &ts);
+        }
+        pthread_mutex_unlock(&c->state_mu);
+    } else if (wait_ms > 0) {
         int64_t deadline = coding_lsp_now_ms() + wait_ms;
         int64_t settle_deadline = 0;
         while (coding_lsp_now_ms() < deadline) {

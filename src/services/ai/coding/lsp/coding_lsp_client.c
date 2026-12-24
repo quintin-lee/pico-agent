@@ -187,6 +187,9 @@ coding_lsp_client_request(coding_lsp_client_t* c, const char* method, csilk_json
                           int timeout_ms, const volatile bool* cancel, char* err, size_t err_cap)
 {
     if (!c) { csilk_json_free(params_owned); return NULL; }
+    if (c->reader_running) {
+        return coding_lsp_async_request(c, method, params_owned, timeout_ms, cancel, err, err_cap);
+    }
     return client_request_sync(c, method, params_owned, timeout_ms, cancel, err, err_cap);
 }
 
@@ -258,6 +261,7 @@ coding_lsp_client_create(const coding_lsp_resolved_server_t* spec, const char* w
         coding_lsp_client_destroy(c);
         return NULL;
     }
+    (void)coding_lsp_async_start(c);
 
     int init_to = cfg->timeout_ms > 5000 ? cfg->timeout_ms : 8000;
     csilk_json_t* resp = coding_lsp_client_request(
@@ -306,6 +310,7 @@ coding_lsp_client_destroy(coding_lsp_client_t* c)
         csilk_json_free(sr);
         (void)coding_lsp_client_notify(c, "exit", NULL, 200, NULL);
     }
+    coding_lsp_async_stop(c);
     coding_lsp_terminate_child(c);
     free(c->rbuf);
     free(c->docs);

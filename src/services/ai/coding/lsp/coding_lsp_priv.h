@@ -104,11 +104,28 @@ int     coding_lsp_write_json(coding_lsp_client_t* c,
                               const volatile bool* cancel,
                               char*                err,
                               size_t               err_cap);
+csilk_json_t* coding_lsp_read_json_status(coding_lsp_client_t* c,
+                                          int64_t              deadline_ms,
+                                          const volatile bool* cancel,
+                                          int*                 out_status,
+                                          char*                err,
+                                          size_t               err_cap);
 csilk_json_t* coding_lsp_read_json(coding_lsp_client_t* c,
                                    int64_t              deadline_ms,
                                    const volatile bool* cancel,
                                    char*                err,
                                    size_t               err_cap);
+
+/* coding_lsp_async.c */
+int           coding_lsp_async_start(coding_lsp_client_t* c);
+void          coding_lsp_async_stop(coding_lsp_client_t* c);
+csilk_json_t* coding_lsp_async_request(coding_lsp_client_t* c,
+                                       const char*          method,
+                                       csilk_json_t*        params_owned,
+                                       int                  timeout_ms,
+                                       const volatile bool* cancel,
+                                       char*                err,
+                                       size_t               err_cap);
 int     coding_lsp_spawn(const coding_lsp_resolved_server_t* spec,
                          const char*                         workspace_root,
                          ai_sandbox_mode_t                   sandbox_mode,

@@ -6,7 +6,7 @@
 
 typedef struct {
     bool                 occupied;
-    bool                 in_use;
+    int                  active_users;
     bool                 stale;
     char                 workspace_root[PATH_MAX];
     char                 server_key[32];
@@ -156,7 +156,7 @@ evict_idle_locked(int64_t now, int64_t ttl_ms, coding_lsp_client_t** out_dead, i
 {
     int evicted = 0;
     for (size_t i = 0; i < CODING_LSP_POOL_CAP; i++) {
-        if (!g_pool[i].occupied || g_pool[i].in_use) continue;
+        if (!g_pool[i].occupied || g_pool[i].active_users > 0) continue;
         bool dead = (!g_pool[i].client || g_pool[i].client->dead || g_pool[i].stale);
         bool expired = (ttl_ms > 0 && now - g_pool[i].last_used_ms > ttl_ms);
         if (dead || expired) {
@@ -190,7 +190,7 @@ coding_lsp_pool_shutdown(void)
     pthread_mutex_lock(&g_pool_mu);
     for (size_t i = 0; i < CODING_LSP_POOL_CAP; i++) {
         if (!g_pool[i].occupied) continue;
-        if (g_pool[i].in_use) {
+        if (g_pool[i].active_users > 0) {
             g_pool[i].stale = true;
             continue;
         }
@@ -224,6 +224,7 @@ coding_lsp_pool_acquire(const char* workspace_root, const coding_lsp_resolved_se
         if (strcmp(g_pool[i].workspace_root, workspace_root) == 0 &&
             strcmp(g_pool[i].server_key, spec->server_key) == 0) {
             reuse = g_pool[i].client;
+            g_pool[i].active_users++;
             g_pool[i].last_used_ms = now;
             break;
         }
@@ -261,6 +262,7 @@ coding_lsp_pool_acquire(const char* workspace_root, const coding_lsp_resolved_se
             strcmp(g_pool[i].server_key, spec->server_key) == 0) {
             evicted = nc;
             nc = g_pool[i].client;
+            g_pool[i].active_users++;
             g_pool[i].last_used_ms = now;
             pthread_mutex_unlock(&g_pool_mu);
             coding_lsp_client_destroy(evicted);
@@ -274,7 +276,7 @@ coding_lsp_pool_acquire(const char* workspace_root, const coding_lsp_resolved_se
     for (size_t i = 0; i < CODING_LSP_POOL_CAP; i++) {
         if (g_pool[i].occupied) {
             active++;
-            if (!g_pool[i].in_use && g_pool[i].last_used_ms < lru_ts) {
+            if (g_pool[i].active_users == 0 && g_pool[i].last_used_ms < lru_ts) {
                 lru_ts = g_pool[i].last_used_ms;
                 lru_slot = i;
             }
@@ -295,6 +297,7 @@ coding_lsp_pool_acquire(const char* workspace_root, const coding_lsp_resolved_se
     }
     memset(&g_pool[free_slot], 0, sizeof(g_pool[free_slot]));
     g_pool[free_slot].occupied = true;
+    g_pool[free_slot].active_users = 1;
     snprintf(g_pool[free_slot].workspace_root, sizeof(g_pool[free_slot].workspace_root), "%s", workspace_root);
     snprintf(g_pool[free_slot].server_key, sizeof(g_pool[free_slot].server_key), "%s", spec->server_key);
     g_pool[free_slot].client = nc;
@@ -308,30 +311,41 @@ void
 coding_lsp_pool_release(coding_lsp_client_t* c)
 {
     if (!c) return;
+    bool destroy_now = false;
     pthread_mutex_lock(&g_pool_mu);
     for (size_t i = 0; i < CODING_LSP_POOL_CAP; i++) {
         if (g_pool[i].occupied && g_pool[i].client == c) {
+            if (g_pool[i].active_users > 0) g_pool[i].active_users--;
             g_pool[i].last_used_ms = coding_lsp_now_ms();
+            if (g_pool[i].stale && g_pool[i].active_users == 0) {
+                memset(&g_pool[i], 0, sizeof(g_pool[i]));
+                destroy_now = true;
+            }
             break;
         }
     }
     pthread_mutex_unlock(&g_pool_mu);
+    if (destroy_now) coding_lsp_client_destroy(c);
 }
 
 void
 coding_lsp_pool_discard(coding_lsp_client_t* c)
 {
     if (!c) return;
-    bool found = false;
+    bool destroy_now = false;
     pthread_mutex_lock(&g_pool_mu);
     for (size_t i = 0; i < CODING_LSP_POOL_CAP; i++) {
         if (g_pool[i].occupied && g_pool[i].client == c) {
             record_backoff_locked(g_pool[i].workspace_root, g_pool[i].server_key, coding_lsp_now_ms());
-            memset(&g_pool[i], 0, sizeof(g_pool[i]));
-            found = true;
+            g_pool[i].stale = true;
+            if (g_pool[i].active_users > 0) g_pool[i].active_users--;
+            if (g_pool[i].active_users == 0) {
+                memset(&g_pool[i], 0, sizeof(g_pool[i]));
+                destroy_now = true;
+            }
             break;
         }
     }
     pthread_mutex_unlock(&g_pool_mu);
-    if (found) coding_lsp_client_destroy(c);
+    if (destroy_now) coding_lsp_client_destroy(c);
 }

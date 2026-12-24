@@ -13,6 +13,7 @@
 
 #include <assert.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -377,6 +378,161 @@ test_phase2_patch_diags_subagent_prompt(const char* ws)
     printf("[PASS] test_phase2_patch_diags_subagent_prompt\n");
 }
 
+typedef struct {
+    const char* ws;
+    int         line;
+    const char* sym;
+    int         expected_col;
+    bool        ok;
+} ooo_thread_arg_t;
+
+static void*
+ooo_worker(void* arg)
+{
+    ooo_thread_arg_t* a = (ooo_thread_arg_t*)arg;
+    ai_tool_context_t* ctx = ai_tool_context_create(NULL, 1, 1, "test-lsp-ooo");
+    snprintf(ctx->workspace_root, sizeof(ctx->workspace_root), "%s", a->ws);
+    ctx->sandbox_mode = AI_SANDBOX_READ_ONLY;
+    ctx->approval_policy = AI_APPROVAL_NEVER;
+    ctx->permissions = AI_PERM_READ | AI_PERM_WRITE;
+
+    char req[256];
+    snprintf(req, sizeof(req),
+             "{\"action\":\"definition\",\"path\":\"ooo.c\",\"line\":%d,\"symbol\":\"%s\"}",
+             a->line, a->sym);
+    char* r = ai_tool_dispatch(ctx, "lsp_query", req);
+    if (r) {
+        csilk_json_t* j = csilk_json_parse(r);
+        if (j) {
+            const csilk_json_t* locs = csilk_json_get_array(j, "locations");
+            if (locs && csilk_json_array_size(locs) == 1) {
+                const csilk_json_t* l0 = csilk_json_array_get(locs, 0);
+                int got_line = (int)csilk_json_as_int64(csilk_json_get(l0, "line"), 0);
+                int got_col = (int)csilk_json_as_int64(csilk_json_get(l0, "col"), 0);
+                a->ok = (got_line == a->line && got_col == a->expected_col);
+            }
+            csilk_json_free(j);
+        }
+        free(r);
+    }
+    ai_tool_context_free(ctx);
+    return NULL;
+}
+
+static void
+test_phase3_outline_async_and_sandbox(const char* ws)
+{
+    char fpath[PATH_MAX];
+    snprintf(fpath, sizeof(fpath), "%s/outline_test.c", ws);
+    write_text(fpath, "int local_func(void) {\n    return 1;\n}\n");
+    char mdpath[PATH_MAX];
+    snprintf(mdpath, sizeof(mdpath), "%s/notes.md", ws);
+    write_text(mdpath, "# Heading\nbody\n");
+
+    configure_mock_lsp("clangd", "normal", 5000);
+    ai_tool_context_t* ctx = ai_tool_context_create(NULL, 1, 1, "test-lsp-p3");
+    snprintf(ctx->workspace_root, sizeof(ctx->workspace_root), "%s", ws);
+    ctx->sandbox_mode = AI_SANDBOX_READ_ONLY;
+    ctx->approval_policy = AI_APPROVAL_NEVER;
+    ctx->permissions = AI_PERM_READ | AI_PERM_WRITE;
+
+    /* Before LSP warmup: heuristic outline (no "source":"lsp") */
+    char* r = ai_tool_dispatch(ctx, "file_outline", "{\"path\":\"outline_test.c\"}");
+    assert(r && strstr(r, "local_func") != NULL);
+    assert(strstr(r, "\"source\":\"lsp\"") == NULL);
+    free(r);
+
+    /* Warm up mock LSP */
+    r = ai_tool_dispatch(ctx, "lsp_query", "{\"action\":\"symbols\",\"path\":\"outline_test.c\"}");
+    assert(r && strstr(r, "\"available\":true") != NULL);
+    free(r);
+
+    /* After warmup: semantic LSP outline with "source":"lsp"; .md still falls back */
+    r = ai_tool_dispatch(ctx, "file_outline", "{\"paths\":[\"outline_test.c\",\"notes.md\"]}");
+    assert(r && strstr(r, "\"source\":\"lsp\"") != NULL);
+    assert(strstr(r, "lsp_magic_symbol") != NULL);
+    assert(strstr(r, "Heading") != NULL);
+    free(r);
+
+    ai_tool_context_free(ctx);
+    coding_lsp_pool_shutdown();
+
+    /* Concurrent out-of-order async multiplexing test */
+    char ooo_path[PATH_MAX];
+    snprintf(ooo_path, sizeof(ooo_path), "%s/ooo.c", ws);
+    write_text(ooo_path, "int first_sym = 1;\nint second_sym = 2;\n");
+    configure_mock_lsp("clangd", "ooo", 5000);
+    /* Warm up pool first so both threads share the exact same client instance */
+    ai_tool_context_t* wctx = ai_tool_context_create(NULL, 1, 1, "test-lsp-ooo-warm");
+    snprintf(wctx->workspace_root, sizeof(wctx->workspace_root), "%s", ws);
+    wctx->sandbox_mode = AI_SANDBOX_READ_ONLY;
+    wctx->approval_policy = AI_APPROVAL_NEVER;
+    wctx->permissions = AI_PERM_READ | AI_PERM_WRITE;
+    r = ai_tool_dispatch(wctx, "lsp_query", "{\"action\":\"hover\",\"path\":\"ooo.c\",\"line\":1,\"symbol\":\"first_sym\"}");
+    assert(r && strstr(r, "\"available\":true") != NULL);
+    free(r);
+    ai_tool_context_free(wctx);
+
+    ooo_thread_arg_t a1 = {.ws = ws, .line = 1, .sym = "first_sym", .expected_col = 5, .ok = false};
+    ooo_thread_arg_t a2 = {.ws = ws, .line = 2, .sym = "second_sym", .expected_col = 5, .ok = false};
+    pthread_t t1, t2;
+    assert(pthread_create(&t1, NULL, ooo_worker, &a1) == 0);
+    assert(pthread_create(&t2, NULL, ooo_worker, &a2) == 0);
+    pthread_join(t1, NULL);
+    pthread_join(t2, NULL);
+    assert(a1.ok && a2.ok);
+    coding_lsp_pool_shutdown();
+
+    /* Sandbox argv builder check */
+    coding_sandbox_launch_plan_t plan;
+    assert(coding_sandbox_plan_prepare(ws, NULL, 0, ws, AI_SANDBOX_READ_ONLY, false, &plan, NULL, 0) == 0);
+    const char* cmd_argv[] = {"python3", "server.py"};
+    const char* bwrap_argv[CODING_SANDBOX_BWRAP_ARGV_CAP];
+    size_t argc = coding_sandbox_build_bwrap_exec_argv(
+        &plan, true, cmd_argv, 2, bwrap_argv, CODING_SANDBOX_BWRAP_ARGV_CAP);
+    assert(argc > 6);
+    bool saw_ro_root = false, saw_unshare_net = false, saw_xdg = false, saw_cmd = false;
+    for (size_t i = 0; i < argc; i++) {
+        if (strcmp(bwrap_argv[i], "--ro-bind") == 0 && i + 2 < argc &&
+            strcmp(bwrap_argv[i + 1], "/") == 0 && strcmp(bwrap_argv[i + 2], "/") == 0) saw_ro_root = true;
+        if (strcmp(bwrap_argv[i], "--unshare-net") == 0) saw_unshare_net = true;
+        if (strcmp(bwrap_argv[i], "XDG_CACHE_HOME") == 0 && i + 1 < argc &&
+            strcmp(bwrap_argv[i + 1], "/tmp/pico-lsp-cache") == 0) saw_xdg = true;
+        if (strcmp(bwrap_argv[i], "server.py") == 0) saw_cmd = true;
+    }
+    assert(saw_ro_root && saw_unshare_net && saw_xdg && saw_cmd);
+
+    /* If bwrap is available on host, run a live sandboxed LSP query */
+    if (coding_bwrap_available()) {
+        char script[PATH_MAX];
+        get_mock_script_path(script, sizeof(script));
+        coding_lsp_runtime_cfg_t cfg;
+        coding_lsp_runtime_cfg_default(&cfg);
+        cfg.enabled = true;
+        cfg.timeout_ms = 5000;
+        cfg.sandbox_enabled = true;
+        cfg.server_count = 1;
+        snprintf(cfg.servers[0].language, sizeof(cfg.servers[0].language), "clangd");
+        snprintf(cfg.servers[0].command, sizeof(cfg.servers[0].command), "python3");
+        snprintf(cfg.servers[0].args[0], sizeof(cfg.servers[0].args[0]), "%.255s", script);
+        cfg.servers[0].arg_count = 1;
+        coding_lsp_set_runtime_config(&cfg);
+
+        ai_tool_context_t* sctx = ai_tool_context_create(NULL, 1, 1, "test-lsp-bwrap");
+        snprintf(sctx->workspace_root, sizeof(sctx->workspace_root), "%s", ws);
+        sctx->sandbox_mode = AI_SANDBOX_READ_ONLY;
+        sctx->approval_policy = AI_APPROVAL_NEVER;
+        sctx->permissions = AI_PERM_READ | AI_PERM_WRITE;
+        r = ai_tool_dispatch(sctx, "lsp_query", "{\"action\":\"symbols\",\"path\":\"outline_test.c\"}");
+        assert(r && strstr(r, "\"available\":true") != NULL);
+        free(r);
+        ai_tool_context_free(sctx);
+        coding_lsp_pool_shutdown();
+    }
+
+    printf("[PASS] test_phase3_outline_async_and_sandbox\n");
+}
+
 int
 main(void)
 {
@@ -392,6 +548,7 @@ main(void)
     test_crash_backoff_and_cancel(ws);
     test_phase2_config_and_trust(ws);
     test_phase2_patch_diags_subagent_prompt(ws);
+    test_phase3_outline_async_and_sandbox(ws);
 
     coding_lsp_pool_shutdown();
     char cmd[PATH_MAX + 32];

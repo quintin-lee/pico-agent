@@ -251,9 +251,11 @@ parse_content_length(const char* hdr, size_t len, size_t* out_len)
 }
 
 csilk_json_t*
-coding_lsp_read_json(coding_lsp_client_t* c, int64_t deadline_ms,
-                     const volatile bool* cancel, char* err, size_t err_cap)
+coding_lsp_read_json_status(coding_lsp_client_t* c, int64_t deadline_ms,
+                            const volatile bool* cancel, int* out_status,
+                            char* err, size_t err_cap)
 {
+    if (out_status) *out_status = -1;
     if (!c || c->read_fd < 0) return NULL;
     size_t content_len = 0;
     for (;;) {
@@ -279,10 +281,12 @@ coding_lsp_read_json(coding_lsp_client_t* c, int64_t deadline_ms,
             if (err && err_cap) snprintf(err, err_cap, "lsp header too large");
             return NULL;
         }
-        if (rbuf_fill(c, deadline_ms, cancel, err, err_cap) != 0) return NULL;
+        int frc = rbuf_fill(c, deadline_ms, cancel, err, err_cap);
+        if (frc != 0) { if (out_status) *out_status = frc; return NULL; }
     }
     while (c->rtail - c->rhead < content_len) {
-        if (rbuf_fill(c, deadline_ms, cancel, err, err_cap) != 0) return NULL;
+        int frc = rbuf_fill(c, deadline_ms, cancel, err, err_cap);
+        if (frc != 0) { if (out_status) *out_status = frc; return NULL; }
     }
     char* tmp = (char*)malloc(content_len + 1);
     if (!tmp) return NULL;
@@ -292,7 +296,15 @@ coding_lsp_read_json(coding_lsp_client_t* c, int64_t deadline_ms,
     csilk_json_t* msg = csilk_json_parse(tmp);
     free(tmp);
     if (!msg && err && err_cap) snprintf(err, err_cap, "invalid lsp json payload");
+    if (msg && out_status) *out_status = 0;
     return msg;
+}
+
+csilk_json_t*
+coding_lsp_read_json(coding_lsp_client_t* c, int64_t deadline_ms,
+                     const volatile bool* cancel, char* err, size_t err_cap)
+{
+    return coding_lsp_read_json_status(c, deadline_ms, cancel, NULL, err, err_cap);
 }
 
 static bool
@@ -320,7 +332,6 @@ coding_lsp_spawn(const coding_lsp_resolved_server_t* spec, const char* workspace
                  ai_sandbox_mode_t sandbox_mode, bool sandbox_enabled,
                  coding_lsp_client_t* out, char* err, size_t err_cap)
 {
-    (void)sandbox_enabled;
     int in_p[2] = {-1, -1}, out_p[2] = {-1, -1}, err_p[2] = {-1, -1};
     if (pipe_cloexec(in_p) != 0 || pipe_cloexec(out_p) != 0 || pipe_cloexec(err_p) != 0) {
         if (in_p[0] >= 0) { close(in_p[0]); close(in_p[1]); }
@@ -340,11 +351,24 @@ coding_lsp_spawn(const coding_lsp_resolved_server_t* spec, const char* workspace
     envp[ei++] = "TMPDIR=/tmp";
     envp[ei] = NULL;
 
-    const char* argv[20];
-    size_t ai = 0;
-    argv[ai++] = spec->command;
-    for (size_t i = 0; i < spec->arg_count && ai < 18; i++) argv[ai++] = spec->args[i];
-    argv[ai] = NULL;
+    const char* cmd_argv[20];
+    size_t cmd_argc = 0;
+    cmd_argv[cmd_argc++] = spec->command;
+    for (size_t i = 0; i < spec->arg_count && cmd_argc < 18; i++) cmd_argv[cmd_argc++] = spec->args[i];
+    cmd_argv[cmd_argc] = NULL;
+
+    bool use_bwrap = (sandbox_enabled && sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS &&
+                      coding_bwrap_available());
+    coding_sandbox_launch_plan_t plan;
+    const char* bwrap_argv[CODING_SANDBOX_BWRAP_ARGV_CAP];
+    if (use_bwrap) {
+        if (coding_sandbox_plan_prepare(workspace_root, NULL, 0, workspace_root,
+                                        AI_SANDBOX_READ_ONLY, false, &plan, NULL, 0) != 0 ||
+            coding_sandbox_build_bwrap_exec_argv(&plan, true, cmd_argv, cmd_argc,
+                                                 bwrap_argv, CODING_SANDBOX_BWRAP_ARGV_CAP) == 0) {
+            use_bwrap = false;
+        }
+    }
 
     pid_t pid = fork();
     if (pid < 0) {
@@ -362,11 +386,16 @@ coding_lsp_spawn(const coding_lsp_resolved_server_t* spec, const char* workspace
         close(in_p[0]); close(in_p[1]);
         close(out_p[0]); close(out_p[1]);
         close(err_p[0]); close(err_p[1]);
+        if (use_bwrap) {
+            coding_sandbox_apply_child_hardening(AI_SANDBOX_READ_ONLY);
+            execvpe("bwrap", (char* const*)bwrap_argv, envp);
+            _exit(127);
+        }
         if (workspace_root && workspace_root[0]) {
             if (chdir(workspace_root) != 0) _exit(126);
         }
         coding_sandbox_apply_child_hardening(sandbox_mode);
-        execvpe(argv[0], (char* const*)argv, envp);
+        execvpe(cmd_argv[0], (char* const*)cmd_argv, envp);
         _exit(127);
     }
 

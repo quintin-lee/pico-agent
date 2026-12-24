@@ -3,6 +3,7 @@
 #include "services/ai/coding/context/coding_image.h"
 #include "services/ai/coding/mcp/coding_local_mcp.h"
 #include "services/ai/coding/context/coding_outline.h"
+#include "services/ai/coding/lsp/coding_lsp.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/coding/subagent/coding_subagent.h"
 #include "services/ai/runtime/loop.h"
@@ -864,7 +865,12 @@ coding_tool_exec_file_outline(const ai_tool_t* tool, const ai_tool_context_t* ct
         csilk_json_t* syms = NULL;
         int           total_lines = 0;
         bool          truncated = false;
-        if (coding_outline_file(
+        bool          from_lsp = false;
+        if (coding_lsp_document_symbols_if_active(
+                ctx->workspace_root, resolved, max_symbols, ctx->cancel_token,
+                &syms, &total_lines, &truncated) == 0) {
+            from_lsp = true;
+        } else if (coding_outline_file(
                 resolved, max_symbols, &syms, &total_lines, &truncated, err_buf, sizeof(err_buf)) !=
             0) {
             csilk_json_add_string(entry, "path", make_relative_display(ctx->workspace_root, resolved));
@@ -873,6 +879,9 @@ coding_tool_exec_file_outline(const ai_tool_t* tool, const ai_tool_context_t* ct
             continue;
         }
         csilk_json_add_string(entry, "path", make_relative_display(ctx->workspace_root, resolved));
+        if (from_lsp) {
+            csilk_json_add_string(entry, "source", "lsp");
+        }
         csilk_json_add_number(entry, "total_lines", (double)total_lines);
         csilk_json_add_bool(entry, "truncated", truncated);
         csilk_json_add_array(entry, "symbols", syms);

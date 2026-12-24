@@ -116,6 +116,13 @@ size_t coding_sandbox_build_bwrap_argv(const coding_sandbox_launch_plan_t* plan,
                                        const char**                        argv,
                                        size_t                              argv_cap);
 
+size_t coding_sandbox_build_bwrap_exec_argv(const coding_sandbox_launch_plan_t* plan,
+                                            bool                                die_with_parent,
+                                            const char* const*                  cmd_argv,
+                                            size_t                              cmd_argc,
+                                            const char**                        argv,
+                                            size_t                              argv_cap);
+
 /**
  * @brief Returns true if Linux Landlock LSM is supported by the running kernel.
  */
