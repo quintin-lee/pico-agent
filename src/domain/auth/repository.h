@@ -191,7 +191,7 @@ int mf_auth_repo_totp_consume_step(
  */
 int mf_auth_repo_totp_clear_user_steps(csilk_db_pool_t* pool, int64_t user_id);
 
-/* ── Cross-device login tickets and device sessions (V019) ───────────────── */
+/* ── Cross-device login tickets and device sessions (auth_device_tickets) ─── */
 
 /**
  * @brief Create a one-time device login ticket

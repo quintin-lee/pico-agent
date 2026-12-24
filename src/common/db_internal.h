@@ -170,54 +170,5 @@ diagnose_migration_failure(csilk_db_pool_t*          pool,
     fflush(stderr);
 }
 
-typedef struct {
-    const char* dialect;
-    int         version;
-    const char* legacy_checksum;
-    const char* canonical_checksum;
-} migration_checksum_alias_t;
-
-static const migration_checksum_alias_t k_known_migration_checksum_aliases[] = {
-    {
-     .dialect = "postgres",
-     .version = 26,
-     .legacy_checksum = "c2985d211f8714443548f60161f69a4a305c6504544db2d907a18e5a76b01253",
-     .canonical_checksum = "9a01c6efeea743bb4f028884a3046b9092c360b3d3cf29086a902f0e8ed746f6",
-     },
-    {
-     .dialect = "postgres",
-     .version = 34,
-     .legacy_checksum = "7b378125554f722555f1339caae81384ce4790939049a1a0d8af1f33ba7d79cb",
-     .canonical_checksum = "46c4b23533fec31c885fca6fb0f2973a9598748a07efc68d35fdefce99503595",
-     },
-};
-
-static bool
-migration_table_exists(csilk_db_pool_t* pool, const char* actual_driver)
-{
-    const char* sql = (actual_driver && strcmp(actual_driver, "postgres") == 0)
-                          ? "SELECT 1 FROM information_schema.tables "
-                            "WHERE table_schema = current_schema() AND table_name = ?;"
-                          : "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?;";
-
-    csilk_stmt_t* stmt = NULL;
-    if (csilk_stmt_prepare(pool, sql, &stmt) != 0 || !stmt) {
-        return false;
-    }
-    if (csilk_stmt_bind_text(stmt, 1, "schema_migrations") != 0) {
-        csilk_stmt_close(stmt);
-        return false;
-    }
-
-    csilk_json_t* res = csilk_stmt_query_json(stmt);
-    csilk_stmt_close(stmt);
-
-    bool exists = false;
-    if (res) {
-        if (csilk_json_is_array(res) && csilk_json_array_size(res) > 0) {
-            exists = true;
-        }
-        csilk_json_free(res);
-    }
-    return exists;
-}
+int db_try_rebase_legacy_sqlite_baseline(csilk_db_pool_t*          pool,
+                                         csilk_migration_engine_t* engine);

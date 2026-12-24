@@ -34,10 +34,12 @@
 int db_init(csilk_db_pool_t** out_pool);
 
 /**
- * @brief Execute full and incremental SQL data migrations against the current connection pool
+ * @brief Execute SQLite schema migrations against the current connection pool
  *
- * Automatically detects the database type (SQLite or PostgreSQL), reads the corresponding migration scripts (migration.sql / migration_postgres.sql),
- * and idempotently executes schema initialization, column additions (ALTER TABLE), FK rewrites and base data backfill.
+ * Detects the database driver, resolves `sql/migrations/<dialect>/` and applies the
+ * pending scripts through the csilk versioned migration engine. The SQLite chain is a
+ * single idempotent baseline (`V001__baseline.sql`); every statement is IF NOT EXISTS,
+ * so re-running it on an already-migrated database is a no-op.
  *
  * @param[in] pool database connection pool pointer, must not be NULL
  *
@@ -51,20 +53,11 @@ int db_run_migrations(csilk_db_pool_t* pool);
 
 /**
  * @brief Self-heal schema_migrations.checksum: correct drifted records with the canonical checksum from the csilk migration engine.
- *        Called by db-wait.sh before app startup to avoid a psql dependency; fails fast if a recorded migration file is missing on disk.
+ *        Fails fast if a recorded migration has no matching file on disk (possible tamper or a database created from a
+ *        different migration chain).
  * @return 0 on success (including skip for brand-new DB); -1 on failure
  */
 int db_heal_migration_checksums(csilk_db_pool_t* pool);
-
-/**
- * @brief Converge known equivalent historical migration checksums (e.g. the 4a2880af temporarily rewritten PG V026/V034)
- *        to canonical checksums exactly, without affecting any other tamper detection.
- *
- * @param[in] pool    database connection pool pointer
- * @param[in] dialect target dialect name (NULL uses the pool's driver name; non-NULL is for unit tests only)
- * @return int number of rows converged (>= 0), or -1 on invalid parameters or execution error
- */
-int db_reconcile_known_migration_checksums(csilk_db_pool_t* pool, const char* dialect);
 
 /**
  * @brief Execute a SQLite WAL log checkpoint and truncate flush (PRAGMA wal_checkpoint(TRUNCATE))

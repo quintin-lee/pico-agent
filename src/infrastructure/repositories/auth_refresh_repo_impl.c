@@ -192,7 +192,7 @@ mf_auth_repo_revoke_all_refresh_tokens(csilk_db_pool_t* pool, int64_t user_id, i
     return 0;
 }
 
-/* ── Cross-device login tickets and device sessions (V019) ───────────────── */
+/* ── Cross-device login tickets and device sessions (auth_device_tickets) ─── */
 
 int
 mf_auth_repo_create_device_ticket(csilk_db_pool_t* pool,

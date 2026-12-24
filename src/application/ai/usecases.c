@@ -254,9 +254,9 @@ ai_usecase_sessions_delete(csilk_db_pool_t* pool, int64_t user_id, int64_t id, a
     }
     csilk_json_free(exist);
 
-    /* Application-level cascade cleanup of associated traces: old databases have no ON DELETE action on the
-     * ai_traces.session_id FK (SQLite cannot ALTER constraints; with PRAGMA foreign_keys=ON deleting a session directly
-     * fails the FK check); new PG databases / replayed V018 already have ON DELETE CASCADE, making this DELETE idempotent.
+    /* Application-level cascade cleanup of associated traces: the ai_traces.session_id FK declares no ON DELETE
+     * action in the V001 baseline, so with PRAGMA foreign_keys=ON the session DELETE would fail the FK check unless
+     * child traces are removed first.
      * The child rows must be deleted before the session, with both steps in the same transaction to avoid a half-cleaned state. */
     db_tx_scope_t scope = {0};
     if (db_tx_scope_begin(p, "ai_session_delete", &scope) != 0) {

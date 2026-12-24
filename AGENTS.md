@@ -15,14 +15,14 @@ Single-binary C23 backend (`serve` / `cli` / `exec` / `app-server` / `runner` / 
 - `src/common/`: common infrastructure modules, DB/JWT/SSE/HTTP security and crypto helpers.
 - `web/src/`: frontend code shared by Web and Tauri (`web/dist/` is used directly as the desktop `frontendDist`).
 - `desktop/src-tauri/`: Tauri shell, system capabilities and `app-server` sidecar bridge.
-- `sql/migrations/sqlite/`: sequential SQLite migration scripts (currently up to `V020`).
+- `sql/migrations/sqlite/`: SQLite migration scripts; the historical `V001..V020` chain is consolidated into the single idempotent baseline `V001__baseline.sql` (next script is `V002__*.sql`).
 
 ## 2. Hard security and architecture constraints
 
 - **Remote / local security boundary**: the default remote HTTP chat API (`serve`) **must not** expose host coding tools; they may only be enabled in explicit local modes (`cli`, `exec`, `resume`, `fork`, `review`, `mcp-server`, `app-server`, `runner`).
 - **No downgrading sandbox or trust**: never bypass or weaken `bwrap`/Landlock isolation, `.git`/worktree write protection, `.pico-agent`/`.codex`/`.agents` read-only mounts, ExecPolicy rule validation, or untrusted workspace restrictions.
 - **Secrets and sensitive files**: never write or commit real secrets, `.env`, `data/*.db`, or plaintext `api_key` in `config/ai.json` (use `${ENV_VAR}` or `AI_API_KEY`); keep `auth.json` at mode `0600`; `serve` must reject empty/weak `JWT_SECRET`.
-- **Migrations are append-only**: never modify existing `sql/migrations/sqlite/V001..V020` files; schema changes must add the next versioned migration (`V021__*.sql` onwards).
+- **Migrations are append-only**: never modify existing `sql/migrations/sqlite/` scripts (including the consolidated `V001__baseline.sql`); schema changes must add the next versioned migration (`V002__*.sql` onwards). Databases carrying a pre-consolidation `V001..V020` ledger are automatically converged onto `V001__baseline.sql` on startup (with `./scripts/rebase_sqlite_baseline.sh` available for offline rebase with a timestamped backup).
 - **Module cohesion and private boundaries**: avoid piling new logic into large files; follow the existing split conventions and isolate internal symbols with `*_internal.h` / `*_priv.h` / `*_shared.h`.
 
 ## 3. Coding and change conventions

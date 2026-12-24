@@ -20,7 +20,7 @@ A single `pico-agent` binary supports four runtime forms:
 | Language & Build | C23 (`-std=c23`), CMake ≥ 3.16, Release default, `-Wall -Wextra -Wpedantic`, `-fstack-protector-strong -D_FORTIFY_SOURCE=2` |
 | Core Frameworks | `csilk` (HTTP / app / middleware / database / runtime), `csilk-ai` (AI runtime & skills), `cmodel` (model client) |
 | System Libraries | `libcurl`, `OpenSSL`, `libuv`, `nghttp2`, `llhttp`, `libyaml`, `sqlite3` |
-| Database & Vectors | SQLite (WAL mode) with automatic migrations (`V001`–`V020`); optional Qdrant vector store for memory retrieval |
+| Database & Vectors | SQLite (WAL mode) with automatic migrations (single consolidated `V001__baseline.sql`); optional Qdrant vector store for memory retrieval |
 | Transport Protocols | HTTP REST, SSE streaming (`/api/ai/chat`), JSON-RPC 2.0 (`app-server`, `mcp-server`, `POST /mcp`) |
 | Frontend & Desktop | React 19 + TypeScript + Vite (`web/`), Tauri v2 (`desktop/src-tauri/`) |
 | Sandbox & Policy | `bwrap` isolation (auto-degraded when unavailable), `.git` / worktree protection, chained ExecPolicy, workspace trust gating |
@@ -40,8 +40,8 @@ pico-agent/
 ├── web/                   # React 19 + TypeScript + Vite SPA
 ├── desktop/src-tauri/     # Tauri v2 desktop shell (shares web/dist)
 ├── config/                # ai.json and ai_tool_routing.sample.json
-├── sql/migrations/sqlite/ # SQLite migrations V001–V020
-├── scripts/               # build.sh, run.sh, build-desktop.sh
+├── sql/migrations/sqlite/ # SQLite migrations (consolidated V001__baseline.sql)
+├── scripts/               # build.sh, run.sh, build-desktop.sh, rebase_sqlite_baseline.sh
 └── tests/                 # Common helpers, unit, PTY, CLI, app-server, runner, and E2E verification suites
 ```
 
@@ -338,12 +338,19 @@ When enabled, the main Coding Agent (`cli`, `exec`, `review`, `tui`, `app-server
 
 ### Database Migrations
 
-On startup, `serve` automatically applies SQLite migrations under `sql/migrations/sqlite/` (`V001`–`V020`):
+On startup, `serve` automatically applies SQLite migrations under `sql/migrations/sqlite/`. The historical
+`V001`–`V020` chain is consolidated into a single idempotent baseline, `V001__baseline.sql` (every statement is
+`IF NOT EXISTS`, so re-running it on an already-migrated database is a no-op). It creates:
 
-- **Auth & Sessions:** `V001` (initial auth), `V011` (user management), `V016` (refresh tokens), `V017` (OAuth state & TOTP), `V018` (runtime instances), `V019` (device tickets)
-- **AI Chat, Tools & Traces:** `V002` (AI core), `V003` (session summaries), `V004` (thinking process), `V005` (tool calls), `V006` (trace cascade), `V007` (consumed nonces)
-- **MCP, Skills & Tasks:** `V008` (MCP servers), `V009` (AI skills), `V010` (async tasks)
-- **User Memories & Lifecycle:** `V012` (user memories), `V013` (lifecycle), `V014` (references), `V015` (decay & merge), `V020` (remove legacy financial schema / `ledger_id`)
+- **Auth & Sessions:** `users`, `user_refresh_tokens`, `oauth_auth_states`, `totp_used_steps`, `auth_device_tickets`, `runtime_instances`
+- **AI Chat, Tools & Traces:** `ai_sessions`, `ai_messages`, `ai_session_summaries`, `ai_traces`, `ai_settings`, `ai_consumed_nonces`
+- **MCP, Skills & Tasks:** `mcp_server`, `mcp_server_tool`, `ai_skills`, `async_tasks`
+- **User Memories:** `ai_user_memories`, `ai_memory_sync_outbox`
+
+Schema changes are append-only: add the next versioned script (`V002__*.sql` onwards) rather than editing the
+baseline. Databases created from the pre-consolidation chain (`V001..V020` ledger) are automatically converged onto
+`V001__baseline.sql` inside a single transaction on startup; `./scripts/rebase_sqlite_baseline.sh` is also available
+for offline rebase with a timestamped backup.
 
 ---
 
