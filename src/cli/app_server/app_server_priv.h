@@ -2,6 +2,7 @@
 
 #include "cli/app_server/app_server.h"
 #include "cli/config/coding_config.h"
+#include "cli/config/coding_config_runtime.h"
 #include "cli/session/coding_session.h"
 #include "services/ai/coding/subagent/coding_subagent.h"
 #include "services/ai/coding/context/coding_types.h"
@@ -105,9 +106,17 @@ typedef struct {
     char          workspace_root[PATH_MAX];
     char          extra_writable_dirs[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX];
     size_t        extra_writable_dir_count;
-    ai_sandbox_mode_t    sandbox;
-    ai_approval_policy_t approval;
-    char*         accumulated;
+    ai_sandbox_mode_t      sandbox;
+    ai_approval_policy_t   approval;
+    pico_task_limits_cfg_t task_limits;
+    int                    max_turns;
+    int                    context_window;
+    int                    auto_compact_pct;
+    bool                   subagents_enabled;
+    bool                   memories_enabled;
+    char                   subagent_auto_mode[16];
+    char                   fallback_model[128];
+    char*                  accumulated;
     size_t        acc_len;
     size_t        acc_cap;
 } app_srv_turn_job_t;

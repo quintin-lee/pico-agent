@@ -102,7 +102,11 @@ export function WorkbenchTimeline({
       )}
 
       {messages.map((m) =>
-        m.role === 'compact' ? (
+        m.role === 'system' ? (
+          <div key={m.key} className="wb-msg-system">
+            <span>{m.content}</span>
+          </div>
+        ) : m.role === 'compact' ? (
           <div key={m.key} className="wb-msg-compact">
             <div className="wb-compact-divider">
               <span>

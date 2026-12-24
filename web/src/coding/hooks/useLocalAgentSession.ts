@@ -225,6 +225,38 @@ export function useLocalAgentSession(onToast: ToastFn) {
         return;
       }
 
+      if (ev.method === 'turn/segment') {
+        const seg = Number(p.segment || 0);
+        const maxSegs = Number(p.max_segments || 0);
+        const text = `Segment ${seg}/${maxSegs} completed — continuing...`;
+        const sysMsg: WorkbenchMsg = {
+          key: nextKey('seg'),
+          role: 'system',
+          content: text,
+          thinking: '',
+          tools: [],
+        };
+        if (key) {
+          const nextAsstKey = nextKey('asst');
+          activeAsstKeyRef.current = nextAsstKey;
+          setMessages((prev) => [
+            ...prev.map((m) => (m.key === key ? { ...m, streaming: false } : m)),
+            sysMsg,
+            {
+              key: nextAsstKey,
+              role: 'assistant',
+              content: '',
+              thinking: '',
+              tools: [],
+              streaming: true,
+            },
+          ]);
+        } else {
+          setMessages((prev) => [...prev, sysMsg]);
+        }
+        return;
+      }
+
       if (!key) return;
       const updateAsst = (fn: (m: WorkbenchMsg) => WorkbenchMsg) => {
         setMessages((prev) => prev.map((m) => (m.key === key ? fn(m) : m)));
@@ -303,6 +335,12 @@ export function useLocalAgentSession(onToast: ToastFn) {
         setRunning(false);
         setPendingApproval(null);
         setPendingInput(null);
+        const _segmentsUsed = typeof p.segments_used === 'number' ? p.segments_used : undefined;
+        const _maxSegments = typeof p.max_segments === 'number' ? p.max_segments : undefined;
+        const _budgetReason = typeof p.budget_reason === 'string' ? p.budget_reason : undefined;
+        void _segmentsUsed;
+        void _maxSegments;
+        void _budgetReason;
         setContextStats({
           context_window: typeof p.context_window === 'number' ? p.context_window : undefined,
           context_tokens: typeof p.context_tokens === 'number' ? p.context_tokens : undefined,

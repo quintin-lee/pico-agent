@@ -156,6 +156,11 @@ app_srv_handle_config_read(app_server_t* srv, const csilk_json_t* id_node, const
     csilk_json_add_string(res, "model_verbosity", cfg_copy.model_verbosity[0] ? cfg_copy.model_verbosity : "default");
     csilk_json_add_string(res, "history_persistence", cfg_copy.history_disabled ? "none" : "save-all");
     csilk_json_add_bool(res, "tui_mouse_scroll", cfg_copy.tui_mouse_scroll);
+    csilk_json_add_bool(res, "auto_continue", cfg_copy.auto_continue);
+    csilk_json_add_int(res, "max_segments", cfg_copy.max_segments > 0 ? cfg_copy.max_segments : AI_CODING_DEFAULT_MAX_SEGMENTS);
+    csilk_json_add_int(res, "task_timeout_sec", cfg_copy.task_timeout_sec > 0 ? cfg_copy.task_timeout_sec : 0);
+    csilk_json_add_int(res, "task_token_budget", cfg_copy.task_token_budget > 0 ? cfg_copy.task_token_budget : 0);
+    csilk_json_add_number(res, "task_cost_budget_usd", cfg_copy.task_cost_budget_usd > 0.0 ? cfg_copy.task_cost_budget_usd : 0.0);
     csilk_json_add_string(res,
                           "subagent_auto_mode",
                           cfg_copy.has_subagent_auto_mode ? cfg_copy.subagent_auto_mode : "auto");
@@ -174,6 +179,11 @@ app_srv_handle_config_read(app_server_t* srv, const csilk_json_t* id_node, const
     csilk_json_add_string(v2_cfg, "personality", cfg_copy.personality[0] ? cfg_copy.personality : "pragmatic");
     csilk_json_add_string(v2_cfg, "profile", prof_copy[0] ? prof_copy : cfg_copy.profile);
     csilk_json_add_int(v2_cfg, "max_turns", cfg_copy.max_turns > 0 ? cfg_copy.max_turns : AI_CODING_DEFAULT_MAX_TURNS);
+    csilk_json_add_bool(v2_cfg, "auto_continue", cfg_copy.auto_continue);
+    csilk_json_add_int(v2_cfg, "max_segments", cfg_copy.max_segments > 0 ? cfg_copy.max_segments : AI_CODING_DEFAULT_MAX_SEGMENTS);
+    csilk_json_add_int(v2_cfg, "task_timeout_sec", cfg_copy.task_timeout_sec > 0 ? cfg_copy.task_timeout_sec : 0);
+    csilk_json_add_int(v2_cfg, "task_token_budget", cfg_copy.task_token_budget > 0 ? cfg_copy.task_token_budget : 0);
+    csilk_json_add_number(v2_cfg, "task_cost_budget_usd", cfg_copy.task_cost_budget_usd > 0.0 ? cfg_copy.task_cost_budget_usd : 0.0);
     csilk_json_add_bool(v2_cfg, "web_search", srv->enable_web_search);
     csilk_json_add_bool(v2_cfg, "tui_mouse_scroll", cfg_copy.tui_mouse_scroll);
     csilk_json_add_bool(v2_cfg, "tui_alt_screen", cfg_copy.has_tui_alt_screen ? cfg_copy.tui_alt_screen : true);
@@ -255,6 +265,45 @@ app_srv_handle_config_requirements_read(app_server_t* srv, const csilk_json_t* i
     app_srv_send_result_with_id(srv, id_node, res);
 }
 
+static bool
+validate_auto_continue_dotted_edit(const char* key_path, const csilk_json_t* val, char* err_buf, size_t err_cap)
+{
+    if (!key_path || !val) {
+        return true;
+    }
+    const char* leaf = key_path;
+    if (strncmp(key_path, "profiles.", 9) == 0) {
+        const char* dot = strchr(key_path + 9, '.');
+        if (!dot || strchr(dot + 1, '.') != NULL) {
+            return true;
+        }
+        leaf = dot + 1;
+    } else if (strchr(key_path, '.') != NULL) {
+        return true;
+    }
+    if (strcmp(leaf, "auto_continue") == 0 && !pico_cfg_validate_auto_continue_json(val)) {
+        snprintf(err_buf, err_cap, "auto_continue: expected boolean");
+        return false;
+    }
+    if (strcmp(leaf, "max_segments") == 0 && !pico_cfg_validate_max_segments_json(val)) {
+        snprintf(err_buf, err_cap, "max_segments: expected integer 1..100");
+        return false;
+    }
+    if (strcmp(leaf, "task_timeout_sec") == 0 && !pico_cfg_validate_task_timeout_sec_json(val)) {
+        snprintf(err_buf, err_cap, "task_timeout_sec: expected integer 0..604800");
+        return false;
+    }
+    if (strcmp(leaf, "task_token_budget") == 0 && !pico_cfg_validate_task_token_budget_json(val)) {
+        snprintf(err_buf, err_cap, "task_token_budget: expected non-negative integer");
+        return false;
+    }
+    if (strcmp(leaf, "task_cost_budget_usd") == 0 && !pico_cfg_validate_task_cost_budget_usd_json(val)) {
+        snprintf(err_buf, err_cap, "task_cost_budget_usd: expected finite number >= 0");
+        return false;
+    }
+    return true;
+}
+
 void
 app_srv_handle_config_value_write(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
 {
@@ -264,6 +313,11 @@ app_srv_handle_config_value_write(app_server_t* srv, const csilk_json_t* id_node
     const char*         exp_ver = params ? csilk_json_get_string(params, "expectedVersion") : NULL;
     if (!key_path || !key_path[0] || !val) {
         app_srv_send_error_with_id(srv, id_node, -32602, "keyPath and value are required");
+        return;
+    }
+    char verr[128] = {0};
+    if (!validate_auto_continue_dotted_edit(key_path, val, verr, sizeof(verr))) {
+        app_srv_send_error_with_id(srv, id_node, -32602, verr);
         return;
     }
     char target[PATH_MAX];
@@ -335,9 +389,12 @@ app_srv_handle_config_batch_write(app_server_t* srv, const csilk_json_t* id_node
         const csilk_json_t* ed = csilk_json_array_get(edits, i);
         const char*         kp = ed ? csilk_json_get_string(ed, "keyPath") : NULL;
         const csilk_json_t* val = ed ? csilk_json_get(ed, "value") : NULL;
-        if (!kp || !kp[0] || !val || !pico_asrv_cfg_apply_dotted_edit(doc, kp, val)) {
+        char                verr[128] = {0};
+        if (!kp || !kp[0] || !val ||
+            !validate_auto_continue_dotted_edit(kp, val, verr, sizeof(verr)) ||
+            !pico_asrv_cfg_apply_dotted_edit(doc, kp, val)) {
             csilk_json_free(doc);
-            app_srv_send_error_with_id(srv, id_node, -32602, "invalid edit in batchWrite");
+            app_srv_send_error_with_id(srv, id_node, -32602, verr[0] ? verr : "invalid edit in batchWrite");
             return;
         }
     }

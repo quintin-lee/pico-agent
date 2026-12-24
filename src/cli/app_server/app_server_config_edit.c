@@ -212,7 +212,53 @@ app_srv_handle_config_update(app_server_t* srv, const csilk_json_t* id_node, con
             free(reqs);
         }
     }
+    {
+        const csilk_json_t* v;
+        if ((v = csilk_json_get(params, "auto_continue")) != NULL &&
+            !pico_cfg_validate_auto_continue_json(v)) {
+            app_srv_send_error_with_id(srv, id_node, -32602, "auto_continue: expected boolean");
+            return;
+        }
+        if ((v = csilk_json_get(params, "max_segments")) != NULL &&
+            !pico_cfg_validate_max_segments_json(v)) {
+            app_srv_send_error_with_id(srv, id_node, -32602, "max_segments: expected integer 1..100");
+            return;
+        }
+        if ((v = csilk_json_get(params, "task_timeout_sec")) != NULL &&
+            !pico_cfg_validate_task_timeout_sec_json(v)) {
+            app_srv_send_error_with_id(srv, id_node, -32602, "task_timeout_sec: expected integer 0..604800");
+            return;
+        }
+        if ((v = csilk_json_get(params, "task_token_budget")) != NULL &&
+            !pico_cfg_validate_task_token_budget_json(v)) {
+            app_srv_send_error_with_id(srv, id_node, -32602, "task_token_budget: expected non-negative integer");
+            return;
+        }
+        if ((v = csilk_json_get(params, "task_cost_budget_usd")) != NULL &&
+            !pico_cfg_validate_task_cost_budget_usd_json(v)) {
+            app_srv_send_error_with_id(srv, id_node, -32602, "task_cost_budget_usd: expected finite number >= 0");
+            return;
+        }
+    }
     pthread_mutex_lock(&srv->state_lock);
+    {
+        const csilk_json_t* v;
+        if ((v = csilk_json_get(params, "auto_continue")) != NULL) {
+            srv->coding_cfg.auto_continue = csilk_json_bool_value(v);
+        }
+        if ((v = csilk_json_get(params, "max_segments")) != NULL) {
+            srv->coding_cfg.max_segments = (int)csilk_json_number_value(v);
+        }
+        if ((v = csilk_json_get(params, "task_timeout_sec")) != NULL) {
+            srv->coding_cfg.task_timeout_sec = (int)csilk_json_number_value(v);
+        }
+        if ((v = csilk_json_get(params, "task_token_budget")) != NULL) {
+            srv->coding_cfg.task_token_budget = (int)csilk_json_number_value(v);
+        }
+        if ((v = csilk_json_get(params, "task_cost_budget_usd")) != NULL) {
+            srv->coding_cfg.task_cost_budget_usd = csilk_json_number_value(v);
+        }
+    }
     const char* s = csilk_json_get_string(params, "sandbox_mode");
     if (s && s[0]) {
         srv->sandbox = ai_sandbox_mode_from_string(s);

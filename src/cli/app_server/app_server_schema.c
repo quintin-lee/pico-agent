@@ -312,6 +312,8 @@ app_srv_run_generate_ts(int argc, char** argv)
         "export interface ThreadReadParams { threadId?: string | null; includeTurns?: boolean; }\n",
         "export interface ThreadNameSetParams { threadId?: string | null; name: string; }\n",
         "export interface AccountReadResponse { account: { authenticated: boolean; authMode: string; provider: string; model: string }; requiresOpenaiAuth: boolean; }\n",
+        "export interface TurnSegmentNotification { session_id: string; segment: number; max_segments: number; next_segment: number; segment_iterations: number; iterations: number; total_tokens: number; elapsed_ms: number; }\n",
+        "export interface TurnDoneNotification { session_id: string; finish_reason: string; iterations: number; tool_calls: number; total_tokens: number; prompt_tokens: number; completion_tokens: number; cached_tokens: number; reasoning_tokens: number; cost_usd: number; response_id?: string; last_prompt_tokens: number; context_tokens: number; context_window: number; context_pct: number; elapsed_ms: number; segments_used: number; max_segments: number; budget_reason: string; }\n",
         NULL,
     };
 

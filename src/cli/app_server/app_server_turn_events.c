@@ -343,6 +343,28 @@ srv_on_error(const ai_runtime_status_t* status, void* udata)
 }
 
 static void
+srv_on_segment(int                       segment_completed,
+               int                       max_segments,
+               int                       segment_iterations,
+               int                       total_iterations,
+               const ai_runtime_stats_t* stats,
+               void*                     udata)
+{
+    app_srv_turn_job_t* job = (app_srv_turn_job_t*)udata;
+    app_server_t*       srv = job->srv;
+    csilk_json_t*       p = csilk_json_object();
+    csilk_json_add_string(p, "session_id", job->session_id);
+    csilk_json_add_int(p, "segment", segment_completed);
+    csilk_json_add_int(p, "max_segments", max_segments);
+    csilk_json_add_int(p, "next_segment", segment_completed + 1);
+    csilk_json_add_int(p, "segment_iterations", segment_iterations);
+    csilk_json_add_int(p, "iterations", total_iterations);
+    csilk_json_add_number(p, "total_tokens", stats ? (double)stats->total_tokens : 0);
+    csilk_json_add_number(p, "elapsed_ms", stats ? (double)stats->elapsed_ms : 0);
+    app_srv_send_notification(srv, "turn/segment", p);
+}
+
+static void
 srv_on_done(const ai_runtime_stats_t* stats, void* udata)
 {
     app_srv_turn_job_t*   job = (app_srv_turn_job_t*)udata;
@@ -385,6 +407,9 @@ srv_on_done(const ai_runtime_stats_t* stats, void* udata)
     csilk_json_add_int(p, "context_window", ctx_win);
     csilk_json_add_int(p, "context_pct", ctx_pct);
     csilk_json_add_number(p, "elapsed_ms", stats ? (double)stats->elapsed_ms : 0);
+    csilk_json_add_int(p, "segments_used", stats ? stats->segments_used : 0);
+    csilk_json_add_int(p, "max_segments", pico_coding_task_effective_max_segments(&job->task_limits));
+    csilk_json_add_string(p, "budget_reason", stats ? stats->budget_reason : "");
     app_srv_send_notification(srv, "turn/done", p);
 }
 
@@ -409,5 +434,6 @@ app_srv_fill_turn_callbacks(ai_runtime_callbacks_t* out_cbs)
         .on_user_input_request = srv_on_user_input_request,
         .on_steer_poll = srv_on_steer_poll,
         .on_compact = srv_on_compact,
+        .on_segment = srv_on_segment,
     };
 }

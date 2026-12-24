@@ -49,16 +49,12 @@ turn_worker_thread(void* arg)
     rctx.enable_coding_tools = true;
     rctx.enable_web_search = job->enable_web_search;
     pthread_mutex_lock(&srv->state_lock);
-    bool sa_on =
-        !srv->coding_cfg.has_subagents_enabled || srv->coding_cfg.subagents_enabled;
+    bool sa_on = job->subagents_enabled;
     char sa_auto_copy[16];
-    snprintf(sa_auto_copy,
-             sizeof(sa_auto_copy),
-             "%s",
-             srv->coding_cfg.has_subagent_auto_mode ? srv->coding_cfg.subagent_auto_mode : "auto");
-    int    cfg_cw = srv->coding_cfg.context_window;
-    int    cfg_ac_pct = srv->coding_cfg.auto_compact_pct;
-    int    cfg_max_turns = srv->coding_cfg.max_turns;
+    snprintf(sa_auto_copy, sizeof(sa_auto_copy), "%s", job->subagent_auto_mode[0] ? job->subagent_auto_mode : "auto");
+    int    cfg_cw = job->context_window;
+    int    cfg_ac_pct = job->auto_compact_pct;
+    int    cfg_max_turns = job->max_turns;
     int    last_pt = srv->last_prompt_tokens;
     char   plan_copy[4096];
     char   touched_copy[2048];
@@ -67,7 +63,7 @@ turn_worker_thread(void* arg)
     csilk_json_t* pre_hcopy = NULL;
     int ac_th = coding_compact_resolve_threshold_pct(cfg_ac_pct);
     int eff_cw = coding_compact_resolve_context_window_for_model(
-        cfg_cw, job->model[0] ? job->model : srv->coding_cfg.model);
+        cfg_cw, job->model[0] ? job->model : job->fallback_model);
     if (ac_th > 0 && srv->history && csilk_json_array_size(srv->history) > 4) {
         size_t est_tok = coding_compact_estimate_history_tokens(srv->history);
         size_t eff_tok = coding_compact_effective_context_tokens(est_tok, last_pt);
@@ -124,10 +120,7 @@ turn_worker_thread(void* arg)
                  sizeof(rctx.disallowed_tools),
                  "delegate_task,spawn_agent,send_to_agent,send_input,wait_agent,wait,list_agents,close_agent,resume_agent,spawn_agents_on_csv");
     }
-    bool mem_on = true;
-    pthread_mutex_lock(&srv->state_lock);
-    mem_on = srv->coding_cfg.has_memories_enabled ? srv->coding_cfg.memories_enabled : true;
-    pthread_mutex_unlock(&srv->state_lock);
+    bool mem_on = job->memories_enabled;
     if (!mem_on) {
         size_t dl = strlen(rctx.disallowed_tools);
         snprintf(rctx.disallowed_tools + dl,
@@ -149,9 +142,7 @@ turn_worker_thread(void* arg)
     rctx.sandbox_mode = job->sandbox;
     rctx.approval_policy = job->approval;
     rctx.approval_cache = &srv->approval_cache;
-    rctx.limits.max_iterations = cfg_max_turns > 0 ? cfg_max_turns : AI_CODING_DEFAULT_MAX_TURNS;
-    rctx.limits.token_budget = 0;
-    rctx.limits.tool_budget = rctx.limits.max_iterations * 6 > 120 ? rctx.limits.max_iterations * 6 : 120;
+    pico_coding_config_apply_task_limits(&rctx, cfg_max_turns, &job->task_limits);
     rctx.cancel_token = &srv->turn_cancel;
     if (job->provider[0]) {
         snprintf(rctx.provider_id, sizeof(rctx.provider_id), "%s", job->provider);
@@ -514,6 +505,17 @@ app_srv_handle_turn_start(app_server_t* srv, const csilk_json_t* id_node, const 
         }
     }
     job->approval = srv->approval;
+    job->task_limits = pico_coding_config_extract_task_limits(&srv->coding_cfg);
+    job->max_turns = srv->coding_cfg.max_turns;
+    job->context_window = srv->coding_cfg.context_window;
+    job->auto_compact_pct = srv->coding_cfg.auto_compact_pct;
+    job->subagents_enabled = !srv->coding_cfg.has_subagents_enabled || srv->coding_cfg.subagents_enabled;
+    job->memories_enabled = srv->coding_cfg.has_memories_enabled ? srv->coding_cfg.memories_enabled : true;
+    snprintf(job->subagent_auto_mode,
+             sizeof(job->subagent_auto_mode),
+             "%s",
+             srv->coding_cfg.has_subagent_auto_mode ? srv->coding_cfg.subagent_auto_mode : "auto");
+    snprintf(job->fallback_model, sizeof(job->fallback_model), "%s", srv->coding_cfg.model);
 
     srv->turn_cancel = false;
     srv->turn_running = true;

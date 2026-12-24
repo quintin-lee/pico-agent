@@ -347,3 +347,16 @@
   padding: 6px 10px;
   font-size: 12px;
 }
+
+.wb-msg-system {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 8px 0;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  color: var(--muted, #888);
+  border-top: 1px dashed var(--border);
+  border-bottom: 1px dashed var(--border);
+}

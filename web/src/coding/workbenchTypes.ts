@@ -13,7 +13,7 @@ export interface CodingToolItem {
 
 export interface WorkbenchMsg {
   key: string;
-  role: 'user' | 'assistant' | 'compact';
+  role: 'user' | 'assistant' | 'compact' | 'system';
   content: string;
   thinking: string;
   tools: CodingToolItem[];
