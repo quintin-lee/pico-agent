@@ -78,37 +78,8 @@ jwt_middleware_invalidate_user(int64_t user_id)
     tv_cache_invalidate(user_id);
 }
 
-static bool
-is_im_bind_auth_path(const char* path)
-{
-    if (!path) {
-        return false;
-    }
-    size_t plen = strlen(path);
-    /* Strictly match a single-segment platform identifier: /api/im/<platform>/bind-auth (forbid '..' or multiple '/') */
-    if (plen <= 18 || strncmp(path, "/api/im/", 8) != 0 ||
-        strncmp(path + plen - 10, "/bind-auth", 10) != 0) {
-        return false;
-    }
-    size_t seg_len = plen - 18;
-    if (seg_len == 0 || seg_len > 32) {
-        return false;
-    }
-    for (size_t i = 0; i < seg_len; i++) {
-        unsigned char ch = (unsigned char)path[8 + i];
-        bool          ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                  (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
-        if (!ok) {
-            return false;
-        }
-    }
-    return true;
-}
-
 static const char* s_jwt_exclude_paths[] = {"/api/auth/login",
                                             "/api/auth/register",
-                                            "/api/system/status",
-                                            "/api/system/setup",
                                             "/api/auth/public-key",
                                             "/api/auth/2fa/verify-login",
                                             "/api/auth/oauth/providers",
@@ -134,22 +105,6 @@ jwt_authenticate_ctx(csilk_ctx_t* c, int64_t* out_user_id)
                 }
                 return true;
             }
-        }
-        /* P2-A: IM self-service binding endpoint /api/im/{platform}/bind-auth has no JWT (IM user is not
-         * logged in), protected by rate limiting + takeover prevention. Strictly validate single-segment platform
-         * character set to prevent path traversal. */
-        if (is_im_bind_auth_path(path)) {
-            if (out_user_id) {
-                *out_user_id = 0;
-            }
-            return true;
-        }
-        /* Internal gateway routes /api/gateway/ are verified by gateway_auth_check() for X-Gateway-Token in each handler */
-        if (strncmp(path, "/api/gateway/", 13) == 0 && strstr(path, "..") == NULL) {
-            if (out_user_id) {
-                *out_user_id = 0;
-            }
-            return true;
         }
     }
 

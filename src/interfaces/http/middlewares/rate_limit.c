@@ -178,32 +178,6 @@ monotonic_now_sec(void)
     return (int64_t)ts.tv_sec;
 }
 
-static bool
-is_im_bind_auth_path(const char* path)
-{
-    if (!path) {
-        return false;
-    }
-    size_t plen = strlen(path);
-    if (plen <= 18 || strncmp(path, "/api/im/", 8) != 0 ||
-        strncmp(path + plen - 10, "/bind-auth", 10) != 0) {
-        return false;
-    }
-    size_t seg_len = plen - 18;
-    if (seg_len == 0 || seg_len > 32) {
-        return false;
-    }
-    for (size_t i = 0; i < seg_len; i++) {
-        unsigned char ch = (unsigned char)path[8 + i];
-        bool          ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                           (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
-        if (!ok) {
-            return false;
-        }
-    }
-    return true;
-}
-
 static void
 auth_bucket_prune(auth_bucket_t* b, int64_t now)
 {
@@ -276,11 +250,8 @@ rate_limit_auth_middleware(csilk_ctx_t* c)
         return;
     }
 
-    bool        is_im_bind = is_im_bind_auth_path(path);
-    const char* limit_path = is_im_bind ? "/api/im/bind-auth" : path;
-
-    if (!is_im_bind && strcmp(path, "/api/auth/login") != 0 &&
-        strcmp(path, "/api/auth/register") != 0 && strcmp(path, "/api/system/setup") != 0 &&
+    if (strcmp(path, "/api/auth/login") != 0 &&
+        strcmp(path, "/api/auth/register") != 0 &&
         strcmp(path, "/api/auth/2fa/verify-login") != 0 &&
         strcmp(path, "/api/auth/oauth/callback") != 0 &&
         strcmp(path, "/api/auth/mobile/refresh") != 0) {
@@ -293,7 +264,7 @@ rate_limit_auth_middleware(csilk_ctx_t* c)
     int64_t now = monotonic_now_sec();
 
     pthread_mutex_lock(&g_rate_limit_mutex);
-    auth_bucket_t* b = auth_find_or_alloc_bucket(limit_path, safe_ip, now);
+    auth_bucket_t* b = auth_find_or_alloc_bucket(path, safe_ip, now);
     b->last_seen = now;
 
     if (b->count >= RATE_LIMIT_MAX_REQS) {

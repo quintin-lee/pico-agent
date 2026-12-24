@@ -347,19 +347,34 @@ pico_cli_run_exec(int argc, char** argv)
         }
     }
     if ((session_hook_ctx && session_hook_ctx[0]) || (prompt_hook_ctx && prompt_hook_ctx[0])) {
+        static const char k_ss_hdr[] = "\n\n[SESSION HOOK CONTEXT]\n";
+        static const char k_pr_hdr[] = "\n\n[PROMPT HOOK CONTEXT]\n";
         size_t need = strlen(prompt) +
-                      (session_hook_ctx ? strlen(session_hook_ctx) + 32 : 0) +
-                      (prompt_hook_ctx ? strlen(prompt_hook_ctx) + 32 : 0) + 16;
+                      ((session_hook_ctx && session_hook_ctx[0])
+                           ? sizeof(k_ss_hdr) - 1 + strlen(session_hook_ctx)
+                           : 0) +
+                      ((prompt_hook_ctx && prompt_hook_ctx[0])
+                           ? sizeof(k_pr_hdr) - 1 + strlen(prompt_hook_ctx)
+                           : 0) +
+                      1;
         effective_prompt = (char*)malloc(need);
         if (effective_prompt) {
-            snprintf(effective_prompt, need, "%s", prompt);
-            if (session_hook_ctx && session_hook_ctx[0]) {
-                strcat(effective_prompt, "\n\n[SESSION HOOK CONTEXT]\n");
-                strcat(effective_prompt, session_hook_ctx);
+            size_t pos = 0;
+            int    w = snprintf(effective_prompt + pos, need - pos, "%s", prompt);
+            if (w > 0) {
+                pos += ((size_t)w < need - pos) ? (size_t)w : (need - pos - 1);
             }
-            if (prompt_hook_ctx && prompt_hook_ctx[0]) {
-                strcat(effective_prompt, "\n\n[PROMPT HOOK CONTEXT]\n");
-                strcat(effective_prompt, prompt_hook_ctx);
+            if (session_hook_ctx && session_hook_ctx[0] && pos + 1 < need) {
+                w = snprintf(effective_prompt + pos, need - pos, "%s%s", k_ss_hdr, session_hook_ctx);
+                if (w > 0) {
+                    pos += ((size_t)w < need - pos) ? (size_t)w : (need - pos - 1);
+                }
+            }
+            if (prompt_hook_ctx && prompt_hook_ctx[0] && pos + 1 < need) {
+                w = snprintf(effective_prompt + pos, need - pos, "%s%s", k_pr_hdr, prompt_hook_ctx);
+                if (w > 0) {
+                    pos += ((size_t)w < need - pos) ? (size_t)w : (need - pos - 1);
+                }
             }
             turn_prompt = effective_prompt;
         }

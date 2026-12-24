@@ -430,11 +430,12 @@ exec_fetch_webpage(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
         mf_utf8_truncate(content_text, max_chars);
         truncated = true;
         const char* banner = "\n\n[Content truncated due to character limit]";
+        size_t      banner_len = strlen(banner);
         size_t      cur_len = strlen(content_text);
-        char*       expanded = (char*)realloc(content_text, cur_len + strlen(banner) + 1);
+        char*       expanded = (char*)realloc(content_text, cur_len + banner_len + 1);
         if (expanded) {
             content_text = expanded;
-            strcat(content_text, banner);
+            memcpy(content_text + cur_len, banner, banner_len + 1);
         }
     }
 

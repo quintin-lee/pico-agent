@@ -185,18 +185,19 @@ ai_confirmation_hash_batch_actions(const csilk_json_t* actions_array,
     }
     concat_buf[0] = '\0';
 
-    for (size_t i = 0; i < n; i++) {
+    size_t pos = 0;
+    for (size_t i = 0; i < n && pos + 1 < buf_sz; i++) {
         const csilk_json_t* item = csilk_json_array_get(actions_array, i);
         char                item_hash[65] = {0};
         ai_confirmation_hash_args(item, item_hash, sizeof(item_hash));
-        if (i > 0) {
-            strcat(concat_buf, ":");
+        int w = snprintf(concat_buf + pos, buf_sz - pos, "%s%s", i > 0 ? ":" : "", item_hash);
+        if (w > 0) {
+            pos += ((size_t)w < buf_sz - pos) ? (size_t)w : (buf_sz - pos - 1);
         }
-        strcat(concat_buf, item_hash);
     }
 
     unsigned char md[SHA256_DIGEST_LENGTH];
-    SHA256((const unsigned char*)concat_buf, strlen(concat_buf), md);
+    SHA256((const unsigned char*)concat_buf, pos, md);
     free(concat_buf);
 
     static const char* hex = "0123456789abcdef";

@@ -20,7 +20,7 @@ A single `pico-agent` binary supports four runtime forms:
 | Language & Build | C23 (`-std=c23`), CMake ≥ 3.16, Release default, `-Wall -Wextra -Wpedantic`, `-fstack-protector-strong -D_FORTIFY_SOURCE=2` |
 | Core Frameworks | `csilk` (HTTP / app / middleware / database / runtime), `csilk-ai` (AI runtime & skills), `cmodel` (model client) |
 | System Libraries | `libcurl`, `OpenSSL`, `libuv`, `nghttp2`, `llhttp`, `libyaml`, `sqlite3` |
-| Database & Vectors | SQLite (WAL mode) with automatic migrations (`V001`–`V019`); optional Qdrant vector store for memory retrieval |
+| Database & Vectors | SQLite (WAL mode) with automatic migrations (`V001`–`V020`); optional Qdrant vector store for memory retrieval |
 | Transport Protocols | HTTP REST, SSE streaming (`/api/ai/chat`), JSON-RPC 2.0 (`app-server`, `mcp-server`, `POST /mcp`) |
 | Frontend & Desktop | React 19 + TypeScript + Vite (`web/`), Tauri v2 (`desktop/src-tauri/`) |
 | Sandbox & Policy | `bwrap` isolation (auto-degraded when unavailable), `.git` / worktree protection, chained ExecPolicy, workspace trust gating |
@@ -40,7 +40,7 @@ pico-agent/
 ├── web/                   # React 19 + TypeScript + Vite SPA
 ├── desktop/src-tauri/     # Tauri v2 desktop shell (shares web/dist)
 ├── config/                # ai.json and ai_tool_routing.sample.json
-├── sql/migrations/sqlite/ # SQLite migrations V001–V019
+├── sql/migrations/sqlite/ # SQLite migrations V001–V020
 ├── scripts/               # build.sh, run.sh, build-desktop.sh
 └── tests/                 # Common helpers, unit, PTY, CLI, app-server, runner, and E2E verification suites
 ```
@@ -203,6 +203,12 @@ JWT_SECRET='your-strong-random-secret' ./scripts/run.sh
   --cwd /path/to/repo --sandbox workspace-write --approval on-request
 ```
 
+#### Distributed Runner Trust Model
+
+- **Local execution:** Coding tools dispatched to a Runner execute locally on the Runner host under its configured `workspace_root` and `sandbox_mode` — never on the remote `serve` host.
+- **Server-side sandbox ceiling:** `POST /api/runners/register` clamps the stored `sandbox_mode` to a server-side ceiling (default: `workspace-write`, configurable via `PICO_RUNNER_MAX_SANDBOX_MODE`) and returns the effective `sandbox_mode`. The Runner only tightens (never loosens) its local sandbox to match. Tool dispatches requesting a higher `sandbox_mode` than the Runner's registered mode are rejected with `sandbox_escalation_denied`.
+- **Approval mode:** `--approval-mode` defaults to `remote` (`local_approval = false`), meaning approval requests are routed to the cloud UI (`/api/ai/approvals/:id/respond`) without prompting on the Runner's local TTY, relying on `sandbox_mode` for local host isolation. Pass `--approval-mode local` to require interactive `/dev/tty` confirmation on the Runner machine.
+
 ---
 
 ## Build & Quick Start
@@ -315,12 +321,12 @@ Linux desktop builds require WebKitGTK 4.1 and related development libraries (e.
 
 ### Database Migrations
 
-On startup, `serve` automatically applies SQLite migrations under `sql/migrations/sqlite/` (`V001`–`V019`):
+On startup, `serve` automatically applies SQLite migrations under `sql/migrations/sqlite/` (`V001`–`V020`):
 
 - **Auth & Sessions:** `V001` (initial auth), `V011` (user management), `V016` (refresh tokens), `V017` (OAuth state & TOTP), `V018` (runtime instances), `V019` (device tickets)
 - **AI Chat, Tools & Traces:** `V002` (AI core), `V003` (session summaries), `V004` (thinking process), `V005` (tool calls), `V006` (trace cascade), `V007` (consumed nonces)
 - **MCP, Skills & Tasks:** `V008` (MCP servers), `V009` (AI skills), `V010` (async tasks)
-- **User Memories & Lifecycle:** `V012` (user memories), `V013` (lifecycle), `V014` (references), `V015` (decay & merge)
+- **User Memories & Lifecycle:** `V012` (user memories), `V013` (lifecycle), `V014` (references), `V015` (decay & merge), `V020` (remove legacy financial schema / `ledger_id`)
 
 ---
 

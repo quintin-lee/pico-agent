@@ -130,3 +130,8 @@ extern int  cli_on_approval_request(const ai_approval_request_t* req, ai_approva
 extern void emit_ndjson_event(const char* type, csilk_json_t* obj);
 extern const char* codex_item_type_for_tool(const char* tool_name);
 extern void cli_on_error(const ai_runtime_status_t* status, void* udata);
+
+/* coding_cli_config_mut_cmds.c */
+int coding_cli_config_cmd_unset(int argc, char** argv);
+int coding_cli_config_cmd_rules(int argc, char** argv);
+int coding_cli_config_cmd_set(int argc, char** argv);

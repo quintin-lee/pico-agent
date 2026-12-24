@@ -114,6 +114,22 @@ try:
     st_del, out_del = req("DELETE", f"/api/runners/{rid}", token=bob_tok)
     assert st_del == 404 or out_del.get("code") in (1003, 404), f"unexpected bob delete: {st_del} {out_del}"
 
+    # Server-side sandbox_mode ceiling clamp on registration
+    st_cl, out_cl = req(
+        "POST",
+        "/api/runners/register",
+        {
+            "name": "clamp-test",
+            "workspace_root": ws,
+            "sandbox_mode": "danger-full-access",
+            "approval_policy": "on-request",
+        },
+        token=alice_tok,
+    )
+    assert st_cl == 200 and out_cl["data"]["sandbox_mode"] == "workspace-write", f"expected clamp: {st_cl} {out_cl}"
+    clamp_rid = out_cl["data"]["runner_id"]
+    req("DELETE", f"/api/runners/{clamp_rid}", token=alice_tok)
+
     runner.terminate()
     runner.wait(timeout=5)
     time.sleep(0.2)

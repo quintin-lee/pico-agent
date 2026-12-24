@@ -148,22 +148,19 @@ tui_turn_worker(void* arg)
     char* expanded = pico_cli_expand_at_mentions(ws_copy, raw_prompt ? raw_prompt : "", attached, sizeof(attached));
     free(raw_prompt);
     if ((ss_hook_ctx && ss_hook_ctx[0]) || (prompt_hook_ctx && prompt_hook_ctx[0])) {
-        size_t need = (expanded ? strlen(expanded) : 0) +
-                      (ss_hook_ctx ? strlen(ss_hook_ctx) + 32 : 0) +
-                      (prompt_hook_ctx ? strlen(prompt_hook_ctx) + 32 : 0) + 16;
-        char* with_hk = (char*)malloc(need);
-        if (with_hk) {
-            snprintf(with_hk, need, "%s", expanded ? expanded : "");
-            if (ss_hook_ctx && ss_hook_ctx[0]) {
-                strcat(with_hk, "\n\n[SESSION HOOK CONTEXT]\n");
-                strcat(with_hk, ss_hook_ctx);
-            }
-            if (prompt_hook_ctx && prompt_hook_ctx[0]) {
-                strcat(with_hk, "\n\n[PROMPT HOOK CONTEXT]\n");
-                strcat(with_hk, prompt_hook_ctx);
-            }
+        sbuf_t sb = {0};
+        sb_append(&sb, expanded ? expanded : "");
+        if (ss_hook_ctx && ss_hook_ctx[0]) {
+            sb_append(&sb, "\n\n[SESSION HOOK CONTEXT]\n");
+            sb_append(&sb, ss_hook_ctx);
+        }
+        if (prompt_hook_ctx && prompt_hook_ctx[0]) {
+            sb_append(&sb, "\n\n[PROMPT HOOK CONTEXT]\n");
+            sb_append(&sb, prompt_hook_ctx);
+        }
+        if (sb.data) {
             free(expanded);
-            expanded = with_hk;
+            expanded = sb.data;
         }
     }
     free(ss_hook_ctx);

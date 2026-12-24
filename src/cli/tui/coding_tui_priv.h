@@ -638,6 +638,7 @@ extern void tui_history_move(tui_app_t* app, int dir);
 extern bool tui_move_cursor_vertical(tui_app_t* app, int dir);
 extern void tui_accept_popup(tui_app_t* app);
 extern int64_t elapsed_ms_since(const struct timespec* since);
+extern size_t tui_decode_escape_seq(const char* buf, size_t len, tui_event_t* ev, bool flush_esc);
 extern size_t tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* ev, bool flush_esc);
 extern void tui_move_word_left(tui_app_t* app);
 extern void tui_move_word_right(tui_app_t* app);

@@ -5,7 +5,7 @@
  * @brief Rate limiting middleware interface for sensitive authentication endpoints
  *
  * Provides in-memory sliding-window ring-buffer access frequency control for critical auth write endpoints
- * (login, register, system initial setup, 2FA verification, etc.) to prevent brute force and DoS attacks.
+ * (login, register, 2FA verification, etc.) to prevent brute force and DoS attacks.
  */
 
 #include "csilk/csilk.h"
@@ -16,7 +16,6 @@
  * Intercepts requests and applies a sliding window limit to the following paths:
  *   - /api/auth/login
  *   - /api/auth/register
- *   - /api/system/setup
  *   - /api/auth/2fa/verify-login
  *
  * Limits:

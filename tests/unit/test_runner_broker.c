@@ -107,6 +107,7 @@ main(void)
                                           "call_1",
                                           "read_file",
                                           "{\"path\":\"a.c\"}",
+                                          AI_SANDBOX_WORKSPACE_WRITE,
                                           NULL,
                                           5000,
                                           on_chunk_test,
@@ -136,6 +137,65 @@ main(void)
 
     assert(runner_broker_unregister(101, rid) == 0);
     assert(runner_broker_get(101, rid, &info) != 0);
+
+    /* Sandbox ceiling clamping & dispatch escalation denial */
+    unsetenv("PICO_RUNNER_MAX_SANDBOX_MODE");
+    char rid_clamp[64] = {0};
+    assert(runner_broker_register(
+               101, "clamp", "dev", "linux", "/tmp/ws", "ctx", AI_SANDBOX_DANGER_FULL_ACCESS, AI_APPROVAL_ON_REQUEST, rid_clamp, sizeof(rid_clamp)) == 0);
+    assert(runner_broker_get(101, rid_clamp, &info) == 0);
+    assert(info.sandbox_mode == AI_SANDBOX_WORKSPACE_WRITE);
+
+    char* esc_res = NULL;
+    assert(runner_broker_dispatch_tool(101,
+                                       rid_clamp,
+                                       "call_esc_1",
+                                       "shell_exec",
+                                       "{}",
+                                       AI_SANDBOX_DANGER_FULL_ACCESS,
+                                       NULL,
+                                       1000,
+                                       NULL,
+                                       NULL,
+                                       NULL,
+                                       &esc_res) == -1);
+    assert(esc_res != NULL && strstr(esc_res, "sandbox_escalation_denied") != NULL);
+    free(esc_res);
+    assert(runner_broker_unregister(101, rid_clamp) == 0);
+
+    assert(setenv("PICO_RUNNER_MAX_SANDBOX_MODE", "read-only", 1) == 0);
+    char rid_ro[64] = {0};
+    assert(runner_broker_register(
+               101, "ro", "dev", "linux", "/tmp/ws", "ctx", AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, rid_ro, sizeof(rid_ro)) == 0);
+    assert(runner_broker_get(101, rid_ro, &info) == 0);
+    assert(info.sandbox_mode == AI_SANDBOX_READ_ONLY);
+
+    esc_res = NULL;
+    assert(runner_broker_dispatch_tool(101,
+                                       rid_ro,
+                                       "call_esc_2",
+                                       "write_file",
+                                       "{}",
+                                       AI_SANDBOX_WORKSPACE_WRITE,
+                                       NULL,
+                                       1000,
+                                       NULL,
+                                       NULL,
+                                       NULL,
+                                       &esc_res) == -1);
+    assert(esc_res != NULL && strstr(esc_res, "sandbox_escalation_denied") != NULL);
+    free(esc_res);
+    assert(runner_broker_unregister(101, rid_ro) == 0);
+
+    assert(setenv("PICO_RUNNER_MAX_SANDBOX_MODE", "danger-full-access", 1) == 0);
+    char rid_full[64] = {0};
+    assert(runner_broker_register(
+               101, "full", "dev", "linux", "/tmp/ws", "ctx", AI_SANDBOX_DANGER_FULL_ACCESS, AI_APPROVAL_ON_REQUEST, rid_full, sizeof(rid_full)) == 0);
+    assert(runner_broker_get(101, rid_full, &info) == 0);
+    assert(info.sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS);
+    assert(runner_broker_unregister(101, rid_full) == 0);
+    unsetenv("PICO_RUNNER_MAX_SANDBOX_MODE");
+
     runner_broker_shutdown();
     printf("ALL test_runner_broker assertions PASSED\n");
     return 0;

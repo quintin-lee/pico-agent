@@ -118,6 +118,16 @@ find_runner_idx_locked(int64_t user_id, const char* runner_id)
     return -1;
 }
 
+ai_sandbox_mode_t
+runner_broker_max_sandbox_mode(void)
+{
+    const char* env_val = getenv("PICO_RUNNER_MAX_SANDBOX_MODE");
+    if (!env_val || !env_val[0]) {
+        return AI_SANDBOX_WORKSPACE_WRITE;
+    }
+    return ai_sandbox_mode_from_string(env_val);
+}
+
 int
 runner_broker_register(int64_t              user_id,
                        const char*          name,
@@ -165,6 +175,10 @@ runner_broker_register(int64_t              user_id,
              sizeof(r->workspace_context),
              "%s",
              workspace_context ? workspace_context : "");
+    ai_sandbox_mode_t max_sb = runner_broker_max_sandbox_mode();
+    if (sandbox_mode > max_sb) {
+        sandbox_mode = max_sb;
+    }
     r->sandbox_mode = sandbox_mode;
     r->approval_policy = approval_policy;
     r->registered_at = now;
@@ -265,6 +279,7 @@ runner_broker_dispatch_tool(
     const char*          call_id,
     const char*          tool_name,
     const char*          args_json,
+    ai_sandbox_mode_t    requested_sandbox,
     const volatile bool* cancel_token,
     int                  timeout_ms,
     void (*on_chunk)(const char* call_id, const char* stream, const char* chunk, void* udata),
@@ -285,6 +300,12 @@ runner_broker_dispatch_tool(
     if (ridx < 0 || !s_runners[ridx].online) {
         pthread_mutex_unlock(&s_lock);
         *out_result_json = strdup("{\"error\":\"runner_offline\",\"reason\":\"paired local runner is offline\"}");
+        return -1;
+    }
+    if (requested_sandbox > s_runners[ridx].sandbox_mode) {
+        pthread_mutex_unlock(&s_lock);
+        *out_result_json = strdup(
+            "{\"error\":\"sandbox_escalation_denied\",\"reason\":\"requested sandbox_mode exceeds runner registered ceiling\"}");
         return -1;
     }
     int jslot = -1;

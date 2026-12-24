@@ -228,8 +228,12 @@ register_runner(const char*          server_url,
                 const char*          name,
                 const char*          ws_real,
                 ai_sandbox_mode_t    sandbox,
-                ai_approval_policy_t approval)
+                ai_approval_policy_t approval,
+                ai_sandbox_mode_t*   out_effective_sandbox)
 {
+    if (out_effective_sandbox) {
+        *out_effective_sandbox = sandbox;
+    }
     char url[1024];
     snprintf(url, sizeof(url), "%s/api/runners/register", server_url);
 
@@ -273,6 +277,13 @@ register_runner(const char*          server_url,
     }
     csilk_json_t* data = csilk_json_get(parsed, "data");
     const char*   rid = data ? csilk_json_get_string(data, "runner_id") : NULL;
+    const char*   eff_sb_s = data ? csilk_json_get_string(data, "sandbox_mode") : NULL;
+    if (out_effective_sandbox && eff_sb_s && eff_sb_s[0]) {
+        ai_sandbox_mode_t srv_sb = ai_sandbox_mode_from_string(eff_sb_s);
+        if (srv_sb < sandbox) {
+            *out_effective_sandbox = srv_sb;
+        }
+    }
     char*         out = (rid && rid[0]) ? strdup(rid) : NULL;
     csilk_json_free(parsed);
     return out;
@@ -291,7 +302,7 @@ print_runner_usage(void)
            "  --name <label>           Display name for this runner (default: hostname)\n"
            "  --sandbox <mode>         read-only | workspace-write | danger-full-access\n"
            "  --approval <policy>      untrusted | on-request | on-failure | never\n"
-           "  --approval-mode <mode>   remote (default) | local\n"
+           "  --approval-mode <mode>   remote (default; cloud UI approval, no local TTY prompt) | local (prompt on /dev/tty)\n"
            "  --poll-ms <ms>           Long-poll wait interval in ms (default: 5000)\n"
            "  --help                   Show this help message\n");
 }
@@ -380,12 +391,20 @@ pico_runner_run(int argc, char** argv)
     sigaction(SIGTERM, &sa, NULL);
 
     g_runner_stop = 0;
-    char* runner_id = register_runner(server_url, owned_token, name, ws_real, sandbox, approval);
+    ai_sandbox_mode_t eff_sb = sandbox;
+    char* runner_id = register_runner(server_url, owned_token, name, ws_real, sandbox, approval, &eff_sb);
     if (!runner_id) {
         fprintf(stderr, "Error: failed to register runner with %s\n", server_url);
         free(owned_token);
         curl_global_cleanup();
         return 1;
+    }
+    if (eff_sb < sandbox) {
+        fprintf(stderr,
+                "runner: server clamped sandbox_mode from %s to %s\n",
+                ai_sandbox_mode_to_string(sandbox),
+                ai_sandbox_mode_to_string(eff_sb));
+        sandbox = eff_sb;
     }
     fprintf(stderr,
             "pico-agent runner registered: id=%s workspace=%s sandbox=%s approval=%s\n",
@@ -413,7 +432,15 @@ pico_runner_run(int argc, char** argv)
             fprintf(stderr, "runner: server returned 404, re-registering...\n");
             free(resp_str);
             free(runner_id);
-            runner_id = register_runner(server_url, owned_token, name, ws_real, sandbox, approval);
+            ai_sandbox_mode_t re_eff_sb = sandbox;
+            runner_id = register_runner(server_url, owned_token, name, ws_real, sandbox, approval, &re_eff_sb);
+            if (runner_id && re_eff_sb < sandbox) {
+                fprintf(stderr,
+                        "runner: server clamped sandbox_mode from %s to %s\n",
+                        ai_sandbox_mode_to_string(sandbox),
+                        ai_sandbox_mode_to_string(re_eff_sb));
+                sandbox = re_eff_sb;
+            }
             if (!runner_id) {
                 sleep(backoff_sec);
                 if (backoff_sec < 5) {

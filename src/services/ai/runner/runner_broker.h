@@ -28,6 +28,8 @@ typedef struct {
 void runner_broker_init(void);
 void runner_broker_shutdown(void);
 
+ai_sandbox_mode_t runner_broker_max_sandbox_mode(void);
+
 int runner_broker_register(int64_t              user_id,
                            const char*          name,
                            const char*          hostname,
@@ -54,6 +56,7 @@ int runner_broker_dispatch_tool(
     const char*          call_id,
     const char*          tool_name,
     const char*          args_json,
+    ai_sandbox_mode_t    requested_sandbox,
     const volatile bool* cancel_token,
     int                  timeout_ms,
     void (*on_chunk)(const char* call_id, const char* stream, const char* chunk, void* udata),

@@ -29,6 +29,9 @@ api_runners_register_handler(csilk_ctx_t* c)
     const char* sb_s = csilk_json_get_string(body, "sandbox_mode");
     const char* ap_s = csilk_json_get_string(body, "approval_policy");
 
+    ai_sandbox_mode_t    req_sb = ai_sandbox_mode_from_string(sb_s);
+    ai_approval_policy_t req_ap = ai_approval_policy_from_string(ap_s);
+
     char runner_id[64] = {0};
     int  rc = runner_broker_register(user_id,
                                     name,
@@ -36,8 +39,8 @@ api_runners_register_handler(csilk_ctx_t* c)
                                     os,
                                     ws,
                                     ws_ctx,
-                                    ai_sandbox_mode_from_string(sb_s),
-                                    ai_approval_policy_from_string(ap_s),
+                                    req_sb,
+                                    req_ap,
                                     runner_id,
                                     sizeof(runner_id));
     csilk_json_free(body);
@@ -45,8 +48,20 @@ api_runners_register_handler(csilk_ctx_t* c)
         respond_error(c, 500, "Failed to register local Runner");
         return;
     }
+    ai_sandbox_mode_t eff_sb = req_sb;
+    runner_info_t     info;
+    if (runner_broker_get(user_id, runner_id, &info) == 0) {
+        eff_sb = info.sandbox_mode;
+    } else {
+        ai_sandbox_mode_t max_sb = runner_broker_max_sandbox_mode();
+        if (eff_sb > max_sb) {
+            eff_sb = max_sb;
+        }
+    }
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_string(res, "runner_id", runner_id);
+    csilk_json_add_string(res, "sandbox_mode", ai_sandbox_mode_to_string(eff_sb));
+    csilk_json_add_string(res, "approval_policy", ai_approval_policy_to_string(req_ap));
     respond_ok(c, res);
 }
 
