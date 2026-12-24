@@ -198,6 +198,8 @@ vibe_detect_changed_targets() {
         VIBE_AUTO_BUILD=1; vibe_add_auto_test compact ;;
       src/services/ai/coding/subagent/*)
         VIBE_AUTO_BUILD=1; vibe_add_auto_test subagent; vibe_add_auto_test codex_multiagent ;;
+      src/services/ai/coding/lsp/*)
+        VIBE_AUTO_BUILD=1; vibe_add_auto_test lsp; vibe_add_auto_test coding_core ;;
       src/services/ai/coding/tools/*)
         VIBE_AUTO_BUILD=1; vibe_add_auto_test fast_tools; vibe_add_auto_test coding_core ;;
       src/services/ai/coding/*)

@@ -290,6 +290,7 @@ extract_files_from_tool_call(coding_compact_touched_files_t* tf,
                        (strcmp(name, "edit_file") == 0);
     bool is_read_tool = (strcmp(name, "read_file") == 0) ||
                         (strcmp(name, "file_outline") == 0) ||
+                        (strcmp(name, "lsp_query") == 0) ||
                         (strcmp(name, "search_files") == 0) ||
                         (strcmp(name, "view_image") == 0);
     if (modified_only && !is_mod_tool) {

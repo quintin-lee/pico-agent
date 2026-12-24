@@ -186,7 +186,7 @@ tui_render_try_exploration_group(tui_app_t*         app,
         return 0;
     }
 
-    size_t             reads = 0, lists = 0, searches = 0, finds = 0, outlines = 0, running = 0;
+    size_t             reads = 0, lists = 0, searches = 0, finds = 0, outlines = 0, lsps = 0, running = 0;
     int64_t            total_ms = 0;
     const tui_entry_t* active_e = NULL;
     for (size_t k = start_idx; k < j; k++) {
@@ -200,6 +200,8 @@ tui_render_try_exploration_group(tui_app_t*         app,
             finds++;
         } else if (strcmp(ke->title, "file_outline") == 0) {
             outlines++;
+        } else if (strcmp(ke->title, "lsp_query") == 0) {
+            lsps++;
         } else {
             searches++;
         }
@@ -219,14 +221,15 @@ tui_render_try_exploration_group(tui_app_t*         app,
         size_t      cnt;
         const char* sg;
         const char* pl;
-    } parts[5] = {
+    } parts[6] = {
         {reads, "read", "reads"},
         {lists, "list", "lists"},
         {searches, "search", "searches"},
         {finds, "find", "finds"},
         {outlines, "outline", "outlines"},
+        {lsps, "lsp", "lsp"},
     };
-    for (size_t pi = 0; pi < 5 && pos < sizeof(sum); pi++) {
+    for (size_t pi = 0; pi < 6 && pos < sizeof(sum); pi++) {
         if (parts[pi].cnt == 0) {
             continue;
         }

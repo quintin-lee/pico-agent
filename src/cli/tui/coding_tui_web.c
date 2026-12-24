@@ -401,7 +401,7 @@ tui_show_tools_summary(tui_app_t* app)
     sbuf_t b = {0};
     sb_append(&b, "Active tools:\n");
     sb_printf(&b,
-              "  Coding:     ON (%s) — read_file, list_dir, search_files, find_files, file_outline, apply_patch, shell_exec, run_checks, shell_start/poll/stop, view_image, update_plan, request_user_input\n",
+              "  Coding:     ON (%s) — read_file, list_dir, search_files, find_files, file_outline, lsp_query, apply_patch, shell_exec, run_checks, shell_start/poll/stop, view_image, update_plan, request_user_input\n",
               (read_only || plan_mode) ? "read-only/plan" : "workspace");
     if (ws_on) {
         sb_printf(&b, "  Web:        ON (%s) — web_search, fetch_webpage\n", mode ? mode : "live");

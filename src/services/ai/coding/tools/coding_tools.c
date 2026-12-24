@@ -48,6 +48,7 @@ ai_tool_coding_is_coding_tool(const char* tool_name)
     return strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "list_dir") == 0 ||
            strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "find_files") == 0 ||
            strcmp(tool_name, "file_outline") == 0 ||
+           strcmp(tool_name, "lsp_query") == 0 ||
            strcmp(tool_name, "apply_patch") == 0 || strcmp(tool_name, "shell_exec") == 0 ||
            strcmp(tool_name, "shell_command") == 0 || strcmp(tool_name, "exec_command") == 0 ||
            strcmp(tool_name, "write_stdin") == 0 ||
@@ -214,6 +215,37 @@ ai_tool_coding_register_all(void)
             .is_coding_tool = true,
             .parallel_safe = true,
             .execute = coding_tool_exec_file_outline,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        static const char* const k_lsp_actions[] = {
+            "definition", "declaration", "implementation", "references",
+            "hover", "symbols", "diagnostics", "call_hierarchy"
+        };
+        ai_schema_add_prop_enum(s, "action", "LSP action", k_lsp_actions, 8);
+        ai_schema_add_prop(s, "path", "string", "File path");
+        ai_schema_add_prop(s, "language", "string", "Lang id");
+        ai_schema_add_prop(s, "line", "integer", "1-based line");
+        ai_schema_add_prop(s, "column", "integer", "1-based col");
+        ai_schema_add_prop(s, "symbol", "string", "Symbol on line");
+        ai_schema_add_prop(s, "query", "string", "WS query");
+        static const char* const k_lsp_dirs[] = {"incoming", "outgoing"};
+        ai_schema_add_prop_enum(s, "direction", "Call dir", k_lsp_dirs, 2);
+        ai_schema_add_prop(s, "max_results", "integer", "Max (def 50)");
+        ai_schema_add_prop(s, "offset", "integer", "Skip N");
+        ai_schema_add_required(s, "action");
+        ai_tool_t t = {
+            .name = "lsp_query",
+            .description = "Semantic LSP query (1-based line; prefer `symbol` over `column`).",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_READ_ONLY,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = true,
+            .execute = coding_tool_exec_lsp_query,
         };
         ai_tool_register(&t);
     }

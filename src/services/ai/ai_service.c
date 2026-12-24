@@ -2,6 +2,7 @@
 #include "common/sse_async.h"
 #include "services/ai/memory/memory_distill.h"
 #include "services/ai/memory/memory_sync.h"
+#include "services/ai/coding/lsp/coding_lsp.h"
 #include "services/ai/runner/runner_broker.h"
 #include <strings.h>
 
@@ -119,6 +120,10 @@ ai_shutdown(void)
     int killed = mf_mcp_stdio_pool_shutdown();
     if (killed > 0) {
         CSILK_LOG_I("ai_shutdown: terminated %d idle MCP stdio children", killed);
+    }
+    int lsp_killed = coding_lsp_pool_shutdown();
+    if (lsp_killed > 0) {
+        CSILK_LOG_I("ai_shutdown: terminated %d idle LSP children", lsp_killed);
     }
     ai_config_provider_shutdown();
 }

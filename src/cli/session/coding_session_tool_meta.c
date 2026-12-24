@@ -11,7 +11,7 @@ pico_cli_tool_category(const char* name)
     }
     if (strcmp(name, "read_file") == 0 || strcmp(name, "list_dir") == 0 ||
         strcmp(name, "search_files") == 0 || strcmp(name, "find_files") == 0 ||
-        strcmp(name, "file_outline") == 0) {
+        strcmp(name, "file_outline") == 0 || strcmp(name, "lsp_query") == 0) {
         return PICO_TOOL_CAT_EXPLORE;
     }
     if (strcmp(name, "apply_patch") == 0) {
@@ -66,6 +66,7 @@ pico_cli_tool_display_verb(const char* name, char* buf, size_t cap)
         {"search_files", "Search"},
         {"find_files", "Find"},
         {"file_outline", "Outline"},
+        {"lsp_query", "LSP"},
         {"apply_patch", "Edit"},
         {"shell_exec", "Bash"},
         {"shell_command", "Bash"},

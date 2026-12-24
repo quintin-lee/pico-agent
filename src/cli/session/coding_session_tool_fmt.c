@@ -105,6 +105,23 @@ pico_cli_format_tool_call(const char* name,
             const char* p = csilk_json_get_string(args, "path");
             snprintf(out, cap, "%s", (p && p[0]) ? p : "");
         }
+    } else if (strcmp(nm, "lsp_query") == 0) {
+        const char* act = csilk_json_get_string(args, "action");
+        const char* path = csilk_json_get_string(args, "path");
+        const char* sym = csilk_json_get_string(args, "symbol");
+        const char* q = csilk_json_get_string(args, "query");
+        int64_t     ln = db_get_int(args, "line");
+        if (path && path[0] && ln > 0 && sym && sym[0]) {
+            snprintf(out, cap, "%s %s:%lld (%s)", act ? act : "", path, (long long)ln, sym);
+        } else if (path && path[0] && ln > 0) {
+            snprintf(out, cap, "%s %s:%lld", act ? act : "", path, (long long)ln);
+        } else if (path && path[0]) {
+            snprintf(out, cap, "%s %s", act ? act : "", path);
+        } else if (q && q[0]) {
+            snprintf(out, cap, "%s \"%s\"", act ? act : "", q);
+        } else {
+            snprintf(out, cap, "%s", act ? act : "");
+        }
     } else if (strcmp(nm, "find_files") == 0) {
         const char* pat = csilk_json_get_string(args, "pattern");
         const char* path = csilk_json_get_string(args, "path");

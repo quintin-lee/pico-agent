@@ -89,6 +89,7 @@ coding_exec_policy_evaluate(const char*                  tool_name,
     if (strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "list_dir") == 0 ||
         strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "find_files") == 0 ||
         strcmp(tool_name, "file_outline") == 0 ||
+        strcmp(tool_name, "lsp_query") == 0 ||
         strcmp(tool_name, "update_plan") == 0 ||
         coding_tool_is_shell_poll_family(tool_name) ||
         strcmp(tool_name, "shell_stop") == 0 || strcmp(tool_name, "view_image") == 0 ||

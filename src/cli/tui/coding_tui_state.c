@@ -543,7 +543,8 @@ tui_is_exploration_tool_entry(const tui_entry_t* e)
             strcmp(e->title, "list_dir") == 0 ||
             strcmp(e->title, "search_files") == 0 ||
             strcmp(e->title, "find_files") == 0 ||
-            strcmp(e->title, "file_outline") == 0);
+            strcmp(e->title, "file_outline") == 0 ||
+            strcmp(e->title, "lsp_query") == 0);
 }
 
 int64_t

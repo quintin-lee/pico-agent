@@ -1001,7 +1001,7 @@ test_prompt_and_schema_token_efficiency(const char* ws)
         }
     }
 
-    /* 2. Total serialized coding tool schema bytes stays under 15,000 */
+    /* 2. Total serialized coding tool schema bytes stays under 16,000 (29 tools incl. lsp_query) */
     size_t schema_bytes = 0;
     for (size_t i = 0; i < def_cnt; i++) {
         if (defs[i].function.name) {
@@ -1019,7 +1019,7 @@ test_prompt_and_schema_token_efficiency(const char* ws)
         }
     }
     printf("[INFO] coding tool defs=%zu, total schema bytes=%zu\n", def_cnt, schema_bytes);
-    assert(schema_bytes < 15000);
+    assert(schema_bytes < 16000);
 
     /* 3. Workspace prompt caps git_status for repos with many untracked files */
     char git_ws[512];

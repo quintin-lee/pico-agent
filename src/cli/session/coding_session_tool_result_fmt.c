@@ -105,6 +105,27 @@ pico_cli_format_tool_result(const char* name,
     } else if (strcmp(nm, "file_outline") == 0) {
         int64_t cnt = db_get_int(obj, "count");
         snprintf(out, cap, "%lld file(s) outlined", (long long)cnt);
+    } else if (strcmp(nm, "lsp_query") == 0) {
+        bool avail = (csilk_json_get_bool(obj, "available") != 0);
+        const char* act = csilk_json_get_string(obj, "action");
+        if (!avail) {
+            snprintf(out, cap, "unavailable");
+        } else if (act && strcmp(act, "hover") == 0) {
+            const char* hv = csilk_json_get_string(obj, "hover");
+            snprintf(out, cap, (hv && hv[0]) ? "hover ok" : "no hover");
+        } else if (act && strcmp(act, "references") == 0) {
+            int64_t tot = db_get_int(obj, "total");
+            snprintf(out, cap, "%lld ref(s)", (long long)tot);
+        } else if (act && strcmp(act, "symbols") == 0) {
+            int64_t cnt = csilk_json_get(obj, "total") ? db_get_int(obj, "total") : db_get_int(obj, "count");
+            snprintf(out, cap, "%lld symbol(s)", (long long)cnt);
+        } else if (act && strcmp(act, "diagnostics") == 0) {
+            int64_t cnt = db_get_int(obj, "count");
+            snprintf(out, cap, "%lld diagnostic(s)", (long long)cnt);
+        } else {
+            int64_t cnt = db_get_int(obj, "count");
+            snprintf(out, cap, "%lld result(s)", (long long)cnt);
+        }
     } else if (strcmp(nm, "search_files") == 0) {
         csilk_json_t* matches = csilk_json_get(obj, "matches");
         size_t        cnt = (matches && csilk_json_is_array(matches)) ? csilk_json_array_size(matches) : 0;
