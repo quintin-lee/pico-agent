@@ -5,6 +5,7 @@
 #include "cli/session/coding_session.h"
 #include "cli/tui/coding_tui_ansi.h"
 #include "cli/tui/coding_tui_theme.h"
+#include "cli/tui/coding_tui_mermaid.h"
 #include "services/ai/coding/compact/coding_compact.h"
 #include "services/ai/coding/context/coding_prompts.h"
 #include "services/ai/coding/context/coding_skills.h"

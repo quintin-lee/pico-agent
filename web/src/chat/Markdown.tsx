@@ -1,13 +1,21 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { copyText } from '../platform';
+import { MermaidBlock } from './MermaidBlock';
 
 interface CodeBlockProps {
   lang: string;
   code: string;
+  collapsible?: boolean;
+  maxLines?: number;
 }
 
-function CodeBlock({ lang, code }: CodeBlockProps) {
+function CodeBlock({ lang, code, collapsible = true, maxLines = 50 }: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const lines = code.split('\n');
+  const lineCount = lines.length;
+  const shouldCollapse = collapsible && lineCount > maxLines && !expanded;
+  const displayLines = shouldCollapse ? lines.slice(0, maxLines) : lines;
 
   async function onCopy() {
     const ok = await copyText(code);
@@ -20,13 +28,38 @@ function CodeBlock({ lang, code }: CodeBlockProps) {
   return (
     <div className="md-code">
       <div className="md-code-head">
-        <span>{lang || 'text'}</span>
-        <button type="button" className="md-copy-btn" onClick={() => void onCopy()}>
-          {copied ? 'Copied' : 'Copy'}
-        </button>
+        <div className="md-code-meta">
+          <span>{lang || 'text'}</span>
+          <span className="md-code-lines">{lineCount} lines</span>
+        </div>
+        <div className="md-code-actions">
+          {shouldCollapse && (
+            <button type="button" className="md-toggle-btn" onClick={() => setExpanded(true)}>
+              Show all {lineCount} lines
+            </button>
+          )}
+          {!shouldCollapse && collapsible && lineCount > maxLines && (
+            <button type="button" className="md-toggle-btn" onClick={() => setExpanded(false)}>
+              Collapse
+            </button>
+          )}
+          <button type="button" className="md-copy-btn" onClick={() => void onCopy()}>
+            {copied ? 'Copied' : 'Copy'}
+          </button>
+        </div>
       </div>
-      <pre>
-        <code>{code}</code>
+      <pre className={shouldCollapse ? 'md-code-pre md-code-collapsed' : 'md-code-pre'}>
+        <code>
+          {displayLines.map((line, idx) => (
+            <div key={idx} className="md-code-line">
+              <span className="md-code-line-num">{idx + 1}</span>
+              <span className="md-code-line-text">{line}</span>
+            </div>
+          ))}
+          {shouldCollapse && (
+            <div className="md-code-line md-code-line-ellipsis">…</div>
+          )}
+        </code>
       </pre>
     </div>
   );
@@ -115,6 +148,7 @@ export function Markdown({ content }: { content: string }) {
     // Fenced code block
     const fenceMatch = /^```(\S*)\s*$/.exec(line);
     if (fenceMatch) {
+      const startLine = i;
       const lang = fenceMatch[1];
       const codeLines: string[] = [];
       i += 1;
@@ -122,8 +156,16 @@ export function Markdown({ content }: { content: string }) {
         codeLines.push(lines[i]);
         i += 1;
       }
-      if (i < lines.length) i += 1;
-      blocks.push(<CodeBlock key={`code-${i}`} lang={lang} code={codeLines.join('\n')} />);
+      const closed = i < lines.length;
+      if (closed) i += 1;
+      const code = codeLines.join('\n');
+      blocks.push(
+        lang.toLowerCase() === 'mermaid' ? (
+          <MermaidBlock key={`code-${startLine}`} code={code} complete={closed} />
+        ) : (
+          <CodeBlock key={`code-${startLine}`} lang={lang} code={code} />
+        ),
+      );
       continue;
     }
 
