@@ -21,11 +21,11 @@ struct LocalAgentInner {
     pending: Arc<Mutex<HashMap<u64, RpcWaiter>>>,
 }
 
-pub(crate) struct LocalAgentState(Mutex<LocalAgentInner>);
+pub(crate) struct LocalAgentState(Arc<Mutex<LocalAgentInner>>);
 
 impl LocalAgentState {
     pub(crate) fn new() -> Self {
-        Self(Mutex::new(LocalAgentInner {
+        Self(Arc::new(Mutex::new(LocalAgentInner {
             child: None,
             stdin: None,
             binary_path: String::new(),
@@ -34,7 +34,7 @@ impl LocalAgentState {
             approval_policy: "on-request".to_string(),
             next_id: 1,
             pending: Arc::new(Mutex::new(HashMap::new())),
-        }))
+        })))
     }
 
     fn stop_locked(inner: &mut LocalAgentInner) {
@@ -72,6 +72,20 @@ pub(crate) struct LocalAgentStatus {
     cwd: String,
     sandbox_mode: String,
     approval_policy: String,
+}
+
+fn validate_sandbox_mode(s: &str) -> Result<&str, String> {
+    match s {
+        "read-only" | "workspace-write" | "danger-full-access" => Ok(s),
+        _ => Err(format!("Invalid sandbox mode: {s}")),
+    }
+}
+
+fn validate_approval_policy(s: &str) -> Result<&str, String> {
+    match s {
+        "untrusted" | "on-failure" | "on-request" | "never" => Ok(s),
+        _ => Err(format!("Invalid approval policy: {s}")),
+    }
 }
 
 fn resolve_pico_agent_binary() -> Result<PathBuf, String> {
@@ -244,9 +258,11 @@ pub(crate) fn local_agent_start(
     let sandbox_mode = sandbox
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "workspace-write".to_string());
+    validate_sandbox_mode(&sandbox_mode)?;
     let approval_policy = approval
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "on-request".to_string());
+    validate_approval_policy(&approval_policy)?;
 
     {
         let mut inner = state.0.lock().map_err(|_| "state lock poisoned".to_string())?;
@@ -292,7 +308,9 @@ pub(crate) fn local_agent_start(
             .take()
             .ok_or_else(|| "Failed to open app-server stdout".to_string())?;
 
+        let child_pid = child.id();
         let pending_clone = inner.pending.clone();
+        let state_arc = Arc::clone(&state.0);
         let app_clone = app.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
@@ -301,6 +319,14 @@ pub(crate) fn local_agent_start(
                     break;
                 };
                 handle_app_server_line(&app_clone, &pending_clone, &text);
+            }
+            if let Ok(mut inner) = state_arc.lock() {
+                if inner.child.as_ref().map(|c| c.id()) == Some(child_pid) {
+                    inner.stdin = None;
+                    if let Some(mut c) = inner.child.take() {
+                        let _ = c.wait();
+                    }
+                }
             }
             if let Ok(mut map) = pending_clone.lock() {
                 for (_, w) in map.drain() {
@@ -401,4 +427,36 @@ pub(crate) fn local_agent_respond(
     writeln!(stdin, "{line}")
         .and_then(|_| stdin.flush())
         .map_err(|e| format!("failed to write JSON-RPC response: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{validate_approval_policy, validate_sandbox_mode};
+
+    #[test]
+    fn validates_allowed_sandbox_modes() {
+        assert_eq!(validate_sandbox_mode("read-only"), Ok("read-only"));
+        assert_eq!(
+            validate_sandbox_mode("workspace-write"),
+            Ok("workspace-write")
+        );
+        assert_eq!(
+            validate_sandbox_mode("danger-full-access"),
+            Ok("danger-full-access")
+        );
+        assert!(validate_sandbox_mode("").is_err());
+        assert!(validate_sandbox_mode("none").is_err());
+        assert!(validate_sandbox_mode("read-only --danger").is_err());
+    }
+
+    #[test]
+    fn validates_allowed_approval_policies() {
+        assert_eq!(validate_approval_policy("untrusted"), Ok("untrusted"));
+        assert_eq!(validate_approval_policy("on-failure"), Ok("on-failure"));
+        assert_eq!(validate_approval_policy("on-request"), Ok("on-request"));
+        assert_eq!(validate_approval_policy("never"), Ok("never"));
+        assert!(validate_approval_policy("").is_err());
+        assert!(validate_approval_policy("auto").is_err());
+        assert!(validate_approval_policy("never;rm -rf /").is_err());
+    }
 }

@@ -153,8 +153,26 @@ jwt_authenticate_ctx(csilk_ctx_t* c, int64_t* out_user_id)
     }
 
     const char* token_type = csilk_json_get_string(payload, "type");
-    if (token_type && strcmp(token_type, "2fa_pending") == 0) {
-        if (!path || strcmp(path, "/api/auth/2fa/verify-login") != 0) {
+    if (token_type && token_type[0] != '\0') {
+        if (strcmp(token_type, "access") == 0) {
+            /* Allowed standard access token */
+        } else if (strcmp(token_type, "2fa_pending") == 0) {
+            if (!path || strcmp(path, "/api/auth/2fa/verify-login") != 0) {
+                csilk_json_free(payload);
+                if (is_mcp_path) {
+                    if (out_user_id) {
+                        *out_user_id = 0;
+                    }
+                    return true;
+                }
+                csilk_json_error(
+                    c,
+                    CSILK_STATUS_UNAUTHORIZED,
+                    "2FA verification required: temporary token cannot access protected endpoints");
+                csilk_abort(c);
+                return false;
+            }
+        } else {
             csilk_json_free(payload);
             if (is_mcp_path) {
                 if (out_user_id) {
@@ -162,46 +180,7 @@ jwt_authenticate_ctx(csilk_ctx_t* c, int64_t* out_user_id)
                 }
                 return true;
             }
-            csilk_json_error(
-                c,
-                CSILK_STATUS_UNAUTHORIZED,
-                "2FA verification required: temporary token cannot access protected endpoints");
-            csilk_abort(c);
-            return false;
-        }
-    }
-    /* IM binding code (type=im_bind) only allows /api/im/{platform}/bind, /api/im/{platform}/chat and
-     * /api/im/tasks/<id>; forbids '..', /api/im/instances, /api/im/bindings* and /api/im/pending-actions*. */
-    if (token_type && strcmp(token_type, "im_bind") == 0) {
-        if (!path || strncmp(path, "/api/im/", 8) != 0 ||
-            strncmp(path, "/api/im/instances", 17) == 0 ||
-            strncmp(path, "/api/im/bindings", 16) == 0 ||
-            strncmp(path, "/api/im/pending-actions", 23) == 0 || strstr(path, "..") != NULL) {
-            csilk_json_free(payload);
-            csilk_json_error(c,
-                             CSILK_STATUS_UNAUTHORIZED,
-                             "IM bind token is only valid for /api/im/* endpoints");
-            csilk_abort(c);
-            return false;
-        }
-    }
-    /* IM long-lived chat token (type=im_chat) strictly allows only /api/im/{qq,wechat}/{chat,confirm,cancel,pending}
-     * and /api/im/tasks/<id>; never allows /bind, /bind-auth or any binding management endpoint. */
-    if (token_type && strcmp(token_type, "im_chat") == 0) {
-        bool allowed_im_chat =
-            (path && strstr(path, "..") == NULL &&
-             (strcmp(path, "/api/im/qq/chat") == 0 || strcmp(path, "/api/im/wechat/chat") == 0 ||
-              strcmp(path, "/api/im/qq/confirm") == 0 ||
-              strcmp(path, "/api/im/wechat/confirm") == 0 ||
-              strcmp(path, "/api/im/qq/cancel") == 0 ||
-              strcmp(path, "/api/im/wechat/cancel") == 0 ||
-              strcmp(path, "/api/im/qq/pending") == 0 ||
-              strcmp(path, "/api/im/wechat/pending") == 0 ||
-              strncmp(path, "/api/im/tasks/", 14) == 0));
-        if (!allowed_im_chat) {
-            csilk_json_free(payload);
-            csilk_json_error(
-                c, CSILK_STATUS_UNAUTHORIZED, "IM chat token is only valid for IM chat endpoints");
+            csilk_json_error(c, CSILK_STATUS_UNAUTHORIZED, "Unsupported token type");
             csilk_abort(c);
             return false;
         }

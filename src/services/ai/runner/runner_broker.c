@@ -9,6 +9,7 @@
 #include <time.h>
 
 #define RUNNER_MAX_RUNNERS 64
+#define RUNNER_MAX_PER_USER 8
 #define RUNNER_MAX_JOBS 128
 #define RUNNER_MAX_APPROVALS 64
 #define RUNNER_STALE_SECONDS 60
@@ -47,6 +48,9 @@ static pthread_cond_t   s_cond = PTHREAD_COND_INITIALIZER;
 static bool             s_shutdown = false;
 static runner_info_t    s_runners[RUNNER_MAX_RUNNERS];
 static bool             s_runner_used[RUNNER_MAX_RUNNERS];
+static bool             s_runner_polling[RUNNER_MAX_RUNNERS];
+static int              s_active_polls = 0;
+static int              s_max_concurrent_polls = 0;
 static runner_job_t     s_jobs[RUNNER_MAX_JOBS];
 static cloud_approval_t s_approvals[RUNNER_MAX_APPROVALS];
 
@@ -83,8 +87,19 @@ runner_broker_init(void)
     s_shutdown = false;
     memset(s_runners, 0, sizeof(s_runners));
     memset(s_runner_used, 0, sizeof(s_runner_used));
+    memset(s_runner_polling, 0, sizeof(s_runner_polling));
+    s_active_polls = 0;
+    s_max_concurrent_polls = 0;
     memset(s_jobs, 0, sizeof(s_jobs));
     memset(s_approvals, 0, sizeof(s_approvals));
+    pthread_mutex_unlock(&s_lock);
+}
+
+void
+runner_broker_set_max_concurrent_polls(int max_polls)
+{
+    pthread_mutex_lock(&s_lock);
+    s_max_concurrent_polls = max_polls > 0 ? max_polls : 0;
     pthread_mutex_unlock(&s_lock);
 }
 
@@ -145,6 +160,17 @@ runner_broker_register(int64_t              user_id,
     }
     int64_t now = (int64_t)time(NULL);
     pthread_mutex_lock(&s_lock);
+    int user_count = 0;
+    for (int i = 0; i < RUNNER_MAX_RUNNERS; i++) {
+        if (s_runner_used[i] && s_runners[i].user_id == user_id &&
+            (now - s_runners[i].last_seen_at <= RUNNER_STALE_SECONDS * 5)) {
+            user_count++;
+        }
+    }
+    if (user_count >= RUNNER_MAX_PER_USER) {
+        pthread_mutex_unlock(&s_lock);
+        return -1;
+    }
     int slot = -1;
     for (int i = 0; i < RUNNER_MAX_RUNNERS; i++) {
         if (!s_runner_used[i]) {
@@ -160,6 +186,7 @@ runner_broker_register(int64_t              user_id,
         pthread_mutex_unlock(&s_lock);
         return -1;
     }
+    s_runner_polling[slot] = false;
     runner_info_t* r = &s_runners[slot];
     memset(r, 0, sizeof(*r));
     gen_id("rnr", r->runner_id, sizeof(r->runner_id));
@@ -255,6 +282,7 @@ runner_broker_unregister(int64_t user_id, const char* runner_id)
         }
     }
     s_runner_used[idx] = false;
+    s_runner_polling[idx] = false;
     memset(&s_runners[idx], 0, sizeof(s_runners[idx]));
     pthread_cond_broadcast(&s_cond);
     pthread_mutex_unlock(&s_lock);
@@ -412,16 +440,62 @@ runner_broker_poll_job(int64_t     user_id,
     s_runners[ridx].last_seen_at = (int64_t)time(NULL);
     s_runners[ridx].online = true;
 
+    /* Fast path: immediately claim a ready job without entering long-poll wait. */
+    for (int i = 0; i < RUNNER_MAX_JOBS; i++) {
+        if (s_jobs[i].in_use && !s_jobs[i].claimed && !s_jobs[i].completed &&
+            s_jobs[i].user_id == user_id && strcmp(s_jobs[i].runner_id, runner_id) == 0) {
+            s_jobs[i].claimed = true;
+            csilk_json_t* job_obj = csilk_json_object();
+            csilk_json_add_string(job_obj, "job_id", s_jobs[i].job_id);
+            csilk_json_add_string(job_obj, "call_id", s_jobs[i].call_id);
+            csilk_json_add_string(job_obj, "tool_name", s_jobs[i].tool_name);
+            csilk_json_add_string(
+                job_obj, "arguments", s_jobs[i].args_json ? s_jobs[i].args_json : "{}");
+            size_t len = 0;
+            char*  s = csilk_json_serialize(job_obj, &len);
+            csilk_json_free(job_obj);
+            if (out_job_json) {
+                *out_job_json = s;
+            } else {
+                free(s);
+            }
+            s_runners[ridx].last_seen_at = (int64_t)time(NULL);
+            pthread_mutex_unlock(&s_lock);
+            return 0;
+        }
+    }
+
+    if (wait_ms == 0 || s_shutdown) {
+        int rc = s_shutdown ? -1 : 0;
+        pthread_mutex_unlock(&s_lock);
+        return rc;
+    }
+
+    if (s_runner_polling[ridx] ||
+        (s_max_concurrent_polls > 0 && s_active_polls >= s_max_concurrent_polls)) {
+        s_runners[ridx].last_seen_at = (int64_t)time(NULL);
+        pthread_mutex_unlock(&s_lock);
+        return 0;
+    }
+
+    int  poll_slot = ridx;
+    char poll_rid[64];
+    snprintf(poll_rid, sizeof(poll_rid), "%s", runner_id);
+    s_runner_polling[poll_slot] = true;
+    s_active_polls++;
+
+    int poll_rc = 0;
     for (;;) {
         if (s_shutdown) {
-            pthread_mutex_unlock(&s_lock);
-            return -1;
+            poll_rc = -1;
+            break;
         }
         ridx = find_runner_idx_locked(user_id, runner_id);
         if (ridx < 0) {
-            pthread_mutex_unlock(&s_lock);
-            return -1;
+            poll_rc = -1;
+            break;
         }
+        bool found_job = false;
         for (int i = 0; i < RUNNER_MAX_JOBS; i++) {
             if (s_jobs[i].in_use && !s_jobs[i].claimed && !s_jobs[i].completed &&
                 s_jobs[i].user_id == user_id && strcmp(s_jobs[i].runner_id, runner_id) == 0) {
@@ -441,25 +515,31 @@ runner_broker_poll_job(int64_t     user_id,
                     free(s);
                 }
                 s_runners[ridx].last_seen_at = (int64_t)time(NULL);
-                pthread_mutex_unlock(&s_lock);
-                return 0;
+                found_job = true;
+                break;
             }
+        }
+        if (found_job) {
+            break;
         }
         struct timespec now_ts;
         clock_gettime(CLOCK_REALTIME, &now_ts);
-        if (wait_ms == 0 || now_ts.tv_sec > end_ts.tv_sec ||
+        if (now_ts.tv_sec > end_ts.tv_sec ||
             (now_ts.tv_sec == end_ts.tv_sec && now_ts.tv_nsec >= end_ts.tv_nsec)) {
+            s_runners[ridx].last_seen_at = (int64_t)time(NULL);
             break;
         }
         pthread_cond_timedwait(&s_cond, &s_lock, &end_ts);
     }
 
-    ridx = find_runner_idx_locked(user_id, runner_id);
-    if (ridx >= 0) {
-        s_runners[ridx].last_seen_at = (int64_t)time(NULL);
+    if (s_active_polls > 0) {
+        s_active_polls--;
+    }
+    if (!s_runner_used[poll_slot] || strcmp(s_runners[poll_slot].runner_id, poll_rid) == 0) {
+        s_runner_polling[poll_slot] = false;
     }
     pthread_mutex_unlock(&s_lock);
-    return 0;
+    return poll_rc;
 }
 
 int

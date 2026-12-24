@@ -517,8 +517,8 @@ test_p0_shell_parallel_dispatch(const char* ws)
     assert(strstr(msgs[3].content, "v1-new") != NULL);
 
     for (size_t i = 0; i < mc; i++) {
-        free(msgs[i].content);
-        free(msgs[i].tool_call_id);
+        free((void*)msgs[i].content);
+        free((void*)msgs[i].tool_call_id);
     }
     free(msgs);
     csilk_json_free(tc_record);
@@ -1165,6 +1165,15 @@ main(void)
     char* ws = mkdtemp(tmpl);
     assert(ws != NULL);
 
+    /* Isolate PICO_AGENT_HOME before any test runs so host ~/.pico-agent or ~/.codex AGENTS.md
+     * cannot leak into workspace prompt size assertions. */
+    const char* prev_home_env = getenv("PICO_AGENT_HOME");
+    char*       prev_home = prev_home_env ? strdup(prev_home_env) : NULL;
+    char        top_home[512];
+    snprintf(top_home, sizeof(top_home), "%s/isolated_home", ws);
+    assert(mkdir(top_home, 0700) == 0);
+    setenv("PICO_AGENT_HOME", top_home, 1);
+
     test_p0_update_plan_parallel();
     test_p0_search_modes_and_spill(ws);
     test_p0_search_context_lines(ws);
@@ -1176,6 +1185,13 @@ main(void)
     test_p2a_apply_patch_verify_and_best_effort(ws);
     test_p2b_subagent_discipline(ws);
     test_prompt_and_schema_token_efficiency(ws);
+
+    if (prev_home) {
+        setenv("PICO_AGENT_HOME", prev_home, 1);
+        free(prev_home);
+    } else {
+        unsetenv("PICO_AGENT_HOME");
+    }
 
     char rm_cmd[512];
     snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf '%s'", ws);

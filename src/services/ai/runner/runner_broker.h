@@ -27,6 +27,7 @@ typedef struct {
 
 void runner_broker_init(void);
 void runner_broker_shutdown(void);
+void runner_broker_set_max_concurrent_polls(int max_polls);
 
 ai_sandbox_mode_t runner_broker_max_sandbox_mode(void);
 

@@ -335,12 +335,6 @@ export function useLocalAgentSession(onToast: ToastFn) {
         setRunning(false);
         setPendingApproval(null);
         setPendingInput(null);
-        const _segmentsUsed = typeof p.segments_used === 'number' ? p.segments_used : undefined;
-        const _maxSegments = typeof p.max_segments === 'number' ? p.max_segments : undefined;
-        const _budgetReason = typeof p.budget_reason === 'string' ? p.budget_reason : undefined;
-        void _segmentsUsed;
-        void _maxSegments;
-        void _budgetReason;
         setContextStats({
           context_window: typeof p.context_window === 'number' ? p.context_window : undefined,
           context_tokens: typeof p.context_tokens === 'number' ? p.context_tokens : undefined,

@@ -25,6 +25,7 @@ services:
       PICO_AGENT_WORKERS: "${PICO_AGENT_WORKERS:-4}"
       PICO_AGENT_READ_TIMEOUT_MS: "${PICO_AGENT_READ_TIMEOUT_MS:-0}"
       CORS_ORIGIN: "${CORS_ORIGIN:-}"
+      TRUST_PROXY: "${TRUST_PROXY:-1}"
       TZ: "${TZ:-Asia/Shanghai}"
       AI_API_KEY: "${AI_API_KEY:-}"
     volumes:

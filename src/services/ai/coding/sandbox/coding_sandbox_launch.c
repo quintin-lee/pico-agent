@@ -280,11 +280,16 @@ coding_sandbox_plan_prepare(const char*                   workspace_root,
     if (sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS && !out_plan->use_bwrap &&
         !out_plan->use_landlock) {
         const char* strict_sb = getenv("PICO_AGENT_SANDBOX_STRICT");
-        if (strict_sb && strcmp(strict_sb, "1") == 0) {
+        const char* allow_unsb = getenv("PICO_AGENT_SANDBOX_ALLOW_UNSANDBOXED");
+        bool        allow_direct =
+            !(strict_sb && strcmp(strict_sb, "1") == 0) &&
+            ((strict_sb && strcmp(strict_sb, "0") == 0) ||
+             (allow_unsb && strcmp(allow_unsb, "1") == 0));
+        if (!allow_direct) {
             snprintf(out_plan->backend_name, sizeof(out_plan->backend_name), "unavailable");
             sb_set_err(err_buf,
                        err_cap,
-                       "sandbox backend unavailable (PICO_AGENT_SANDBOX_STRICT=1 refuses unsandboxed execution)");
+                       "sandbox backend unavailable (no bwrap/landlock; set PICO_AGENT_SANDBOX_ALLOW_UNSANDBOXED=1 or danger-full-access to override)");
             return -1;
         }
     }

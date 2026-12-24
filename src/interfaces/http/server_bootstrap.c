@@ -165,6 +165,7 @@ pico_server_create(const pico_server_options_t* opts,
     }
     task_ready = true;
     runner_broker_init();
+    runner_broker_set_max_concurrent_polls(workers >= 2 ? workers / 2 : 1);
     printf("pico-agent: RSA-2048 key pair initialized.\n");
 
     app = csilk_app_new(NULL);

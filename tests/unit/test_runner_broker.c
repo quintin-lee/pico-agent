@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef struct {
@@ -195,6 +196,59 @@ main(void)
     assert(info.sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS);
     assert(runner_broker_unregister(101, rid_full) == 0);
     unsetenv("PICO_RUNNER_MAX_SANDBOX_MODE");
+
+    /* Per-user runner quota rejects 9th runner while another user can still register */
+    char quota_ids[8][64];
+    for (int i = 0; i < 8; i++) {
+        memset(quota_ids[i], 0, sizeof(quota_ids[i]));
+        assert(runner_broker_register(
+                   303, "q", "dev", "linux", "/tmp/ws", "ctx", AI_SANDBOX_READ_ONLY, AI_APPROVAL_ON_REQUEST, quota_ids[i], sizeof(quota_ids[i])) == 0);
+    }
+    char extra_id[64] = {0};
+    assert(runner_broker_register(
+               303, "q9", "dev", "linux", "/tmp/ws", "ctx", AI_SANDBOX_READ_ONLY, AI_APPROVAL_ON_REQUEST, extra_id, sizeof(extra_id)) != 0);
+    char other_id[64] = {0};
+    assert(runner_broker_register(
+               404, "other", "dev", "linux", "/tmp/ws", "ctx", AI_SANDBOX_READ_ONLY, AI_APPROVAL_ON_REQUEST, other_id, sizeof(other_id)) == 0);
+
+    /* Concurrent poll limit: second long-poll returns quickly without blocking */
+    runner_broker_set_max_concurrent_polls(1);
+    poller_arg_t p_block = {.user_id = 303};
+    snprintf(p_block.runner_id, sizeof(p_block.runner_id), "%s", quota_ids[0]);
+    pthread_t pbt;
+    assert(pthread_create(&pbt, NULL, poller_thread, &p_block) == 0);
+    usleep(50000); /* Ensure first poller enters timedwait */
+
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    char* fast_job = NULL;
+    assert(runner_broker_poll_job(404, other_id, 3000, &fast_job) == 0);
+    assert(fast_job == NULL);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long elapsed_ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+    assert(elapsed_ms < 500);
+
+    char* p_res = NULL;
+    assert(runner_broker_dispatch_tool(303,
+                                       quota_ids[0],
+                                       "call_q1",
+                                       "read_file",
+                                       "{}",
+                                       AI_SANDBOX_READ_ONLY,
+                                       NULL,
+                                       3000,
+                                       NULL,
+                                       NULL,
+                                       NULL,
+                                       &p_res) == 0);
+    pthread_join(pbt, NULL);
+    free(p_res);
+    runner_broker_set_max_concurrent_polls(0);
+
+    for (int i = 0; i < 8; i++) {
+        assert(runner_broker_unregister(303, quota_ids[i]) == 0);
+    }
+    assert(runner_broker_unregister(404, other_id) == 0);
 
     runner_broker_shutdown();
     printf("ALL test_runner_broker assertions PASSED\n");

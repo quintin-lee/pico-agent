@@ -8,8 +8,6 @@
 
 #include "jwt.h"
 #include "infrastructure/config/secret.h"
-#include <openssl/crypto.h>
-#include <openssl/rand.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,76 +72,6 @@ jwt_generate_temp_token(csilk_ctx_t* c, int64_t user_id, int token_version, int 
     csilk_json_add_int(payload, "exp", now + sec);
     csilk_json_add_int(payload, "v", token_version);
     csilk_json_add_string(payload, "type", "2fa_pending");
-
-    const char* secret = jwt_secret();
-    if (!secret) {
-        fprintf(stderr, "FATAL: JWT secret not set\n");
-        csilk_json_free(payload);
-        return NULL;
-    }
-    char* token = csilk_jwt_generate(c, payload, secret);
-    csilk_json_free(payload);
-    return token;
-}
-
-char*
-jwt_generate_im_bind_token(csilk_ctx_t* c, int64_t user_id, int token_version, int expire_sec)
-{
-    csilk_json_t* payload = csilk_json_object();
-    int64_t       now = (int64_t)time(NULL);
-    int           sec = expire_sec > 0 ? expire_sec : 300;
-    unsigned char rnd[12] = {0};
-    char          jti[25] = {0};
-    if (RAND_bytes(rnd, (int)sizeof(rnd)) == 1) {
-        static const char hex[] = "0123456789abcdef";
-        for (size_t i = 0; i < sizeof(rnd); i++) {
-            jti[i * 2] = hex[rnd[i] >> 4];
-            jti[i * 2 + 1] = hex[rnd[i] & 0xf];
-        }
-        jti[24] = '\0';
-        OPENSSL_cleanse(rnd, sizeof(rnd));
-    } else {
-        snprintf(jti, sizeof(jti), "im%lld", (long long)now);
-    }
-    csilk_json_add_int(payload, "sub", user_id);
-    csilk_json_add_int(payload, "iat", now);
-    csilk_json_add_int(payload, "exp", now + sec);
-    csilk_json_add_int(payload, "v", token_version);
-    csilk_json_add_string(payload, "type", "im_bind");
-    csilk_json_add_string(payload, "jti", jti);
-
-    const char* secret = jwt_secret();
-    if (!secret) {
-        fprintf(stderr, "FATAL: JWT secret not set\n");
-        csilk_json_free(payload);
-        return NULL;
-    }
-    char* token = csilk_jwt_generate(c, payload, secret);
-    csilk_json_free(payload);
-    return token;
-}
-
-char*
-jwt_generate_im_chat_token(csilk_ctx_t* c,
-                           int64_t      user_id,
-                           int          token_version,
-                           const char*  platform,
-                           const char*  im_user_id,
-                           int          expire_sec)
-{
-    if (!platform || !platform[0] || !im_user_id || !im_user_id[0]) {
-        return NULL;
-    }
-    csilk_json_t* payload = csilk_json_object();
-    int64_t       now = (int64_t)time(NULL);
-    int           sec = expire_sec > 0 ? expire_sec : (365 * 86400);
-    csilk_json_add_int(payload, "sub", user_id);
-    csilk_json_add_int(payload, "iat", now);
-    csilk_json_add_int(payload, "exp", now + sec);
-    csilk_json_add_int(payload, "v", token_version);
-    csilk_json_add_string(payload, "type", "im_chat");
-    csilk_json_add_string(payload, "im_p", platform);
-    csilk_json_add_string(payload, "im_u", im_user_id);
 
     const char* secret = jwt_secret();
     if (!secret) {

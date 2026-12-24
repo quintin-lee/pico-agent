@@ -955,6 +955,11 @@ test_commit1_security_hardening(void)
         assert(strcmp(sres.sandbox_backend, "unavailable") == 0);
         coding_shell_result_free(&sres);
         unsetenv("PICO_AGENT_SANDBOX_STRICT");
+
+        /* Default (fail-closed) also refuses direct execution when strict env is unset */
+        assert(coding_shell_run(ws, NULL, "echo nope", AI_SANDBOX_WORKSPACE_WRITE, false, 3000, NULL, NULL, NULL, &sres) != 0);
+        assert(strcmp(sres.sandbox_backend, "unavailable") == 0);
+        coding_shell_result_free(&sres);
         unsetenv("PICO_AGENT_SANDBOX_BACKEND");
 
         if (prev_home_buf[0]) {

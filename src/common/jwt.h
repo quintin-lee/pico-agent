@@ -63,35 +63,6 @@ jwt_generate_token_with_ttl(csilk_ctx_t* c, int64_t user_id, int token_version, 
 char* jwt_generate_temp_token(csilk_ctx_t* c, int64_t user_id, int token_version, int expire_sec);
 
 /**
- * @brief Generate an IM bot binding-code JWT (type: "im_bind")
- *
- * Only used by IM gateways (QQ / personal WeChat) callbacks /api/im/:platform/{bind,chat}.
- * Short lifetime (default 300s); jwt_middleware only allows this token type on /api/im/ paths,
- * and it cannot access other business endpoints.
- *
- * @param[in,out] c csilk HTTP context pointer, may be NULL
- * @param user_id target user ID
- * @param token_version user's token version
- * @param expire_sec lifetime in seconds (<=0 defaults to 300)
- *
- * @return char* heap-allocated JWT string, caller must free()
- */
-char*
-jwt_generate_im_bind_token(csilk_ctx_t* c, int64_t user_id, int token_version, int expire_sec);
-
-/**
- * @brief Generate a long-lived IM chat JWT bound to (platform, im_user_id) (type: "im_chat")
- *
- * Only allows /api/im/<platform>/chat and /api/im/tasks/<id>; forbids /bind and admin endpoints.
- */
-char* jwt_generate_im_chat_token(csilk_ctx_t* c,
-                                 int64_t      user_id,
-                                 int          token_version,
-                                 const char*  platform,
-                                 const char*  im_user_id,
-                                 int          expire_sec);
-
-/**
  * @brief Extract the user ID already validated and attached by jwt_middleware from the request context
  *
  * Safely reads the "sub" claim from context attribute "jwt_payload" without destroying or consuming the payload pointer.

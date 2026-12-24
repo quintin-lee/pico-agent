@@ -70,6 +70,7 @@ export function useChatStream({
     abortRef.current = null;
     setStreaming(false);
     setError('');
+    setPendingApproval(null);
     onSessionReset();
 
     if (!sessionId) {
@@ -208,6 +209,10 @@ export function useChatStream({
             provider: selectedProvider || undefined,
           }),
         });
+        if (activeSessionRef.current !== null) {
+          setStreaming(false);
+          return;
+        }
         targetSessionId = created.id;
         skipHydrateIdRef.current = created.id;
         activeSessionRef.current = created.id;
@@ -390,9 +395,20 @@ export function useChatStream({
           if (data?.chunk) {
             updateAssistant((m) => {
               const list = [...(m._toolCalls || [])];
-              const idx = data.tool_call_id
+              let idx = data.tool_call_id
                 ? list.findIndex((t) => t.id === data.tool_call_id)
-                : list.length - 1;
+                : -1;
+              if (idx === -1 && !data.tool_call_id) {
+                for (let i = list.length - 1; i >= 0; i -= 1) {
+                  if (list[i].status === 'running') {
+                    idx = i;
+                    break;
+                  }
+                }
+                if (idx === -1) {
+                  idx = list.length - 1;
+                }
+              }
               if (idx >= 0) {
                 list[idx] = { ...list[idx], output: (list[idx].output || '') + data.chunk };
               }
