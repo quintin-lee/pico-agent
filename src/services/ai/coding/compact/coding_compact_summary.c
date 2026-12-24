@@ -71,21 +71,14 @@ coding_compact_run_llm_summary(const char*                     transcript,
     }
 
     static const char* k_sys =
-        "You are a precise software engineering context compactor. "
-        "Condense the provided conversation transcript into a factual, dense, self-contained handoff summary "
-        "so work can continue seamlessly without losing requirements, constraints, file changes, or errors.\n"
-        "Output the summary inside <summary>...</summary> tags using these exact Markdown sections:\n"
+        "Condense the transcript into a dense, factual handoff inside <summary>...</summary> with exact headings:\n"
         "## Primary Request & User Intent\n"
         "## Key Decisions & Constraints\n"
         "## Files & Code Changes\n"
         "## Errors, Fixes & Verification\n"
         "## Active Plan & Pending Tasks\n"
         "## Current State & Next Step\n"
-        "Rules:\n"
-        "- Do not invent facts. Keep exact file paths, symbol/function names, commands, and error messages.\n"
-        "- Clearly distinguish verified/completed changes from unverified or pending work.\n"
-        "- Preserve explicit user constraints and preferences, and merge/deduplicate any prior summary.\n"
-        "- Be concise and dense; avoid narrative filler and large verbatim code dumps.";
+        "Rules: no invented facts; keep exact paths, symbols, commands, errors; mark verified vs pending; preserve user constraints; merge/dedupe prior summary; no filler or large code dumps.";
 
     ai_runtime_context_t rctx;
     ai_runtime_context_init(&rctx);

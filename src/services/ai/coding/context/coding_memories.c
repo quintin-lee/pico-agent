@@ -581,7 +581,7 @@ coding_memories_build_prompt(const char* ws_root, int max_bytes)
     size_t used = (size_t)snprintf(buf,
                                    cap,
                                    "\n\n[LOCAL MEMORIES]\n"
-                                   "Cross-session preferences and facts saved by the user (lowest priority vs explicit prompt and AGENTS.md):\n");
+                                   "User preferences/facts (lower priority than prompt and AGENTS.md):\n");
     size_t added = 0;
     for (size_t i = 0; i < cnt; i++) {
         char line[1200];

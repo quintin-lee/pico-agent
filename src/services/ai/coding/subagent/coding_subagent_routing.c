@@ -497,25 +497,31 @@ coding_subagent_build_l1_prompt_ex(const char*                 workspace_root,
     sa_strbuf_t sb = {0};
     sa_sb_append(&sb,
                  "\n\n[AVAILABLE SUBAGENT ROLES]\n"
-                 "Use `delegate_task` for bounded synchronous delegation, or `spawn_agent` / "
-                 "`wait_agent` / `send_to_agent` / `list_agents` / `close_agent` for parallel "
-                 "async multi-turn subagents:\n");
+                 "Sync: `delegate_task`. Parallel async: `spawn_agent` / `wait_agent` / `send_to_agent` / `close_agent`.\n");
 
     char line[1024];
     for (size_t i = 0; i < n; i++) {
-        snprintf(line,
-                 sizeof(line),
-                 "- `%.63s` (%.31s, %s%s): %.511s\n",
-                 defs[i].name,
-                 defs[i].source,
-                 ai_sandbox_mode_to_string(defs[i].mode),
-                 defs[i].auto_invoke ? "" : ", auto_invoke=false",
-                 defs[i].description);
-        sa_sb_append(&sb, line);
         if (defs[i].when_to_use[0]) {
-            snprintf(line, sizeof(line), "  when_to_use: %s\n", defs[i].when_to_use);
-            sa_sb_append(&sb, line);
+            snprintf(line,
+                     sizeof(line),
+                     "- `%.63s` (%.31s, %s%s): %.200s — use for: %.200s\n",
+                     defs[i].name,
+                     defs[i].source,
+                     ai_sandbox_mode_to_string(defs[i].mode),
+                     defs[i].auto_invoke ? "" : ", auto_invoke=false",
+                     defs[i].description,
+                     defs[i].when_to_use);
+        } else {
+            snprintf(line,
+                     sizeof(line),
+                     "- `%.63s` (%.31s, %s%s): %.200s\n",
+                     defs[i].name,
+                     defs[i].source,
+                     ai_sandbox_mode_to_string(defs[i].mode),
+                     defs[i].auto_invoke ? "" : ", auto_invoke=false",
+                     defs[i].description);
         }
+        sa_sb_append(&sb, line);
         if (strcmp(defs[i].source, "builtin") != 0 && defs[i].triggers[0]) {
             snprintf(line, sizeof(line), "  triggers: %s\n", defs[i].triggers);
             sa_sb_append(&sb, line);
@@ -525,40 +531,25 @@ coding_subagent_build_l1_prompt_ex(const char*                 workspace_root,
     if (auto_mode == CODING_SUBAGENT_AUTO_OFF) {
         sa_sb_append(
             &sb,
-            "\nAutomatic delegation is disabled (`subagents.auto_mode=off`). "
-            "Only invoke subagents when explicitly requested by the user.\n");
+            "Automatic delegation is disabled (`subagents.auto_mode=off`); invoke only when requested.\n");
         return sb.data;
     }
 
     sa_sb_append(&sb, "\n[AUTONOMOUS DELEGATION POLICY]\n");
     if (auto_mode == CODING_SUBAGENT_AUTO_AGGRESSIVE) {
-        sa_sb_append(
-            &sb,
-            "- Aggressive mode is active: strongly prefer delegating non-trivial exploration, "
-            "review, verification, or separable sub-tasks to specialist subagents right away "
-            "to keep the main context focused.\n");
+        sa_sb_append(&sb, "- Aggressive mode: delegate non-trivial exploration/review/sub-tasks immediately.\n");
     }
     sa_sb_append(
         &sb,
-        "- Proactively delegate without waiting for the user to ask when the task involves:\n"
-        "  1. Broad codebase exploration, architecture mapping, or tracing call chains -> `explorer`.\n"
-        "  2. Code/diff review, security/bug audit, or independent post-edit verification -> `reviewer`.\n"
-        "  3. A task matching a custom role's `when_to_use` / `triggers`.\n"
-        "  4. Two or more independent subtasks -> launch in parallel with `spawn_agent(..., background=true)` then collect via `wait_agent(wait_all=true)`.\n");
+        "- Delegate proactively: broad exploration -> `explorer`; diff/security/bug review -> `reviewer`; custom role matches; 2+ independent tasks -> parallel `spawn_agent(background=true)` + `wait_agent(wait_all=true)` + `close_agent`.\n");
     if (write_capable) {
-        sa_sb_append(
-            &sb,
-            "- Write subagents are ENABLED (`worker` with `workspace-write`) for bounded multi-file edits or parallel test writing.\n");
+        sa_sb_append(&sb, "- Write subagents ENABLED (`worker`, `workspace-write`).\n");
     } else {
-        sa_sb_append(
-            &sb,
-            "- Write subagents are currently CLAMPED to `read-only` (requires workspace-write + approval never). Delegate research/review to subagents and apply edits directly in the main agent.\n");
+        sa_sb_append(&sb, "- Write subagents CLAMPED to `read-only` (needs workspace-write + approval never); apply edits in main agent.\n");
     }
     sa_sb_append(
         &sb,
-        "- Do NOT delegate trivial questions, greetings, or quick single-file reads/edits.\n"
-        "- Omit `role` or pass `role=\"auto\"` to auto-infer the best specialist role from the task.\n"
-        "- Close finished async subagents with `close_agent`, and synthesize concrete `file:line` findings.\n");
+        "- Skip delegation for trivial Q&A or single-file lookups/edits. Omit `role` or pass `role=\"auto\"` to auto-infer.\n");
     return sb.data;
 }
 
@@ -585,47 +576,39 @@ coding_subagent_build_routing_hint(const coding_subagent_route_input_t* in,
     if (route->secondary_role[0]) {
         snprintf(line,
                  sizeof(line),
-                 "- recommended_strategy: %s\n"
-                 "- recommended_role: %s (secondary: %s)\n"
-                 "- recommended_sandbox: %s\n"
-                 "- write_subagents: %s\n"
-                 "- confidence: %d%%\n",
+                 "strategy=%s role=%s (secondary=%s) mode=%s write=%s confidence=%d%%\n",
                  coding_subagent_strategy_to_string(route->strategy),
                  route->recommended_role,
                  route->secondary_role,
                  ai_sandbox_mode_to_string(route->recommended_mode),
-                 route->write_capable ? "enabled" : "read-only clamped",
+                 route->write_capable ? "enabled" : "ro-clamped",
                  route->confidence);
     } else {
         snprintf(line,
                  sizeof(line),
-                 "- recommended_strategy: %s\n"
-                 "- recommended_role: %s\n"
-                 "- recommended_sandbox: %s\n"
-                 "- write_subagents: %s\n"
-                 "- confidence: %d%%\n",
+                 "strategy=%s role=%s mode=%s write=%s confidence=%d%%\n",
                  coding_subagent_strategy_to_string(route->strategy),
                  route->recommended_role,
                  ai_sandbox_mode_to_string(route->recommended_mode),
-                 route->write_capable ? "enabled" : "read-only clamped",
+                 route->write_capable ? "enabled" : "ro-clamped",
                  route->confidence);
     }
     sa_sb_append(&sb, line);
     if (route->fork_context) {
-        sa_sb_append(&sb, "- fork_context: true (recent parent conversation seems relevant)\n");
+        sa_sb_append(&sb, "fork_context=true\n");
     }
     if (route->matched_signals[0]) {
-        snprintf(line, sizeof(line), "- matched_signals: %s\n", route->matched_signals);
+        snprintf(line, sizeof(line), "signals=%s\n", route->matched_signals);
         sa_sb_append(&sb, line);
     }
     if (route->strategy == CODING_SUBAGENT_STRATEGY_SPAWN_PARALLEL) {
         sa_sb_append(
             &sb,
-            "- action: Consider launching independent sub-tasks concurrently with `spawn_agent(..., background=true)`, collecting results via `wait_agent(wait_all=true)`, and closing them with `close_agent`. You retain final judgment if the task turns out trivial.\n");
+            "action: spawn parallel `spawn_agent(background=true)`, collect via `wait_agent(wait_all=true)`, then `close_agent` (skip if trivial).\n");
     } else {
         snprintf(line,
                  sizeof(line),
-                 "- action: Consider delegating via `delegate_task(role=\"%s\", mode=\"%s\", ...)` to keep main context clean. You retain final judgment if a quick direct lookup suffices.\n",
+                 "action: consider `delegate_task(role=\"%s\", mode=\"%s\", ...)` (skip if trivial).\n",
                  route->recommended_role,
                  ai_sandbox_mode_to_string(route->recommended_mode));
         sa_sb_append(&sb, line);

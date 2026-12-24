@@ -155,14 +155,14 @@ ai_tool_parse_file_to_string(
 static const ai_tool_spec_t s_report_tool_specs[] = {
     {
         .name = "get_current_time",
-        .description = "Get the current server's standard time, date and timezone information",
+        .description = "Get current server date, time, and timezone.",
         .permission = AI_PERM_READ,
         .risk = AI_RISK_LOW,
         .execute = exec_get_current_time,
     },
     {
         .name = "calculate_date_range",
-        .description = "Compute a start/end date range from natural-language semantics (YYYY-MM-DD)",
+        .description = "Compute start/end YYYY-MM-DD range for a named span.",
         .permission = AI_PERM_READ,
         .risk = AI_RISK_LOW,
         .execute = exec_calculate_date_range,
@@ -170,7 +170,7 @@ static const ai_tool_spec_t s_report_tool_specs[] = {
         .params = {
             AI_TOOL_PARAM_REQ("range_type",
                               "string",
-                              "Time span: today, this_month, last_month, this_year, last_year"),
+                              "today|this_month|last_month|this_year|last_year"),
         },
     },
 };

@@ -526,19 +526,20 @@ coding_skills_build_l1_prompt(const char* workspace_root)
         if (emitted == 0) {
             sk_buf_append(&sb,
                           "\n\n[AVAILABLE LOCAL SKILLS]\n"
-                          "When a task matches any skill below (or the user mentions `$skill-name`), "
-                          "call `use_skill` with `skill_name` to load its full instructions:\n");
+                          "Call `use_skill(skill_name)` when matched or `$skill-name` is mentioned:\n");
         }
         const char* desc = items[i].short_description[0]
                                ? items[i].short_description
                                : (items[i].description[0] ? items[i].description : "Local SKILL.md");
-        char line[768];
+        bool        trunc = (strlen(desc) > 180);
+        char        line[512];
         snprintf(line,
                  sizeof(line),
-                 "- %.127s [%.31s]: %.511s\n",
+                 "- %.127s [%.31s]: %.180s%s\n",
                  items[i].name,
                  items[i].source,
-                 desc);
+                 desc,
+                 trunc ? "..." : "");
         sk_buf_append(&sb, line);
         emitted++;
     }

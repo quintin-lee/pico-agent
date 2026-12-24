@@ -280,7 +280,7 @@ summary_worker(summary_task_t* task)
     }
 
     csilk_ai_message_t messages[2] = {
-        {.role = "system", .content = "You are a conversation summarization assistant, responsible for condensing long conversations into concise summaries."},
+        {.role = "system", .content = "Condense the conversation into a concise, factual summary."},
         {.role = "user",   .content = task->user_prompt                               },
     };
     int max_out = task->is_topic ? SUMMARY_TOPIC_MAX_OUTPUT_TOKENS : SUMMARY_MAX_OUTPUT_TOKENS;

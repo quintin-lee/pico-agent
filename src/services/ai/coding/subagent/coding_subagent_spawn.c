@@ -20,10 +20,8 @@
 #include <unistd.h>
 
 static const char* k_subagent_fast_discipline =
-    "\n\n[SUBAGENT TOOL DISCIPLINE]\n"
-    "- Prefer `file_outline` and `search_files` (`output_mode: \"files_with_matches\"` or `\"count\"`) before reading large files; batch parallel ranged `read_file` (`ranges`) calls instead of sequential paging.\n"
-    "- When multiple checks are needed, batch them in `run_checks` (`output_mode: \"compact\"`); when edits are allowed, pair `apply_patch` with inline `verify` when practical.\n"
-    "- Return concise, factual text-only findings with concrete `file:line` references; skip preamble, task restatement, empty sections, and raw file/log walls.\n";
+    "\n\n[SUBAGENT DISCIPLINE]\n"
+    "Return concise, factual text-only findings with `file:line` references; no preamble, task restatement, empty sections, or raw log dumps.\n";
 
 int
 coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,

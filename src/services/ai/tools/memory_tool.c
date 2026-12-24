@@ -464,7 +464,7 @@ exec_search_past_sessions(const ai_tool_t*         tool,
 static const ai_tool_spec_t s_memory_tool_specs[] = {
     {
      .name = "list_user_memories",
-     .description = "View the current user's saved cross-session long-term memories (profile, preferences, rules, facts)",
+     .description = "List saved long-term memories (profile, preference, rule, fact).",
      .permission = AI_PERM_READ,
      .risk = AI_RISK_LOW,
      .execute = exec_list_user_memories,
@@ -472,7 +472,7 @@ static const ai_tool_spec_t s_memory_tool_specs[] = {
      .params =
             {
                 AI_TOOL_PARAM_ENUM("kind",
-                                   "Optional category filter: profile, preference, rule, fact",
+                                   "Optional kind filter",
                                    false,
                                    "profile",
                                    "preference",
@@ -481,9 +481,7 @@ static const ai_tool_spec_t s_memory_tool_specs[] = {
             }, },
     {
      .name = "save_user_memory",
-     .description =
-            "Persist long-term profile, preferences or rules expressed by the user during conversation;"
-            "the same memory_key automatically overwrites/updates without requiring card confirmation, and the frontend shows an auto-dismissible undo toast",
+     .description = "Save durable user profile/preference/rule/fact; matching memory_key updates in place.",
      .permission = AI_PERM_WRITE,
      .risk = AI_RISK_LOW,
      .is_mutation = true,
@@ -495,30 +493,30 @@ static const ai_tool_spec_t s_memory_tool_specs[] = {
             {
                 AI_TOOL_PARAM_ENUM(
                     "kind",
-                    "Memory kind: profile, preference, rule, fact",
+                    "Memory kind",
                     true,
                     "profile",
                     "preference",
                     "rule",
                     "fact"),
                 AI_TOOL_PARAM_REQ(
-                    "content", "string", "Specific rule or preference content (concise and clear, no more than 200 characters)"),
+                    "content", "string", "Concise content (<=200 chars)"),
                 AI_TOOL_PARAM("title", "string", "Short title"),
                 AI_TOOL_PARAM(
                     "memory_key",
                     "string",
-                    "Optional idempotency key (recommended profile.*/pref.*/rule.*/fact.*; reuse the existing key when updating an old memory)"),
-                AI_TOOL_PARAM("pinned", "boolean", "Whether to pin for priority injection, default false"),
+                    "Idempotency key (profile.*/pref.*/rule.*/fact.*); reuse when updating"),
+                AI_TOOL_PARAM("pinned", "boolean", "Pin in context (default false)"),
                 AI_TOOL_PARAM("expires_at",
                               "string",
-                              "Optional expiration date (YYYY-MM-DD, only for time-bound facts or temporary plans)"),
+                              "Optional expiry YYYY-MM-DD"),
                 AI_TOOL_PARAM("linked_entity_id",
                               "integer",
-                              "Optional associated business entity ID (used with linked_entity_type for staleness detection)"),
+                              "Optional linked entity ID"),
             }, },
     {
      .name = "delete_user_memory",
-     .description = "Delete a long-term memory entry the user explicitly asked to forget or invalidate",
+     .description = "Delete a long-term memory entry.",
      .permission = AI_PERM_WRITE,
      .risk = AI_RISK_LOW,
      .is_mutation = true,
@@ -528,12 +526,12 @@ static const ai_tool_spec_t s_memory_tool_specs[] = {
      .param_count = 2,
      .params =
             {
-                AI_TOOL_PARAM("memory_id", "integer", "Memory entry ID"),
-                AI_TOOL_PARAM("memory_key", "string", "Memory idempotency key"),
+                AI_TOOL_PARAM("memory_id", "integer", "Memory ID"),
+                AI_TOOL_PARAM("memory_key", "string", "Memory key"),
             }, },
     {
      .name = "search_past_sessions",
-     .description = "Search historical conversation summaries (episodic memory) to retrieve past analysis conclusions, calculations or decision context",
+     .description = "Search past session summaries for prior conclusions or decisions.",
      .permission = AI_PERM_READ,
      .risk = AI_RISK_LOW,
      .ratio_only_allowed = true,
@@ -541,8 +539,8 @@ static const ai_tool_spec_t s_memory_tool_specs[] = {
      .param_count = 2,
      .params =
             {
-                AI_TOOL_PARAM("query", "string", "Search keyword or topic (leave empty to return the most recent summaries)"),
-                AI_TOOL_PARAM("limit", "integer", "Maximum number of results (default 5, max 15)"),
+                AI_TOOL_PARAM("query", "string", "Keyword/topic (empty = recent)"),
+                AI_TOOL_PARAM("limit", "integer", "Max results (1-15, default 5)"),
             }, },
 };
 

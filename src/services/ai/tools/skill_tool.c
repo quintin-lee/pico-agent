@@ -243,8 +243,7 @@ exec_list_skills(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
 static const ai_tool_spec_t s_skill_tool_specs[] = {
     {
         .name = "use_skill",
-        .description =
-            "Load and invoke an enabled domain-specific skill (Agent Skill): L2 skills return rule instructions directly; L3 script skills require generating a high-risk confirmation card for administrator approval before sandboxed execution",
+        .description = "Invoke an enabled skill (L2 instructions or L3 script via admin confirmation card).",
         .permission = AI_PERM_READ,
         .risk = AI_RISK_LOW,
         .execute = exec_use_skill,
@@ -252,13 +251,13 @@ static const ai_tool_spec_t s_skill_tool_specs[] = {
         .params = {
             AI_TOOL_PARAM_REQ("skill_name",
                               "string",
-                              "Skill name to invoke (kebab-case)"),
-            AI_TOOL_PARAM("arguments", "string", "Optional arguments or context JSON string passed to the skill"),
+                              "Skill name (kebab-case)"),
+            AI_TOOL_PARAM("arguments", "string", "Optional JSON/text arguments"),
         },
     },
     {
         .name = "confirm_l3_skill",
-        .description = "Confirm and execute an administrator L3 skill script in the sandbox (verifies confirmation token and admin privileges)",
+        .description = "Confirm and execute an admin L3 skill script in sandbox.",
         .action_type = "execute_l3_skill",
         .permission = AI_PERM_SENSITIVE,
         .risk = AI_RISK_CRITICAL,
@@ -270,15 +269,15 @@ static const ai_tool_spec_t s_skill_tool_specs[] = {
         .params = {
             AI_TOOL_PARAM_REQ("skill_id", "integer", "Skill ID"),
             AI_TOOL_PARAM("skill_name", "string", "Skill name"),
-            AI_TOOL_PARAM("exec_path", "string", "Bound script path"),
-            AI_TOOL_PARAM("exec_root", "string", "Bound working root directory"),
+            AI_TOOL_PARAM("exec_path", "string", "Script path"),
+            AI_TOOL_PARAM("exec_root", "string", "Working root"),
             AI_TOOL_PARAM("arguments", "string", "Script arguments"),
-            AI_TOOL_PARAM_REQ("draft_token", "string", "Anti-forgery confirmation token"),
+            AI_TOOL_PARAM_REQ("draft_token", "string", "Confirmation token"),
         },
     },
     {
         .name = "list_skills",
-        .description = "List all enabled AI-specific skills of the current user with their descriptions and categories",
+        .description = "List enabled skills with descriptions and categories.",
         .permission = AI_PERM_READ,
         .risk = AI_RISK_LOW,
         .execute = exec_list_skills,

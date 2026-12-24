@@ -74,26 +74,25 @@ ai_tool_coding_register_all(void)
 {
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "path", "string", "File path relative to workspace root");
-        ai_schema_add_prop(s, "start_line", "integer", "1-based start line (default 1)");
-        ai_schema_add_prop(s, "end_line", "integer", "1-based inclusive end line (optional; default reads 400 lines, up to 2000 lines per call)");
-        ai_schema_add_prop(s, "offset", "integer", "Alias for start_line (1-based line offset)");
-        ai_schema_add_prop(s, "limit", "integer", "Optional maximum number of lines to read from start_line/offset (default 400, max 2000)");
+        ai_schema_add_prop(s, "path", "string", "File path");
+        ai_schema_add_prop(s, "start_line", "integer", "1-based start (def 1)");
+        ai_schema_add_prop(s, "end_line", "integer", "1-based end (def +400, max 2000)");
+        ai_schema_add_prop(s, "limit", "integer", "Max lines (def 400, max 2000)");
         static const char* const k_read_modes[] = {"slice", "indentation"};
-        ai_schema_add_prop_enum(s, "mode", "Read mode: 'slice' (default) or 'indentation' block extraction", k_read_modes, 2);
+        ai_schema_add_prop_enum(s, "mode", "Read mode", k_read_modes, 2);
         {
             csilk_json_t* rprops = csilk_json_get(s, "properties");
             csilk_json_t* ind_s = ai_schema_create_object();
-            ai_schema_add_prop(ind_s, "anchor_line", "integer", "1-based anchor line inside the target block");
-            ai_schema_add_prop(ind_s, "max_levels", "integer", "Enclosing indent levels to expand upward (0 = unlimited)");
-            ai_schema_add_prop(ind_s, "include_siblings", "boolean", "Include sibling blocks at the target indent level");
-            ai_schema_add_prop(ind_s, "include_header", "boolean", "Include contiguous leading doc comments/attributes (default true)");
-            ai_schema_add_prop(ind_s, "max_lines", "integer", "Maximum lines returned in indentation mode (default 200)");
+            ai_schema_add_prop(ind_s, "anchor_line", "integer", "Anchor line");
+            ai_schema_add_prop(ind_s, "max_levels", "integer", "Levels (0=all)");
+            ai_schema_add_prop(ind_s, "include_siblings", "boolean", "Siblings");
+            ai_schema_add_prop(ind_s, "include_header", "boolean", "Leading docs (def true)");
+            ai_schema_add_prop(ind_s, "max_lines", "integer", "Max lines (def 200)");
             csilk_json_add_object(rprops, "indentation", ind_s);
 
             csilk_json_t* ranges_prop = csilk_json_object();
             csilk_json_add_string(ranges_prop, "type", "array");
-            csilk_json_add_string(ranges_prop, "description", "Optional list of [start_line, end_line] 1-based inclusive slices to read in one call (max 16)");
+            csilk_json_add_string(ranges_prop, "description", "[start,end] slices (max 16)");
             csilk_json_t* pair_schema = csilk_json_object();
             csilk_json_add_string(pair_schema, "type", "array");
             csilk_json_t* pair_item = csilk_json_object();
@@ -105,7 +104,7 @@ ai_tool_coding_register_all(void)
         ai_schema_add_required(s, "path");
         ai_tool_t t = {
             .name = "read_file",
-            .description = "Read a text file in the workspace with 1-based line numbers (default 400 lines, max 2000 lines per call). Supports multi-range slices via `ranges: [[s1,e1],[s2,e2]]`. For large files, prefer file_outline first.",
+            .description = "Read numbered lines or multi-range slices via `ranges`.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
@@ -118,15 +117,13 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "path", "string", "Directory path relative to workspace root (default .)");
-        ai_schema_add_prop(s, "max_depth", "integer", "Traversal depth 1..4 (default 2)");
-        ai_schema_add_prop(s, "depth", "integer", "Alias for max_depth");
-        ai_schema_add_prop(s, "max_entries", "integer", "Maximum entries to return (default 150)");
-        ai_schema_add_prop(s, "limit", "integer", "Alias for max_entries");
-        ai_schema_add_prop(s, "offset", "integer", "1-based entry offset for pagination (default 1)");
+        ai_schema_add_prop(s, "path", "string", "Relative dir (default .)");
+        ai_schema_add_prop(s, "max_depth", "integer", "Depth 1..4 (default 2)");
+        ai_schema_add_prop(s, "max_entries", "integer", "Max entries (default 150)");
+        ai_schema_add_prop(s, "offset", "integer", "1-based offset (default 1)");
         ai_tool_t t = {
             .name = "list_dir",
-            .description = "List files and subdirectories in the workspace, skipping .git/node_modules/build.",
+            .description = "List directory entries (skips .git/node_modules/build).",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
@@ -139,24 +136,23 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "pattern", "string", "Search pattern (regex supported when rg is available)");
-        ai_schema_add_prop(s, "path", "string", "Subdirectory or file to search (default .)");
-        ai_schema_add_prop(s, "glob", "string", "Optional ripgrep glob filter, e.g. *.c");
-        ai_schema_add_prop(s, "case_insensitive", "boolean", "Case-insensitive matching");
-        ai_schema_add_prop(s, "literal", "boolean", "Treat pattern as a fixed literal string (rg -F)");
-        ai_schema_add_prop(s, "files_only", "boolean", "Return matching file paths only (alias for output_mode='files_with_matches')");
-        ai_schema_add_prop(s, "multiline", "boolean", "Enable multiline regex matching across line breaks (rg -U --multiline-dotall)");
+        ai_schema_add_prop(s, "pattern", "string", "Text or regex pattern");
+        ai_schema_add_prop(s, "path", "string", "Dir or file (default .)");
+        ai_schema_add_prop(s, "glob", "string", "Glob filter, e.g. *.c");
+        ai_schema_add_prop(s, "case_insensitive", "boolean", "Ignore case");
+        ai_schema_add_prop(s, "literal", "boolean", "Fixed literal string");
+        ai_schema_add_prop(s, "multiline", "boolean", "Multiline regex");
         static const char* const k_out_modes[] = {"content", "files_with_matches", "count"};
-        ai_schema_add_prop_enum(s, "output_mode", "Output mode: 'content' (default), 'files_with_matches', or 'count'", k_out_modes, 3);
-        ai_schema_add_prop(s, "context_lines", "integer", "Context lines before/after match (0..5)");
-        ai_schema_add_prop(s, "max_results", "integer", "Maximum matches to return (default 50)");
-        ai_schema_add_prop(s, "offset", "integer", "Number of initial matches to skip (default 0)");
+        ai_schema_add_prop_enum(s, "output_mode", "content (default), files_with_matches, or count", k_out_modes, 3);
+        ai_schema_add_prop(s, "context_lines", "integer", "Context lines (0..5)");
+        ai_schema_add_prop(s, "max_results", "integer", "Max matches (default 50)");
+        ai_schema_add_prop(s, "offset", "integer", "Matches to skip (default 0)");
         static const char* const k_sort_modes[] = {"path", "mtime"};
-        ai_schema_add_prop_enum(s, "sort_by", "Sort order: 'path' (default) or 'mtime' (newest first)", k_sort_modes, 2);
+        ai_schema_add_prop_enum(s, "sort_by", "path (default) or mtime", k_sort_modes, 2);
         ai_schema_add_required(s, "pattern");
         ai_tool_t t = {
             .name = "search_files",
-            .description = "Search for text or regex patterns across files in the workspace. Prefer output_mode='files_with_matches' or 'count' for broad scans; truncated results spill to spill_path.",
+            .description = "Search text/regex across workspace files. Truncated output spills to spill_path.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
@@ -169,15 +165,15 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "pattern", "string", "Glob pattern (e.g. *.c) or case-insensitive substring (default *)");
-        ai_schema_add_prop(s, "path", "string", "Subdirectory to search (default .)");
-        ai_schema_add_prop(s, "max_results", "integer", "Maximum file paths to return (default 100, max 500)");
-        ai_schema_add_prop(s, "include_hidden", "boolean", "Include hidden dotfiles/dirs (still skips .git/node_modules)");
+        ai_schema_add_prop(s, "pattern", "string", "Glob (e.g. *.c) or substring (default *)");
+        ai_schema_add_prop(s, "path", "string", "Subdir (default .)");
+        ai_schema_add_prop(s, "max_results", "integer", "Max paths (default 100, max 500)");
+        ai_schema_add_prop(s, "include_hidden", "boolean", "Include dotfiles (still skips .git/node_modules)");
         static const char* const k_fsort_modes[] = {"path", "mtime"};
-        ai_schema_add_prop_enum(s, "sort_by", "Sort order: 'path' (default) or 'mtime' (newest first)", k_fsort_modes, 2);
+        ai_schema_add_prop_enum(s, "sort_by", "path (default) or mtime", k_fsort_modes, 2);
         ai_tool_t t = {
             .name = "find_files",
-            .description = "Find files in the workspace by glob pattern or substring, skipping .git/node_modules/build/target/dist.",
+            .description = "Find files by glob or substring (skips .git/node_modules/build/target/dist).",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
@@ -193,16 +189,16 @@ ai_tool_coding_register_all(void)
         csilk_json_t* props = csilk_json_get(s, "properties");
         csilk_json_t* paths_prop = csilk_json_object();
         csilk_json_add_string(paths_prop, "type", "array");
-        csilk_json_add_string(paths_prop, "description", "Array of 1..20 relative file paths to outline");
+        csilk_json_add_string(paths_prop, "description", "1..20 relative file paths");
         csilk_json_t* path_item = csilk_json_object();
         csilk_json_add_string(path_item, "type", "string");
         csilk_json_add_object(paths_prop, "items", path_item);
         csilk_json_add_object(props, "paths", paths_prop);
-        ai_schema_add_prop(s, "path", "string", "Optional single file path shorthand");
-        ai_schema_add_prop(s, "max_symbols", "integer", "Maximum symbols per file (default 120, max 400)");
+        ai_schema_add_prop(s, "path", "string", "Single-file shorthand");
+        ai_schema_add_prop(s, "max_symbols", "integer", "Max symbols/file (default 120, max 400)");
         ai_tool_t t = {
             .name = "file_outline",
-            .description = "Extract fast symbol/section line-range outlines for 1..20 files (C/C++/H, JS/TS/Vue/Svelte, Python, Go, Rust, Markdown, JSON) before ranged read_file calls.",
+            .description = "Extract symbol/section line ranges for 1..20 files (C/C++, JS/TS/Vue/Svelte, Py, Go, Rust, MD, JSON).",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
@@ -215,20 +211,20 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "path", "string", "Target file path relative to workspace root (optional for *** Begin Patch multi-file patches)");
-        ai_schema_add_prop(s, "old_text", "string", "Exact existing text to replace (must be unique unless replace_all=true)");
-        ai_schema_add_prop(s, "new_text", "string", "Replacement text (or full content when create_if_missing=true)");
-        ai_schema_add_prop(s, "patch", "string", "Unified diff patch (@@ hunks) or Codex multi-file *** Begin Patch / *** End Patch");
-        ai_schema_add_prop(s, "create_if_missing", "boolean", "Allow creating a new file when old_text is omitted");
-        ai_schema_add_prop(s, "replace_all", "boolean", "Replace all occurrences of old_text");
-        ai_schema_add_prop(s, "delete", "boolean", "Delete the single target file specified by path");
-        ai_schema_add_prop(s, "dry_run", "boolean", "Validate and return diff preview without modifying files on disk");
-        ai_schema_add_prop(s, "best_effort", "boolean", "For multi-file *** Begin Patch: apply valid files and report failed_files instead of rolling back the whole batch");
-        ai_schema_add_prop(s, "verify", "string", "Optional shell verification command to run immediately in the sandbox after applying non-dry-run edits");
-        ai_schema_add_prop(s, "verify_timeout_ms", "integer", "Timeout in ms for the inline verify command (default 60000, max 180000)");
+        ai_schema_add_prop(s, "path", "string", "Target path");
+        ai_schema_add_prop(s, "old_text", "string", "Exact text to replace");
+        ai_schema_add_prop(s, "new_text", "string", "Replacement/new content");
+        ai_schema_add_prop(s, "patch", "string", "Unified diff or *** Begin Patch");
+        ai_schema_add_prop(s, "create_if_missing", "boolean", "Create if missing");
+        ai_schema_add_prop(s, "replace_all", "boolean", "Replace all");
+        ai_schema_add_prop(s, "delete", "boolean", "Delete file");
+        ai_schema_add_prop(s, "dry_run", "boolean", "Preview only");
+        ai_schema_add_prop(s, "best_effort", "boolean", "Partial multi-file apply");
+        ai_schema_add_prop(s, "verify", "string", "Post-edit check cmd");
+        ai_schema_add_prop(s, "verify_timeout_ms", "integer", "Verify timeout ms (def 60000)");
         ai_tool_t t = {
             .name = "apply_patch",
-            .description = "Atomically edit, create, move, or delete workspace files via exact replacement, unified diff, or Codex multi-file patch. Supports optional inline `verify` command and `best_effort` multi-file mode.",
+            .description = "Atomic file edit/create/move/delete (replace, diff, or Codex patch).",
             .parameters_schema = s,
             .permission = AI_PERM_WRITE,
             .risk = AI_RISK_MEDIUM,
@@ -241,18 +237,17 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "command", "string", "Shell command to run via /bin/sh -c");
-        ai_schema_add_prop(s, "cwd", "string", "Working directory relative to workspace root");
-        ai_schema_add_prop(s, "workdir", "string", "Alias for cwd");
-        ai_schema_add_prop(s, "timeout_ms", "integer", "Command timeout in ms (default 30000, max 300000)");
-        ai_schema_add_prop(s, "allow_network", "boolean", "Allow network access inside sandbox (default false)");
-        ai_schema_add_prop(s, "justification", "string", "Optional short explanation shown during approval prompt");
+        ai_schema_add_prop(s, "command", "string", "Command for /bin/sh -c");
+        ai_schema_add_prop(s, "cwd", "string", "Relative working dir");
+        ai_schema_add_prop(s, "timeout_ms", "integer", "Timeout ms (default 30000, max 300000)");
+        ai_schema_add_prop(s, "allow_network", "boolean", "Allow network (default false)");
+        ai_schema_add_prop(s, "justification", "string", "Reason shown on approval prompt");
         static const char* const k_sp_modes[] = {"use_default", "require_escalated"};
-        ai_schema_add_prop_enum(s, "sandbox_permissions", "Request escalated unsandboxed execution with approval", k_sp_modes, 2);
+        ai_schema_add_prop_enum(s, "sandbox_permissions", "Request unsandboxed approval", k_sp_modes, 2);
         ai_schema_add_required(s, "command");
         ai_tool_t t = {
             .name = "shell_exec",
-            .description = "Execute a shell command inside the configured sandbox and return stdout/stderr/exit_code.",
+            .description = "Run a shell command in sandbox; returns stdout/stderr/exit_code.",
             .parameters_schema = s,
             .permission = AI_PERM_WRITE,
             .risk = AI_RISK_HIGH,
@@ -283,6 +278,7 @@ ai_tool_coding_register_all(void)
             .risk = AI_RISK_HIGH,
             .is_mutation = true,
             .is_coding_tool = true,
+            .alias_only = true,
             .parallel_safe = false,
             .execute = coding_tool_exec_shell_command,
         };
@@ -290,24 +286,22 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "cmd", "string", "Shell command to execute in a unified session");
-        ai_schema_add_prop(s, "command", "string", "Alias for cmd");
-        ai_schema_add_prop(s, "workdir", "string", "Working directory relative to workspace root");
-        ai_schema_add_prop(s, "cwd", "string", "Alias for workdir");
-        ai_schema_add_prop(s, "shell", "string", "Optional shell binary (e.g. /bin/bash, /bin/sh)");
-        ai_schema_add_prop(s, "login", "boolean", "Run shell with -lc (default false)");
-        ai_schema_add_prop(s, "tty", "boolean", "Allocate a PTY for interactive commands (default false)");
-        ai_schema_add_prop(s, "cols", "integer", "PTY column width (20..500, default 120)");
-        ai_schema_add_prop(s, "rows", "integer", "PTY row height (5..200, default 24)");
-        ai_schema_add_prop(s, "yield_time_ms", "integer", "Wait up to this many ms for exit or idle output (default 10000, max 60000)");
-        ai_schema_add_prop(s, "max_output_tokens", "integer", "Optional approximate max output tokens (~4 bytes/token)");
-        ai_schema_add_prop(s, "allow_network", "boolean", "Allow network access inside sandbox (default false)");
-        ai_schema_add_prop(s, "justification", "string", "Optional short explanation shown during approval prompt");
+        ai_schema_add_prop(s, "cmd", "string", "Command");
+        ai_schema_add_prop(s, "workdir", "string", "Working dir");
+        ai_schema_add_prop(s, "shell", "string", "Shell path");
+        ai_schema_add_prop(s, "login", "boolean", "Use -lc");
+        ai_schema_add_prop(s, "tty", "boolean", "Use PTY");
+        ai_schema_add_prop(s, "cols", "integer", "PTY cols (def 120)");
+        ai_schema_add_prop(s, "rows", "integer", "PTY rows (def 24)");
+        ai_schema_add_prop(s, "yield_time_ms", "integer", "Wait ms (def 10000)");
+        ai_schema_add_prop(s, "max_output_tokens", "integer", "Max output tok");
+        ai_schema_add_prop(s, "allow_network", "boolean", "Allow network");
+        ai_schema_add_prop(s, "justification", "string", "Approval reason");
         static const char* const k_ec_modes[] = {"use_default", "require_escalated"};
-        ai_schema_add_prop_enum(s, "sandbox_permissions", "Request escalated unsandboxed execution with approval", k_ec_modes, 2);
+        ai_schema_add_prop_enum(s, "sandbox_permissions", "Escalation mode", k_ec_modes, 2);
         ai_tool_t t = {
             .name = "exec_command",
-            .description = "Unified exec session tool: runs a command inside the sandbox, returns output immediately if it finishes within yield_time_ms, or returns a live session_id for write_stdin.",
+            .description = "Run cmd in sandbox session; returns output or live session_id/proc_id.",
             .parameters_schema = s,
             .permission = AI_PERM_WRITE,
             .risk = AI_RISK_HIGH,
@@ -320,18 +314,15 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "session_id", "integer", "Unified exec session_id returned by exec_command");
-        ai_schema_add_prop(s, "proc_id", "string", "Optional proc_id alias (e.g. bg_1)");
-        ai_schema_add_prop(s, "chars", "string", "Characters to write to stdin (omit/empty to poll output)");
-        ai_schema_add_prop(s, "stdin_data", "string", "Alias for chars");
-        ai_schema_add_prop(s, "yield_time_ms", "integer", "Wait time in ms for output (default 1000, max 60000)");
-        ai_schema_add_prop(s, "wait_ms", "integer", "Alias for yield_time_ms");
-        ai_schema_add_prop(s, "cols", "integer", "Optional PTY column width resize before polling");
-        ai_schema_add_prop(s, "rows", "integer", "Optional PTY row height resize before polling");
-        ai_schema_add_prop(s, "max_output_tokens", "integer", "Optional approximate max output tokens (~4 bytes/token)");
+        ai_schema_add_prop(s, "session_id", "integer", "session_id from exec_command");
+        ai_schema_add_prop(s, "chars", "string", "Stdin text (empty to poll)");
+        ai_schema_add_prop(s, "yield_time_ms", "integer", "Wait ms (default 1000, max 60000)");
+        ai_schema_add_prop(s, "cols", "integer", "PTY cols resize");
+        ai_schema_add_prop(s, "rows", "integer", "PTY rows resize");
+        ai_schema_add_prop(s, "max_output_tokens", "integer", "Approx output cap (~4 B/tok)");
         ai_tool_t t = {
             .name = "write_stdin",
-            .description = "Write characters to stdin of an active unified exec session (or poll output when chars is empty).",
+            .description = "Send stdin to or poll output from an active exec_command session.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
@@ -347,25 +338,25 @@ ai_tool_coding_register_all(void)
         csilk_json_t* props = csilk_json_get(s, "properties");
         csilk_json_t* cmds_prop = csilk_json_object();
         csilk_json_add_string(cmds_prop, "type", "array");
-        csilk_json_add_string(cmds_prop, "description", "1..12 independent shell commands to execute concurrently inside the sandbox");
+        csilk_json_add_string(cmds_prop, "description", "1..12 independent commands");
         csilk_json_t* item_s = ai_schema_create_object();
-        ai_schema_add_prop(item_s, "name", "string", "Short label for this check");
-        ai_schema_add_prop(item_s, "command", "string", "Shell command to run");
-        ai_schema_add_prop(item_s, "cwd", "string", "Optional workspace-relative working directory");
-        ai_schema_add_prop(item_s, "timeout_ms", "integer", "Per-command timeout in ms (max 180000)");
+        ai_schema_add_prop(item_s, "name", "string", "Check label");
+        ai_schema_add_prop(item_s, "command", "string", "Shell command");
+        ai_schema_add_prop(item_s, "cwd", "string", "Relative working dir");
+        ai_schema_add_prop(item_s, "timeout_ms", "integer", "Timeout ms (max 180000)");
         ai_schema_add_required(item_s, "command");
         csilk_json_add_object(cmds_prop, "items", item_s);
         csilk_json_add_object(props, "commands", cmds_prop);
-        ai_schema_add_prop(s, "concurrency", "integer", "Max concurrent commands (1..8, default 4)");
-        ai_schema_add_prop(s, "timeout_ms", "integer", "Default per-command timeout in ms (default 60000, max 180000)");
+        ai_schema_add_prop(s, "concurrency", "integer", "Max parallel (1..8, default 4)");
+        ai_schema_add_prop(s, "timeout_ms", "integer", "Default timeout ms (default 60000, max 180000)");
         static const char* const k_rc_modes[] = {"compact", "full"};
-        ai_schema_add_prop_enum(s, "output_mode", "Output verbosity: 'compact' (default, 1-line summary for passing checks) or 'full'", k_rc_modes, 2);
-        ai_schema_add_prop(s, "allow_network", "boolean", "Allow network access inside sandbox");
-        ai_schema_add_prop(s, "justification", "string", "Optional short explanation shown during approval prompt");
+        ai_schema_add_prop_enum(s, "output_mode", "compact (default) or full", k_rc_modes, 2);
+        ai_schema_add_prop(s, "allow_network", "boolean", "Allow network");
+        ai_schema_add_prop(s, "justification", "string", "Reason shown on approval prompt");
         ai_schema_add_required(s, "commands");
         ai_tool_t t = {
             .name = "run_checks",
-            .description = "Run 1..12 independent shell checks concurrently in the sandbox with compact output (1-line PASS summaries, full details only for failures).",
+            .description = "Run 1..12 independent shell checks in parallel (compact: 1-line PASS, full failures).",
             .parameters_schema = s,
             .permission = AI_PERM_WRITE,
             .risk = AI_RISK_HIGH,
@@ -378,15 +369,15 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "explanation", "string", "Optional brief note describing the plan update");
+        ai_schema_add_prop(s, "explanation", "string", "Brief note");
         csilk_json_t* props = csilk_json_get(s, "properties");
         csilk_json_t* plan_prop = csilk_json_object();
         csilk_json_add_string(plan_prop, "type", "array");
-        csilk_json_add_string(plan_prop, "description", "Ordered list of plan steps with status");
+        csilk_json_add_string(plan_prop, "description", "Ordered plan steps");
         csilk_json_t* item_schema = ai_schema_create_object();
-        ai_schema_add_prop(item_schema, "step", "string", "Short description of the step");
+        ai_schema_add_prop(item_schema, "step", "string", "Step text");
         static const char* const k_statuses[] = {"pending", "in_progress", "completed"};
-        ai_schema_add_prop_enum(item_schema, "status", "Current step status", k_statuses, 3);
+        ai_schema_add_prop_enum(item_schema, "status", "Step status", k_statuses, 3);
         ai_schema_add_required(item_schema, "step");
         ai_schema_add_required(item_schema, "status");
         csilk_json_add_object(plan_prop, "items", item_schema);
@@ -394,7 +385,7 @@ ai_tool_coding_register_all(void)
         ai_schema_add_required(s, "plan");
         ai_tool_t t = {
             .name = "update_plan",
-            .description = "Publish or update a structured multi-step task plan for the user.",
+            .description = "Update the multi-step task plan.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
@@ -428,6 +419,7 @@ ai_tool_coding_register_all(void)
             .risk = AI_RISK_HIGH,
             .is_mutation = true,
             .is_coding_tool = true,
+            .alias_only = true,
             .parallel_safe = false,
             .execute = coding_tool_exec_shell_start,
         };
@@ -449,6 +441,7 @@ ai_tool_coding_register_all(void)
             .risk = AI_RISK_READ_ONLY,
             .is_mutation = false,
             .is_coding_tool = true,
+            .alias_only = true,
             .parallel_safe = false,
             .execute = coding_tool_exec_shell_poll,
         };
@@ -456,13 +449,13 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "proc_id", "string", "Background process id returned by shell_start");
+        ai_schema_add_prop(s, "proc_id", "string", "proc_id from exec_command/shell_start");
         static const char* const k_sig_modes[] = {"TERM", "INT", "KILL"};
-        ai_schema_add_prop_enum(s, "signal", "Signal to send (default TERM)", k_sig_modes, 3);
+        ai_schema_add_prop_enum(s, "signal", "Signal (default TERM)", k_sig_modes, 3);
         ai_schema_add_required(s, "proc_id");
         ai_tool_t t = {
             .name = "shell_stop",
-            .description = "Terminate and reap a managed background shell process.",
+            .description = "Terminate a background exec_command/shell process by proc_id.",
             .parameters_schema = s,
             .permission = AI_PERM_WRITE,
             .risk = AI_RISK_MEDIUM,
@@ -475,12 +468,12 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "path", "string", "Path to PNG, JPEG, GIF, or WEBP image file");
-        ai_schema_add_prop(s, "prompt", "string", "Optional question or focus for inspecting the image");
+        ai_schema_add_prop(s, "path", "string", "PNG/JPEG/GIF/WEBP path");
+        ai_schema_add_prop(s, "prompt", "string", "Focus question");
         ai_schema_add_required(s, "path");
         ai_tool_t t = {
             .name = "view_image",
-            .description = "Inspect a local image file using the configured Vision-capable model.",
+            .description = "Inspect a local image with the Vision model.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
@@ -493,23 +486,23 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "task", "string", "Clear, self-contained sub-task prompt for the bounded subagent");
+        ai_schema_add_prop(s, "task", "string", "Sub-task prompt");
         static const char* const k_modes[] = {"read-only", "workspace-write"};
-        ai_schema_add_prop_enum(s, "mode", "Sandbox mode (default read-only)", k_modes, 2);
-        ai_schema_add_prop(s, "max_turns", "integer", "Maximum iterations for the subagent (default 10, max 30)");
-        ai_schema_add_prop(s, "model", "string", "Optional model override for the subagent");
-        ai_schema_add_prop(s, "role", "string", "Subagent role preset ('auto' or omit to auto-infer from task, or default, explorer, reviewer, worker, custom agent name)");
+        ai_schema_add_prop_enum(s, "mode", "Sandbox (def read-only)", k_modes, 2);
+        ai_schema_add_prop(s, "max_turns", "integer", "Max turns (def 10)");
+        ai_schema_add_prop(s, "model", "string", "Model override");
+        ai_schema_add_prop(s, "role", "string", "auto/explorer/reviewer/worker/custom");
         static const char* const k_efforts[] = {"auto", "low", "medium", "high"};
-        ai_schema_add_prop_enum(s, "reasoning_effort", "Optional reasoning effort override", k_efforts, 4);
-        ai_schema_add_prop(s, "background", "boolean", "Run asynchronously in background (default false)");
-        ai_schema_add_prop(s, "fork_context", "boolean", "Inherit recent parent conversation context (default false)");
-        ai_schema_add_prop(s, "cwd", "string", "Optional workspace-relative subdirectory for the subagent");
+        ai_schema_add_prop_enum(s, "reasoning_effort", "Effort", k_efforts, 4);
+        ai_schema_add_prop(s, "background", "boolean", "Async (def false)");
+        ai_schema_add_prop(s, "fork_context", "boolean", "Inherit context");
+        ai_schema_add_prop(s, "cwd", "string", "Subdir");
         static const char* const k_iso_d[] = {"none", "worktree"};
-        ai_schema_add_prop_enum(s, "isolation", "Optional isolation mode ('worktree' creates an isolated detached git worktree)", k_iso_d, 2);
+        ai_schema_add_prop_enum(s, "isolation", "Git worktree", k_iso_d, 2);
         ai_schema_add_required(s, "task");
         ai_tool_t t = {
             .name = "delegate_task",
-            .description = "Delegate a bounded sub-task to a nested coding agent (proactively use for broad exploration, code/security review, or custom specialist tasks; omit role or pass 'auto' to auto-infer).",
+            .description = "Delegate a bounded sub-task (sync default; auto role).",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_LOW,
@@ -522,26 +515,24 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "task", "string", "Clear, self-contained sub-task prompt");
-        ai_schema_add_prop(s, "message", "string", "Alias for task (Codex compatibility)");
-        ai_schema_add_prop(s, "role", "string", "Subagent role preset ('auto' or omit to auto-infer from task, or default, explorer, reviewer, worker, custom agent name)");
-        ai_schema_add_prop(s, "agent_type", "string", "Alias for role (Codex compatibility)");
-        ai_schema_add_prop(s, "nickname", "string", "Optional display label for the spawned subagent");
+        ai_schema_add_prop(s, "task", "string", "Sub-task prompt");
+        ai_schema_add_prop(s, "role", "string", "auto/explorer/reviewer/worker/custom");
+        ai_schema_add_prop(s, "nickname", "string", "Label");
         static const char* const k_modes[] = {"read-only", "workspace-write"};
-        ai_schema_add_prop_enum(s, "mode", "Sandbox mode (default from role or read-only)", k_modes, 2);
-        ai_schema_add_prop(s, "max_turns", "integer", "Maximum iterations per turn (default 10, max 30)");
-        ai_schema_add_prop(s, "model", "string", "Optional model override");
+        ai_schema_add_prop_enum(s, "mode", "Sandbox", k_modes, 2);
+        ai_schema_add_prop(s, "max_turns", "integer", "Max turns (def 10)");
+        ai_schema_add_prop(s, "model", "string", "Model override");
         static const char* const k_efforts[] = {"auto", "minimal", "low", "medium", "high", "xhigh"};
-        ai_schema_add_prop_enum(s, "reasoning_effort", "Optional reasoning effort override", k_efforts, 6);
-        ai_schema_add_prop(s, "background", "boolean", "Run asynchronously in background (default true)");
-        ai_schema_add_prop(s, "fork_context", "boolean", "Inherit recent parent conversation context (default false)");
-        ai_schema_add_prop(s, "cwd", "string", "Optional workspace-relative subdirectory");
-        ai_schema_add_prop(s, "tools", "string", "Optional comma-separated tool allowlist override");
+        ai_schema_add_prop_enum(s, "reasoning_effort", "Effort", k_efforts, 6);
+        ai_schema_add_prop(s, "background", "boolean", "Async (def true)");
+        ai_schema_add_prop(s, "fork_context", "boolean", "Inherit context");
+        ai_schema_add_prop(s, "cwd", "string", "Subdir");
+        ai_schema_add_prop(s, "tools", "string", "Tool CSV");
         static const char* const k_iso_s[] = {"none", "worktree"};
-        ai_schema_add_prop_enum(s, "isolation", "Optional isolation mode ('worktree' creates an isolated detached git worktree)", k_iso_s, 2);
+        ai_schema_add_prop_enum(s, "isolation", "Git worktree", k_iso_s, 2);
         ai_tool_t t = {
             .name = "spawn_agent",
-            .description = "Spawn a managed subagent (async by default). Proactively spawn in parallel for independent exploration, review, or multi-part tracks; omit role or pass 'auto' to auto-infer. Collect via wait_agent and close via close_agent.",
+            .description = "Spawn async subagent; collect via wait_agent, close via close_agent.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_LOW,
@@ -554,16 +545,15 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "agent_id", "string", "Target subagent ID (e.g. sa_1)");
-        ai_schema_add_prop(s, "id", "string", "Alias for agent_id");
-        ai_schema_add_prop(s, "message", "string", "Follow-up prompt (or mid-turn steer if running)");
-        ai_schema_add_prop(s, "interrupt", "boolean", "If running, cancel current turn first before starting the new prompt");
-        ai_schema_add_prop(s, "wait", "boolean", "Wait for turn completion (default true)");
-        ai_schema_add_prop(s, "timeout_ms", "integer", "Wait timeout in ms (default 120000, range 100..300000)");
+        ai_schema_add_prop(s, "agent_id", "string", "Subagent ID (e.g. sa_1)");
+        ai_schema_add_prop(s, "message", "string", "Follow-up or steer prompt");
+        ai_schema_add_prop(s, "interrupt", "boolean", "Cancel current turn first");
+        ai_schema_add_prop(s, "wait", "boolean", "Wait for completion (default true)");
+        ai_schema_add_prop(s, "timeout_ms", "integer", "Timeout ms (100..300000, default 120000)");
         ai_schema_add_required(s, "message");
         ai_tool_t t = {
             .name = "send_to_agent",
-            .description = "Send a follow-up turn to an existing subagent, or steer/interrupt it mid-turn if it is currently running.",
+            .description = "Send a follow-up turn or mid-turn steer to a subagent.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_LOW,
@@ -591,6 +581,7 @@ ai_tool_coding_register_all(void)
             .risk = AI_RISK_LOW,
             .is_mutation = false,
             .is_coding_tool = true,
+            .alias_only = true,
             .parallel_safe = false,
             .execute = coding_tool_exec_send_input,
         };
@@ -598,28 +589,20 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "agent_id", "string", "Optional single subagent ID to wait on");
-        ai_schema_add_prop(s, "id", "string", "Alias for agent_id");
+        ai_schema_add_prop(s, "agent_id", "string", "Single subagent ID");
         csilk_json_t* props = csilk_json_get(s, "properties");
         csilk_json_t* ids_prop = csilk_json_object();
         csilk_json_add_string(ids_prop, "type", "array");
-        csilk_json_add_string(ids_prop, "description", "Optional array of subagent IDs to wait on (omit to wait on all)");
+        csilk_json_add_string(ids_prop, "description", "Subagent IDs (omit for all)");
         csilk_json_t* ids_item = csilk_json_object();
         csilk_json_add_string(ids_item, "type", "string");
         csilk_json_add_object(ids_prop, "items", ids_item);
         csilk_json_add_object(props, "agent_ids", ids_prop);
-        csilk_json_t* ids2_prop = csilk_json_object();
-        csilk_json_add_string(ids2_prop, "type", "array");
-        csilk_json_add_string(ids2_prop, "description", "Alias for agent_ids");
-        csilk_json_t* ids2_item = csilk_json_object();
-        csilk_json_add_string(ids2_item, "type", "string");
-        csilk_json_add_object(ids2_prop, "items", ids2_item);
-        csilk_json_add_object(props, "ids", ids2_prop);
-        ai_schema_add_prop(s, "wait_all", "boolean", "Wait for all target agents (true) or first completion (false); default true");
-        ai_schema_add_prop(s, "timeout_ms", "integer", "Wait timeout in ms (default 120000, range 100..300000)");
+        ai_schema_add_prop(s, "wait_all", "boolean", "Wait all (true, default) or first (false)");
+        ai_schema_add_prop(s, "timeout_ms", "integer", "Timeout ms (100..300000, default 120000)");
         ai_tool_t t = {
             .name = "wait_agent",
-            .description = "Wait for one or more spawned subagents to finish and return their summaries.",
+            .description = "Wait for spawned subagent(s) and return summaries.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
@@ -659,6 +642,7 @@ ai_tool_coding_register_all(void)
             .risk = AI_RISK_READ_ONLY,
             .is_mutation = false,
             .is_coding_tool = true,
+            .alias_only = true,
             .parallel_safe = true,
             .execute = coding_tool_exec_wait_agent,
         };
@@ -666,14 +650,13 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "id", "string", "Closed or active subagent ID to resume");
-        ai_schema_add_prop(s, "agent_id", "string", "Alias for id");
-        ai_schema_add_prop(s, "message", "string", "Optional follow-up message to send immediately after resuming");
-        ai_schema_add_prop(s, "wait", "boolean", "When message is provided, wait for completion (default true)");
-        ai_schema_add_prop(s, "timeout_ms", "integer", "Wait timeout in ms (default 120000, range 100..300000)");
+        ai_schema_add_prop(s, "id", "string", "Subagent ID to resume");
+        ai_schema_add_prop(s, "message", "string", "Optional follow-up message");
+        ai_schema_add_prop(s, "wait", "boolean", "Wait for completion (default true)");
+        ai_schema_add_prop(s, "timeout_ms", "integer", "Timeout ms (100..300000, default 120000)");
         ai_tool_t t = {
             .name = "resume_agent",
-            .description = "Resume a previously closed subagent with its retained conversation history and optionally send a follow-up message.",
+            .description = "Resume a closed subagent with retained history.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_LOW,
@@ -686,22 +669,21 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "csv_path", "string", "Workspace-relative path to input RFC-4180 CSV file");
-        ai_schema_add_prop(s, "instruction", "string", "Prompt template with {column_name} placeholders for each CSV row");
-        ai_schema_add_prop(s, "id_column", "string", "Optional CSV column used as row identifier");
-        ai_schema_add_prop(s, "output_csv_path", "string", "Optional workspace-relative path to write results CSV");
-        ai_schema_add_prop(s, "role", "string", "Subagent role preset (default 'default')");
-        ai_schema_add_prop(s, "agent_type", "string", "Alias for role");
+        ai_schema_add_prop(s, "csv_path", "string", "Relative input CSV path");
+        ai_schema_add_prop(s, "instruction", "string", "Prompt template with {col} placeholders");
+        ai_schema_add_prop(s, "id_column", "string", "Row ID column");
+        ai_schema_add_prop(s, "output_csv_path", "string", "Output CSV path");
+        ai_schema_add_prop(s, "role", "string", "Role preset (default 'default')");
         static const char* const k_csv_modes[] = {"read-only", "workspace-write"};
-        ai_schema_add_prop_enum(s, "mode", "Sandbox mode (default read-only)", k_csv_modes, 2);
-        ai_schema_add_prop(s, "max_concurrency", "integer", "Maximum parallel workers (default 4, clamped to subagent limit)");
-        ai_schema_add_prop(s, "max_runtime_seconds", "integer", "Maximum total runtime in seconds (default from config, range 5..300)");
-        ai_schema_add_prop(s, "max_items", "integer", "Maximum CSV rows to process (default 32, max 64)");
+        ai_schema_add_prop_enum(s, "mode", "Sandbox (default read-only)", k_csv_modes, 2);
+        ai_schema_add_prop(s, "max_concurrency", "integer", "Max parallel (default 4)");
+        ai_schema_add_prop(s, "max_runtime_seconds", "integer", "Runtime cap s (5..300)");
+        ai_schema_add_prop(s, "max_items", "integer", "Max rows (default 32, max 64)");
         ai_schema_add_required(s, "csv_path");
         ai_schema_add_required(s, "instruction");
         ai_tool_t t = {
             .name = "spawn_agents_on_csv",
-            .description = "Fan out bounded parallel subagents over rows of a CSV file using {column} prompt templating and optionally write results to output_csv_path.",
+            .description = "Fan out subagents over CSV rows using {column} templating.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_LOW,
@@ -714,10 +696,10 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "include_defs", "boolean", "Include available built-in and custom agent definitions (default false)");
+        ai_schema_add_prop(s, "include_defs", "boolean", "Include role defs (default false)");
         ai_tool_t t = {
             .name = "list_agents",
-            .description = "List active and recent subagents along with configured limits and optional agent definitions.",
+            .description = "List active/recent subagents, limits, and optional role defs.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
@@ -730,12 +712,11 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "agent_id", "string", "Target subagent ID or 'all'");
-        ai_schema_add_prop(s, "id", "string", "Alias for agent_id");
-        ai_schema_add_prop(s, "cancel_only", "boolean", "Cancel without removing slot (default false)");
+        ai_schema_add_prop(s, "agent_id", "string", "Subagent ID or 'all'");
+        ai_schema_add_prop(s, "cancel_only", "boolean", "Cancel without removing (default false)");
         ai_tool_t t = {
             .name = "close_agent",
-            .description = "Cancel or close a managed subagent (or 'all') and release its resources.",
+            .description = "Cancel or close subagent (or 'all').",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_LOW,
@@ -751,18 +732,18 @@ ai_tool_coding_register_all(void)
         csilk_json_t* props = csilk_json_get(s, "properties");
         csilk_json_t* qs_prop = csilk_json_object();
         csilk_json_add_string(qs_prop, "type", "array");
-        csilk_json_add_string(qs_prop, "description", "1 to 3 short clarifying questions for the user");
+        csilk_json_add_string(qs_prop, "description", "1-3 clarifying questions");
         csilk_json_t* q_schema = ai_schema_create_object();
-        ai_schema_add_prop(q_schema, "id", "string", "Short identifier (default q1..q3)");
-        ai_schema_add_prop(q_schema, "header", "string", "Short label shown above the question");
-        ai_schema_add_prop(q_schema, "question", "string", "Question text to ask the user");
+        ai_schema_add_prop(q_schema, "id", "string", "ID (default q1..q3)");
+        ai_schema_add_prop(q_schema, "header", "string", "Short label");
+        ai_schema_add_prop(q_schema, "question", "string", "Question text");
         csilk_json_t* q_props = csilk_json_get(q_schema, "properties");
         csilk_json_t* opts_prop = csilk_json_object();
         csilk_json_add_string(opts_prop, "type", "array");
-        csilk_json_add_string(opts_prop, "description", "Optional suggested choices");
+        csilk_json_add_string(opts_prop, "description", "Suggested choices");
         csilk_json_t* opt_schema = ai_schema_create_object();
-        ai_schema_add_prop(opt_schema, "label", "string", "Concise choice label");
-        ai_schema_add_prop(opt_schema, "description", "string", "Brief tradeoff or explanation");
+        ai_schema_add_prop(opt_schema, "label", "string", "Choice label");
+        ai_schema_add_prop(opt_schema, "description", "string", "Brief note");
         ai_schema_add_required(opt_schema, "label");
         csilk_json_add_object(opts_prop, "items", opt_schema);
         csilk_json_add_object(q_props, "options", opts_prop);
@@ -772,7 +753,7 @@ ai_tool_coding_register_all(void)
         ai_schema_add_required(s, "questions");
         ai_tool_t t = {
             .name = "request_user_input",
-            .description = "Ask the user 1-3 short clarifying questions (with optional choices) when interactive input is needed.",
+            .description = "Ask 1-3 short clarifying questions with optional choices.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
@@ -785,10 +766,10 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "server", "string", "Optional local MCP server name filter");
+        ai_schema_add_prop(s, "server", "string", "MCP server filter");
         ai_tool_t t = {
             .name = "list_mcp_resources",
-            .description = "List resources exposed by enabled local MCP servers.",
+            .description = "List resources from enabled local MCP servers.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
@@ -801,10 +782,10 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "server", "string", "Optional local MCP server name filter");
+        ai_schema_add_prop(s, "server", "string", "MCP server filter");
         ai_tool_t t = {
             .name = "list_mcp_resource_templates",
-            .description = "List URI resource templates exposed by enabled local MCP servers.",
+            .description = "List URI templates from enabled local MCP servers.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
@@ -817,13 +798,13 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "server", "string", "Local MCP server name");
-        ai_schema_add_prop(s, "uri", "string", "Resource URI to read");
+        ai_schema_add_prop(s, "server", "string", "MCP server name");
+        ai_schema_add_prop(s, "uri", "string", "Resource URI");
         ai_schema_add_required(s, "server");
         ai_schema_add_required(s, "uri");
         ai_tool_t t = {
             .name = "read_mcp_resource",
-            .description = "Read a resource by URI from a named local MCP server.",
+            .description = "Read a local MCP resource by URI.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
@@ -836,15 +817,15 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "content", "string", "Concise durable fact, preference, or repo convention to remember across sessions");
+        ai_schema_add_prop(s, "content", "string", "Concise durable fact/preference");
         static const char* const k_scopes[] = {"workspace", "global"};
-        ai_schema_add_prop_enum(s, "scope", "Memory scope (default 'workspace')", k_scopes, 2);
-        ai_schema_add_prop(s, "category", "string", "Short category label (e.g. build, style, preference, workflow)");
-        ai_schema_add_prop(s, "pinned", "boolean", "Pin memory so it is prioritized in context (default false)");
+        ai_schema_add_prop_enum(s, "scope", "workspace (default) or global", k_scopes, 2);
+        ai_schema_add_prop(s, "category", "string", "Category label");
+        ai_schema_add_prop(s, "pinned", "boolean", "Pin in context (default false)");
         ai_schema_add_required(s, "content");
         ai_tool_t t = {
             .name = "save_memory",
-            .description = "Save a concise durable preference or repo fact to local user memory (~/.pico-agent/memories/).",
+            .description = "Save a durable preference/fact to local memory.",
             .parameters_schema = s,
             .permission = AI_PERM_WRITE,
             .risk = AI_RISK_LOW,
@@ -857,10 +838,10 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "include_global", "boolean", "Include global memories alongside workspace ones (default true)");
+        ai_schema_add_prop(s, "include_global", "boolean", "Include global (default true)");
         ai_tool_t t = {
             .name = "list_memories",
-            .description = "List saved local cross-session memories for this workspace and globally.",
+            .description = "List saved local memories.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
@@ -873,11 +854,11 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "id", "string", "Memory entry ID to delete (e.g. mem_1234abcd)");
+        ai_schema_add_prop(s, "id", "string", "Memory ID (e.g. mem_1234abcd)");
         ai_schema_add_required(s, "id");
         ai_tool_t t = {
             .name = "forget_memory",
-            .description = "Delete a previously saved local memory entry by ID.",
+            .description = "Delete a local memory entry by ID.",
             .parameters_schema = s,
             .permission = AI_PERM_WRITE,
             .risk = AI_RISK_LOW,

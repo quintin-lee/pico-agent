@@ -1,3 +1,4 @@
+#include "application/ai/config_provider.h"
 #include "services/ai/coding/context/coding_context.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/coding/subagent/coding_subagent.h"
@@ -5,7 +6,9 @@
 #include "services/ai/policy/permission.h"
 #include "services/ai/policy/risk.h"
 #include "services/ai/runtime/loop.h"
+#include "services/ai/runtime/loop_internal.h"
 #include "services/ai/tools/registry.h"
+#include "services/ai/trace/trace.h"
 #include "common/db.h"
 
 #include <assert.h>
@@ -572,6 +575,190 @@ test_p2b_subagent_discipline(const char* ws)
     printf("[PASS] test_p2b_subagent_discipline\n");
 }
 
+static bool
+env_has_tool_name(const loop_exec_env_t* env, const char* name)
+{
+    for (size_t i = 0; i < env->tool_count; i++) {
+        if (env->tools[i].function.name && strcmp(env->tools[i].function.name, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void
+test_prompt_and_schema_token_efficiency(const char* ws)
+{
+    /* 1. Alias tools hidden from LLM schema but remain findable and coding-flagged */
+    static const char* const k_aliases[] = {
+        "shell_command", "shell_start", "shell_poll", "send_input", "wait",
+    };
+    size_t                 def_cnt = 0;
+    const csilk_ai_tool_t* defs = ai_tool_get_coding_csilk_definitions(&def_cnt);
+    assert(defs != NULL && def_cnt > 0);
+    for (size_t a = 0; a < sizeof(k_aliases) / sizeof(k_aliases[0]); a++) {
+        assert(ai_tool_find(k_aliases[a]) != NULL);
+        assert(ai_tool_coding_is_coding_tool(k_aliases[a]));
+        for (size_t i = 0; i < def_cnt; i++) {
+            assert(strcmp(defs[i].function.name, k_aliases[a]) != 0);
+        }
+    }
+
+    /* 2. Total serialized coding tool schema bytes stays under 15,000 */
+    size_t schema_bytes = 0;
+    for (size_t i = 0; i < def_cnt; i++) {
+        if (defs[i].function.name) {
+            schema_bytes += strlen(defs[i].function.name);
+        }
+        if (defs[i].function.description) {
+            schema_bytes += strlen(defs[i].function.description);
+        }
+        if (defs[i].function.parameters_json) {
+            size_t slen = 0;
+            char*  s = csilk_json_serialize(defs[i].function.parameters_json, &slen);
+            assert(s != NULL);
+            schema_bytes += slen;
+            free(s);
+        }
+    }
+    printf("[INFO] coding tool defs=%zu, total schema bytes=%zu\n", def_cnt, schema_bytes);
+    assert(schema_bytes < 15000);
+
+    /* 3. Workspace prompt caps git_status for repos with many untracked files */
+    char git_ws[512];
+    snprintf(git_ws, sizeof(git_ws), "%s/git_cap", ws);
+    assert(mkdir(git_ws, 0755) == 0);
+    char cmd[1024];
+    snprintf(cmd, sizeof(cmd), "git -C '%s' init -q", git_ws);
+    assert(system(cmd) == 0);
+    for (int i = 0; i < 36; i++) {
+        char fp[576];
+        snprintf(fp, sizeof(fp), "%s/untracked_%02d.txt", git_ws, i);
+        write_text(fp, "x\n");
+    }
+    char* wp = coding_build_workspace_prompt(git_ws, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST);
+    assert(wp != NULL);
+    assert(strstr(wp, "... (+") != NULL);
+    printf("[INFO] capped workspace prompt bytes=%zu\n", strlen(wp));
+    assert(strlen(wp) < 4000);
+    free(wp);
+
+    /* 4. Runtime loop_prepare_env pruning, skill gating & cache prefix ordering */
+    char iso_home[512], cfg_path[512], sk_dir[576], sk_md[608];
+    snprintf(iso_home, sizeof(iso_home), "%s/pico_home", ws);
+    snprintf(cfg_path, sizeof(cfg_path), "%s/ai.json", ws);
+    snprintf(sk_dir, sizeof(sk_dir), "%s/.agents/skills/demo", git_ws);
+    snprintf(sk_md, sizeof(sk_md), "%s/SKILL.md", sk_dir);
+    assert(mkdir(iso_home, 0700) == 0);
+    snprintf(cmd, sizeof(cmd), "mkdir -p '%s'", sk_dir);
+    assert(system(cmd) == 0);
+    write_text(sk_md, "---\nname: demo\ndescription: Demo skill description\n---\nDemo instructions.\n");
+    write_text(
+        cfg_path,
+        "{\"default_provider\":\"ollama\",\"default_model\":\"qwen\",\"system_prompt\":\"SYS_BASE\","
+        "\"providers\":[{\"id\":\"ollama\",\"name\":\"Ollama\",\"driver\":\"ollama\","
+        "\"base_url\":\"http://127.0.0.1:11434/v1\",\"models\":[\"qwen\"]}]}");
+
+    const char* old_home_env = getenv("PICO_AGENT_HOME");
+    char*       old_home = old_home_env ? strdup(old_home_env) : NULL;
+    const char* old_cfg_env = getenv("AI_CONFIG");
+    char*       old_cfg = old_cfg_env ? strdup(old_cfg_env) : NULL;
+    setenv("PICO_AGENT_HOME", iso_home, 1);
+    setenv("AI_CONFIG", cfg_path, 1);
+    ai_config_provider_init(NULL);
+
+    /* 4a. Main read-only session with web search: no MCP resource tools, no apply_patch, static blocks before <environment_context> */
+    {
+        ai_runtime_context_t rctx;
+        ai_runtime_context_init(&rctx);
+        rctx.user_id = 1;
+        rctx.enable_coding_tools = true;
+        rctx.enable_web_search = true;
+        rctx.sandbox_mode = AI_SANDBOX_READ_ONLY;
+        rctx.approval_policy = AI_APPROVAL_ON_REQUEST;
+        snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", git_ws);
+        csilk_json_t* msgs = csilk_json_array();
+        csilk_json_t* um = csilk_json_object();
+        csilk_json_add_string(um, "role", "user");
+        csilk_json_add_string(um, "content", "inspect repo");
+        csilk_json_array_append(msgs, um);
+        csilk_json_free(rctx.messages);
+        rctx.messages = msgs;
+
+        loop_exec_env_t     env;
+        ai_runtime_status_t st = loop_prepare_env(&rctx, NULL, NULL, &env);
+        assert(st.code == AI_RUNTIME_ERR_OK);
+        assert(!env_has_tool_name(&env, "list_mcp_resources"));
+        assert(!env_has_tool_name(&env, "list_mcp_resource_templates"));
+        assert(!env_has_tool_name(&env, "read_mcp_resource"));
+        assert(!env_has_tool_name(&env, "apply_patch"));
+        assert(env_has_tool_name(&env, "web_search"));
+        assert(env.msgs[0].content != NULL);
+        const char* p_sk = strstr(env.msgs[0].content, "[AVAILABLE LOCAL SKILLS]");
+        const char* p_sa = strstr(env.msgs[0].content, "[AVAILABLE SUBAGENT ROLES]");
+        const char* p_wb = strstr(env.msgs[0].content, "[WEB TOOLS]");
+        const char* p_ec = strstr(env.msgs[0].content, "<environment_context>");
+        assert(p_sk != NULL && p_sa != NULL && p_wb != NULL && p_ec != NULL);
+        assert(p_sk < p_ec && p_sa < p_ec && p_wb < p_ec);
+        printf("[INFO] full system prompt bytes=%zu\n", strlen(env.msgs[0].content));
+        if (env.auto_created_trace && env.trace) {
+            ai_trace_destroy(env.trace);
+        }
+        loop_cleanup_env(&env);
+        ai_runtime_context_free(&rctx);
+    }
+
+    /* 4b. Subagent with restricted allowed_tools (no use_skill): skills L1 omitted */
+    {
+        ai_runtime_context_t rctx;
+        ai_runtime_context_init(&rctx);
+        rctx.user_id = 1;
+        rctx.enable_coding_tools = true;
+        rctx.subagent_depth = 1;
+        rctx.sandbox_mode = AI_SANDBOX_READ_ONLY;
+        rctx.approval_policy = AI_APPROVAL_NEVER;
+        snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", git_ws);
+        snprintf(rctx.allowed_tools, sizeof(rctx.allowed_tools), "read_file,search_files");
+        csilk_json_t* msgs = csilk_json_array();
+        csilk_json_t* um = csilk_json_object();
+        csilk_json_add_string(um, "role", "user");
+        csilk_json_add_string(um, "content", "trace files");
+        csilk_json_array_append(msgs, um);
+        csilk_json_free(rctx.messages);
+        rctx.messages = msgs;
+
+        loop_exec_env_t     env;
+        ai_runtime_status_t st = loop_prepare_env(&rctx, NULL, NULL, &env);
+        assert(st.code == AI_RUNTIME_ERR_OK);
+        assert(env_has_tool_name(&env, "read_file"));
+        assert(env_has_tool_name(&env, "search_files"));
+        assert(!env_has_tool_name(&env, "use_skill"));
+        assert(env.msgs[0].content != NULL);
+        assert(strstr(env.msgs[0].content, "[AVAILABLE LOCAL SKILLS]") == NULL);
+        if (env.auto_created_trace && env.trace) {
+            ai_trace_destroy(env.trace);
+        }
+        loop_cleanup_env(&env);
+        ai_runtime_context_free(&rctx);
+    }
+
+    ai_config_provider_shutdown();
+    if (old_home) {
+        setenv("PICO_AGENT_HOME", old_home, 1);
+        free(old_home);
+    } else {
+        unsetenv("PICO_AGENT_HOME");
+    }
+    if (old_cfg) {
+        setenv("AI_CONFIG", old_cfg, 1);
+        free(old_cfg);
+    } else {
+        unsetenv("AI_CONFIG");
+    }
+
+    printf("[PASS] test_prompt_and_schema_token_efficiency\n");
+}
+
 int
 main(void)
 {
@@ -588,6 +775,7 @@ main(void)
     test_p1b_run_checks(ws);
     test_p2a_apply_patch_verify_and_best_effort(ws);
     test_p2b_subagent_discipline(ws);
+    test_prompt_and_schema_token_efficiency(ws);
 
     char rm_cmd[512];
     snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf '%s'", ws);

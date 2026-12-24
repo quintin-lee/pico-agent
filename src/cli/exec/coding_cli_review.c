@@ -199,17 +199,16 @@ pico_cli_run_review(int argc, char** argv)
     }
     snprintf(prompt,
              pcap,
-             "Perform a thorough, high-signal code review of the changes below.%s%s\n"
-             "Focus on correctness bugs, security issues, edge cases, regressions, and missing tests.\n"
-             "Cite concrete file paths and line numbers. Do NOT modify any files.\n%s%s\n"
-             "Git diff:\n```diff\n%.*s\n```\n%s",
+             "Code review the diff below for bugs, security issues, edge cases, regressions, and missing tests.%s%s\n"
+             "Cite `file:line`. Do NOT modify files.\n%s%s\n"
+             "```diff\n%.*s\n```\n%s",
              review_title ? "\nTitle: " : "",
              review_title ? review_title : "",
-             custom_note ? "\nAdditional instructions: " : "",
+             custom_note ? "\nNotes: " : "",
              custom_note ? custom_note : "",
              (int)dlen,
              diff_text,
-             diff_trunc ? "[diff truncated at 48KB; use read_file / shell_exec to inspect remaining files]\n" : "");
+             diff_trunc ? "[diff truncated at 48KB; inspect remaining files via read_file/shell_exec]\n" : "");
     coding_shell_result_free(&sres);
 
     ai_approval_session_cache_t cache;

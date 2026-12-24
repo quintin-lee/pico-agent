@@ -238,10 +238,7 @@ mf_memory_merge_try_llm_synthesize(const merge_item_t* items,
     }
     csilk_ai_message_t msgs[2] = {
         {.role = "system",
-         .content = "You are a long-term memory organizer. Please fuse several similar memories into one, preserving all key facts, ru"
-                    "les and entities,"
-                    "and removing duplicate phrasing. Output only a pure JSON "
-                    "object: {\"title\":\"<=30 char title\",\"content\":\"<=200 char body\"}."},
+         .content = "Merge similar long-term memories into one, preserving key facts/rules/entities without duplication. Output ONLY JSON: {\"title\":\"<=30 char\",\"content\":\"<=200 char\"}."},
         {.role = "user",   .content = prompt                                                  },
     };
     csilk_ai_chat_request_t req = {

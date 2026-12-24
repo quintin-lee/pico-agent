@@ -30,17 +30,17 @@ init_builtin_defs(coding_subagent_def_t* builtins, size_t* out_count)
     snprintf(builtins[n].name, sizeof(builtins[n].name), "default");
     snprintf(builtins[n].description,
              sizeof(builtins[n].description),
-             "General focused sub-task agent (read-only by default, explicit workspace-write supported)");
+             "General sub-task agent (read-only default)");
     snprintf(builtins[n].when_to_use,
              sizeof(builtins[n].when_to_use),
-             "Focused self-contained sub-tasks that do not match a narrower specialist role.");
+             "Self-contained tasks not matching a specialist.");
     builtins[n].auto_invoke = true;
     builtins[n].mode = AI_SANDBOX_READ_ONLY;
     builtins[n].has_mode = true;
     builtins[n].max_turns = CODING_SUBAGENT_DEFAULT_MAX_TURNS;
     snprintf(builtins[n].system_prompt,
              sizeof(builtins[n].system_prompt),
-             "Focused delegated sub-task (return a concise, factual report with concrete file paths and line numbers):");
+             "Delegated sub-task:");
     snprintf(builtins[n].source, sizeof(builtins[n].source), "builtin");
     n++;
 
@@ -48,10 +48,10 @@ init_builtin_defs(coding_subagent_def_t* builtins, size_t* out_count)
     snprintf(builtins[n].name, sizeof(builtins[n].name), "explorer");
     snprintf(builtins[n].description,
              sizeof(builtins[n].description),
-             "Fast read-only codebase researcher mapping files, symbols, and call paths");
+             "Read-only codebase researcher");
     snprintf(builtins[n].when_to_use,
              sizeof(builtins[n].when_to_use),
-             "Broad codebase exploration, architecture mapping, tracing call chains across modules, or investigating unfamiliar areas without polluting main context.");
+             "Broad exploration, architecture maps, call chains.");
     snprintf(builtins[n].triggers,
              sizeof(builtins[n].triggers),
              "architecture,codebase,how does,trace,call chain,call path,walk through,map out,overview,explore,survey,find all,across the repo,across the codebase,where is,investigate,root cause,diagnose,source code,analyze project,project structure,entire repo,cross-module,how it works");
@@ -64,7 +64,7 @@ init_builtin_defs(coding_subagent_def_t* builtins, size_t* out_count)
              "read_file,list_dir,find_files,search_files,file_outline,view_image,list_mcp_resources,list_mcp_resource_templates,read_mcp_resource");
     snprintf(builtins[n].system_prompt,
              sizeof(builtins[n].system_prompt),
-             "Explorer subagent (read-only): quickly map relevant files, symbols, call paths, and concrete line numbers. Do not edit files.");
+             "Explorer subagent (read-only): map files, symbols, call paths, and line numbers. Do not edit.");
     snprintf(builtins[n].source, sizeof(builtins[n].source), "builtin");
     n++;
 
@@ -72,10 +72,10 @@ init_builtin_defs(coding_subagent_def_t* builtins, size_t* out_count)
     snprintf(builtins[n].name, sizeof(builtins[n].name), "reviewer");
     snprintf(builtins[n].description,
              sizeof(builtins[n].description),
-             "Read-only code and diff reviewer checking bugs, security risks, and regressions");
+             "Read-only code/diff reviewer");
     snprintf(builtins[n].when_to_use,
              sizeof(builtins[n].when_to_use),
-             "Code review, PR/diff inspection, security audit, bug hunting, memory/concurrency checks, or independent post-edit regression review.");
+             "Bug/security audits, PR/diff and regression checks.");
     snprintf(builtins[n].triggers,
              sizeof(builtins[n].triggers),
              "code review,review,audit,security,vulnerability,regression,inspect diff,git diff,pull request,check bugs,find bugs,memory leak,race condition,deadlock,edge case,security check,security vulnerability,inspect,double-check,hidden risk");
@@ -88,7 +88,7 @@ init_builtin_defs(coding_subagent_def_t* builtins, size_t* out_count)
              "read_file,list_dir,find_files,search_files,file_outline,shell_exec,shell_command,exec_command,write_stdin,run_checks,list_mcp_resources,list_mcp_resource_templates,read_mcp_resource");
     snprintf(builtins[n].system_prompt,
              sizeof(builtins[n].system_prompt),
-             "Reviewer subagent (read-only): inspect code and diff for bugs, security risks, edge cases, and regressions. Report findings ordered by severity with file:line references.");
+             "Reviewer (read-only): find bugs, security risks, edge cases, regressions; order by severity with file:line.");
     snprintf(builtins[n].source, sizeof(builtins[n].source), "builtin");
     n++;
 
@@ -96,10 +96,10 @@ init_builtin_defs(coding_subagent_def_t* builtins, size_t* out_count)
     snprintf(builtins[n].name, sizeof(builtins[n].name), "worker");
     snprintf(builtins[n].description,
              sizeof(builtins[n].description),
-             "Bounded implementation agent that edits files and runs verification checks");
+             "Bounded implementation agent");
     snprintf(builtins[n].when_to_use,
              sizeof(builtins[n].when_to_use),
-             "Bounded multi-file implementation, refactoring, migration, or parallel test writing (requires parent sandbox != read-only and approval_policy == never).");
+             "Multi-file edits/refactors/tests (requires workspace-write + approval never).");
     snprintf(builtins[n].triggers,
              sizeof(builtins[n].triggers),
              "refactor,migrate,batch edit,parallel fix,parallel implement,multi-file,add unit tests,write tests,add tests");
@@ -109,7 +109,7 @@ init_builtin_defs(coding_subagent_def_t* builtins, size_t* out_count)
     builtins[n].max_turns = 12;
     snprintf(builtins[n].system_prompt,
              sizeof(builtins[n].system_prompt),
-             "Worker subagent: complete the bounded implementation task cleanly, verify relevant checks, and report exact changed files and results.");
+             "Worker: complete the bounded edit cleanly, run relevant checks, report changed files and exact results.");
     snprintf(builtins[n].source, sizeof(builtins[n].source), "builtin");
     n++;
 

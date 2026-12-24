@@ -45,15 +45,9 @@ const char*
 coding_context_plan_mode_prompt(void)
 {
     return "\n\n[COLLABORATION MODE: PLAN]\n"
-           "You are in Plan Mode (read-only exploration and design).\n"
-           "1. Explore the repository thoroughly with read-only tools before proposing changes.\n"
-           "2. If key requirements or design choices are ambiguous, ask focused questions via `request_user_input` when available.\n"
-           "3. Do NOT attempt file modifications (`apply_patch`) or mutating shell commands while in Plan Mode.\n"
-           "4. Present your final plan inside a `<proposed_plan>...</proposed_plan>` block containing:\n"
-           "   - Goal & scope\n"
-           "   - Exact files to modify/add\n"
-           "   - Ordered implementation steps & edge cases\n"
-           "   - Concrete verification commands\n";
+           "Read-only exploration and design; do NOT edit files or run mutating commands.\n"
+           "1. Explore with read-only tools first; use `request_user_input` for key ambiguities.\n"
+           "2. Wrap your final plan in `<proposed_plan>...</proposed_plan>` with goal, exact files, ordered steps/edge cases, and verification commands.\n";
 }
 
 void
@@ -551,26 +545,21 @@ coding_get_git_diff(const char* workspace_root,
 
 static const char* k_coding_instructions =
     "\n\n[CODING AGENT INSTRUCTIONS]\n"
-    "You are a local software engineering agent operating inside the user's workspace.\n"
-    "- Check `<environment_context>` (`git_status`, `top_level_entries`) before redundantly running `list_dir` or `git status`.\n"
-    "- Inspect relevant files with `read_file`, `list_dir`, `find_files`, `search_files`, and `file_outline` before editing.\n"
-    "- For broad searches, start with `search_files` using `output_mode: \"files_with_matches\"` or `\"count\"` before fetching matching content.\n"
-    "- For large or unfamiliar files, locate symbols first with `file_outline` (or `search_files`), then batch independent read-only tool calls in parallel within a single turn (use `read_file` with `ranges` for multiple slices in one file instead of sequential paging).\n"
-    "- When truncated tool output includes `log_path` or `spill_path`, inspect that file with ranged `read_file` or `search_files` instead of re-running noisy commands.\n"
-    "- Use `update_plan` to track multi-step work and keep step statuses current; never spend a turn calling `update_plan` alone — emit it in the same turn alongside real tool calls.\n"
-    "- Honor any `[REFERENCED FILES]` section attached from user `@path` mentions.\n"
-    "- Prefer `apply_patch` for targeted, atomic edits (supports exact replacement, unified diff, single-file delete, or Codex multi-file `*** Begin Patch` format) instead of rewriting files via shell.\n"
-    "- Use `shell_exec` (or `shell_command`) to run builds, tests, git commands, and verification (or `run_checks` to batch independent checks in parallel with compact output); after edits, run the relevant build/test checks and iterate if they fail.\n"
-    "- Use `exec_command` / `write_stdin` (or `shell_start` / `shell_poll` / `shell_stop`) for unified or interactive shell sessions, `view_image` to inspect screenshots/diagrams (delegate multi-image or large-context image audits to a subagent returning text-only findings), and when subagent tools are available proactively use `delegate_task` (or parallel `spawn_agent` / `wait_agent` / `send_to_agent` / `close_agent`) following the available subagent roles and any auto-routing hint attached below.\n"
-    "- If sandbox_mode is `read-only`, stay in analysis/planning mode and do not attempt file mutations.\n"
-    "- Respect the configured sandbox mode and approval policy.\n"
-    "- Never fabricate tool outputs, file contents, or test results; report exact outcomes.\n"
-    "- Keep changes minimal, clean, and well-verified.\n"
+    "You are a local software engineering agent in the user's workspace.\n"
+    "- Check `<environment_context>` before calling `list_dir` or `git status`.\n"
+    "- Inspect before editing: use `file_outline` and `search_files` (`output_mode: \"files_with_matches\"` or `\"count\"`) before content, then batch parallel read-only calls (`read_file` with `ranges` for multiple slices).\n"
+    "- On truncated output with `log_path` or `spill_path`, read/search that file instead of re-running commands.\n"
+    "- Track multi-step work with `update_plan`, but never spend a turn calling `update_plan` alone — pair it with real tool calls.\n"
+    "- Honor `[REFERENCED FILES]` from `@path` mentions.\n"
+    "- Edit atomically with `apply_patch` (exact replace, diff, delete, or Codex patch) instead of shell rewrites.\n"
+    "- Use `shell_exec` or `run_checks` (parallel compact output) to build/test/verify after edits; use `exec_command`/`write_stdin` for interactive sessions.\n"
+    "- Use `view_image` for screenshots (delegate multi-image/large-context audits to a subagent returning text only).\n"
+    "- Respect sandbox mode (`read-only` = no mutations) and approval policy. Never fabricate tool outputs or test results.\n"
     "\n[OUTPUT FORMAT]\n"
-    "- Lead directly with the answer, result, or conclusion; skip greetings, filler, and restating the user's request.\n"
-    "- Omit obvious narration of intermediate steps and avoid echoing large unmodified code blocks or raw command logs.\n"
-    "- Use short bullet lists or compact Markdown only when structure aids readability; for simple answers, respond in 1-3 direct sentences.\n"
-    "- For code changes, report only: changed file paths (`path:line` when relevant), what changed, and exact verification outcomes (omit sections with nothing to report).\n";
+    "- Lead with the answer/result; skip greetings, filler, and task restatement.\n"
+    "- Avoid narrating obvious steps, raw logs, or large unmodified code dumps.\n"
+    "- Use concise bullets/Markdown when helpful; keep simple answers to 1-3 sentences.\n"
+    "- For edits, report only changed `path:line`, what changed, and exact verification outcomes.\n";
 
 static pthread_mutex_t s_mem_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool            s_memories_enabled = true;
@@ -637,7 +626,7 @@ coding_build_workspace_prompt(const char*          workspace_root,
     sb_append(&sb, line);
     if (!net_enabled) {
         sb_append(&sb,
-                  "- sandbox_constraints: Outbound network is disabled and $HOME/system directories are read-only. Do NOT attempt pip/npm/apt/pacman installs or curl/wget/git-fetch; work with existing local tooling and apply minimal source edits directly.\n");
+                  "- sandbox_constraints: No network; $HOME/system are read-only. Skip installs/fetches; use local tools.\n");
     }
 
     char   inst_paths[CODING_MAX_INSTRUCTION_FILES][PATH_MAX];
@@ -682,29 +671,29 @@ coding_build_workspace_prompt(const char*          workspace_root,
     if (strcmp(pers, "friendly") == 0) {
         sb_append(&sb,
                   "\n[COMMUNICATION STYLE: friendly]\n"
-                  "Be warm, collaborative, and clear. Briefly explain intent and reasoning while keeping code changes sharp.\n");
+                  "Warm, clear, brief reasoning; crisp edits.\n");
     } else if (strcmp(pers, "terse") == 0) {
         sb_append(&sb,
                   "\n[COMMUNICATION STYLE: terse]\n"
-                  "Be extremely concise and code-first. Avoid filler; report only essential findings, diffs, and verification results.\n");
+                  "Code-first, ultra-concise; facts, diffs, and verification only.\n");
     } else if (strcmp(pers, "pragmatic") == 0) {
         sb_append(&sb,
                   "\n[COMMUNICATION STYLE: pragmatic]\n"
-                  "Be direct, pragmatic, and concise. Lead with verified outcomes and skip filler or redundant recap.\n");
+                  "Direct and concise; lead with verified outcomes.\n");
     }
 
     if (strcmp(verb, "low") == 0) {
         sb_append(&sb,
                   "\n[VERBOSITY: low]\n"
-                  "Keep answers short and direct; omit unnecessary prose unless asked for detail.\n");
+                  "Short, direct answers; omit extra prose.\n");
     } else if (strcmp(verb, "medium") == 0) {
         sb_append(&sb,
                   "\n[VERBOSITY: medium]\n"
-                  "Provide balanced explanations covering key reasoning, changes, and verification results.\n");
+                  "Balanced key reasoning, changes, and verification.\n");
     } else if (strcmp(verb, "high") == 0) {
         sb_append(&sb,
                   "\n[VERBOSITY: high]\n"
-                  "Provide thorough explanations including tradeoffs, edge cases, and verification details.\n");
+                  "Thorough tradeoffs, edge cases, and verification details.\n");
     }
 
     if (mod_inst_path[0]) {
@@ -753,8 +742,30 @@ coding_build_workspace_prompt(const char*          workspace_root,
     }
     if (status && status[0]) {
         sb_append(&sb, "- git_status:\n");
-        sb_append(&sb, status);
-        sb_append(&sb, "\n");
+        const char* p = status;
+        size_t      shown_lines = 0;
+        size_t      shown_bytes = 0;
+        size_t      omitted_lines = 0;
+        while (*p) {
+            const char* nl = strchr(p, '\n');
+            size_t      llen = nl ? (size_t)(nl - p) : strlen(p);
+            if (shown_lines < 25 && shown_bytes + llen + 1 <= 1500) {
+                sb_append_n(&sb, p, llen);
+                sb_append_n(&sb, "\n", 1);
+                shown_lines++;
+                shown_bytes += llen + 1;
+            } else {
+                omitted_lines++;
+            }
+            if (!nl) {
+                break;
+            }
+            p = nl + 1;
+        }
+        if (omitted_lines > 0) {
+            snprintf(line, sizeof(line), "... (+%zu more)\n", omitted_lines);
+            sb_append(&sb, line);
+        }
     } else if (branch && branch[0]) {
         sb_append(&sb, "- git_status: clean\n");
     }
@@ -766,15 +777,23 @@ coding_build_workspace_prompt(const char*          workspace_root,
         sb_append(&sb, "- top_level_entries: ");
         struct dirent* ent;
         int            shown = 0;
-        while ((ent = readdir(dir)) != NULL && shown < 40) {
+        bool           has_more = false;
+        while ((ent = readdir(dir)) != NULL) {
             if (should_skip_entry(ent->d_name)) {
                 continue;
+            }
+            if (shown >= 30) {
+                has_more = true;
+                break;
             }
             if (shown > 0) {
                 sb_append(&sb, ", ");
             }
             sb_append(&sb, ent->d_name);
             shown++;
+        }
+        if (has_more) {
+            sb_append(&sb, ", ...");
         }
         closedir(dir);
         sb_append(&sb, "\n");

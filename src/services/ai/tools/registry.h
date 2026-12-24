@@ -50,6 +50,8 @@ struct ai_tool_s {
     bool requires_id; /**< whether it must carry an associated resource ID, preventing the model from fabricating one */
     bool
         internal_only; /**< only for backend / card confirmation calls, not exposed as an LLM Function Calling definition (defends against HITL bypass) */
+    bool
+        alias_only; /**< compatibility alias: registered & dispatchable via ai_tool_find/dispatch, omitted from LLM tool schemas to save tokens */
     ai_tool_validate_fn validate; /**< business rule validation function (optional) */
     ai_tool_execute_fn  execute;  /**< execution logic function */
 };

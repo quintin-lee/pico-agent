@@ -35,8 +35,8 @@ rebuild_caches_locked(void)
     s_csilk_coding_count = 0;
     for (size_t i = 0; i < s_tool_count; i++) {
         s_tool_list_cache[i] = &s_registered_tools[i];
-        if (s_registered_tools[i].internal_only) {
-            continue; /* Internal-only tools (e.g. confirm_*) are never exposed to the LLM, preventing Prompt Injection from bypassing confirmation */
+        if (s_registered_tools[i].internal_only || s_registered_tools[i].alias_only) {
+            continue; /* Internal-only and alias-only tools are omitted from LLM Function Calling schemas */
         }
         if (s_registered_tools[i].is_coding_tool) {
             /* Coding tools do not enter the default remote HTTP chat view, only merged explicitly on demand */

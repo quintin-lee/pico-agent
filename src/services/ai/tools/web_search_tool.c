@@ -462,7 +462,7 @@ exec_fetch_webpage(const ai_tool_t* tool, const ai_tool_context_t* ctx, const cs
 static const ai_tool_spec_t s_web_search_tool_specs[] = {
     {
      .name = "web_search",
-     .description = "Search the web for current documentation, technical facts, news, or general information, returning titles, URLs, and snippets.",
+     .description = "Search the web for docs, facts, or news; returns titles, URLs, snippets.",
      .permission = AI_PERM_READ,
      .risk = AI_RISK_LOW,
      .execute = exec_web_search,
@@ -472,12 +472,12 @@ static const ai_tool_spec_t s_web_search_tool_specs[] = {
                 AI_TOOL_PARAM_REQ(
                     "query",
                     "string",
-                    "Search query or keywords, e.g. 'OpenAI Responses API documentation' or 'Linux Landlock ABI v4'"),
-                AI_TOOL_PARAM("num_results", "integer", "Number of results to return (default 5, range 1-10)"),
+                    "Search query"),
+                AI_TOOL_PARAM("num_results", "integer", "Result count (1-10, default 5)"),
             }, },
     {
      .name = "fetch_webpage",
-     .description = "Fetch and read the main content of a webpage or raw text/JSON/Markdown URL (SSRF-protected). Use after web_search when snippets are insufficient, or to inspect documentation URLs directly.",
+     .description = "Fetch a webpage or raw text/JSON/Markdown URL (SSRF-protected).",
      .permission = AI_PERM_READ,
      .risk = AI_RISK_LOW,
      .execute = exec_fetch_webpage,
@@ -487,13 +487,13 @@ static const ai_tool_spec_t s_web_search_tool_specs[] = {
                 AI_TOOL_PARAM_REQ(
                     "url",
                     "string",
-                    "Target HTTP or HTTPS URL to fetch"),
+                    "HTTP/HTTPS URL"),
                 AI_TOOL_PARAM("max_chars",
                               "integer",
-                              "Maximum content characters to return (default 8000, range 500-32000)"),
+                              "Max chars (500-32000, default 8000)"),
                 AI_TOOL_PARAM("raw",
                               "boolean",
-                              "If true, fetch directly without reader proxy and preserve raw plain-text/JSON/Markdown content"),
+                              "Fetch raw content without reader proxy"),
             }, },
 };
 

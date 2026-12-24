@@ -161,13 +161,7 @@ run_distill_task(distill_task_t* t)
     csilk_ai_message_t msgs[2] = {
         {.role = "system",
          .content =
-             "You are a general-purpose long-term memory distiller. Extract only stable, cross-session reusable user profile, preferences,"
-             "rules or long-term facts from the conversation (never record casual chat or one-off tasks). Compare against [Existing long-term memories]:"
-             "if completely duplicated, output nothing; if it revises or conflicts with an existing memory, output op:\"update\" or "
-             "op:\"conflict\" and reuse its key; for brand-new content output op:\"create\". Output a pure JSON array of at most 3 "
-             "entries with no extra explanation; output [] if nothing can be distilled. Fields: kind(profile|preference|rule|fact),"
-             "op(create|update|conflict),memory_key(English slug),title,content(<=200 chars),"
-             "confidence(0~1),evidence(<=60 chars one-sentence basis),expires_at(optional YYYY-MM-DD or empty string)."},
+             "Extract stable, cross-session profile/preference/rule/fact items (skip casual chat and one-off tasks). Compare with [Existing long-term memories]: skip duplicates; if revising/conflicting, use op:\"update\" or \"conflict\" with the same memory_key; else op:\"create\". Output ONLY a JSON array (max 3 items, or []): fields kind(profile|preference|rule|fact), op(create|update|conflict), memory_key(English slug), title, content(<=200 chars), confidence(0~1), evidence(<=60 chars), expires_at(YYYY-MM-DD or \"\")."},
         {.role = "user", .content = t->user_prompt},
     };
     csilk_ai_chat_request_t req = {

@@ -79,10 +79,8 @@ loop_execute_budget_wrap(csilk_db_pool_t*              pool,
     char wrap_notice[768];
     snprintf(wrap_notice,
              sizeof(wrap_notice),
-             "[Runtime notice] Execution limit reached (%s). Tools are now disabled for this final "
-             "response. Do NOT attempt any tool calls. Concisely summarize: (1) what you have "
-             "inspected or completed so far, (2) what remains unfinished, and (3) concrete next "
-             "steps so the user can continue.",
+             "[Runtime notice] Execution limit reached (%s). Tools disabled — do NOT call tools. Summarize: "
+             "(1) completed, (2) remaining, (3) next steps.",
              (limit_reason && limit_reason[0]) ? limit_reason : "execution budget reached");
     (void)loop_append_user_notice(msgs_pptr, mc_ptr, wrap_notice);
 
@@ -649,8 +647,7 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
                 (void)loop_append_user_notice(
                     &env.msgs,
                     &env.mc,
-                    "The previous turn returned an empty response after tool execution. "
-                    "Please provide a concise final answer based on the tool outputs above.");
+                    "Empty response after tool calls; give a concise final answer from the outputs above.");
                 csilk_ai_chat_response_free(&ai_res);
                 ctx->stats.iterations_done++;
                 continue;
@@ -747,10 +744,8 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
                 (void)loop_append_user_notice(
                     &env.msgs,
                     &env.mc,
-                    "[Runtime notice] Repeated commands hit offline/read-only sandbox constraints "
-                    "(network disabled, $HOME/system paths read-only, or pip unavailable). "
-                    "Do NOT retry pip/npm/apt/pacman installs or curl/wget/network commands; "
-                    "proceed directly with minimal source edits and local/stdlib verification.");
+                    "[Runtime notice] Offline/read-only sandbox blocked repeated commands. "
+                    "Skip installs and network calls; use minimal edits and local checks.");
             }
             if (err_cnt == appended_tool_msgs) {
                 consecutive_all_err_turns++;
@@ -774,9 +769,8 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
                 (void)loop_append_user_notice(
                     &env.msgs,
                     &env.mc,
-                    "[Runtime notice] Multiple consecutive tool calls failed without progress. "
-                    "Stop repeating the same failing call, inspect the exact error reason, "
-                    "try a different approach, or explain the blocker concisely to the user.");
+                    "[Runtime notice] Consecutive tool calls failed. Stop retrying the same call; "
+                    "check the error, change approach, or report the blocker concisely.");
             }
         }
 
@@ -801,9 +795,8 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
                 char bnotice[320];
                 snprintf(bnotice,
                          sizeof(bnotice),
-                         "[Runtime notice] Only %d turns remaining before the execution budget ends (%d/%d). "
-                         "Stop exploratory or environment-setup loops immediately: apply your minimal code fix "
-                         "now if not yet written, run a fast verification check, and provide your concise final response.",
+                         "[Runtime notice] %d turns left (%d/%d). Stop exploring: apply minimal fix, "
+                         "run a fast check, and reply concisely.",
                          rem,
                          ctx->stats.iterations_done,
                          max_turns);
