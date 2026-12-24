@@ -83,7 +83,7 @@ char* coding_cli_read_file_text_simple(const char* path);
 int coding_cli_write_output_file_atomic(const char* path, const char* content);
 bool coding_cli_get_pico_home(char* out, size_t cap);
 int coding_cli_ensure_dir(const char* path);
-int coding_cli_run_single_turn(const char* workspace_root, const char* const* extra_writable_dirs, size_t extra_writable_dir_count, ai_sandbox_mode_t sandbox, ai_approval_policy_t approval, const char* provider, const char* model, const char* reasoning_effort, int max_turns, bool enable_thinking, bool enable_web_search, const char* const* image_paths, size_t image_count, bool json_output, ai_approval_session_cache_t* approval_cache, pico_undo_stack_t* undo_stack, csilk_json_t** history_ptr, const char* prompt, bool interactive_tty, ai_runtime_stats_t* out_stats, char** out_last_message);
+int coding_cli_run_single_turn(const char* workspace_root, const char* const* extra_writable_dirs, size_t extra_writable_dir_count, ai_sandbox_mode_t sandbox, ai_approval_policy_t approval, const char* provider, const char* model, const char* reasoning_effort, int max_turns, const pico_coding_config_t* task_cfg, bool enable_thinking, bool enable_web_search, const char* const* image_paths, size_t image_count, bool json_output, ai_approval_session_cache_t* approval_cache, pico_undo_stack_t* undo_stack, csilk_json_t** history_ptr, const char* prompt, bool interactive_tty, ai_runtime_stats_t* out_stats, char** out_last_message);
 
 
 /* coding_cli_turn shared state */
@@ -101,6 +101,7 @@ typedef struct {
     const char*        workspace_root;
     pico_undo_stack_t* undo_stack;
     ai_runtime_stats_t last_stats;
+    int                max_segments;
     int                item_seq;
     cli_tool_timer_t   tool_timers[16];
     size_t             tool_timer_count;
@@ -124,6 +125,7 @@ extern void cli_on_file_diff(const char* call_id, const char* path, const char* 
 extern void cli_on_plan_update(const char* call_id, const char* plan_json, void* udata);
 extern void cli_on_tool_result(const char* id, const char* name, const char* result_json, void* udata);
 extern void cli_on_compact(const char* trigger, const char* reason, size_t before_tokens, size_t after_tokens, size_t saved_tokens, const char* detail, void* udata);
+extern void cli_on_segment(int segment_completed, int max_segments, int segment_iterations, int total_iterations, const ai_runtime_stats_t* stats, void* udata);
 extern void cli_on_retry(int attempt, int max_retries, int delay_ms, const char* reason, void* udata);
 extern void cli_on_done(const ai_runtime_stats_t* stats, void* udata);
 extern int  cli_on_approval_request(const ai_approval_request_t* req, ai_approval_decision_t* decision, char* err, size_t err_cap, void* udata);

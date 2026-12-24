@@ -75,7 +75,7 @@ pico_cli_run_review(int argc, char** argv)
                    "                         Write final review report to file\n"
                    "  --thinking             Enable reasoning/thinking output\n"
                    "  --json                 Emit NDJSON events on stdout\n"
-                   "  --max-turns <n>        Max agent iterations (default: %d)\n",
+                   "  --max-turns <n>        Max tool-use iterations per segment (default: %d; use -c auto_continue=true to continue across segments)\n",
                    AI_CODING_DEFAULT_MAX_TURNS);
             return 0;
         } else if (strcmp(a, "--base") == 0 && i + 1 < argc) {
@@ -225,6 +225,7 @@ pico_cli_run_review(int argc, char** argv)
                                        opts.model,
                                        opts.reasoning_effort,
                                        opts.max_turns,
+                                       &cfg,
                                        opts.enable_thinking,
                                        opts.enable_web_search,
                                        NULL,

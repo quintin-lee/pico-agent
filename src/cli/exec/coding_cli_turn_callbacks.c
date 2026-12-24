@@ -341,6 +341,36 @@ cli_on_error(const ai_runtime_status_t* status, void* udata)
 }
 
 void
+cli_on_segment(int                       segment_completed,
+               int                       max_segments,
+               int                       segment_iterations,
+               int                       total_iterations,
+               const ai_runtime_stats_t* stats,
+               void*                     udata)
+{
+    (void)stats;
+    cli_stream_state_t* st = (cli_stream_state_t*)udata;
+    if (!st || st->codex_events) {
+        return;
+    }
+    if (st->json_output) {
+        csilk_json_t* o = csilk_json_object();
+        csilk_json_add_int(o, "segment", segment_completed);
+        csilk_json_add_int(o, "max_segments", max_segments);
+        csilk_json_add_int(o, "next_segment", segment_completed + 1);
+        csilk_json_add_int(o, "segment_iterations", segment_iterations);
+        csilk_json_add_int(o, "total_iterations", total_iterations);
+        emit_ndjson_event("turn.segment", o);
+    } else {
+        fprintf(stderr,
+                "[segment %d/%d] checkpoint saved — continuing...\n",
+                segment_completed,
+                max_segments);
+        fflush(stderr);
+    }
+}
+
+void
 cli_on_done(const ai_runtime_stats_t* stats, void* udata)
 {
     cli_stream_state_t* st = (cli_stream_state_t*)udata;
@@ -396,6 +426,9 @@ cli_on_done(const ai_runtime_stats_t* stats, void* udata)
             }
             csilk_json_add_number(o, "cost_usd", stats ? stats->total_cost : 0.0);
             csilk_json_add_number(o, "elapsed_ms", stats ? (double)stats->elapsed_ms : 0);
+            csilk_json_add_int(o, "segments_used", stats ? stats->segments_used : 0);
+            csilk_json_add_int(o, "max_segments", st->max_segments);
+            csilk_json_add_string(o, "budget_reason", stats ? stats->budget_reason : "");
             emit_ndjson_event("done", o);
         }
     } else {

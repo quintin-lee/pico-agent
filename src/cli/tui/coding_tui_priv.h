@@ -208,6 +208,7 @@ typedef struct {
     ai_sandbox_mode_t    saved_sandbox_before_turn;
     ai_approval_policy_t approval;
     int                  max_turns;
+    pico_task_limits_cfg_t task_limits;
     int                  context_window;
     bool                 enable_thinking;
     bool                 ephemeral;
@@ -461,6 +462,7 @@ extern int tui_on_approval_request(const ai_approval_request_t* req, ai_approval
 extern int tui_on_user_input_request(const char* call_id, const char* questions_json, char* out_answers_json, size_t answers_cap, void* udata);
 extern bool tui_on_steer_poll(char* out_msg, size_t cap, void* udata);
 extern void tui_on_compact(const char* trigger, const char* strategy, size_t messages_compacted, size_t tokens_before, size_t tokens_after, const char* summary, void* udata);
+extern void tui_on_segment(int segment_completed, int max_segments, int segment_iterations, int total_iterations, const ai_runtime_stats_t* stats, void* udata);
 extern void tui_on_error(const ai_runtime_status_t* status, void* udata);
 extern void tui_on_retry(int attempt, int max_retries, int delay_ms, const char* reason, void* udata);
 extern void tui_on_done(const ai_runtime_stats_t* stats, void* udata);

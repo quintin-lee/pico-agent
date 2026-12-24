@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cli/config/coding_config_runtime.h"
 #include "services/ai/coding/context/coding_types.h"
 #include "services/ai/model/vision.h"
 #include <stdbool.h>
@@ -16,6 +17,7 @@ typedef struct {
     const char*          model;
     const char*          reasoning_effort;
     int                  max_turns;
+    pico_task_limits_cfg_t task_limits;
     bool                 enable_thinking;
     bool                 enable_web_search;
     int                  auto_compact_pct; /* 0=default 80, -1=disabled, 40..95=threshold */

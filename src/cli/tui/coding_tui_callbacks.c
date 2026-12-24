@@ -308,6 +308,34 @@ tui_on_retry(int attempt, int max_retries, int delay_ms, const char* reason, voi
 }
 
 void
+tui_on_segment(int                       segment_completed,
+               int                       max_segments,
+               int                       segment_iterations,
+               int                       total_iterations,
+               const ai_runtime_stats_t* stats,
+               void*                     udata)
+{
+    (void)segment_iterations;
+    (void)total_iterations;
+    (void)stats;
+    tui_app_t* app = (tui_app_t*)udata;
+    if (!app) {
+        return;
+    }
+    char smsg[128];
+    snprintf(smsg,
+             sizeof(smsg),
+             "Segment %d/%d completed — continuing...",
+             segment_completed,
+             max_segments);
+    pthread_mutex_lock(&app->state_lock);
+    tui_add_entry_locked(app, ENTRY_SYSTEM, "", smsg);
+    app->dirty = true;
+    pthread_mutex_unlock(&app->state_lock);
+    tui_wake(app);
+}
+
+void
 tui_on_error(const ai_runtime_status_t* status, void* udata)
 {
     tui_app_t*  app = (tui_app_t*)udata;

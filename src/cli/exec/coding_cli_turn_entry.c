@@ -1,6 +1,7 @@
 #include "services/ai/coding/tools/coding_tools.h"
 #include "cli/exec/coding_cli_priv.h"
 #include "cli/config/coding_config.h"
+#include "cli/config/coding_config_runtime.h"
 #include "cli/session/coding_session.h"
 #include "cli/tui/coding_tui.h"
 
@@ -43,6 +44,7 @@ coding_cli_run_single_turn(const char*                  workspace_root,
                 const char*                  model,
                 const char*                  reasoning_effort,
                 int                          max_turns,
+                const pico_coding_config_t*  task_cfg,
                 bool                         enable_thinking,
                 bool                         enable_web_search,
                 const char* const*           image_paths,
@@ -157,31 +159,35 @@ coding_cli_run_single_turn(const char*                  workspace_root,
     rctx.enable_coding_tools = true;
     rctx.enable_web_search = enable_web_search;
     {
-        pico_coding_config_t scfg;
-        pico_coding_config_load(workspace_root, NULL, &scfg);
+        pico_coding_config_t        local_cfg;
+        const pico_coding_config_t* scfg = task_cfg;
+        if (!scfg) {
+            pico_coding_config_load(workspace_root, NULL, &local_cfg);
+            scfg = &local_cfg;
+        }
         rctx.context_window = coding_compact_resolve_context_window_for_model(
-            scfg.context_window, (model && model[0]) ? model : scfg.model);
-        rctx.auto_compact_pct = scfg.auto_compact_pct;
+            scfg->context_window, (model && model[0]) ? model : scfg->model);
+        rctx.auto_compact_pct = scfg->auto_compact_pct;
         if (g_cli_thread_id[0]) {
             snprintf(rctx.compact_session_id, sizeof(rctx.compact_session_id), "%s", g_cli_thread_id);
         }
-        if (scfg.has_subagents_enabled && !scfg.subagents_enabled) {
+        if (scfg->has_subagents_enabled && !scfg->subagents_enabled) {
             snprintf(rctx.disallowed_tools,
                      sizeof(rctx.disallowed_tools),
                      "delegate_task,spawn_agent,send_to_agent,send_input,wait_agent,wait,list_agents,close_agent,resume_agent,spawn_agents_on_csv");
         }
-        if (scfg.has_memories_enabled && !scfg.memories_enabled) {
+        if (scfg->has_memories_enabled && !scfg->memories_enabled) {
             size_t dl = strlen(rctx.disallowed_tools);
             snprintf(rctx.disallowed_tools + dl,
                      sizeof(rctx.disallowed_tools) - dl,
                      "%ssave_memory,list_memories,forget_memory",
                      dl > 0 ? "," : "");
         }
-        if (scfg.has_subagent_auto_mode) {
+        if (scfg->has_subagent_auto_mode) {
             snprintf(rctx.subagent_auto_mode,
                      sizeof(rctx.subagent_auto_mode),
                      "%s",
-                     scfg.subagent_auto_mode);
+                     scfg->subagent_auto_mode);
         }
     }
     snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", workspace_root);
@@ -198,9 +204,7 @@ coding_cli_run_single_turn(const char*                  workspace_root,
     rctx.sandbox_mode = sandbox;
     rctx.approval_policy = approval;
     rctx.approval_cache = approval_cache;
-    rctx.limits.max_iterations = max_turns;
-    rctx.limits.token_budget = 0;
-    rctx.limits.tool_budget = max_turns * 6 > 120 ? max_turns * 6 : 120;
+    pico_coding_config_apply_runtime_limits(&rctx, max_turns, task_cfg);
     rctx.cancel_token = &g_cli_cancel;
     if (provider && provider[0]) {
         snprintf(rctx.provider_id, sizeof(rctx.provider_id), "%s", provider);
@@ -243,6 +247,7 @@ coding_cli_run_single_turn(const char*                  workspace_root,
         .had_patch_success = false,
         .workspace_root = workspace_root,
         .undo_stack = undo_stack,
+        .max_segments = pico_coding_effective_max_segments(task_cfg),
         .accumulated = NULL,
         .acc_len = 0,
         .acc_cap = 0,
@@ -268,6 +273,7 @@ coding_cli_run_single_turn(const char*                  workspace_root,
         .on_file_diff = cli_on_file_diff,
         .on_plan_update = cli_on_plan_update,
         .on_compact = cli_on_compact,
+        .on_segment = cli_on_segment,
     };
 
     g_cli_cancel = false;

@@ -264,9 +264,7 @@ tui_turn_worker(void* arg)
     rctx.approval_policy = app->approval;
     rctx.plan_mode = app->plan_mode;
     rctx.approval_cache = &app->approval_cache;
-    rctx.limits.max_iterations = app->max_turns > 0 ? app->max_turns : AI_CODING_DEFAULT_MAX_TURNS;
-    rctx.limits.token_budget = 0;
-    rctx.limits.tool_budget = rctx.limits.max_iterations * 6 > 120 ? rctx.limits.max_iterations * 6 : 120;
+    pico_coding_config_apply_task_limits(&rctx, app->max_turns, &app->task_limits);
     rctx.cancel_token = &app->turn_cancel;
     if (app->provider[0]) {
         snprintf(rctx.provider_id, sizeof(rctx.provider_id), "%s", app->provider);
@@ -321,6 +319,7 @@ tui_turn_worker(void* arg)
         .on_user_input_request = tui_on_user_input_request,
         .on_steer_poll = tui_on_steer_poll,
         .on_compact = tui_on_compact,
+        .on_segment = tui_on_segment,
         .on_error = tui_on_error,
         .on_retry = tui_on_retry,
         .on_done = tui_on_done,
@@ -363,11 +362,33 @@ tui_turn_worker(void* arg)
         app->last_failed_image_count = 0;
         if (strcmp(rctx.stats.finish_reason, "budget") == 0) {
             char bmsg[256];
-            snprintf(bmsg,
-                     sizeof(bmsg),
-                     "Turn limit reached (%d/%d). Send 'continue' to keep going, or adjust max_turns (--max-turns N / pico-agent config set max_turns N).",
-                     rctx.stats.iterations_done,
-                     rctx.limits.max_iterations);
+            if (!app->task_limits.auto_continue) {
+                snprintf(bmsg,
+                         sizeof(bmsg),
+                         "Turn limit reached (%d/%d). Send 'continue' to keep going, or adjust max_turns (--max-turns N / pico-agent config set max_turns N).",
+                         rctx.stats.iterations_done,
+                         rctx.limits.max_iterations);
+            } else if (strcmp(rctx.stats.budget_reason, "max_segments") == 0) {
+                snprintf(bmsg,
+                         sizeof(bmsg),
+                         "Segment limit reached (%d/%d segments). Send 'continue' to start a new turn with fresh budgets.",
+                         rctx.stats.segments_used,
+                         rctx.limits.max_segments);
+            } else if (strcmp(rctx.stats.budget_reason, "timeout") == 0) {
+                snprintf(bmsg, sizeof(bmsg), "Task timeout reached. Send 'continue' to start a new turn with refreshed budgets.");
+            } else if (strcmp(rctx.stats.budget_reason, "token_budget") == 0) {
+                snprintf(bmsg, sizeof(bmsg), "Task token budget reached. Send 'continue' to start a new turn with refreshed budgets.");
+            } else if (strcmp(rctx.stats.budget_reason, "cost_budget") == 0) {
+                snprintf(bmsg, sizeof(bmsg), "Task cost budget reached. Send 'continue' to start a new turn with refreshed budgets.");
+            } else if (strcmp(rctx.stats.budget_reason, "tool_budget") == 0) {
+                snprintf(bmsg, sizeof(bmsg), "Tool budget reached. Send 'continue' to start a new turn with refreshed budgets.");
+            } else {
+                snprintf(bmsg,
+                         sizeof(bmsg),
+                         "Segment limit reached (%d/%d segments). Send 'continue' to start a new turn with fresh budgets.",
+                         rctx.stats.segments_used,
+                         rctx.limits.max_segments);
+            }
             tui_add_entry_locked(app, ENTRY_SYSTEM, "", bmsg);
         } else if (app->plan_mode) {
             tui_add_entry_locked(app,
@@ -393,8 +414,33 @@ tui_turn_worker(void* arg)
             app->last_failed_images[ii][PATH_MAX - 1] = '\0';
         }
         app->last_failed_history_len = pre_turn_hist_len;
-        if (strstr(status.detail, "Max turns reached") != NULL ||
-            strstr(status.message, "Max iterations") != NULL) {
+        if (app->task_limits.auto_continue &&
+            strcmp(rctx.stats.budget_reason, "max_segments") == 0) {
+            char bmsg[256];
+            snprintf(bmsg,
+                     sizeof(bmsg),
+                     "Segment limit reached (%d/%d segments). Send 'continue' to start a new turn with fresh budgets.",
+                     rctx.stats.segments_used,
+                     rctx.limits.max_segments);
+            tui_add_entry_locked(app, ENTRY_SYSTEM, "", bmsg);
+        } else if (app->task_limits.auto_continue &&
+                   strcmp(rctx.stats.budget_reason, "timeout") == 0) {
+            tui_add_entry_locked(app, ENTRY_SYSTEM, "",
+                                 "Task timeout reached. Send 'continue' to start a new turn with refreshed budgets.");
+        } else if (app->task_limits.auto_continue &&
+                   strcmp(rctx.stats.budget_reason, "token_budget") == 0) {
+            tui_add_entry_locked(app, ENTRY_SYSTEM, "",
+                                 "Task token budget reached. Send 'continue' to start a new turn with refreshed budgets.");
+        } else if (app->task_limits.auto_continue &&
+                   strcmp(rctx.stats.budget_reason, "cost_budget") == 0) {
+            tui_add_entry_locked(app, ENTRY_SYSTEM, "",
+                                 "Task cost budget reached. Send 'continue' to start a new turn with refreshed budgets.");
+        } else if (app->task_limits.auto_continue &&
+                   strcmp(rctx.stats.budget_reason, "tool_budget") == 0) {
+            tui_add_entry_locked(app, ENTRY_SYSTEM, "",
+                                 "Tool budget reached. Send 'continue' to start a new turn with refreshed budgets.");
+        } else if (strstr(status.detail, "Max turns reached") != NULL ||
+                   strstr(status.message, "Max iterations") != NULL) {
             tui_add_entry_locked(
                 app,
                 ENTRY_SYSTEM,

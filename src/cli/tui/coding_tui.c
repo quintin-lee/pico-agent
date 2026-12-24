@@ -59,6 +59,7 @@ pico_tui_run(const pico_tui_options_t* opts)
     app.sandbox = opts->sandbox;
     app.approval = opts->approval;
     app.max_turns = opts->max_turns > 0 ? opts->max_turns : AI_CODING_DEFAULT_MAX_TURNS;
+    app.task_limits = opts->task_limits;
     app.context_window = opts->context_window;
     app.ephemeral = opts->ephemeral;
     app.extra_writable_dir_count = 0;
