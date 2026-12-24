@@ -145,6 +145,9 @@ test_p0_prompt_hygiene(const char* ws)
     assert(strstr(prompt, "spill_path") != NULL);
     assert(strstr(prompt, "never spend a turn calling `update_plan` alone") != NULL);
     assert(strstr(prompt, "output_mode") != NULL);
+    /* Progress-update cadence: one-sentence plan up front, then only on events */
+    assert(strstr(prompt, "[PROGRESS UPDATES]") != NULL);
+    assert(strstr(prompt, "four or five consecutive steps") != NULL);
     const char* inst_pos = strstr(prompt, "[CODING AGENT INSTRUCTIONS]");
     const char* env_pos = strstr(prompt, "<environment_context>");
     assert(inst_pos != NULL && env_pos != NULL && inst_pos < env_pos);
@@ -640,7 +643,7 @@ test_prompt_and_schema_token_efficiency(const char* ws)
     assert(wp != NULL);
     assert(strstr(wp, "... (+") != NULL);
     printf("[INFO] capped workspace prompt bytes=%zu\n", strlen(wp));
-    assert(strlen(wp) < 4000);
+    assert(strlen(wp) < 4300);
     free(wp);
 
     /* 4. Runtime loop_prepare_env pruning, skill gating & cache prefix ordering */

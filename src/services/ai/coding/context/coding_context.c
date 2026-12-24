@@ -559,7 +559,11 @@ static const char* k_coding_instructions =
     "- Lead with the answer/result; skip greetings, filler, and task restatement.\n"
     "- Avoid narrating obvious steps, raw logs, or large unmodified code dumps.\n"
     "- Use concise bullets/Markdown when helpful; keep simple answers to 1-3 sentences.\n"
-    "- For edits, report only changed `path:line`, what changed, and exact verification outcomes.\n";
+    "- For edits, report only changed `path:line`, what changed, and exact verification outcomes.\n"
+    "\n[PROGRESS UPDATES]\n"
+    "- While working, keep the user informed as you go.\n"
+    "- Before starting, give a one-sentence summary of what you are about to do.\n"
+    "- After that, do not narrate every step; provide an update only when you discover something, change direction, hit a blocker, or have completed four or five consecutive steps.\n";
 
 static pthread_mutex_t s_mem_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool            s_memories_enabled = true;
