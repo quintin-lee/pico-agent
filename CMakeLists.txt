@@ -1,4 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
+if(POLICY CMP0144)
+  cmake_policy(SET CMP0144 NEW)
+endif()
 project(pico-agent VERSION 1.0.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 23)

@@ -196,16 +196,16 @@ ws_parse_host_port(const char* host_port, char* out_host, size_t hcap, int* out_
     tmp[len] = '\0';
     char* colon = strrchr(tmp, ':');
     if (!colon) {
-        snprintf(out_host, hcap, "%s", tmp);
+        if (len >= hcap) return false;
+        memcpy(out_host, tmp, len + 1);
         *out_port = 8765;
         return true;
     }
     *colon = '\0';
-    if (tmp[0]) {
-        snprintf(out_host, hcap, "%s", tmp);
-    } else {
-        snprintf(out_host, hcap, "127.0.0.1");
-    }
+    const char* host_src = tmp[0] ? tmp : "127.0.0.1";
+    size_t      host_len = strlen(host_src);
+    if (host_len >= hcap) return false;
+    memcpy(out_host, host_src, host_len + 1);
     int p = atoi(colon + 1);
     if (p < 0 || p > 65535) return false;
     *out_port = p;
