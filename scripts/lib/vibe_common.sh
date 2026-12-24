@@ -245,6 +245,9 @@ vibe_cmake_build_impl() {
   local need_cfg="$2"
   local jobs
   jobs="$(nproc 2>/dev/null || echo 4)"
+  if [[ -f "$BUILD_DIR/pico-agent.real" ]]; then
+    mv -f "$BUILD_DIR/pico-agent.real" "$BUILD_DIR/pico-agent"
+  fi
   if [[ "$need_cfg" -eq 1 ]]; then
     cmake -S "$ROOT" -B "$BUILD_DIR" -DPICO_SANITIZE="$sanitize_req"
   fi

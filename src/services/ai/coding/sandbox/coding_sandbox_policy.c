@@ -362,3 +362,38 @@ coding_exec_policy_needs_approval(const char*                  tool_name,
     }
     return ev.needs_approval;
 }
+
+bool
+coding_exec_policy_shell_parallel_eligible(const csilk_json_t* args)
+{
+    if (!args || !csilk_json_is_object(args)) {
+        return false;
+    }
+    if (csilk_json_as_bool(csilk_json_get(args, "allow_network"), false)) {
+        return false;
+    }
+    const char* sp = csilk_json_get_string(args, "sandbox_permissions");
+    if (sp && strcmp(sp, "require_escalated") == 0) {
+        return false;
+    }
+    if (csilk_json_as_bool(csilk_json_get(args, "login"), false)) {
+        return false;
+    }
+    const char* cmd = csilk_json_get_string(args, "command");
+    if ((!cmd || !cmd[0]) && args) {
+        cmd = csilk_json_get_string(args, "cmd");
+    }
+    if (!cmd || !cmd[0]) {
+        return false;
+    }
+    if (coding_sandbox_exec_is_dangerous_command(cmd)) {
+        return false;
+    }
+    ai_exec_rule_action_t ract = coding_exec_policy_match_rule(cmd);
+    if (ract == AI_EXEC_RULE_FORBID || ract == AI_EXEC_RULE_PROMPT) {
+        return false;
+    }
+    /* Reuse the same read-only classifier the approval gate uses; anything it rejects
+     * (chaining, redirection, mutation, dangerous tokens) stays serial. */
+    return coding_sandbox_exec_is_safe_readonly_command(cmd);
+}

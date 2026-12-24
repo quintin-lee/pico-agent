@@ -78,19 +78,58 @@ vibe_run_one_unit() {
     cd "$ROOT"
     # shellcheck source=tests/common/unit_test_helper.sh
     source "$ROOT/tests/common/unit_test_helper.sh"
-    trap 'rm -f "$bin"' EXIT
+    trap 'rm -f "$bin" "${bin}.real"' EXIT
     pico_build_unit_test "$src" "$bin"
     "$bin"
   )
+}
+
+vibe_san_wrap_main_bin() {
+  local bin="$BUILD_DIR/pico-agent"
+  local real_bin="${bin}.real"
+  local san_preload
+  san_preload="$(gcc -print-file-name=libasan.so 2>/dev/null || true)"
+  if [[ -n "$san_preload" && -f "$san_preload" && -f "$bin" && ! -f "$real_bin" ]]; then
+    mv "$bin" "$real_bin"
+    cat >"$bin" <<WRAP
+#!/usr/bin/env bash
+case ":\${LD_PRELOAD:-}:" in
+  *":$san_preload:"*) exec "$real_bin" "\$@" ;;
+  *) exec env LD_PRELOAD="$san_preload\${LD_PRELOAD:+:\$LD_PRELOAD}" "$real_bin" "\$@" ;;
+esac
+WRAP
+    chmod +x "$bin"
+  fi
+}
+
+vibe_san_unwrap_main_bin() {
+  if [[ -f "$BUILD_DIR/pico-agent.real" ]]; then
+    mv -f "$BUILD_DIR/pico-agent.real" "$BUILD_DIR/pico-agent"
+  fi
 }
 
 vibe_run_one_verify() {
   local target="$1"
   local with_san="$2"
   if [[ "$with_san" -eq 1 ]]; then
+    # Only wrap sanitized binaries (unit test ELFs via pico_build_unit_test and
+    # build/pico-agent here) rather than setting LD_PRELOAD on the outer bash shell,
+    # so host tools like gcc/ld/git/python3 are never injected with libasan/LSan.
+    vibe_san_wrap_main_bin
+    local real_list rc=0
+    real_list="$(mktemp /tmp/pico-san-reals-XXXXXX)"
     ASAN_OPTIONS="detect_leaks=1:abort_on_error=1" \
     UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" \
-      bash "$ROOT/tests/e2e/verify_${target}.sh"
+    PICO_SAN_REAL_LIST="$real_list" \
+      bash "$ROOT/tests/e2e/verify_${target}.sh" || rc=$?
+    if [[ -f "$real_list" ]]; then
+      local real_path
+      while IFS= read -r real_path; do
+        [[ -n "$real_path" ]] && rm -f "$real_path"
+      done <"$real_list"
+      rm -f "$real_list"
+    fi
+    return "$rc"
   else
     bash "$ROOT/tests/e2e/verify_${target}.sh"
   fi

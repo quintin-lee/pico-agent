@@ -27,8 +27,16 @@ CMODEL_BUILD_DIR="${CMODEL_BUILD_DIR:-$CMODEL_ROOT/build/lib}"
 
 PICO_SANITIZE_FLAGS="${PICO_SANITIZE_FLAGS:-$(pico_cache_val PICO_SANITIZE_FLAGS)}"
 SAN_FLAGS=""
+SAN_LD_PRELOAD=""
 if [[ -n "$PICO_SANITIZE_FLAGS" ]]; then
   SAN_FLAGS="-fsanitize=$PICO_SANITIZE_FLAGS -fno-omit-frame-pointer -g"
+  # ASan's runtime must be the first shared object loaded. When the system has an
+  # /etc/ld.so.preload entry (e.g. libeagleaudithook.so) it precedes libasan and the
+  # process aborts with "ASan runtime does not come first". Preload libasan explicitly
+  # so it wins the ordering regardless of ld.so.preload.
+  case ",$PICO_SANITIZE_FLAGS," in
+    *,address,*) SAN_LD_PRELOAD="$(gcc -print-file-name=libasan.so 2>/dev/null)" ;;
+  esac
 fi
 
 C_STD_FLAG="-std=c23"
@@ -87,4 +95,25 @@ pico_build_unit_test() {
     -Wl,--end-group \
     -Wl,--allow-shlib-undefined -Wl,-E \
     -o "$out_bin"
+
+  # When sanitizing, ASan's runtime must be the first shared object loaded. A system
+  # /etc/ld.so.preload entry (e.g. libeagleaudithook.so) otherwise precedes libasan and
+  # aborts with "ASan runtime does not come first". Replace the produced ELF with a thin
+  # executable wrapper that preloads libasan before exec, so callers can keep invoking
+  # "$BIN" directly without per-script LD_PRELOAD plumbing.
+  if [[ -n "$SAN_LD_PRELOAD" && -f "$SAN_LD_PRELOAD" ]]; then
+    local real_bin="${out_bin}.real"
+    mv "$out_bin" "$real_bin"
+    if [[ -n "${PICO_SAN_REAL_LIST:-}" ]]; then
+      printf '%s\n' "$real_bin" >>"$PICO_SAN_REAL_LIST"
+    fi
+    cat >"$out_bin" <<WRAP
+#!/usr/bin/env bash
+case ":\${LD_PRELOAD:-}:" in
+  *":$SAN_LD_PRELOAD:"*) exec "$real_bin" "\$@" ;;
+  *) exec env LD_PRELOAD="$SAN_LD_PRELOAD\${LD_PRELOAD:+:\$LD_PRELOAD}" "$real_bin" "\$@" ;;
+esac
+WRAP
+    chmod +x "$out_bin"
+  fi
 }

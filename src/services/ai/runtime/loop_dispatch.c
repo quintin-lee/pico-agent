@@ -12,6 +12,7 @@
 #include "services/ai/tools/registry.h"
 #include "services/ai/coding/hooks/coding_hooks.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
+#include "services/ai/coding/sandbox/coding_sandbox_exec_policy.h"
 #include "services/ai/ai_tools.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -710,9 +711,6 @@ loop_dispatch_mixed_tools(csilk_db_pool_t*              pool,
         bool is_net = is_stateless_network_tool(name);
         const ai_tool_t* reg = ai_tool_find(name);
         bool is_psafe = is_net || (reg && reg->parallel_safe);
-        if (!is_psafe) {
-            continue;
-        }
         if (reg && reg->is_coding_tool) {
             if (!ctx->enable_coding_tools || (!ctx->workspace_root[0] && !ctx->runner_id[0])) {
                 continue;
@@ -720,7 +718,15 @@ loop_dispatch_mixed_tools(csilk_db_pool_t*              pool,
             csilk_json_t* args =
                 csilk_json_parse(tool_calls[i].arguments ? tool_calls[i].arguments : "{}");
             if (args && csilk_json_is_object(args)) {
-                if (!coding_exec_policy_needs_approval(name,
+                /* Only one-shot shell_exec/shell_command (never stateful exec_command or
+                 * shell_start) may join a parallel batch, and only when the exec-policy
+                 * classifier deems the call safe read-only without escalation/network/login. */
+                if (!is_psafe && coding_tool_is_shell_oneshot_family(name) &&
+                    coding_exec_policy_shell_parallel_eligible(args)) {
+                    is_psafe = true;
+                }
+                if (is_psafe &&
+                    !coding_exec_policy_needs_approval(name,
                                                        args,
                                                        ctx->sandbox_mode,
                                                        ctx->approval_policy,
@@ -735,7 +741,7 @@ loop_dispatch_mixed_tools(csilk_db_pool_t*              pool,
             if (args) {
                 csilk_json_free(args);
             }
-        } else {
+        } else if (is_psafe) {
             elig[i] = true;
         }
     }

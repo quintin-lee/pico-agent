@@ -136,8 +136,16 @@ ai_tool_coding_register_all(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
+        csilk_json_t* s_props = csilk_json_get(s, "properties");
         ai_schema_add_prop(s, "pattern", "string", "Text or regex pattern");
         ai_schema_add_prop(s, "path", "string", "Dir or file (default .)");
+        csilk_json_t* paths_prop = csilk_json_object();
+        csilk_json_add_string(paths_prop, "type", "array");
+        csilk_json_add_string(paths_prop, "description", "1..20 relative dirs/files to search");
+        csilk_json_t* paths_item = csilk_json_object();
+        csilk_json_add_string(paths_item, "type", "string");
+        csilk_json_add_object(paths_prop, "items", paths_item);
+        csilk_json_add_object(s_props, "paths", paths_prop);
         ai_schema_add_prop(s, "glob", "string", "Glob filter, e.g. *.c");
         ai_schema_add_prop(s, "case_insensitive", "boolean", "Ignore case");
         ai_schema_add_prop(s, "literal", "boolean", "Fixed literal string");

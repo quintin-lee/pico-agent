@@ -1,8 +1,10 @@
 #include "application/ai/config_provider.h"
 #include "services/ai/coding/context/coding_context.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
+#include "services/ai/coding/sandbox/coding_sandbox_exec_policy.h"
 #include "services/ai/coding/subagent/coding_subagent.h"
 #include "services/ai/coding/tools/coding_tools.h"
+#include "services/ai/coding/tools/coding_tools_search_priv.h"
 #include "services/ai/policy/permission.h"
 #include "services/ai/policy/risk.h"
 #include "services/ai/runtime/loop.h"
@@ -137,6 +139,395 @@ test_p0_search_modes_and_spill(const char* ws)
 }
 
 static void
+test_p0_search_context_lines(const char* ws)
+{
+    char p1[512];
+    snprintf(p1, sizeof(p1), "%s/ctx.txt", ws);
+    write_text(p1, "alpha\nbeta\ngamma_target\ndelta\nepsilon\n");
+
+    ai_tool_context_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    snprintf(ctx.workspace_root, sizeof(ctx.workspace_root), "%s", ws);
+    ctx.sandbox_mode = AI_SANDBOX_WORKSPACE_WRITE;
+
+    /* Exact 5 entries (lines 1..5): 1,2,4,5 context=true; 3 context=false. */
+    char* r = call_tool(&ctx, "search_files",
+                        "{\"pattern\":\"gamma_target\",\"context_lines\":2,\"glob\":\"ctx.txt\"}");
+    csilk_json_t* j = csilk_json_parse(r);
+    assert(j != NULL);
+    const csilk_json_t* arr = csilk_json_get_array(j, "matches");
+    assert(arr != NULL && csilk_json_array_size(arr) == 5);
+    static const char* const k_expected[5] = {
+        "alpha", "beta", "gamma_target", "delta", "epsilon",
+    };
+    for (size_t i = 0; i < 5; i++) {
+        const csilk_json_t* m = csilk_json_array_get(arr, i);
+        const char*         txt = csilk_json_get_string(m, "text");
+        int                 ln = (int)db_get_int(m, "line");
+        bool                is_ctx = csilk_json_as_bool(csilk_json_get(m, "context"), false);
+        assert(ln == (int)(i + 1));
+        assert(txt && strcmp(txt, k_expected[i]) == 0);
+        assert(is_ctx == (i != 2));
+    }
+    csilk_json_free(j);
+    free(r);
+
+    /* Filenames containing `-<digits>-` must not be truncated or misclassified as context. */
+    char pd1[512];
+    char pd2[512];
+    snprintf(pd1, sizeof(pd1), "%s/report-2026-final.txt", ws);
+    snprintf(pd2, sizeof(pd2), "%s/v-0-test.txt", ws);
+    write_text(pd1, "pre_d1\ngamma_dash one\npost_d1\n");
+    write_text(pd2, "pre_d2\ngamma_dash two\npost_d2\n");
+
+    char* rd = call_tool(&ctx, "search_files",
+                         "{\"pattern\":\"gamma_dash\",\"context_lines\":1}");
+    csilk_json_t* jd = csilk_json_parse(rd);
+    assert(jd != NULL);
+    const csilk_json_t* arrd = csilk_json_get_array(jd, "matches");
+    assert(arrd != NULL && csilk_json_array_size(arrd) == 6);
+    int saw_d1_match = 0;
+    int saw_d2_match = 0;
+    for (size_t i = 0; i < csilk_json_array_size(arrd); i++) {
+        const csilk_json_t* m = csilk_json_array_get(arrd, i);
+        const char*         file = csilk_json_get_string(m, "file");
+        int                 ln = (int)db_get_int(m, "line");
+        bool                is_ctx = csilk_json_as_bool(csilk_json_get(m, "context"), false);
+        assert(file != NULL);
+        if (strstr(file, "report-2026-final.txt") != NULL) {
+            if (ln == 2 && !is_ctx) {
+                saw_d1_match++;
+            } else {
+                assert(is_ctx && (ln == 1 || ln == 3));
+            }
+        } else if (strstr(file, "v-0-test.txt") != NULL) {
+            if (ln == 2 && !is_ctx) {
+                saw_d2_match++;
+            } else {
+                assert(is_ctx && (ln == 1 || ln == 3));
+            }
+        } else {
+            assert(0 && "unexpected misparsed filename");
+        }
+    }
+    assert(saw_d1_match == 1 && saw_d2_match == 1);
+    csilk_json_free(jd);
+    free(rd);
+
+    /* Direct fallback tests: multi-match before/after context, binary file, exact max_results. */
+    char pfb[512];
+    snprintf(pfb, sizeof(pfb), "%s/fb_ctx.txt", ws);
+    write_text(pfb,
+               "L1\nL2 MATCH_A\nL3\nL4\nL5\nL6\n"
+               "L7\nL8\nL9 MATCH_B\nL10\nL11\nL12\n");
+    csilk_json_t* fb_matches = csilk_json_array();
+    int           fb_found = 0;
+    int           fb_total = 0;
+    bool          fb_trunc = false;
+    coding_search_fallback_walk(ws,
+                                pfb,
+                                "MATCH_",
+                                false,
+                                SEARCH_MODE_CONTENT,
+                                2,
+                                1,
+                                50,
+                                &fb_found,
+                                &fb_total,
+                                &fb_trunc,
+                                fb_matches);
+    static const int k_fb_lines[9] = {1, 2, 3, 4, 7, 8, 9, 10, 11};
+    static const bool k_fb_is_ctx[9] = {true, false, true, true, true, true, false, true, true};
+    static const char* const k_fb_texts[9] = {
+        "L1", "L2 MATCH_A", "L3", "L4", "L7", "L8", "L9 MATCH_B", "L10", "L11",
+    };
+    assert(fb_total == 2);
+    assert(fb_trunc == false);
+    assert(csilk_json_array_size(fb_matches) == 9);
+    for (size_t i = 0; i < 9; i++) {
+        const csilk_json_t* m = csilk_json_array_get(fb_matches, i);
+        assert((int)db_get_int(m, "line") == k_fb_lines[i]);
+        assert(csilk_json_as_bool(csilk_json_get(m, "context"), false) == k_fb_is_ctx[i]);
+        assert(strcmp(csilk_json_get_string(m, "text"), k_fb_texts[i]) == 0);
+    }
+    csilk_json_free(fb_matches);
+
+    /* Binary file with match before NUL byte must not emit trailing context. */
+    char pbin[512];
+    snprintf(pbin, sizeof(pbin), "%s/fb_bin.dat", ws);
+    FILE* bfp = fopen(pbin, "wb");
+    assert(bfp != NULL);
+    const char bin_data[] = "pre\nMATCH_BIN\n\0after\n";
+    assert(fwrite(bin_data, 1, sizeof(bin_data) - 1, bfp) == sizeof(bin_data) - 1);
+    fclose(bfp);
+    csilk_json_t* bin_matches = csilk_json_array();
+    int           bin_found = 0;
+    int           bin_total = 0;
+    bool          bin_trunc = false;
+    coding_search_fallback_walk(ws,
+                                pbin,
+                                "MATCH_BIN",
+                                false,
+                                SEARCH_MODE_CONTENT,
+                                2,
+                                1,
+                                50,
+                                &bin_found,
+                                &bin_total,
+                                &bin_trunc,
+                                bin_matches);
+    for (size_t i = 0; i < csilk_json_array_size(bin_matches); i++) {
+        const csilk_json_t* m = csilk_json_array_get(bin_matches, i);
+        const char*         txt = csilk_json_get_string(m, "text");
+        assert(!txt || strstr(txt, "after") == NULL);
+    }
+    csilk_json_free(bin_matches);
+
+    /* Exact max_results match count must keep truncated == false. */
+    csilk_json_t* exact_matches = csilk_json_array();
+    int           exact_found = 0;
+    int           exact_total = 0;
+    bool          exact_trunc = false;
+    coding_search_fallback_walk(ws,
+                                pfb,
+                                "MATCH_",
+                                false,
+                                SEARCH_MODE_CONTENT,
+                                0,
+                                1,
+                                2,
+                                &exact_found,
+                                &exact_total,
+                                &exact_trunc,
+                                exact_matches);
+    assert(exact_found == 2 && exact_total == 2 && exact_trunc == false);
+    csilk_json_free(exact_matches);
+
+    printf("[PASS] test_p0_search_context_lines\n");
+}
+
+static void
+test_p0_search_paths_array(const char* ws)
+{
+    char dir_a[512];
+    char dir_b[512];
+    char f_a[512];
+    char f_b[512];
+    char f_root[512];
+    snprintf(dir_a, sizeof(dir_a), "%s/pa", ws);
+    snprintf(dir_b, sizeof(dir_b), "%s/pb", ws);
+    assert(mkdir(dir_a, 0755) == 0);
+    assert(mkdir(dir_b, 0755) == 0);
+    snprintf(f_a, sizeof(f_a), "%s/pa/f1.txt", ws);
+    snprintf(f_b, sizeof(f_b), "%s/pb/f2.txt", ws);
+    snprintf(f_root, sizeof(f_root), "%s/root.txt", ws);
+    write_text(f_a, "needle_a1\nno_match\n");
+    write_text(f_b, "other\nneedle_b1\n");
+    write_text(f_root, "needle_root\n");
+
+    ai_tool_context_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    snprintf(ctx.workspace_root, sizeof(ctx.workspace_root), "%s", ws);
+    ctx.sandbox_mode = AI_SANDBOX_WORKSPACE_WRITE;
+
+    /* `paths` must search each listed target (file or dir) in one call, matching the
+     * batch capability file_outline already has. Guards against regressing to the
+     * single-`path` behaviour that forced one shell_exec per file. */
+    char* r = call_tool(&ctx, "search_files",
+                        "{\"pattern\":\"needle\",\"paths\":[\"pa/f1.txt\",\"pb/f2.txt\",\"root.txt\"]}");
+    csilk_json_t* j = csilk_json_parse(r);
+    assert(j != NULL);
+    const csilk_json_t* arr = csilk_json_get_array(j, "matches");
+    assert(arr != NULL);
+    bool saw_a = false;
+    bool saw_b = false;
+    bool saw_root = false;
+    for (size_t i = 0; i < csilk_json_array_size(arr); i++) {
+        const csilk_json_t* m = csilk_json_array_get(arr, i);
+        const char*        file = csilk_json_get_string(m, "file");
+        if (!file) {
+            continue;
+        }
+        if (strstr(file, "f1.txt")) {
+            saw_a = true;
+        } else if (strstr(file, "f2.txt")) {
+            saw_b = true;
+        } else if (strstr(file, "root.txt")) {
+            saw_root = true;
+        }
+    }
+    assert(saw_a && saw_b && saw_root);
+    csilk_json_free(j);
+    free(r);
+
+    /* Empty `paths` must fall back to `path` (single-target shorthand). */
+    char* r2 = call_tool(&ctx, "search_files",
+                         "{\"pattern\":\"needle\",\"paths\":[],\"path\":\"pa\"}");
+    csilk_json_t* j2 = csilk_json_parse(r2);
+    assert(j2 != NULL);
+    const csilk_json_t* arr2 = csilk_json_get_array(j2, "matches");
+    assert(arr2 != NULL && csilk_json_array_size(arr2) >= 1);
+    csilk_json_free(j2);
+    free(r2);
+
+    /* 20 paths with all optional rg flags enabled must not truncate argv. */
+    char dir20[512];
+    snprintf(dir20, sizeof(dir20), "%s/p20", ws);
+    assert(mkdir(dir20, 0755) == 0);
+    char args20[4096];
+    int  pos = snprintf(args20,
+                        sizeof(args20),
+                        "{\"pattern\":\"TWENTY_HIT\",\"case_insensitive\":true,"
+                        "\"literal\":true,\"context_lines\":1,\"sort_by\":\"mtime\","
+                        "\"glob\":\"*.txt\",\"paths\":[");
+    for (int i = 0; i < 20; i++) {
+        char fp[576];
+        snprintf(fp, sizeof(fp), "%s/p%02d.txt", dir20, i);
+        write_text(fp, "before\ntwenty_hit line\nafter\n");
+        pos += snprintf(args20 + pos, sizeof(args20) - (size_t)pos, "%s\"p20/p%02d.txt\"",
+                        i == 0 ? "" : ",", i);
+    }
+    snprintf(args20 + pos, sizeof(args20) - (size_t)pos, "],\"max_results\":200}");
+    char*         r20 = call_tool(&ctx, "search_files", args20);
+    csilk_json_t* j20 = csilk_json_parse(r20);
+    assert(j20 != NULL);
+    const csilk_json_t* arr20 = csilk_json_get_array(j20, "matches");
+    assert(arr20 != NULL);
+    bool seen20[20] = {false};
+    for (size_t i = 0; i < csilk_json_array_size(arr20); i++) {
+        const csilk_json_t* m = csilk_json_array_get(arr20, i);
+        const char*         file = csilk_json_get_string(m, "file");
+        if (!file) {
+            continue;
+        }
+        for (int k = 0; k < 20; k++) {
+            char tok[32];
+            snprintf(tok, sizeof(tok), "p%02d.txt", k);
+            if (strstr(file, tok)) {
+                seen20[k] = true;
+            }
+        }
+    }
+    for (int k = 0; k < 20; k++) {
+        assert(seen20[k]);
+    }
+    csilk_json_free(j20);
+    free(r20);
+
+    /* Path traversal inside `paths` must return an error. */
+    char*         rerr = call_tool(&ctx, "search_files",
+                                   "{\"pattern\":\"needle\",\"paths\":[\"pa/f1.txt\",\"../escape.txt\"]}");
+    csilk_json_t* jerr = csilk_json_parse(rerr);
+    assert(jerr != NULL && csilk_json_get_string(jerr, "error") != NULL);
+    csilk_json_free(jerr);
+    free(rerr);
+
+    printf("[PASS] test_p0_search_paths_array\n");
+}
+
+static bool
+check_shell_parallel_json(const char* args_json)
+{
+    csilk_json_t* j = csilk_json_parse(args_json);
+    assert(j != NULL);
+    bool ok = coding_exec_policy_shell_parallel_eligible(j);
+    csilk_json_free(j);
+    return ok;
+}
+
+static void
+test_p0_shell_parallel_dispatch(const char* ws)
+{
+    /* Eligibility classifier checks */
+    assert(check_shell_parallel_json("{\"command\":\"ls\"}") == true);
+    assert(check_shell_parallel_json("{\"command\":\"git status\"}") == true);
+    assert(check_shell_parallel_json("{\"cmd\":\"cat foo.txt\"}") == true);
+
+    assert(check_shell_parallel_json("{\"command\":\"ls && pwd\"}") == false);
+    assert(check_shell_parallel_json("{\"command\":\"ls > out\"}") == false);
+    assert(check_shell_parallel_json("{\"command\":\"rm -f a\"}") == false);
+    assert(check_shell_parallel_json("{\"command\":\"ls\",\"allow_network\":true}") == false);
+    assert(check_shell_parallel_json("{\"command\":\"ls\",\"sandbox_permissions\":\"require_escalated\"}") == false);
+    assert(check_shell_parallel_json("{\"command\":\"ls\",\"login\":true}") == false);
+
+    ai_exec_policy_rule_t rule;
+    memset(&rule, 0, sizeof(rule));
+    snprintf(rule.prefix, sizeof(rule.prefix), "ls");
+    rule.action = AI_EXEC_RULE_PROMPT;
+    coding_exec_policy_set_rules(&rule, 1);
+    assert(check_shell_parallel_json("{\"command\":\"ls\"}") == false);
+    coding_exec_policy_clear_rules();
+    assert(check_shell_parallel_json("{\"command\":\"ls\"}") == true);
+
+    /* Mixed dispatch: parallel read-only shell_exec + serial apply_patch barrier + read-back */
+    char pdir[512];
+    char pf1[576];
+    char pf2[576];
+    snprintf(pdir, sizeof(pdir), "%s/shpar", ws);
+    assert(mkdir(pdir, 0755) == 0);
+    snprintf(pf1, sizeof(pf1), "%s/f1.txt", pdir);
+    snprintf(pf2, sizeof(pf2), "%s/f2.txt", pdir);
+    write_text(pf1, "v1-old\n");
+    write_text(pf2, "v2-const\n");
+
+    ai_runtime_context_t rctx;
+    ai_runtime_context_init(&rctx);
+    rctx.user_id = 1;
+    rctx.session_id = 77;
+    rctx.enable_coding_tools = true;
+    snprintf(rctx.workspace_root, sizeof(rctx.workspace_root), "%s", pdir);
+    rctx.sandbox_mode = AI_SANDBOX_WORKSPACE_WRITE;
+    rctx.approval_policy = AI_APPROVAL_NEVER;
+
+    csilk_ai_tool_call_t calls[4] = {
+        {.id = (char*)"s1", .name = (char*)"shell_exec", .arguments = (char*)"{\"command\":\"cat f1.txt\"}"},
+        {.id = (char*)"s2", .name = (char*)"shell_exec", .arguments = (char*)"{\"command\":\"cat f2.txt\"}"},
+        {.id = (char*)"s3",
+         .name = (char*)"apply_patch",
+         .arguments = (char*)"{\"path\":\"f1.txt\",\"old_text\":\"v1-old\",\"new_text\":\"v1-new\"}"},
+        {.id = (char*)"s4", .name = (char*)"shell_exec", .arguments = (char*)"{\"command\":\"cat f1.txt\"}"},
+    };
+    csilk_json_t*       tc_record = csilk_json_array();
+    uint64_t            seen[LOOP_DUP_CALL_SLOTS];
+    size_t              seen_count = 0;
+    csilk_ai_message_t* msgs = NULL;
+    size_t              mc = 0;
+
+    loop_dispatch_mixed_tools(NULL,
+                              &rctx,
+                              calls,
+                              4,
+                              NULL,
+                              NULL,
+                              NULL,
+                              tc_record,
+                              seen,
+                              &seen_count,
+                              &msgs,
+                              &mc);
+    assert(mc == 4);
+    assert(strcmp(msgs[0].tool_call_id, "s1") == 0);
+    assert(strstr(msgs[0].content, "v1-old") != NULL);
+    assert(strcmp(msgs[1].tool_call_id, "s2") == 0);
+    assert(strstr(msgs[1].content, "v2-const") != NULL);
+    assert(strcmp(msgs[2].tool_call_id, "s3") == 0);
+    assert(strstr(msgs[2].content, "error") == NULL);
+    assert(strcmp(msgs[3].tool_call_id, "s4") == 0);
+    assert(strstr(msgs[3].content, "duplicate_call") == NULL);
+    assert(strstr(msgs[3].content, "v1-new") != NULL);
+
+    for (size_t i = 0; i < mc; i++) {
+        free(msgs[i].content);
+        free(msgs[i].tool_call_id);
+    }
+    free(msgs);
+    csilk_json_free(tc_record);
+    ai_runtime_context_free(&rctx);
+
+    printf("[PASS] test_p0_shell_parallel_dispatch\n");
+}
+
+static void
 test_p0_prompt_hygiene(const char* ws)
 {
     char* prompt = coding_build_workspace_prompt(ws, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST);
@@ -148,6 +539,9 @@ test_p0_prompt_hygiene(const char* ws)
     /* Progress-update cadence: one-sentence plan up front, then only on events */
     assert(strstr(prompt, "[PROGRESS UPDATES]") != NULL);
     assert(strstr(prompt, "four or five consecutive steps") != NULL);
+    /* Exploration must use parallel read-only tools, not serialized shell grep/sed */
+    assert(strstr(prompt, "Explore with parallel read-only tools, never shell") != NULL);
+    assert(strstr(prompt, "`search_files` (with `paths` for multiple targets") != NULL);
     const char* inst_pos = strstr(prompt, "[CODING AGENT INSTRUCTIONS]");
     const char* env_pos = strstr(prompt, "<environment_context>");
     assert(inst_pos != NULL && env_pos != NULL && inst_pos < env_pos);
@@ -773,6 +1167,9 @@ main(void)
 
     test_p0_update_plan_parallel();
     test_p0_search_modes_and_spill(ws);
+    test_p0_search_context_lines(ws);
+    test_p0_search_paths_array(ws);
+    test_p0_shell_parallel_dispatch(ws);
     test_p0_prompt_hygiene(ws);
     test_p1a_file_outline_and_ranges(ws);
     test_p1b_run_checks(ws);
