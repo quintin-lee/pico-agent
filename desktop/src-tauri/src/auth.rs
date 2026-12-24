@@ -1,0 +1,147 @@
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::Manager;
+
+const KEYRING_SERVICE: &str = "pico-agent";
+const KEYRING_USER: &str = "auth";
+
+pub(crate) struct StorageBackend(Mutex<&'static str>);
+
+impl StorageBackend {
+    pub(crate) fn new() -> Self {
+        Self(Mutex::new("keychain"))
+    }
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct DesktopInfo {
+    os: &'static str,
+    arch: &'static str,
+    version: &'static str,
+    storage: &'static str,
+}
+
+fn entry() -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| e.to_string())
+}
+
+fn fallback_auth_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("auth.json"))
+}
+
+fn read_fallback_auth(app: &tauri::AppHandle) -> Option<String> {
+    let path = fallback_auth_path(app).ok()?;
+    let contents = std::fs::read_to_string(path).ok()?;
+    let trimmed = contents.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn remove_fallback_auth(app: &tauri::AppHandle) {
+    if let Ok(path) = fallback_auth_path(app) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn set_storage_backend(state: &StorageBackend, backend: &'static str) {
+    if let Ok(mut guard) = state.0.lock() {
+        *guard = backend;
+    }
+}
+
+/// Store serialized auth tokens in the OS keychain, falling back to a 0600 local file
+/// on environments without an active secret service (e.g. headless/minimal Linux desktops).
+#[tauri::command]
+pub(crate) fn auth_store(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, StorageBackend>,
+    value: String,
+) -> Result<(), String> {
+    if let Ok(e) = entry() {
+        if e.set_password(&value).is_ok() {
+            set_storage_backend(&state, "keychain");
+            remove_fallback_auth(&app);
+            return Ok(());
+        }
+    }
+
+    let path = fallback_auth_path(&app)?;
+    std::fs::write(&path, &value).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
+    set_storage_backend(&state, "file");
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn auth_load(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, StorageBackend>,
+) -> Result<Option<String>, String> {
+    if let Ok(e) = entry() {
+        match e.get_password() {
+            Ok(value) => {
+                set_storage_backend(&state, "keychain");
+                return Ok(Some(value));
+            }
+            Err(keyring::Error::NoEntry) => {
+                if let Some(value) = read_fallback_auth(&app) {
+                    set_storage_backend(&state, "file");
+                    return Ok(Some(value));
+                }
+                set_storage_backend(&state, "keychain");
+                return Ok(None);
+            }
+            Err(_) => {}
+        }
+    }
+
+    set_storage_backend(&state, "file");
+    Ok(read_fallback_auth(&app))
+}
+
+#[tauri::command]
+pub(crate) fn auth_clear(app: tauri::AppHandle) -> Result<(), String> {
+    if let Ok(e) = entry() {
+        let _ = e.delete_credential();
+    }
+    remove_fallback_auth(&app);
+    Ok(())
+}
+
+/// A stable per-installation device id used to bind refresh tokens.
+#[tauri::command]
+pub(crate) fn get_device_id(app: tauri::AppHandle) -> Result<String, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("device-id");
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        let trimmed = existing.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    std::fs::write(&path, &id).map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+#[tauri::command]
+pub(crate) fn get_desktop_info(state: tauri::State<'_, StorageBackend>) -> DesktopInfo {
+    let storage = state.0.lock().map(|g| *g).unwrap_or("keychain");
+    DesktopInfo {
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        version: env!("CARGO_PKG_VERSION"),
+        storage,
+    }
+}
