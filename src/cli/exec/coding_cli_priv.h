@@ -84,3 +84,40 @@ int coding_cli_write_output_file_atomic(const char* path, const char* content);
 bool coding_cli_get_pico_home(char* out, size_t cap);
 int coding_cli_ensure_dir(const char* path);
 int coding_cli_run_single_turn(const char* workspace_root, const char* const* extra_writable_dirs, size_t extra_writable_dir_count, ai_sandbox_mode_t sandbox, ai_approval_policy_t approval, const char* provider, const char* model, const char* reasoning_effort, int max_turns, bool enable_thinking, bool enable_web_search, const char* const* image_paths, size_t image_count, bool json_output, ai_approval_session_cache_t* approval_cache, pico_undo_stack_t* undo_stack, csilk_json_t** history_ptr, const char* prompt, bool interactive_tty, ai_runtime_stats_t* out_stats, char** out_last_message);
+
+
+/* coding_cli_turn shared state */
+typedef struct {
+    bool               json_output;
+    bool               codex_events;
+    bool               verbose;
+    bool               interactive_tty;
+    bool               had_patch_success;
+    const char*        workspace_root;
+    pico_undo_stack_t* undo_stack;
+    ai_runtime_stats_t last_stats;
+    int                item_seq;
+    char*              accumulated;
+    size_t             acc_len;
+    size_t             acc_cap;
+    char*              thinking_acc;
+    size_t             think_len;
+    size_t             think_cap;
+} cli_stream_state_t;
+
+/* coding_cli_turn split priv */
+extern void cli_on_text_chunk(const char* chunk, void* udata);
+extern void cli_next_item_id(cli_stream_state_t* st, char* out, size_t cap);
+extern void cli_on_thinking_chunk(const char* chunk, void* udata);
+extern void cli_on_tool_call(const char* id, const char* name, const char* args_json, void* udata);
+extern void cli_on_tool_output_chunk(const char* call_id, const char* stream, const char* chunk, void* udata);
+extern void cli_on_file_diff(const char* call_id, const char* path, const char* diff_text, void* udata);
+extern void cli_on_plan_update(const char* call_id, const char* plan_json, void* udata);
+extern void cli_on_tool_result(const char* id, const char* name, const char* result_json, void* udata);
+extern void cli_on_compact(const char* trigger, const char* reason, size_t before_tokens, size_t after_tokens, size_t saved_tokens, const char* detail, void* udata);
+extern void cli_on_retry(int attempt, int max_retries, int delay_ms, const char* reason, void* udata);
+extern void cli_on_done(const ai_runtime_stats_t* stats, void* udata);
+extern int  cli_on_approval_request(const ai_approval_request_t* req, ai_approval_decision_t* decision, char* err, size_t err_cap, void* udata);
+extern void emit_ndjson_event(const char* type, csilk_json_t* obj);
+extern const char* codex_item_type_for_tool(const char* tool_name);
+extern void cli_on_error(const ai_runtime_status_t* status, void* udata);
