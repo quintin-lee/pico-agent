@@ -3,7 +3,7 @@ import {
   ApprovalCard,
   type ApprovalDecision,
   type ApprovalRequestData,
-} from '../coding/ApprovalCard';
+} from '../coding/components/ApprovalCard';
 
 interface ChatComposerProps {
   input: string;

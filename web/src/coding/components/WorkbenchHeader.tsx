@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import type { ProviderModels } from '../api/types';
+import type { ProviderModels } from '../../api/types';
 import type {
   ApprovalPolicy,
   Personality,
   PlanStep,
   ReasoningEffort,
   SandboxMode,
-} from './localAgent';
+} from '../localAgent';
 
 interface WorkbenchHeaderProps {
   onBackToCloud?: () => void;

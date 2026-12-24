@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { api, listRunners, respondApproval } from '../api/client';
 import type { Message, ProviderModels, RunnerInfo, Session } from '../api/types';
-import type { ApprovalDecision } from '../coding/ApprovalCard';
+import type { ApprovalDecision } from '../coding/components/ApprovalCard';
 import { copyText } from '../platform';
 import { ChatComposer } from './ChatComposer';
 import { ChatMessageItem } from './ChatMessageItem';

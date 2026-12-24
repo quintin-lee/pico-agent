@@ -1,5 +1,5 @@
 import type { Message } from '../api/types';
-import { DiffViewer } from '../coding/DiffViewer';
+import { DiffViewer } from '../coding/components/DiffViewer';
 import { formatPrettyJson, summarizeToolArgs } from './chatUtils';
 import { Markdown } from './Markdown';
 

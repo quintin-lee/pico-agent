@@ -7,10 +7,10 @@ import {
   ProcessesDrawer,
   SessionsDrawer,
 } from './drawers/WorkspaceDrawers';
-import { useLocalAgentSession } from './useLocalAgentSession';
-import { WorkbenchComposer } from './WorkbenchComposer';
-import { WorkbenchHeader } from './WorkbenchHeader';
-import { WorkbenchTimeline } from './WorkbenchTimeline';
+import { useLocalAgentSession } from './hooks/useLocalAgentSession';
+import { WorkbenchComposer } from './components/WorkbenchComposer';
+import { WorkbenchHeader } from './components/WorkbenchHeader';
+import { WorkbenchTimeline } from './components/WorkbenchTimeline';
 import type { SideDrawer, WorkbenchProps } from './workbenchTypes';
 
 export function CodingWorkbench({ onBackToCloud, onToast }: WorkbenchProps) {

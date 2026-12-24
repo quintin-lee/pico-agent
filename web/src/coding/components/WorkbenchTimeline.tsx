@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Markdown } from '../chat/Markdown';
+import { Markdown } from '../../chat/Markdown';
 import {
   ApprovalCard,
   type ApprovalDecision,
   type ApprovalRequestData,
 } from './ApprovalCard';
 import { DiffViewer } from './DiffViewer';
-import type { UserInputRequestData } from './localAgent';
-import { isToolError, summarizeToolArgs, type WorkbenchMsg } from './workbenchTypes';
+import type { UserInputRequestData } from '../localAgent';
+import { isToolError, summarizeToolArgs, type WorkbenchMsg } from '../workbenchTypes';
 
 interface WorkbenchTimelineProps {
   workspaceRoot: string;

@@ -8,7 +8,7 @@ import type {
   Session,
   ToolCallRecord,
 } from '../api/types';
-import type { ApprovalRequestData } from '../coding/ApprovalCard';
+import type { ApprovalRequestData } from '../coding/components/ApprovalCard';
 import {
   hydrateMessage,
   nextLocalKey,

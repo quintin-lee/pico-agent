@@ -4,8 +4,8 @@ import {
   steerLocalTurn,
   type PromptMeta,
   type SkillMeta,
-} from './localAgent';
-import type { ToastFn } from './workbenchTypes';
+} from '../localAgent';
+import type { ToastFn } from '../workbenchTypes';
 
 interface WorkbenchComposerProps {
   engineReady: boolean;

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ProviderModels } from '../api/types';
-import type { ApprovalDecision, ApprovalRequestData } from './ApprovalCard';
+import type { ProviderModels } from '../../api/types';
+import type { ApprovalDecision, ApprovalRequestData } from '../components/ApprovalCard';
 import {
   listenLocalAgentEvents,
   localAgentRpc,
@@ -18,7 +18,7 @@ import {
   type SandboxMode,
   type SubagentListResult,
   type UserInputRequestData,
-} from './localAgent';
+} from '../localAgent';
 import {
   nextKey,
   parsePlanPayload,
@@ -26,7 +26,7 @@ import {
   type SubagentEventSignal,
   type ToastFn,
   type WorkbenchMsg,
-} from './workbenchTypes';
+} from '../workbenchTypes';
 
 export function useLocalAgentSession(onToast: ToastFn) {
   const [workspaceInput, setWorkspaceInput] = useState('.');

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { DiffViewer } from '../DiffViewer';
+import { DiffViewer } from '../components/DiffViewer';
 import {
   localAgentRpc,
   type BgProcessInfo,

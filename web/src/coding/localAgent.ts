@@ -1,7 +1,7 @@
 import { listen } from '@tauri-apps/api/event';
 import { isTauri, tauriInvoke } from '../platform';
 import type { ProviderModels } from '../api/types';
-import type { ApprovalDecision } from './ApprovalCard';
+import type { ApprovalDecision } from './components/ApprovalCard';
 
 export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access';
 export type ApprovalPolicy = 'untrusted' | 'on-request' | 'on-failure' | 'never';
