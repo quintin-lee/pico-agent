@@ -319,6 +319,23 @@ Linux desktop builds require WebKitGTK 4.1 and related development libraries (e.
 - `config/ai_tool_routing.sample.json` — sample tool routing rules.
 - `~/.pico-agent/` (or `$PICO_AGENT_HOME`) — local coding config (`config.toml` / `config.json`), credentials (`auth.json`), MCP definitions (`mcp.json`), global instructions (`AGENTS.md`), skills (`skills/`), prompt templates (`prompts/`), and sessions (`sessions/`).
 
+### Segmented Auto-Continuation (Main Coding Agent)
+
+When enabled, the main Coding Agent (`cli`, `exec`, `review`, `tui`, `app-server`) can continue across multiple bounded segments within a single turn after hitting the per-segment `max_turns` tool-use iteration limit, using an internal hidden checkpoint summary between segments.
+
+| Key | Type | Default | Range | Notes |
+| --- | --- | --- | --- | --- |
+| `auto_continue` | boolean | `false` | `true` / `false` | Disabled by default; legacy single-segment behavior is unchanged when `false` |
+| `max_segments` | integer | `10` (when unset) | `1..100` | Maximum segments executed within one turn |
+| `task_timeout_sec` | integer | `0` | `0..604800` | Task-wide wall-clock timeout in seconds (`0 = unlimited`) |
+| `task_token_budget` | integer | `0` | `0..INT_MAX` | Task-wide cumulative token budget (`0 = unlimited`), includes hidden checkpoints |
+| `task_cost_budget_usd` | number | `0.0` | `>= 0.0` | Task-wide cumulative cost budget in USD (`0 = unlimited`), includes hidden checkpoints |
+
+- `max_turns` controls tool-use iterations **per segment** (pass `-c auto_continue=true` to enable continuation, e.g. `pico-agent exec -c auto_continue=true -c max_segments=5 --max-turns 40 "..."`).
+- Hidden checkpoint summaries are internal only: they are never streamed, displayed, saved to session history, or exported into compacted history.
+- Subagents, `mcp-server`, and the remote HTTP chat API do not auto-continue.
+- When a segment or global budget limit is reached, sending `continue` starts a new turn with refreshed per-turn budgets.
+
 ### Database Migrations
 
 On startup, `serve` automatically applies SQLite migrations under `sql/migrations/sqlite/` (`V001`–`V020`):
