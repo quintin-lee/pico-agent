@@ -6,6 +6,7 @@
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/tools/registry.h"
 #include "services/ai/tools/web_search_tool.h"
+#include "services/ai/tools/web_search_internal.h"
 #include "services/ai/policy/permission.h"
 
 #include <assert.h>
@@ -783,14 +784,14 @@ main(void)
 
     /* 14. Web search/fetch helpers, formatting, previews & transcript head preview */
     {
-        char* u1 = mf_ddg_unpack_url(
+        char* u1 = pico_ws_mf_ddg_unpack_url(
             "//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fdocs%3Fv%3D1&rut=abc");
         assert(u1 && strcmp(u1, "https://example.com/docs?v=1") == 0);
         free(u1);
-        char* u2 = mf_ddg_unpack_url("https://example.com/direct");
+        char* u2 = pico_ws_mf_ddg_unpack_url("https://example.com/direct");
         assert(u2 && strcmp(u2, "https://example.com/direct") == 0);
         free(u2);
-        char* u3 = mf_ddg_unpack_url("//example.com/proto");
+        char* u3 = pico_ws_mf_ddg_unpack_url("//example.com/proto");
         assert(u3 && strcmp(u3, "https://example.com/proto") == 0);
         free(u3);
 
@@ -802,7 +803,7 @@ main(void)
             "<div class=\"result\"><a class=\"result__a\" "
             "href=\"https://example.org/two\">Second Title</a>"
             "<div class=\"result__snippet\">Second snippet text.</div></div>";
-        csilk_json_t* ddg_res = mf_ddg_html_parse(ddg_html, 5);
+        csilk_json_t* ddg_res = pico_ws_mf_ddg_html_parse(ddg_html, 5);
         assert(ddg_res && csilk_json_is_array(ddg_res) && csilk_json_array_size(ddg_res) == 2);
         const csilk_json_t* r0 = csilk_json_array_get(ddg_res, 0);
         const csilk_json_t* r1 = csilk_json_array_get(ddg_res, 1);

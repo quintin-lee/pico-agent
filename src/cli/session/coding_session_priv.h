@@ -17,3 +17,13 @@ void  pico_cs_buf_append(pico_cs_buf_t* b, const char* s);
 int   pico_cs_ensure_dir_recursive(const char* dir_path, mode_t mode);
 int   pico_cs_write_file_atomic_mode(const char* path, const char* data, size_t len, mode_t mode);
 char* pico_cs_read_file_limited(const char* path, size_t max_bytes, size_t* out_len, bool* out_truncated);
+void  pico_fmt_single_line_ellipsis(const char* src, char* out, size_t cap, size_t max_chars);
+
+/* coding_session.c (main) */
+extern bool    pico_cs_get_session_dir(char* out, size_t cap);
+extern bool    pico_cs_is_safe_session_id(const char* id);
+extern csilk_json_t* pico_cs_clone_json_array_mutable(const csilk_json_t* arr);
+
+/* coding_session_ops.c */
+extern void    pico_cs_parse_session_meta(const csilk_json_t* root, pico_cli_session_meta_t* out_meta);
+extern int     pico_cs_resolve_session_file(const char* id_or_prefix, char* out_path, size_t cap);

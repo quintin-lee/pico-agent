@@ -120,6 +120,13 @@ const char* app_srv_effective_sandbox_backend(ai_sandbox_mode_t sb);
 bool app_srv_dispatch_request(app_server_t* srv, const csilk_json_t* req);
 void app_srv_emit_session_compacted(app_server_t* srv, const char* session_id, const char* trigger, const char* strategy, size_t msgs_compacted, size_t tok_before, size_t tok_after, const char* summary);
 void app_srv_on_subagent_event(const char* event_type, const coding_subagent_info_t* info, const char* detail, void* udata);
+void          pico_asrv_cfg_reload_into_srv(app_server_t* srv);
+bool          pico_asrv_cfg_apply_dotted_edit(csilk_json_t* doc, const char* key_path, const csilk_json_t* val);
+bool          pico_asrv_cfg_resolve_write_path(app_server_t* srv, const char* requested, char* out, size_t cap);
+void          pico_asrv_cfg_compute_version_str(const csilk_json_t* doc, char* out, size_t cap);
+csilk_json_t* pico_asrv_build_providers_json(ai_config_t* cfg);
+csilk_json_t* pico_asrv_build_features_json_locked(const app_server_t* srv);
+
 void app_srv_handle_initialize(app_server_t* srv, const csilk_json_t* id_node);
 void app_srv_handle_workspace_set(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
 void app_srv_handle_git_diff(app_server_t* srv, const csilk_json_t* id_node);

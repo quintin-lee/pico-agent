@@ -33,3 +33,20 @@ int mf_web_curl_http_get(const char*          initial_url,
 
 char* mf_web_html_unescape_entities(const char* src);
 char* mf_web_html_strip_tags(const char* html);
+
+/* web_search_html.c */
+char*        pico_ws_mf_bing_unpack_url(const char* href);
+csilk_json_t* pico_ws_mf_bing_html_parse(const char* html, size_t max_results);
+char*        pico_ws_mf_ddg_unpack_url(const char* href);
+csilk_json_t* pico_ws_mf_ddg_html_parse(const char* html, size_t max_results);
+csilk_json_t* pico_ws_wikipedia_opensearch(const char* query, size_t max_results, const volatile bool* cancel_token);
+
+/* web_search_cache.c */
+void          pico_ws_cache_store(const char* query, size_t num_results, const char* json_result);
+char*         pico_ws_cache_lookup(const char* query, size_t num_results);
+csilk_json_t* pico_ws_search_via_searxng(const char* base_url, const char* encoded_query,
+                                         size_t num_results, const volatile bool* cancel_token);
+csilk_json_t* pico_ws_search_via_brave(const char* api_key, const char* encoded_query,
+                                       size_t num_results, const volatile bool* cancel_token);
+extern pthread_mutex_t pico_ws_cache_lock;
+extern char            pico_ws_mode[16];

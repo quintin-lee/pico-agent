@@ -477,6 +477,8 @@ extern bool tui_handle_slash_web_and_tools(tui_app_t* app, const char* line);
 /* ── Modals ───────────────────────────────────────────────────────────── */
 
 extern void tui_modal_close(tui_app_t* app);
+extern void tui_modal_push(tui_app_t* app, const char* label, const char* desc, const char* value, const char* extra, bool active);
+extern void tui_modal_fill_features(tui_app_t* app, int keep_sel);
 extern int tui_modal_filtered_indices(const tui_app_t* app, int* out_idx, int max_out);
 extern void tui_modal_open_models(tui_app_t* app);
 extern void tui_modal_open_resume(tui_app_t* app);

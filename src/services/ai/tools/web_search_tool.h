@@ -22,22 +22,22 @@ void ai_tool_web_search_register_all(void);
 /**
  * @brief Decode a Bing click-tracking URL (/ck/a?u=a1<base64>) to restore the original target link
  */
-char* mf_bing_unpack_url(const char* href);
+char* pico_ws_mf_bing_unpack_url(const char* href);
 
 /**
  * @brief Parse Bing SERP HTML and return an entry list
  */
-csilk_json_t* mf_bing_html_parse(const char* html, size_t max_results);
+csilk_json_t* pico_ws_mf_bing_html_parse(const char* html, size_t max_results);
 
 /**
  * @brief Decode a DuckDuckGo redirect tracking URL (//duckduckgo.com/l/?uddg=<url-encoded>)
  */
-char* mf_ddg_unpack_url(const char* href);
+char* pico_ws_mf_ddg_unpack_url(const char* href);
 
 /**
  * @brief Parse DuckDuckGo HTML search results and return an entry list
  */
-csilk_json_t* mf_ddg_html_parse(const char* html, size_t max_results);
+csilk_json_t* pico_ws_mf_ddg_html_parse(const char* html, size_t max_results);
 
 /**
  * @brief Normalize a Bing redirect URL, fixing the missing /search route and query params
