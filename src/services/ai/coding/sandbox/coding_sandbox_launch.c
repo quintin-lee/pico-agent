@@ -134,6 +134,9 @@ maybe_add_mask(const coding_sandbox_launch_plan_t* plan,
         return;
     }
     push_unique_path(arr, count, max_items, canon);
+    if (strcmp(raw_path, canon) != 0 && !is_within_writable(plan, raw_path)) {
+        push_unique_path(arr, count, max_items, raw_path);
+    }
 }
 
 static void
@@ -147,7 +150,12 @@ collect_credential_masks(coding_sandbox_launch_plan_t* plan)
         };
         for (size_t i = 0; i < sizeof(k_mask_dirs) / sizeof(k_mask_dirs[0]); i++) {
             if (snprintf(cand, sizeof(cand), "%s/%s", home, k_mask_dirs[i]) < (int)sizeof(cand)) {
-                maybe_add_mask(plan, plan->mask_dirs, &plan->mask_dir_count, 12, cand, true);
+                maybe_add_mask(plan,
+                               plan->mask_dirs,
+                               &plan->mask_dir_count,
+                               CODING_SANDBOX_MAX_MASK_DIRS,
+                               cand,
+                               true);
             }
         }
         static const char* const k_mask_files[] = {
@@ -161,7 +169,12 @@ collect_credential_masks(coding_sandbox_launch_plan_t* plan)
         };
         for (size_t i = 0; i < sizeof(k_mask_files) / sizeof(k_mask_files[0]); i++) {
             if (snprintf(cand, sizeof(cand), "%s/%s", home, k_mask_files[i]) < (int)sizeof(cand)) {
-                maybe_add_mask(plan, plan->mask_files, &plan->mask_file_count, 12, cand, false);
+                maybe_add_mask(plan,
+                               plan->mask_files,
+                               &plan->mask_file_count,
+                               CODING_SANDBOX_MAX_MASK_FILES,
+                               cand,
+                               false);
             }
         }
     }
@@ -169,9 +182,36 @@ collect_credential_masks(coding_sandbox_launch_plan_t* plan)
     const char* pico_home = getenv("PICO_AGENT_HOME");
     if (pico_home && pico_home[0]) {
         if (snprintf(cand, sizeof(cand), "%s/auth.json", pico_home) < (int)sizeof(cand)) {
-            maybe_add_mask(plan, plan->mask_files, &plan->mask_file_count, 12, cand, false);
+            maybe_add_mask(plan,
+                           plan->mask_files,
+                           &plan->mask_file_count,
+                           CODING_SANDBOX_MAX_MASK_FILES,
+                           cand,
+                           false);
         }
     }
+}
+
+const char*
+coding_sandbox_effective_backend_name(ai_sandbox_mode_t sandbox_mode)
+{
+    if (sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS) {
+        return "danger-full-access";
+    }
+    const char* forced_backend = getenv("PICO_AGENT_SANDBOX_BACKEND");
+    if (forced_backend && strcasecmp(forced_backend, "landlock") == 0) {
+        return coding_landlock_available() ? "landlock" : "direct";
+    }
+    if (forced_backend && strcasecmp(forced_backend, "direct") == 0) {
+        return "direct";
+    }
+    if (coding_bwrap_available()) {
+        return coding_bwrap_cap_drop_available() ? "bwrap" : "bwrap-nocaps";
+    }
+    if (coding_landlock_available()) {
+        return "landlock";
+    }
+    return "direct";
 }
 
 int
@@ -252,7 +292,10 @@ coding_sandbox_plan_prepare(const char*                   workspace_root,
     if (sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS) {
         snprintf(out_plan->backend_name, sizeof(out_plan->backend_name), "danger-full-access");
     } else if (out_plan->use_bwrap) {
-        snprintf(out_plan->backend_name, sizeof(out_plan->backend_name), "bwrap");
+        snprintf(out_plan->backend_name,
+                 sizeof(out_plan->backend_name),
+                 "%s",
+                 out_plan->use_cap_drop ? "bwrap" : "bwrap-nocaps");
     } else if (out_plan->use_landlock) {
         snprintf(out_plan->backend_name, sizeof(out_plan->backend_name), "landlock");
     } else {

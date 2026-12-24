@@ -59,28 +59,6 @@ text_has_offline_env_error(const char* text)
            strstr(text, "Network is unreachable") != NULL;
 }
 
-static const char*
-effective_sb_backend_name(ai_sandbox_mode_t sb_mode)
-{
-    const char* forced_sb = getenv("PICO_AGENT_SANDBOX_BACKEND");
-    if (sb_mode == AI_SANDBOX_DANGER_FULL_ACCESS) {
-        return "danger-full-access";
-    }
-    if (forced_sb && strcasecmp(forced_sb, "landlock") == 0) {
-        return coding_landlock_available() ? "landlock" : "direct";
-    }
-    if (forced_sb && strcasecmp(forced_sb, "direct") == 0) {
-        return "direct";
-    }
-    if (coding_bwrap_available()) {
-        return "bwrap";
-    }
-    if (coding_landlock_available()) {
-        return "landlock";
-    }
-    return "direct";
-}
-
 char*
 coding_tool_exec_shell_exec(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
 {
@@ -147,7 +125,7 @@ coding_tool_exec_shell_exec(const ai_tool_t* tool, const ai_tool_context_t* ctx,
         csilk_json_add_bool(res, "cancelled", false);
         csilk_json_add_bool(res, "truncated", truncated);
         csilk_json_add_bool(res, "network_access", allow_net);
-        csilk_json_add_string(res, "sandbox_backend", effective_sb_backend_name(ctx->sandbox_mode));
+        csilk_json_add_string(res, "sandbox_backend", coding_sandbox_effective_backend_name(ctx->sandbox_mode));
         csilk_json_add_string(res, "stdout", out ? out : "");
         csilk_json_add_string(res, "stderr", "");
         if (!allow_net && (exit_code != 0 || text_has_offline_env_error(out))) {
@@ -287,7 +265,7 @@ coding_tool_exec_exec_command(const ai_tool_t* tool, const ai_tool_context_t* ct
     csilk_json_add_bool(res, "tty", use_pty);
     csilk_json_add_bool(res, "truncated", truncated);
     csilk_json_add_bool(res, "network_access", allow_net);
-    csilk_json_add_string(res, "sandbox_backend", effective_sb_backend_name(ctx->sandbox_mode));
+    csilk_json_add_string(res, "sandbox_backend", coding_sandbox_effective_backend_name(ctx->sandbox_mode));
     csilk_json_add_string(res, "output", out ? out : "");
     if (!allow_net && ((!running && exit_code != 0) || text_has_offline_env_error(out))) {
         csilk_json_add_string(

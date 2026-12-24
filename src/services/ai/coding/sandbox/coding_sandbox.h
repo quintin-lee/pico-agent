@@ -71,6 +71,10 @@ bool coding_bwrap_unshare_ipc_available(void);
  */
 void coding_sandbox_apply_child_hardening(ai_sandbox_mode_t sandbox_mode);
 
+#define CODING_SANDBOX_MAX_MASK_DIRS 16
+#define CODING_SANDBOX_MAX_MASK_FILES 24
+#define CODING_SANDBOX_BWRAP_ARGV_CAP 384
+
 typedef struct {
     char              root_real[PATH_MAX];
     char              extra_real[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX];
@@ -78,9 +82,9 @@ typedef struct {
     char              eff_cwd[PATH_MAX];
     char              ro_paths[64][PATH_MAX];
     size_t            ro_count;
-    char              mask_dirs[12][PATH_MAX];
+    char              mask_dirs[CODING_SANDBOX_MAX_MASK_DIRS][PATH_MAX];
     size_t            mask_dir_count;
-    char              mask_files[12][PATH_MAX];
+    char              mask_files[CODING_SANDBOX_MAX_MASK_FILES][PATH_MAX];
     size_t            mask_file_count;
     ai_sandbox_mode_t sandbox_mode;
     bool              allow_network;
@@ -91,6 +95,8 @@ typedef struct {
     bool              use_cap_drop;
     char              backend_name[32];
 } coding_sandbox_launch_plan_t;
+
+const char* coding_sandbox_effective_backend_name(ai_sandbox_mode_t sandbox_mode);
 
 int coding_sandbox_plan_prepare(const char*                   workspace_root,
                                 const char* const*            extra_writable_dirs,

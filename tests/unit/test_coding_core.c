@@ -2001,22 +2001,26 @@ main(void)
         char* sb_root = mkdtemp(sb_tmpl);
         assert(sb_root != NULL);
 
-        char sb_ws[512], sb_home[512], sb_pico[512];
+        char sb_ws[512], sb_home[512], sb_pico[512], sb_vault[512];
         char mk_cmd[2048];
         snprintf(sb_ws, sizeof(sb_ws), "%s/ws", sb_root);
         snprintf(sb_home, sizeof(sb_home), "%s/home", sb_root);
         snprintf(sb_pico, sizeof(sb_pico), "%s/pico", sb_root);
+        snprintf(sb_vault, sizeof(sb_vault), "%s/vault", sb_root);
         snprintf(mk_cmd,
                  sizeof(mk_cmd),
                  "mkdir -p '%s/.git/hooks' '%s/.git/objects' '%s/.pico-agent' '%s/.codex' '%s/.agents/skills/a' "
-                 "'%s/.ssh' '%s/.aws' '%s' && "
+                 "'%s' '%s/.aws' '%s' '%s/real_ssh' && "
+                 "ln -s '%s/real_ssh' '%s/.ssh' && "
                  "printf 'ref: refs/heads/main\\n' > '%s/.git/HEAD' && "
                  "printf '[core]\\n' > '%s/.git/config' && "
-                 "printf 'machine x\\n' > '%s/.netrc' && "
+                 "printf 'machine x\\n' > '%s/real_netrc' && "
+                 "ln -s '%s/real_netrc' '%s/.netrc' && "
                  "printf '{}' > '%s/auth.json'",
                  sb_ws, sb_ws, sb_ws, sb_ws, sb_ws,
-                 sb_home, sb_home, sb_pico,
-                 sb_ws, sb_ws, sb_home, sb_pico);
+                 sb_home, sb_home, sb_pico, sb_vault,
+                 sb_vault, sb_home,
+                 sb_ws, sb_ws, sb_vault, sb_vault, sb_home, sb_pico);
         assert(system(mk_cmd) == 0);
 
         const char* orig_home_e = getenv("HOME");
@@ -2033,21 +2037,27 @@ main(void)
         char perr[256] = {0};
         assert(coding_sandbox_plan_prepare(
                    sb_ws, NULL, 0, NULL, AI_SANDBOX_WORKSPACE_WRITE, false, lp, perr, sizeof(perr)) == 0);
+        if (lp->use_bwrap) {
+            assert(strcmp(lp->backend_name, lp->use_cap_drop ? "bwrap" : "bwrap-nocaps") == 0);
+        }
+        assert(strcmp(lp->backend_name,
+                      coding_sandbox_effective_backend_name(AI_SANDBOX_WORKSPACE_WRITE)) == 0);
 
-        const char* bargv[288];
+        const char* bargv[CODING_SANDBOX_BWRAP_ARGV_CAP];
         size_t      argc_d = coding_sandbox_build_bwrap_argv(
-            lp, true, "/bin/sh", "-c", "echo hi", bargv, 288);
+            lp, true, "/bin/sh", "-c", "echo hi", bargv, CODING_SANDBOX_BWRAP_ARGV_CAP);
         size_t      argc_bg = coding_sandbox_build_bwrap_argv(
-            lp, false, "/bin/sh", "-c", "echo hi", bargv, 288);
+            lp, false, "/bin/sh", "-c", "echo hi", bargv, CODING_SANDBOX_BWRAP_ARGV_CAP);
         assert(argc_d == argc_bg + 1);
         /* Rebuild with die_with_parent=true to inspect flags */
         argc_d = coding_sandbox_build_bwrap_argv(
-            lp, true, "/bin/sh", "-c", "echo hi", bargv, 288);
+            lp, true, "/bin/sh", "-c", "echo hi", bargv, CODING_SANDBOX_BWRAP_ARGV_CAP);
 
         bool saw_dwp = false, saw_net = false, saw_tmpdir = false;
         bool saw_hooks = false, saw_cfg = false, saw_head = false, saw_objs = false;
         bool saw_pa = false, saw_cx = false, saw_ag = false;
-        bool saw_ssh = false, saw_aws = false, saw_auth = false, saw_netrc = false;
+        bool saw_ssh = false, saw_ssh_real = false, saw_aws = false;
+        bool saw_auth = false, saw_netrc = false, saw_netrc_real = false;
         for (size_t i = 0; i < argc_d; i++) {
             if (strcmp(bargv[i], "--die-with-parent") == 0) saw_dwp = true;
             if (strcmp(bargv[i], "--unshare-net") == 0) saw_net = true;
@@ -2062,21 +2072,23 @@ main(void)
                 if (strstr(bargv[i + 1], "/.codex")) saw_cx = true;
                 if (strstr(bargv[i + 1], "/.agents")) saw_ag = true;
                 if (strcmp(bargv[i + 1], "/dev/null") == 0 && strstr(bargv[i + 2], "auth.json")) saw_auth = true;
-                if (strcmp(bargv[i + 1], "/dev/null") == 0 && strstr(bargv[i + 2], ".netrc")) saw_netrc = true;
+                if (strcmp(bargv[i + 1], "/dev/null") == 0 && strstr(bargv[i + 2], "/.netrc")) saw_netrc = true;
+                if (strcmp(bargv[i + 1], "/dev/null") == 0 && strstr(bargv[i + 2], "/vault/real_netrc")) saw_netrc_real = true;
             }
             if (strcmp(bargv[i], "--tmpfs") == 0 && i + 1 < argc_d) {
                 if (strstr(bargv[i + 1], "/.ssh")) saw_ssh = true;
+                if (strstr(bargv[i + 1], "/vault/real_ssh")) saw_ssh_real = true;
                 if (strstr(bargv[i + 1], "/.aws")) saw_aws = true;
             }
         }
         assert(saw_dwp && saw_net && saw_tmpdir);
         assert(saw_hooks && saw_cfg && saw_head && saw_objs);
         assert(saw_pa && saw_cx && saw_ag);
-        assert(saw_ssh && saw_aws && saw_auth && saw_netrc);
+        assert(saw_ssh && saw_ssh_real && saw_aws && saw_auth && saw_netrc && saw_netrc_real);
 
         /* Verify die_with_parent=false omits --die-with-parent */
         argc_bg = coding_sandbox_build_bwrap_argv(
-            lp, false, "/bin/sh", "-c", "echo hi", bargv, 288);
+            lp, false, "/bin/sh", "-c", "echo hi", bargv, CODING_SANDBOX_BWRAP_ARGV_CAP);
         for (size_t i = 0; i < argc_bg; i++) {
             assert(strcmp(bargv[i], "--die-with-parent") != 0);
         }
@@ -2113,6 +2125,13 @@ main(void)
         snprintf(r_np.prefix, sizeof(r_np.prefix), "npm publish");
         coding_exec_policy_set_rules(&r_np, 1);
         assert(coding_exec_policy_match_rule("bash -c \"env FOO=1 npm publish\"") == AI_EXEC_RULE_FORBID);
+        {
+            char long_cmd[700];
+            size_t lp_len = (size_t)snprintf(long_cmd, sizeof(long_cmd), "/usr/bin/npm publish ");
+            memset(long_cmd + lp_len, 'a', sizeof(long_cmd) - lp_len - 1);
+            long_cmd[sizeof(long_cmd) - 1] = '\0';
+            assert(coding_exec_policy_match_rule(long_cmd) == AI_EXEC_RULE_FORBID);
+        }
         coding_exec_policy_clear_rules();
 
         coding_exec_policy_eval_t ev;

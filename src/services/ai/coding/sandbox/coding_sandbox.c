@@ -1,26 +1,16 @@
 #include "services/ai/coding/sandbox/coding_sandbox_priv.h"
 
-#include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <fnmatch.h>
 #include <limits.h>
 #include <poll.h>
-#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-
-#ifdef __linux__
-#include <sys/resource.h>
-#endif
 
 #define CODING_SHELL_DEFAULT_TIMEOUT_MS 30000
 #define CODING_SHELL_MAX_TIMEOUT_MS 300000
@@ -28,13 +18,10 @@
 #define CODING_SHELL_HEAD_KEEP 8192
 #define CODING_SHELL_TAIL_KEEP 8192
 
-
 void
 coding_shell_result_free(coding_shell_result_t* res)
 {
-    if (!res) {
-        return;
-    }
+    if (!res) return;
     free(res->stdout_buf);
     free(res->stderr_buf);
     res->stdout_buf = NULL;
@@ -254,14 +241,8 @@ coding_shell_run_ex(const char*            workspace_root,
     int out_pipe[2] = {-1, -1};
     int err_pipe[2] = {-1, -1};
     if (pipe(out_pipe) != 0 || pipe(err_pipe) != 0) {
-        if (out_pipe[0] >= 0) {
-            close(out_pipe[0]);
-            close(out_pipe[1]);
-        }
-        if (err_pipe[0] >= 0) {
-            close(err_pipe[0]);
-            close(err_pipe[1]);
-        }
+        if (out_pipe[0] >= 0) { close(out_pipe[0]); close(out_pipe[1]); }
+        if (err_pipe[0] >= 0) { close(err_pipe[0]); close(err_pipe[1]); }
         free(plan);
         out_res->stdout_buf = strdup("");
         out_res->stderr_buf = strdup("failed to create pipes");
@@ -300,7 +281,7 @@ coding_shell_run_ex(const char*            workspace_root,
 
         coding_sandbox_apply_child_hardening(plan->sandbox_mode);
         if (plan->use_bwrap) {
-            const char* argv[288];
+            const char* argv[CODING_SANDBOX_BWRAP_ARGV_CAP];
             (void)coding_sandbox_build_bwrap_argv(
                 plan, true, "/bin/sh", "-c", command, argv, sizeof(argv) / sizeof(argv[0]));
             execvpe("bwrap", (char* const*)argv, child_env);
@@ -447,10 +428,16 @@ coding_shell_run_ex(const char*            workspace_root,
 
     int status = 0;
     if (killed) {
+        /* Cap reaping at ~1s so uninterruptible (D-state) children cannot hang the caller forever. */
         for (int i = 0; i < 40; i++) {
             pid_t w = waitpid(pid, &status, WNOHANG);
             if (w == pid || w < 0) {
                 break;
+            }
+            if (i == 10) {
+                /* Retry SIGKILL once to cover any fork/setpgid race. */
+                (void)kill(-pid, SIGKILL);
+                (void)kill(pid, SIGKILL);
             }
             struct timespec ts = {.tv_sec = 0, .tv_nsec = 25000000L};
             nanosleep(&ts, NULL);

@@ -181,7 +181,7 @@ coding_bg_proc_spawn_launch(const coding_bg_spawn_plan_t* plan,
         const char* sh_bin = plan->shell_path[0] ? plan->shell_path : "/bin/sh";
         const char* sh_flag = plan->login_shell ? "-lc" : "-c";
         if (plan->sb.use_bwrap) {
-            const char* argv[288];
+            const char* argv[CODING_SANDBOX_BWRAP_ARGV_CAP];
             /* Do NOT pass --die-with-parent for persistent background/PTY processes:
              * Linux PR_SET_PDEATHSIG fires when the spawning *thread* exits.
              * pico-agent cleans up all background processes via coding_bg_proc_stop_all(). */

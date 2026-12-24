@@ -54,7 +54,7 @@ coding_exec_policy_get_rules(ai_exec_policy_rule_t* out, size_t max_rules)
 static ai_exec_rule_action_t
 match_raw_segment_locked(const char* seg, char* out_just, size_t just_cap)
 {
-    char norm[2048];
+    char norm[512];
     coding_sandbox_exec_normalize_leading_binary(seg, norm, sizeof(norm));
     const char* p = norm[0] ? norm : coding_exec_policy_skip_leading_env_assignments(seg);
     if (!p || !p[0]) {

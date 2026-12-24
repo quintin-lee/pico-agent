@@ -3,103 +3,57 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
-#include <strings.h>
 
-static bool
-
-has_unquoted_single_amp(const char* command)
-
+bool
+coding_sandbox_exec_has_unquoted_single_amp(const char* command)
 {
-
     if (!command) {
-
         return false;
-
     }
-
     char quote = 0;
-
     for (const char* p = command; *p; p++) {
-
         if (quote) {
-
             if (*p == '\\' && quote == '"' && p[1]) {
-
                 p++;
-
                 continue;
-
             }
-
             if (*p == quote) {
-
                 quote = 0;
-
             }
-
             continue;
-
         }
-
         if (*p == '\\' && p[1]) {
-
             p++;
-
             continue;
-
         }
-
         if (*p == '\'' || *p == '"') {
-
             quote = *p;
-
             continue;
-
         }
-
         if (*p == '&') {
-
             if (p[1] == '&' || (p > command && p[-1] == '&')) {
-
                 return true;
-
             }
-
             /* Skip fd redirection forms like 2>&1, >&2, <&0 */
-
             if (p > command && (p[-1] == '>' || p[-1] == '<')) {
-
                 continue;
-
             }
-
             return true;
-
         }
-
     }
-
     return false;
-
 }
 
 bool
 coding_sandbox_exec_command_has_shell_chaining(const char* command)
-
 {
-
     if (!command || !command[0]) {
-
         return false;
-
     }
-
-    return strpbrk(command, ";|`\n><") != NULL || has_unquoted_single_amp(command) ||
-
+    return strpbrk(command, ";|`\n><") != NULL ||
+           coding_sandbox_exec_has_unquoted_single_amp(command) ||
            strstr(command, "&&") != NULL || strstr(command, "||") != NULL ||
-
            strstr(command, "$(") != NULL;
-
 }
 
 /* ---- normalize_leading_binary (shared helper) ---- */
@@ -212,18 +166,12 @@ coding_sandbox_exec_normalize_leading_binary(const char* seg, char* out, size_t 
         }
     }
     if (slash && slash + 1 < tok_end) {
-        size_t base_len = (size_t)(tok_end - (slash + 1));
-        size_t rest_len = strlen(tok_end);
-        if (base_len + rest_len + 1 < cap) {
-            memcpy(out, slash + 1, base_len);
-            memcpy(out + base_len, tok_end, rest_len + 1);
-            return;
-        }
+        snprintf(out, cap, "%s", slash + 1);
+        return;
     }
     snprintf(out, cap, "%s", tmp);
 }
 
-/* ---- extract_next_shell_token .. is_safe_readonly_command ---------- */
 bool
 coding_sandbox_exec_extract_next_shell_token(const char** pp, char* out, size_t cap)
 {
@@ -284,6 +232,56 @@ coding_sandbox_exec_extract_next_shell_token(const char** pp, char* out, size_t 
     return true;
 }
 
+static void
+skip_ws(const char** pp)
+{
+    while (**pp && isspace((unsigned char)**pp)) {
+        (*pp)++;
+    }
+}
+
+static bool
+token_in_list(const char* tok, const char* const* list, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (strcmp(tok, list[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void
+skip_wrapper_opts(const char**        pp,
+                  const char* const*  arg_opts,
+                  size_t              arg_opt_count,
+                  bool                stop_on_assign)
+{
+    char        opt[256];
+    const char* p = *pp;
+    const char* save = p;
+    while (coding_sandbox_exec_extract_next_shell_token(&p, opt, sizeof(opt))) {
+        if (strcmp(opt, "--") == 0) {
+            save = p;
+            break;
+        }
+        if (token_in_list(opt, arg_opts, arg_opt_count)) {
+            char skip_arg[256];
+            (void)coding_sandbox_exec_extract_next_shell_token(&p, skip_arg, sizeof(skip_arg));
+            save = p;
+            continue;
+        }
+        if (opt[0] == '-' || (stop_on_assign && strchr(opt, '=') != NULL)) {
+            save = p;
+            continue;
+        }
+        p = save;
+        break;
+    }
+    skip_ws(&p);
+    *pp = p;
+}
+
 bool
 coding_exec_policy_unwrap_shell_wrapper(const char* seg, char* out, size_t cap, bool* out_was_shell_c)
 {
@@ -309,30 +307,8 @@ coding_exec_policy_unwrap_shell_wrapper(const char* seg, char* out, size_t cap, 
             break;
         }
         if (strcmp(tok, "env") == 0) {
-            char opt[256];
-            const char* save = p;
-            while (coding_sandbox_exec_extract_next_shell_token(&p, opt, sizeof(opt))) {
-                if (strcmp(opt, "--") == 0) {
-                    save = p;
-                    break;
-                }
-                if (strcmp(opt, "-u") == 0 || strcmp(opt, "-C") == 0 || strcmp(opt, "-S") == 0) {
-                    char skip_arg[256];
-                    (void)coding_sandbox_exec_extract_next_shell_token(&p, skip_arg, sizeof(skip_arg));
-                    save = p;
-                    continue;
-                }
-                if (opt[0] == '-' || strchr(opt, '=') != NULL) {
-                    save = p;
-                    continue;
-                }
-                /* Non-flag, non-assignment token is the command start */
-                p = save;
-                break;
-            }
-            while (*p && isspace((unsigned char)*p)) {
-                p++;
-            }
+            static const char* const k_env_args[] = {"-u", "-C", "-S"};
+            skip_wrapper_opts(&p, k_env_args, 3, true);
             if (*p) {
                 snprintf(cur, sizeof(cur), "%s", p);
                 unwrapped_any = true;
@@ -344,39 +320,19 @@ coding_exec_policy_unwrap_shell_wrapper(const char* seg, char* out, size_t cap, 
             strcmp(tok, "exec") == 0 || strcmp(tok, "time") == 0 ||
             strcmp(tok, "setsid") == 0 || strcmp(tok, "stdbuf") == 0 ||
             strcmp(tok, "eval") == 0 || strcmp(tok, "sudo") == 0) {
-            if (strcmp(tok, "stdbuf") == 0 || strcmp(tok, "sudo") == 0) {
-                char opt[128];
-                const char* save = p;
-                while (coding_sandbox_exec_extract_next_shell_token(&p, opt, sizeof(opt))) {
-                    if (strcmp(opt, "--") == 0) {
-                        save = p;
-                        break;
-                    }
-                    if ((strcmp(tok, "sudo") == 0 &&
-                         (strcmp(opt, "-u") == 0 || strcmp(opt, "-g") == 0 ||
-                          strcmp(opt, "-C") == 0 || strcmp(opt, "-h") == 0)) ||
-                        (strcmp(tok, "stdbuf") == 0 &&
-                         (strcmp(opt, "-i") == 0 || strcmp(opt, "-o") == 0 ||
-                          strcmp(opt, "-e") == 0))) {
-                        char skip_arg[128];
-                        (void)coding_sandbox_exec_extract_next_shell_token(&p, skip_arg, sizeof(skip_arg));
-                        save = p;
-                        continue;
-                    }
-                    if (opt[0] == '-') {
-                        save = p;
-                        continue;
-                    }
-                    p = save;
-                    break;
-                }
-            }
-            while (*p && isspace((unsigned char)*p)) {
-                p++;
+            if (strcmp(tok, "sudo") == 0) {
+                static const char* const k_sudo_args[] = {"-u", "-g", "-C", "-h"};
+                skip_wrapper_opts(&p, k_sudo_args, 4, false);
+            } else if (strcmp(tok, "stdbuf") == 0) {
+                static const char* const k_stdbuf_args[] = {"-i", "-o", "-e"};
+                skip_wrapper_opts(&p, k_stdbuf_args, 3, false);
+            } else {
+                skip_ws(&p);
             }
             if (strcmp(tok, "eval") == 0 && *p) {
                 char inner_eval[2048];
-                if (coding_sandbox_exec_extract_next_shell_token(&p, inner_eval, sizeof(inner_eval)) && inner_eval[0]) {
+                if (coding_sandbox_exec_extract_next_shell_token(&p, inner_eval, sizeof(inner_eval)) &&
+                    inner_eval[0]) {
                     snprintf(cur, sizeof(cur), "%s", inner_eval);
                     unwrapped_any = true;
                     if (out_was_shell_c) {
@@ -396,25 +352,8 @@ coding_exec_policy_unwrap_shell_wrapper(const char* seg, char* out, size_t cap, 
             break;
         }
         if (strcmp(tok, "nice") == 0) {
-            char opt[128];
-            const char* save = p;
-            while (coding_sandbox_exec_extract_next_shell_token(&p, opt, sizeof(opt))) {
-                if (strcmp(opt, "-n") == 0 || strcmp(opt, "--adjustment") == 0) {
-                    char skip_arg[128];
-                    (void)coding_sandbox_exec_extract_next_shell_token(&p, skip_arg, sizeof(skip_arg));
-                    save = p;
-                    continue;
-                }
-                if (opt[0] == '-') {
-                    save = p;
-                    continue;
-                }
-                p = save;
-                break;
-            }
-            while (*p && isspace((unsigned char)*p)) {
-                p++;
-            }
+            static const char* const k_nice_args[] = {"-n", "--adjustment"};
+            skip_wrapper_opts(&p, k_nice_args, 2, false);
             if (*p) {
                 snprintf(cur, sizeof(cur), "%s", p);
                 unwrapped_any = true;
@@ -423,36 +362,24 @@ coding_exec_policy_unwrap_shell_wrapper(const char* seg, char* out, size_t cap, 
             break;
         }
         if (strcmp(tok, "timeout") == 0) {
-            char opt[128];
-            bool skipped_duration = false;
+            static const char* const k_to_args[] = {"-s", "-k", "--signal", "--kill-after"};
+            char        opt[128];
+            bool        skipped_duration = false;
             const char* save = p;
             while (coding_sandbox_exec_extract_next_shell_token(&p, opt, sizeof(opt))) {
-                if (strcmp(opt, "--") == 0) {
-                    save = p;
-                    continue;
-                }
-                if (strcmp(opt, "-s") == 0 || strcmp(opt, "-k") == 0 ||
-                    strcmp(opt, "--signal") == 0 || strcmp(opt, "--kill-after") == 0) {
+                if (strcmp(opt, "--") == 0) { save = p; continue; }
+                if (token_in_list(opt, k_to_args, 4)) {
                     char skip_arg[128];
                     (void)coding_sandbox_exec_extract_next_shell_token(&p, skip_arg, sizeof(skip_arg));
                     save = p;
                     continue;
                 }
-                if (!skipped_duration && opt[0] == '-') {
-                    save = p;
-                    continue;
-                }
-                if (!skipped_duration) {
-                    skipped_duration = true;
-                    save = p;
-                    continue;
-                }
+                if (!skipped_duration && opt[0] == '-') { save = p; continue; }
+                if (!skipped_duration) { skipped_duration = true; save = p; continue; }
                 p = save;
                 break;
             }
-            while (*p && isspace((unsigned char)*p)) {
-                p++;
-            }
+            skip_ws(&p);
             if (skipped_duration && *p) {
                 snprintf(cur, sizeof(cur), "%s", p);
                 unwrapped_any = true;
@@ -460,28 +387,18 @@ coding_exec_policy_unwrap_shell_wrapper(const char* seg, char* out, size_t cap, 
             }
             break;
         }
-        if (strcmp(tok, "sh") == 0 || strcmp(tok, "bash") == 0 || strcmp(tok, "zsh") == 0 ||
-            strcmp(tok, "dash") == 0 || strcmp(tok, "ash") == 0) {
+        static const char* const k_shells[] = {"sh", "bash", "zsh", "dash", "ash"};
+        if (token_in_list(tok, k_shells, 5)) {
             char opt[128];
             bool saw_c = false;
             while (coding_sandbox_exec_extract_next_shell_token(&p, opt, sizeof(opt))) {
-                if (strcmp(opt, "--") == 0) {
-                    break;
-                }
-                if (opt[0] != '-') {
-                    break;
-                }
+                if (strcmp(opt, "--") == 0 || opt[0] != '-') break;
                 if (opt[1] == '-') {
-                    if (strcmp(opt, "--login") == 0 || strcmp(opt, "--noprofile") == 0 ||
-                        strcmp(opt, "--norc") == 0) {
-                        continue;
-                    }
+                    static const char* const k_sh_long[] = {"--login", "--noprofile", "--norc"};
+                    if (token_in_list(opt, k_sh_long, 3)) continue;
                     break;
                 }
-                if (strchr(opt + 1, 'c') != NULL) {
-                    saw_c = true;
-                    break;
-                }
+                if (strchr(opt + 1, 'c') != NULL) { saw_c = true; break; }
             }
             if (saw_c) {
                 const char* save_c = p;
@@ -491,7 +408,8 @@ coding_exec_policy_unwrap_shell_wrapper(const char* seg, char* out, size_t cap, 
                     p = save_c;
                 }
                 char inner[2048];
-                if (coding_sandbox_exec_extract_next_shell_token(&p, inner, sizeof(inner)) && inner[0]) {
+                if (coding_sandbox_exec_extract_next_shell_token(&p, inner, sizeof(inner)) &&
+                    inner[0]) {
                     snprintf(cur, sizeof(cur), "%s", inner);
                     unwrapped_any = true;
                     if (out_was_shell_c) {
@@ -511,191 +429,6 @@ coding_exec_policy_unwrap_shell_wrapper(const char* seg, char* out, size_t cap, 
         out[0] = '\0';
     }
     return unwrapped_any;
-}
-
-static bool
-cmd_contains_flag_token(const char* cmd, const char* flag)
-{
-    if (!cmd || !flag || !flag[0]) {
-        return false;
-    }
-    size_t flen = strlen(flag);
-    const char* p = cmd;
-    while ((p = strstr(p, flag)) != NULL) {
-        bool left_ok = (p == cmd || isspace((unsigned char)p[-1]));
-        bool right_ok = (p[flen] == '\0' || isspace((unsigned char)p[flen]) || p[flen] == '=');
-        if (left_ok && right_ok) {
-            return true;
-        }
-        p += flen;
-    }
-    return false;
-}
-
-static bool
-is_dangerous_command_text(const char* command)
-{
-    if (!command || !command[0]) {
-        return false;
-    }
-    static const char* const k_danger[] = {
-        "rm -rf",       "rm -fr",      "rm -r ",     "rm -f -r",
-        "rm --recursive","rm --force",
-        "sudo ",        "su ",         "doas ",      "chmod 777",
-        "chmod 0777",   "chmod -R",    "chown ",     "git push",
-        "git reset --hard","git checkout -- .","git filter-branch",
-        "git clean -f", "git clean -d","curl ",      "wget ",
-        "nc ",          "ncat ",       "socat ",     "telnet ",
-        "ssh ",         "scp ",        "rsync ",     "dd ",
-        "shred ",       "mkfs",        "fdisk",      "parted",
-        "mount ",       "umount ",     "docker run", "podman run",
-        "kill -9",      "pkill ",      "killall ",
-        "npm publish",  "cargo publish","twine upload","eval ",
-        ":(){",         "python -c",   "python3 -c", "perl -e",
-        "node -e",      "ruby -e",     "php -r",     "lua -e",
-    };
-    for (size_t i = 0; i < sizeof(k_danger) / sizeof(k_danger[0]); i++) {
-        if (strcasestr(command, k_danger[i]) != NULL) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool
-coding_sandbox_exec_is_dangerous_command(const char* command)
-{
-    if (!command || !command[0]) {
-        return false;
-    }
-    if (is_dangerous_command_text(command)) {
-        return true;
-    }
-    char norm[2048];
-    coding_sandbox_exec_normalize_leading_binary(command, norm, sizeof(norm));
-    if (norm[0] && is_dangerous_command_text(norm)) {
-        return true;
-    }
-    char unwrapped[2048];
-    if (coding_exec_policy_unwrap_shell_wrapper(command, unwrapped, sizeof(unwrapped), NULL) && unwrapped[0]) {
-        if (is_dangerous_command_text(unwrapped)) {
-            return true;
-        }
-        coding_sandbox_exec_normalize_leading_binary(unwrapped, norm, sizeof(norm));
-        if (norm[0] && is_dangerous_command_text(norm)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool
-cmd_references_sensitive_path(const char* cmd)
-{
-    if (!cmd || !cmd[0]) {
-        return false;
-    }
-    static const char* const k_sensitive[] = {
-        "/.ssh",
-        "~/.ssh",
-        "/.aws",
-        "~/.aws",
-        "/.gnupg",
-        "~/.gnupg",
-        "auth.json",
-        "/etc/shadow",
-        ".git-credentials",
-        ".netrc",
-    };
-    for (size_t i = 0; i < sizeof(k_sensitive) / sizeof(k_sensitive[0]); i++) {
-        if (strcasestr(cmd, k_sensitive[i]) != NULL) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool
-coding_sandbox_exec_is_safe_readonly_command(const char* command)
-{
-    if (!command || !command[0]) {
-        return false;
-    }
-    /* Reject shell chaining / backgrounding / redirections / grouping / newlines as safe read-only. */
-    if (strpbrk(command, ";|><`$\n(){}") != NULL || has_unquoted_single_amp(command) ||
-        strstr(command, "&&") != NULL || strstr(command, "||") != NULL) {
-        return false;
-    }
-    if (cmd_references_sensitive_path(command)) {
-        return false;
-    }
-    char norm[2048];
-    coding_sandbox_exec_normalize_leading_binary(command, norm, sizeof(norm));
-    const char* cmd = norm[0] ? norm : command;
-    while (*cmd && isspace((unsigned char)*cmd)) {
-        cmd++;
-    }
-    if (!cmd[0]) {
-        return false;
-    }
-
-    if (strncmp(cmd, "find", 4) == 0 && (cmd[4] == '\0' || isspace((unsigned char)cmd[4]))) {
-        static const char* const k_find_unsafe[] = {
-            "-exec", "-execdir", "-ok", "-okdir", "-delete",
-            "-fls", "-fprint", "-fprintf", "-fprint0",
-        };
-        for (size_t i = 0; i < sizeof(k_find_unsafe) / sizeof(k_find_unsafe[0]); i++) {
-            if (cmd_contains_flag_token(cmd, k_find_unsafe[i])) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    if ((strncmp(cmd, "rg ", 3) == 0 || strncmp(cmd, "grep ", 5) == 0)) {
-        if (cmd_contains_flag_token(cmd, "--pre") || cmd_contains_flag_token(cmd, "--pre-glob")) {
-            return false;
-        }
-        return true;
-    }
-
-    if (strncmp(cmd, "git ", 4) == 0) {
-        if (cmd_contains_flag_token(cmd, "--output") || cmd_contains_flag_token(cmd, "-c") ||
-            cmd_contains_flag_token(cmd, "--ext-diff") || cmd_contains_flag_token(cmd, "--textconv")) {
-            return false;
-        }
-        if (strncmp(cmd, "git branch", 10) == 0 &&
-            (cmd[10] == '\0' || isspace((unsigned char)cmd[10]))) {
-            static const char* const k_branch_mut[] = {
-                "-d", "-D", "-m", "-M", "-c", "-C", "-f",
-                "--delete", "--move", "--copy", "--force",
-                "--set-upstream-to", "--unset-upstream",
-            };
-            for (size_t i = 0; i < sizeof(k_branch_mut) / sizeof(k_branch_mut[0]); i++) {
-                if (cmd_contains_flag_token(cmd, k_branch_mut[i])) {
-                    return false;
-                }
-            }
-            return true;
-        }
-    }
-
-    static const char* const k_safe_prefixes[] = {
-        "ls",         "pwd",       "cat ",      "head ",      "tail ",
-        "wc ",        "echo ",     "uname",     "which ",     "git status",
-        "git diff",   "git log",   "git show",  "git rev-parse", "tree",
-        "stat ",      "file ",
-    };
-    for (size_t i = 0; i < sizeof(k_safe_prefixes) / sizeof(k_safe_prefixes[0]); i++) {
-        size_t len = strlen(k_safe_prefixes[i]);
-        if (strncmp(cmd, k_safe_prefixes[i], len) == 0) {
-            if (k_safe_prefixes[i][len - 1] == ' ' || cmd[len] == '\0' ||
-                isspace((unsigned char)cmd[len])) {
-                return true;
-            }
-        }
-    }
-    return false;
 }
 
 const char*

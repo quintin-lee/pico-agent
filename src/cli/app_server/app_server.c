@@ -40,16 +40,7 @@
 const char*
 app_srv_effective_sandbox_backend(ai_sandbox_mode_t sb)
 {
-    if (sb == AI_SANDBOX_DANGER_FULL_ACCESS) {
-        return "danger-full-access";
-    }
-    if (coding_bwrap_available()) {
-        return "bwrap";
-    }
-    if (coding_landlock_available()) {
-        return "landlock";
-    }
-    return "direct";
+    return coding_sandbox_effective_backend_name(sb);
 }
 
 void
