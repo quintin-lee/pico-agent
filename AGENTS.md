@@ -74,6 +74,6 @@ Single-binary C23 backend (`serve` / `cli` / `exec` / `app-server` / `runner` / 
 
 ## 5. Git and delivery constraints
 
-- Commit messages follow the existing Conventional Commits style (e.g. `feat(scope): ...`, `fix(scope): ...`, `refactor(scope): ...`).
+- Commit messages follow the repository's single-line Conventional Commits + gitmoji format: `<type>(<scope>): <emoji> <imperative lowercase summary>` (e.g. `feat(scope): ✨ ...`, `feat(tui): 🎨 ...`, `fix(scope): 🐛 ...`, `perf(scope): ⚡ ...`, `refactor(scope): 📦 ...`, `chore(scope): ♻️ ...`; check `git log -n 5 --oneline` when unsure).
 - Do not run `git commit`, `git push` or destructive git operations unless explicitly requested by the user.
 - When delivering results, truthfully report the build/test commands run and any uncovered areas; never falsely claim passing.
