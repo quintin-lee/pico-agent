@@ -11,45 +11,12 @@
 #include <sys/types.h>
 
 typedef struct {
-    char              root_real[PATH_MAX];
-    char              extra_real[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX];
-    size_t            extra_n;
-    char              eff_cwd[PATH_MAX];
-    char              git_hooks_path[PATH_MAX + 32];
-    char              git_config_path[PATH_MAX + 32];
-    char              git_common_hooks[PATH_MAX + 32];
-    char              git_common_config[PATH_MAX + 32];
-    char              root_pico_dir[PATH_MAX + 32];
-    char              root_codex_dir[PATH_MAX + 32];
-    char              root_agents_dir[PATH_MAX + 32];
-    bool              has_git_hooks;
-    bool              has_git_config;
-    bool              has_common_hooks;
-    bool              has_common_config;
-    bool              has_root_pico;
-    bool              has_root_codex;
-    bool              has_root_agents;
-    char              extra_git_hooks[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
-    char              extra_git_config[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
-    char              extra_pico_dir[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
-    char              extra_codex_dir[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
-    char              extra_agents_dir[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX + 32];
-    bool              extra_has_hooks[AI_MAX_EXTRA_WRITABLE_DIRS];
-    bool              extra_has_config[AI_MAX_EXTRA_WRITABLE_DIRS];
-    bool              extra_has_pico[AI_MAX_EXTRA_WRITABLE_DIRS];
-    bool              extra_has_codex[AI_MAX_EXTRA_WRITABLE_DIRS];
-    bool              extra_has_agents[AI_MAX_EXTRA_WRITABLE_DIRS];
-    ai_sandbox_mode_t sandbox_mode;
-    bool              allow_network;
-    bool              use_pty;
-    int               pty_cols;
-    int               pty_rows;
-    char              shell_path[PATH_MAX];
-    bool              login_shell;
-    bool              use_bwrap;
-    bool              use_landlock;
-    bool              use_unshare_pid;
-    bool              use_cap_drop;
+    coding_sandbox_launch_plan_t sb;
+    bool                         use_pty;
+    int                          pty_cols;
+    int                          pty_rows;
+    char                         shell_path[PATH_MAX];
+    bool                         login_shell;
 } coding_bg_spawn_plan_t;
 
 typedef struct {

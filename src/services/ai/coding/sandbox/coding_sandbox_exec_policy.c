@@ -90,21 +90,23 @@ match_raw_segment_locked(const char* seg, char* out_just, size_t just_cap)
 }
 
 static ai_exec_rule_action_t
-match_single_segment_locked(const char* seg, char* out_just, size_t just_cap)
+match_single_segment_depth_locked(const char* seg, char* out_just, size_t just_cap, int depth)
 {
     char outer_just[160] = {0};
     ai_exec_rule_action_t act = match_raw_segment_locked(seg, outer_just, sizeof(outer_just));
     char inner[2048];
     bool was_shell_c = false;
-    if (coding_exec_policy_unwrap_shell_wrapper(seg, inner, sizeof(inner), &was_shell_c) && inner[0]) {
-        /* Scan inner command segments so `bash -c "npm publish"` still hits forbid/prompt */
-        char        inner_best_just[160] = {0};
+    if (depth < 2 &&
+        coding_exec_policy_unwrap_shell_wrapper(seg, inner, sizeof(inner), &was_shell_c) &&
+        inner[0]) {
+        /* Scan inner command segments so `bash -c "env FOO=1 npm publish"` still hits forbid/prompt */
+        char                  inner_best_just[160] = {0};
         ai_exec_rule_action_t inner_act = AI_EXEC_RULE_NONE;
-        bool        saw = false;
-        bool        all_allow = true;
-        char        quote = 0;
-        const char* q = inner;
-        const char* start = inner;
+        bool                  saw = false;
+        bool                  all_allow = true;
+        char                  quote = 0;
+        const char*           q = inner;
+        const char*           start = inner;
         for (;;) {
             bool   at_end = (*q == '\0');
             bool   is_sep = false;
@@ -158,8 +160,9 @@ match_single_segment_locked(const char* seg, char* out_just, size_t just_cap)
                     if (sbuf) {
                         memcpy(sbuf, ts, slen);
                         sbuf[slen] = '\0';
-                        char sj[160] = {0};
-                        ai_exec_rule_action_t sa = match_raw_segment_locked(sbuf, sj, sizeof(sj));
+                        char                  sj[160] = {0};
+                        ai_exec_rule_action_t sa =
+                            match_single_segment_depth_locked(sbuf, sj, sizeof(sj), depth + 1);
                         free(sbuf);
                         saw = true;
                         if (sa == AI_EXEC_RULE_FORBID) {
@@ -202,6 +205,12 @@ match_single_segment_locked(const char* seg, char* out_just, size_t just_cap)
         snprintf(out_just, just_cap, "%s", outer_just);
     }
     return act;
+}
+
+static ai_exec_rule_action_t
+match_single_segment_locked(const char* seg, char* out_just, size_t just_cap)
+{
+    return match_single_segment_depth_locked(seg, out_just, just_cap, 0);
 }
 
 ai_exec_rule_action_t

@@ -1995,6 +1995,179 @@ main(void)
         printf("[PASS] ai_provider_allow_local + SSRF + mf_http_env_has_proxy\n");
     }
 
+    /* 36. Sandbox hardening: shared launch plan, bwrap masks, agent config write protection, secret env, ExecPolicy, CLI */
+    {
+        char sb_tmpl[] = "/tmp/pico-sb-harden-XXXXXX";
+        char* sb_root = mkdtemp(sb_tmpl);
+        assert(sb_root != NULL);
+
+        char sb_ws[512], sb_home[512], sb_pico[512];
+        char mk_cmd[2048];
+        snprintf(sb_ws, sizeof(sb_ws), "%s/ws", sb_root);
+        snprintf(sb_home, sizeof(sb_home), "%s/home", sb_root);
+        snprintf(sb_pico, sizeof(sb_pico), "%s/pico", sb_root);
+        snprintf(mk_cmd,
+                 sizeof(mk_cmd),
+                 "mkdir -p '%s/.git/hooks' '%s/.git/objects' '%s/.pico-agent' '%s/.codex' '%s/.agents/skills/a' "
+                 "'%s/.ssh' '%s/.aws' '%s' && "
+                 "printf 'ref: refs/heads/main\\n' > '%s/.git/HEAD' && "
+                 "printf '[core]\\n' > '%s/.git/config' && "
+                 "printf 'machine x\\n' > '%s/.netrc' && "
+                 "printf '{}' > '%s/auth.json'",
+                 sb_ws, sb_ws, sb_ws, sb_ws, sb_ws,
+                 sb_home, sb_home, sb_pico,
+                 sb_ws, sb_ws, sb_home, sb_pico);
+        assert(system(mk_cmd) == 0);
+
+        const char* orig_home_e = getenv("HOME");
+        char*       orig_home = orig_home_e ? strdup(orig_home_e) : NULL;
+        const char* orig_pico_e = getenv("PICO_AGENT_HOME");
+        char*       orig_pico = orig_pico_e ? strdup(orig_pico_e) : NULL;
+        setenv("HOME", sb_home, 1);
+        setenv("PICO_AGENT_HOME", sb_pico, 1);
+
+        /* 36a. Launch plan + bwrap argv verification */
+        coding_sandbox_launch_plan_t* lp =
+            (coding_sandbox_launch_plan_t*)calloc(1, sizeof(*lp));
+        assert(lp != NULL);
+        char perr[256] = {0};
+        assert(coding_sandbox_plan_prepare(
+                   sb_ws, NULL, 0, NULL, AI_SANDBOX_WORKSPACE_WRITE, false, lp, perr, sizeof(perr)) == 0);
+
+        const char* bargv[288];
+        size_t      argc_d = coding_sandbox_build_bwrap_argv(
+            lp, true, "/bin/sh", "-c", "echo hi", bargv, 288);
+        size_t      argc_bg = coding_sandbox_build_bwrap_argv(
+            lp, false, "/bin/sh", "-c", "echo hi", bargv, 288);
+        assert(argc_d == argc_bg + 1);
+        /* Rebuild with die_with_parent=true to inspect flags */
+        argc_d = coding_sandbox_build_bwrap_argv(
+            lp, true, "/bin/sh", "-c", "echo hi", bargv, 288);
+
+        bool saw_dwp = false, saw_net = false, saw_tmpdir = false;
+        bool saw_hooks = false, saw_cfg = false, saw_head = false, saw_objs = false;
+        bool saw_pa = false, saw_cx = false, saw_ag = false;
+        bool saw_ssh = false, saw_aws = false, saw_auth = false, saw_netrc = false;
+        for (size_t i = 0; i < argc_d; i++) {
+            if (strcmp(bargv[i], "--die-with-parent") == 0) saw_dwp = true;
+            if (strcmp(bargv[i], "--unshare-net") == 0) saw_net = true;
+            if (strcmp(bargv[i], "--setenv") == 0 && i + 2 < argc_d &&
+                strcmp(bargv[i + 1], "TMPDIR") == 0 && strcmp(bargv[i + 2], "/tmp") == 0) saw_tmpdir = true;
+            if (strcmp(bargv[i], "--ro-bind") == 0 && i + 2 < argc_d) {
+                if (strstr(bargv[i + 1], ".git/hooks")) saw_hooks = true;
+                if (strstr(bargv[i + 1], ".git/config")) saw_cfg = true;
+                if (strstr(bargv[i + 1], ".git/HEAD")) saw_head = true;
+                if (strstr(bargv[i + 1], ".git/objects")) saw_objs = true;
+                if (strstr(bargv[i + 1], "/.pico-agent")) saw_pa = true;
+                if (strstr(bargv[i + 1], "/.codex")) saw_cx = true;
+                if (strstr(bargv[i + 1], "/.agents")) saw_ag = true;
+                if (strcmp(bargv[i + 1], "/dev/null") == 0 && strstr(bargv[i + 2], "auth.json")) saw_auth = true;
+                if (strcmp(bargv[i + 1], "/dev/null") == 0 && strstr(bargv[i + 2], ".netrc")) saw_netrc = true;
+            }
+            if (strcmp(bargv[i], "--tmpfs") == 0 && i + 1 < argc_d) {
+                if (strstr(bargv[i + 1], "/.ssh")) saw_ssh = true;
+                if (strstr(bargv[i + 1], "/.aws")) saw_aws = true;
+            }
+        }
+        assert(saw_dwp && saw_net && saw_tmpdir);
+        assert(saw_hooks && saw_cfg && saw_head && saw_objs);
+        assert(saw_pa && saw_cx && saw_ag);
+        assert(saw_ssh && saw_aws && saw_auth && saw_netrc);
+
+        /* Verify die_with_parent=false omits --die-with-parent */
+        argc_bg = coding_sandbox_build_bwrap_argv(
+            lp, false, "/bin/sh", "-c", "echo hi", bargv, 288);
+        for (size_t i = 0; i < argc_bg; i++) {
+            assert(strcmp(bargv[i], "--die-with-parent") != 0);
+        }
+
+        /* 36b. Strict mode refuses unsandboxed direct backend */
+        setenv("PICO_AGENT_SANDBOX_BACKEND", "direct", 1);
+        setenv("PICO_AGENT_SANDBOX_STRICT", "1", 1);
+        assert(coding_sandbox_plan_prepare(
+                   sb_ws, NULL, 0, NULL, AI_SANDBOX_WORKSPACE_WRITE, false, lp, perr, sizeof(perr)) != 0);
+        assert(strcmp(lp->backend_name, "unavailable") == 0);
+        unsetenv("PICO_AGENT_SANDBOX_BACKEND");
+        unsetenv("PICO_AGENT_SANDBOX_STRICT");
+        free(lp);
+
+        /* 36c. Path write protection for .pico-agent/.codex/.agents */
+        char rp_out[PATH_MAX], rp_err[256];
+        assert(coding_resolve_path_ex(sb_ws, NULL, 0, ".pico-agent/config.toml", true, false, false, rp_out, sizeof(rp_out), rp_err, sizeof(rp_err)) != 0);
+        assert(coding_resolve_path_ex(sb_ws, NULL, 0, ".codex/config.toml", true, false, false, rp_out, sizeof(rp_out), rp_err, sizeof(rp_err)) != 0);
+        assert(coding_resolve_path_ex(sb_ws, NULL, 0, ".agents/skills/a/SKILL.md", true, false, false, rp_out, sizeof(rp_out), rp_err, sizeof(rp_err)) != 0);
+        assert(coding_resolve_path_ex(sb_ws, NULL, 0, ".pico-agent/config.toml", false, false, false, rp_out, sizeof(rp_out), rp_err, sizeof(rp_err)) == 0);
+        assert(coding_resolve_path_ex(sb_ws, NULL, 0, ".pico-agent/config.toml", true, false, true, rp_out, sizeof(rp_out), rp_err, sizeof(rp_err)) == 0);
+
+        /* 36d. Expanded secret env key detection */
+        assert(coding_shell_env_is_secret_key("DATABASE_URL"));
+        assert(coding_shell_env_is_secret_key("KUBECONFIG"));
+        assert(coding_shell_env_is_secret_key("LD_PRELOAD"));
+        assert(coding_shell_env_is_secret_key("SLACK_WEBHOOK"));
+        assert(!coding_shell_env_is_secret_key("KEYMAP"));
+        assert(!coding_shell_env_is_secret_key("PATH"));
+        assert(!coding_shell_env_is_secret_key("SAFE_CUSTOM_VAR"));
+
+        /* 36e. Nested wrapper ExecPolicy, git --ext-diff, sensitive path, and read-only tool parity */
+        ai_exec_policy_rule_t r_np = {.action = AI_EXEC_RULE_FORBID};
+        snprintf(r_np.prefix, sizeof(r_np.prefix), "npm publish");
+        coding_exec_policy_set_rules(&r_np, 1);
+        assert(coding_exec_policy_match_rule("bash -c \"env FOO=1 npm publish\"") == AI_EXEC_RULE_FORBID);
+        coding_exec_policy_clear_rules();
+
+        coding_exec_policy_eval_t ev;
+        csilk_json_t* a_ext = csilk_json_parse("{\"command\":\"git diff --ext-diff\"}");
+        coding_exec_policy_evaluate("shell_exec", a_ext, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, NULL, &ev);
+        assert(!ev.is_safe_readonly && ev.needs_approval);
+        csilk_json_free(a_ext);
+
+        csilk_json_t* a_ssh = csilk_json_parse("{\"command\":\"cat ~/.ssh/id_rsa\"}");
+        coding_exec_policy_evaluate("shell_exec", a_ssh, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, NULL, &ev);
+        assert(!ev.is_safe_readonly && ev.needs_approval);
+        csilk_json_free(a_ssh);
+
+        coding_exec_policy_evaluate("list_memories", NULL, AI_SANDBOX_READ_ONLY, AI_APPROVAL_ON_REQUEST, NULL, &ev);
+        assert(ev.is_safe_readonly && !ev.needs_approval);
+        coding_exec_policy_evaluate("send_input", NULL, AI_SANDBOX_READ_ONLY, AI_APPROVAL_ON_REQUEST, NULL, &ev);
+        assert(ev.is_safe_readonly && !ev.needs_approval);
+        coding_exec_policy_evaluate("wait", NULL, AI_SANDBOX_READ_ONLY, AI_APPROVAL_ON_REQUEST, NULL, &ev);
+        assert(ev.is_safe_readonly && !ev.needs_approval);
+
+        /* 36f. CLI sandbox --status --json and requirements enforcement */
+        if (access("./build/pico-agent", X_OK) == 0) {
+            char req_path[512];
+            snprintf(req_path, sizeof(req_path), "%s/requirements.toml", sb_root);
+            FILE* rfp = fopen(req_path, "wb");
+            assert(rfp != NULL);
+            fprintf(rfp, "allowed_sandbox_modes = [\"read-only\"]\n");
+            fclose(rfp);
+
+            char cli_cmd[1024];
+            snprintf(cli_cmd, sizeof(cli_cmd), "./build/pico-agent sandbox --status --json -C '%s' | grep -q bwrap_unshare_ipc", sb_ws);
+            assert(system(cli_cmd) == 0);
+            snprintf(cli_cmd, sizeof(cli_cmd), "PICO_AGENT_REQUIREMENTS_FILE='%s' ./build/pico-agent sandbox -C '%s' -s danger-full-access -- echo hi >/dev/null 2>&1", req_path, sb_ws);
+            assert(system(cli_cmd) != 0);
+        }
+
+        if (orig_home) {
+            setenv("HOME", orig_home, 1);
+            free(orig_home);
+        } else {
+            unsetenv("HOME");
+        }
+        if (orig_pico) {
+            setenv("PICO_AGENT_HOME", orig_pico, 1);
+            free(orig_pico);
+        } else {
+            unsetenv("PICO_AGENT_HOME");
+        }
+        char sb_rm[600];
+        snprintf(sb_rm, sizeof(sb_rm), "rm -rf '%s'", sb_root);
+        int ign_sb = system(sb_rm);
+        (void)ign_sb;
+        printf("[PASS] sandbox hardening (launch plan, bwrap masks, agent config RO, secret env, ExecPolicy, CLI)\n");
+    }
+
     unsetenv("PICO_AGENT_HOME");
 
     char hcleanup[600];

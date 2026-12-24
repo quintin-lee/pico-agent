@@ -20,6 +20,7 @@
 
 #ifdef __linux__
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #if defined(__has_include) && __has_include(<linux/landlock.h>)
 #include <linux/landlock.h>
@@ -32,10 +33,11 @@ extern char** environ;
 static pthread_once_t s_bwrap_once = PTHREAD_ONCE_INIT;
 static bool           s_bwrap_ok = false;
 static bool           s_bwrap_unshare_pid = false;
+static bool           s_bwrap_unshare_ipc = false;
 static bool           s_bwrap_cap_drop = false;
 
 static bool
-run_bwrap_probe(bool with_unshare_pid, bool with_cap_drop)
+run_bwrap_probe(bool with_unshare_pid, bool with_cap_drop, bool with_unshare_ipc)
 {
     pid_t pid = fork();
     if (pid < 0) {
@@ -51,7 +53,7 @@ run_bwrap_probe(bool with_unshare_pid, bool with_cap_drop)
                 close(devnull);
             }
         }
-        const char* argv[16];
+        const char* argv[20];
         int         idx = 0;
         argv[idx++] = "bwrap";
         argv[idx++] = "--ro-bind";
@@ -63,6 +65,9 @@ run_bwrap_probe(bool with_unshare_pid, bool with_cap_drop)
             argv[idx++] = "--proc";
             argv[idx++] = "/proc";
             argv[idx++] = "--unshare-pid";
+        }
+        if (with_unshare_ipc) {
+            argv[idx++] = "--unshare-ipc";
         }
         if (with_cap_drop) {
             argv[idx++] = "--cap-drop";
@@ -81,9 +86,10 @@ run_bwrap_probe(bool with_unshare_pid, bool with_cap_drop)
 static void
 probe_bwrap_once(void)
 {
-    s_bwrap_ok = run_bwrap_probe(false, false);
-    s_bwrap_unshare_pid = s_bwrap_ok ? run_bwrap_probe(true, false) : false;
-    s_bwrap_cap_drop = s_bwrap_ok ? run_bwrap_probe(false, true) : false;
+    s_bwrap_ok = run_bwrap_probe(false, false, false);
+    s_bwrap_unshare_pid = s_bwrap_ok ? run_bwrap_probe(true, false, false) : false;
+    s_bwrap_unshare_ipc = s_bwrap_ok ? run_bwrap_probe(false, false, true) : false;
+    s_bwrap_cap_drop = s_bwrap_ok ? run_bwrap_probe(false, true, false) : false;
 }
 
 bool
@@ -101,10 +107,31 @@ coding_bwrap_unshare_pid_available(void)
 }
 
 bool
+coding_bwrap_unshare_ipc_available(void)
+{
+    pthread_once(&s_bwrap_once, probe_bwrap_once);
+    return s_bwrap_unshare_ipc;
+}
+
+bool
 coding_bwrap_cap_drop_available(void)
 {
     pthread_once(&s_bwrap_once, probe_bwrap_once);
     return s_bwrap_cap_drop;
+}
+
+void
+coding_sandbox_apply_child_hardening(ai_sandbox_mode_t sandbox_mode)
+{
+#ifdef __linux__
+    if (sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS) {
+        struct rlimit rl = {0, 0};
+        (void)setrlimit(RLIMIT_CORE, &rl);
+        (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+    }
+#else
+    (void)sandbox_mode;
+#endif
 }
 
 static pthread_once_t s_landlock_once = PTHREAD_ONCE_INIT;
@@ -210,10 +237,23 @@ coding_landlock_apply_ex(const char*        workspace_root,
         fs_file_rw |= LANDLOCK_ACCESS_FS_TRUNCATE;
     }
 #endif
+    uint64_t pty_dev_rw = fs_file_rw;
+    uint64_t pty_dir_rw = fs_read | fs_write;
+#ifndef PICO_LL_FS_IOCTL_DEV
+#define PICO_LL_FS_IOCTL_DEV (1ULL << 15)
+#endif
+    if (abi >= 5) {
+        fs_write |= PICO_LL_FS_IOCTL_DEV;
+        if (allow_pty) {
+            pty_dev_rw |= PICO_LL_FS_IOCTL_DEV;
+            pty_dir_rw |= PICO_LL_FS_IOCTL_DEV;
+        }
+    }
 
     struct {
         uint64_t handled_access_fs;
         uint64_t handled_access_net;
+        uint64_t scoped;
     } ruleset_attr;
     memset(&ruleset_attr, 0, sizeof(ruleset_attr));
     ruleset_attr.handled_access_fs = fs_read | fs_write;
@@ -224,25 +264,48 @@ coding_landlock_apply_ex(const char*        workspace_root,
 #define PICO_LL_NET_CONNECT_TCP (1ULL << 1)
 #endif
         ruleset_attr.handled_access_net = PICO_LL_NET_BIND_TCP | PICO_LL_NET_CONNECT_TCP;
+        attr_sz = sizeof(uint64_t) * 2;
+    }
+    if (abi >= 6) {
+#ifndef PICO_LL_SCOPE_ABSTRACT_UNIX_SOCKET
+#define PICO_LL_SCOPE_ABSTRACT_UNIX_SOCKET (1ULL << 0)
+#define PICO_LL_SCOPE_SIGNAL               (1ULL << 1)
+#endif
+        ruleset_attr.scoped = PICO_LL_SCOPE_ABSTRACT_UNIX_SOCKET | PICO_LL_SCOPE_SIGNAL;
         attr_sz = sizeof(ruleset_attr);
     }
 
     int ruleset_fd = (int)syscall(SYS_landlock_create_ruleset, &ruleset_attr, attr_sz, 0);
+    if (ruleset_fd < 0 && attr_sz > sizeof(uint64_t) * 2) {
+        ruleset_attr.scoped = 0;
+        attr_sz = sizeof(uint64_t) * 2;
+        if (ruleset_attr.handled_access_net == 0) {
+            attr_sz = sizeof(uint64_t);
+        }
+        ruleset_fd = (int)syscall(SYS_landlock_create_ruleset, &ruleset_attr, attr_sz, 0);
+    }
     if (ruleset_fd < 0 && attr_sz > sizeof(uint64_t)) {
-        /* Fallback to FS-only ruleset if kernel rejects net field */
         ruleset_attr.handled_access_net = 0;
+        ruleset_fd = (int)syscall(SYS_landlock_create_ruleset, &ruleset_attr, sizeof(uint64_t), 0);
+    }
+    if (ruleset_fd < 0 && (ruleset_attr.handled_access_fs & PICO_LL_FS_IOCTL_DEV) != 0) {
+        ruleset_attr.handled_access_fs &= ~PICO_LL_FS_IOCTL_DEV;
+        fs_write &= ~PICO_LL_FS_IOCTL_DEV;
+        pty_dev_rw &= ~PICO_LL_FS_IOCTL_DEV;
+        pty_dir_rw &= ~PICO_LL_FS_IOCTL_DEV;
         ruleset_fd = (int)syscall(SYS_landlock_create_ruleset, &ruleset_attr, sizeof(uint64_t), 0);
     }
     if (ruleset_fd < 0) {
         return false;
     }
 
+    uint64_t pty_file_mask = file_mask | (pty_dev_rw & PICO_LL_FS_IOCTL_DEV);
     landlock_add_path(ruleset_fd, "/", fs_read, file_mask);
     landlock_add_path(ruleset_fd, "/dev/null", fs_file_rw, file_mask);
     if (allow_pty) {
-        landlock_add_path(ruleset_fd, "/dev/tty", fs_file_rw, file_mask);
-        landlock_add_path(ruleset_fd, "/dev/ptmx", fs_file_rw, file_mask);
-        landlock_add_path(ruleset_fd, "/dev/pts", fs_read | fs_write, file_mask);
+        landlock_add_path(ruleset_fd, "/dev/tty", pty_dev_rw, pty_file_mask);
+        landlock_add_path(ruleset_fd, "/dev/ptmx", pty_dev_rw, pty_file_mask);
+        landlock_add_path(ruleset_fd, "/dev/pts", pty_dir_rw, pty_file_mask);
     }
     if (sandbox_mode == AI_SANDBOX_WORKSPACE_WRITE) {
         landlock_add_path(ruleset_fd, workspace_root, fs_read | fs_write, file_mask);
@@ -257,6 +320,7 @@ coding_landlock_apply_ex(const char*        workspace_root,
         }
     }
 
+    (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
         close(ruleset_fd);
         return false;
@@ -370,6 +434,20 @@ coding_shell_env_is_secret_key(const char* key)
         "COOKIE",
         "DSN",
         "BEARER",
+        "DATABASE_URL",
+        "REDIS_URL",
+        "MONGO_URI",
+        "MONGODB_URI",
+        "AMQP_URL",
+        "WEBHOOK",
+        "PGPASSFILE",
+        "NETRC",
+        "KUBECONFIG",
+        "DOCKER_CONFIG",
+        "LD_PRELOAD",
+        "LD_AUDIT",
+        "GPG_AGENT_INFO",
+        "SSH_AGENT_PID",
     };
     for (size_t i = 0; i < sizeof(k_secret_substrings) / sizeof(k_secret_substrings[0]); i++) {
         if (strcasestr(key, k_secret_substrings[i]) != NULL) {

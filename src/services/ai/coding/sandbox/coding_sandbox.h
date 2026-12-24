@@ -2,6 +2,7 @@
 
 #include "csilk/csilk.h"
 #include "services/ai/coding/context/coding_types.h"
+#include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -59,6 +60,55 @@ bool coding_bwrap_available(void);
  * @brief Returns true if bubblewrap supports --cap-drop ALL in the current environment.
  */
 bool coding_bwrap_cap_drop_available(void);
+
+/**
+ * @brief Returns true if bubblewrap supports --unshare-ipc in the current environment.
+ */
+bool coding_bwrap_unshare_ipc_available(void);
+
+/**
+ * @brief Apply non-filesystem child process hardening (RLIMIT_CORE=0, PR_SET_DUMPABLE=0).
+ */
+void coding_sandbox_apply_child_hardening(ai_sandbox_mode_t sandbox_mode);
+
+typedef struct {
+    char              root_real[PATH_MAX];
+    char              extra_real[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX];
+    size_t            extra_n;
+    char              eff_cwd[PATH_MAX];
+    char              ro_paths[64][PATH_MAX];
+    size_t            ro_count;
+    char              mask_dirs[12][PATH_MAX];
+    size_t            mask_dir_count;
+    char              mask_files[12][PATH_MAX];
+    size_t            mask_file_count;
+    ai_sandbox_mode_t sandbox_mode;
+    bool              allow_network;
+    bool              use_bwrap;
+    bool              use_landlock;
+    bool              use_unshare_pid;
+    bool              use_unshare_ipc;
+    bool              use_cap_drop;
+    char              backend_name[32];
+} coding_sandbox_launch_plan_t;
+
+int coding_sandbox_plan_prepare(const char*                   workspace_root,
+                                const char* const*            extra_writable_dirs,
+                                size_t                        extra_writable_dir_count,
+                                const char*                   cwd,
+                                ai_sandbox_mode_t             sandbox_mode,
+                                bool                          allow_network,
+                                coding_sandbox_launch_plan_t* out_plan,
+                                char*                         err_buf,
+                                size_t                        err_cap);
+
+size_t coding_sandbox_build_bwrap_argv(const coding_sandbox_launch_plan_t* plan,
+                                       bool                                die_with_parent,
+                                       const char*                         shell_path,
+                                       const char*                         shell_flag,
+                                       const char*                         command,
+                                       const char**                        argv,
+                                       size_t                              argv_cap);
 
 /**
  * @brief Returns true if Linux Landlock LSM is supported by the running kernel.

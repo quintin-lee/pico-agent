@@ -277,8 +277,13 @@ app_srv_handle_sandbox_status(app_server_t* srv, const csilk_json_t* id_node)
     csilk_json_add_string(res, "sandbox_backend", app_srv_effective_sandbox_backend(sb));
     csilk_json_add_bool(res, "bwrap_available", coding_bwrap_available());
     csilk_json_add_bool(res, "bwrap_unshare_pid", coding_bwrap_unshare_pid_available());
+    csilk_json_add_bool(res, "bwrap_unshare_ipc", coding_bwrap_unshare_ipc_available());
+    csilk_json_add_bool(res, "bwrap_cap_drop", coding_bwrap_cap_drop_available());
+    int ll_abi = coding_landlock_abi_version();
     csilk_json_add_bool(res, "landlock_available", coding_landlock_available());
-    csilk_json_add_int(res, "landlock_abi", coding_landlock_abi_version());
+    csilk_json_add_int(res, "landlock_abi", ll_abi);
+    csilk_json_add_bool(res, "landlock_net_supported", ll_abi >= 4);
+    csilk_json_add_bool(res, "landlock_scope_supported", ll_abi >= 6);
     csilk_json_add_bool(res, "sandbox_network_access", net_access);
     csilk_json_add_string(res, "trust_level", trust_lvl[0] ? trust_lvl : "unset");
     csilk_json_add_bool(res, "restricted", restricted);

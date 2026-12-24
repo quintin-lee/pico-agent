@@ -358,7 +358,7 @@ coding_bg_proc_start_unified(const char*                   workspace_root,
     s->session_id = (int)s_seq;
     snprintf(s->proc_id, sizeof(s->proc_id), "bg_%u", s_seq);
     snprintf(s->command, sizeof(s->command), "%s", command);
-    snprintf(s->cwd, sizeof(s->cwd), "%s", plan->eff_cwd);
+    snprintf(s->cwd, sizeof(s->cwd), "%s", plan->sb.eff_cwd);
     free(plan);
 
     if (out_proc_id && id_cap > 0) {

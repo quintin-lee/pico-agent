@@ -539,16 +539,20 @@ is_dangerous_command_text(const char* command)
         return false;
     }
     static const char* const k_danger[] = {
-        "rm -rf",       "rm -fr",      "rm -r ",     "rm --recursive",
+        "rm -rf",       "rm -fr",      "rm -r ",     "rm -f -r",
+        "rm --recursive","rm --force",
         "sudo ",        "su ",         "doas ",      "chmod 777",
-        "chmod -R",     "chown ",      "git push",   "git reset --hard",
+        "chmod 0777",   "chmod -R",    "chown ",     "git push",
+        "git reset --hard","git checkout -- .","git filter-branch",
         "git clean -f", "git clean -d","curl ",      "wget ",
-        "nc ",          "ncat ",       "ssh ",       "scp ",
-        "rsync ",       "dd ",         "mkfs",       "fdisk",
-        "parted",       "kill -9",     "pkill ",     "killall ",
+        "nc ",          "ncat ",       "socat ",     "telnet ",
+        "ssh ",         "scp ",        "rsync ",     "dd ",
+        "shred ",       "mkfs",        "fdisk",      "parted",
+        "mount ",       "umount ",     "docker run", "podman run",
+        "kill -9",      "pkill ",      "killall ",
         "npm publish",  "cargo publish","twine upload","eval ",
         ":(){",         "python -c",   "python3 -c", "perl -e",
-        "node -e",      "ruby -e",
+        "node -e",      "ruby -e",     "php -r",     "lua -e",
     };
     for (size_t i = 0; i < sizeof(k_danger) / sizeof(k_danger[0]); i++) {
         if (strcasestr(command, k_danger[i]) != NULL) {
@@ -585,6 +589,32 @@ coding_sandbox_exec_is_dangerous_command(const char* command)
     return false;
 }
 
+static bool
+cmd_references_sensitive_path(const char* cmd)
+{
+    if (!cmd || !cmd[0]) {
+        return false;
+    }
+    static const char* const k_sensitive[] = {
+        "/.ssh",
+        "~/.ssh",
+        "/.aws",
+        "~/.aws",
+        "/.gnupg",
+        "~/.gnupg",
+        "auth.json",
+        "/etc/shadow",
+        ".git-credentials",
+        ".netrc",
+    };
+    for (size_t i = 0; i < sizeof(k_sensitive) / sizeof(k_sensitive[0]); i++) {
+        if (strcasestr(cmd, k_sensitive[i]) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool
 coding_sandbox_exec_is_safe_readonly_command(const char* command)
 {
@@ -594,6 +624,9 @@ coding_sandbox_exec_is_safe_readonly_command(const char* command)
     /* Reject shell chaining / backgrounding / redirections / grouping / newlines as safe read-only. */
     if (strpbrk(command, ";|><`$\n(){}") != NULL || has_unquoted_single_amp(command) ||
         strstr(command, "&&") != NULL || strstr(command, "||") != NULL) {
+        return false;
+    }
+    if (cmd_references_sensitive_path(command)) {
         return false;
     }
     char norm[2048];
@@ -627,7 +660,8 @@ coding_sandbox_exec_is_safe_readonly_command(const char* command)
     }
 
     if (strncmp(cmd, "git ", 4) == 0) {
-        if (cmd_contains_flag_token(cmd, "--output") || cmd_contains_flag_token(cmd, "-c")) {
+        if (cmd_contains_flag_token(cmd, "--output") || cmd_contains_flag_token(cmd, "-c") ||
+            cmd_contains_flag_token(cmd, "--ext-diff") || cmd_contains_flag_token(cmd, "--textconv")) {
             return false;
         }
         if (strncmp(cmd, "git branch", 10) == 0 &&

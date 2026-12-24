@@ -162,6 +162,32 @@ is_protected_within_gitdir(const char* gitdir, const char* resolved)
 }
 
 static bool
+is_protected_agent_config_path(const char* canonical_root, const char* resolved)
+{
+    if (!coding_path_is_within(canonical_root, resolved)) {
+        return false;
+    }
+    size_t      rlen = strlen(canonical_root);
+    const char* rel = resolved + rlen;
+    if (rel[0] == '/') {
+        rel++;
+    }
+    static const char* const k_agent_dirs[] = {
+        ".pico-agent",
+        ".codex",
+        ".agents",
+    };
+    for (size_t i = 0; i < sizeof(k_agent_dirs) / sizeof(k_agent_dirs[0]); i++) {
+        size_t plen = strlen(k_agent_dirs[i]);
+        if (strncmp(rel, k_agent_dirs[i], plen) == 0 &&
+            (rel[plen] == '\0' || rel[plen] == '/')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool
 is_protected_git_path(const char* canonical_root, const char* resolved)
 {
     if (coding_path_is_within(canonical_root, resolved)) {
@@ -404,6 +430,21 @@ coding_resolve_path_ex(const char*        workspace_root,
             }
             if (protected_git) {
                 set_err(err_buf, err_cap, "write to protected .git metadata is blocked");
+                return -1;
+            }
+            bool protected_agent = is_protected_agent_config_path(root_real, resolved);
+            if (!protected_agent) {
+                for (size_t i = 0; i < extra_n; i++) {
+                    if (is_protected_agent_config_path(extra_real[i], resolved)) {
+                        protected_agent = true;
+                        break;
+                    }
+                }
+            }
+            if (protected_agent) {
+                set_err(err_buf,
+                        err_cap,
+                        "write to protected agent config directory (.pico-agent/.codex/.agents) is blocked");
                 return -1;
             }
         }

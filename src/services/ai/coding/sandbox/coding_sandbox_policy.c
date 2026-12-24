@@ -95,10 +95,15 @@ coding_exec_policy_evaluate(const char*                  tool_name,
         strcmp(tool_name, "delegate_task") == 0 ||
         strcmp(tool_name, "spawn_agent") == 0 ||
         strcmp(tool_name, "send_to_agent") == 0 ||
+        strcmp(tool_name, "send_input") == 0 ||
         strcmp(tool_name, "wait_agent") == 0 ||
+        strcmp(tool_name, "wait") == 0 ||
+        strcmp(tool_name, "resume_agent") == 0 ||
+        strcmp(tool_name, "spawn_agents_on_csv") == 0 ||
         strcmp(tool_name, "list_agents") == 0 ||
         strcmp(tool_name, "close_agent") == 0 ||
         strcmp(tool_name, "request_user_input") == 0 ||
+        strcmp(tool_name, "list_memories") == 0 ||
         strcmp(tool_name, "list_mcp_resources") == 0 ||
         strcmp(tool_name, "list_mcp_resource_templates") == 0 ||
         strcmp(tool_name, "read_mcp_resource") == 0) {
