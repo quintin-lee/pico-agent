@@ -143,3 +143,8 @@ void    coding_sa_run_turn(int                  slot_idx,
                            void* sync_cb_udata);
 void*   coding_sa_worker_thread(void* arg);
 void*   coding_sa_sync_worker_thread(void* raw);
+
+bool    coding_sa_resolve_subagent_cwd(const char* base_ws, const char* req_cwd, char* out_ws, size_t out_cap);
+bool    coding_sa_should_evict_slot_locked(int idx);
+int     coding_sa_alloc_slot_locked(int* out_evict_idx, unsigned* out_evict_gen);
+extern unsigned g_coding_sa_next_seq;
