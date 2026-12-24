@@ -129,11 +129,54 @@ cli_on_tool_result(const char* id, const char* name, const char* result_json, vo
             emit_ndjson_event("tool_result", o);
         }
     } else if (is_err || st->verbose) {
-        fprintf(stderr,
-                "[%s] %s: %s\n",
-                is_err ? "fail" : "done",
-                name ? name : "",
-                summary);
+        int64_t elapsed_ms = -1;
+        if (id && id[0]) {
+            for (size_t i = st->tool_timer_count; i > 0; i--) {
+                size_t idx = i - 1;
+                if (strcmp(st->tool_timers[idx].id, id) == 0) {
+                    elapsed_ms = cli_monotonic_ms() - st->tool_timers[idx].started_ms;
+                    if (elapsed_ms < 0) {
+                        elapsed_ms = 0;
+                    }
+                    if (idx + 1 < st->tool_timer_count) {
+                        memmove(&st->tool_timers[idx],
+                                &st->tool_timers[idx + 1],
+                                (st->tool_timer_count - idx - 1) * sizeof(st->tool_timers[0]));
+                    }
+                    st->tool_timer_count--;
+                    break;
+                }
+            }
+        }
+        char dur_raw[28] = {0};
+        char dur_buf[36] = {0};
+        if (elapsed_ms >= 0) {
+            pico_cli_format_duration_ms(elapsed_ms, dur_raw, sizeof(dur_raw));
+            if (dur_raw[0]) {
+                snprintf(dur_buf, sizeof(dur_buf), " (%s)", dur_raw);
+            }
+        }
+        char        vbuf[96];
+        const char* verb = pico_cli_tool_display_verb(name, vbuf, sizeof(vbuf));
+        bool        use_color = cli_stderr_use_color();
+        if (is_err) {
+            if (use_color) {
+                fprintf(stderr,
+                        "  \x1b[2m⎿\x1b[0m  \x1b[31m✗ %s: %s\x1b[0m\x1b[2m%s\x1b[0m\n",
+                        verb,
+                        summary,
+                        dur_buf);
+            } else {
+                fprintf(stderr, "  ⎿  ✗ %s: %s%s\n", verb, summary, dur_buf);
+            }
+        } else if (use_color) {
+            fprintf(stderr,
+                    "  \x1b[2m⎿\x1b[0m  \x1b[32m✓\x1b[0m %s\x1b[2m%s\x1b[0m\n",
+                    summary,
+                    dur_buf);
+        } else {
+            fprintf(stderr, "  ⎿  ✓ %s%s\n", summary, dur_buf);
+        }
         fflush(stderr);
     }
 }

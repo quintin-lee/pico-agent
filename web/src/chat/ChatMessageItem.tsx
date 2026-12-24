@@ -1,6 +1,5 @@
 import type { Message } from '../api/types';
-import { DiffViewer } from '../coding/components/DiffViewer';
-import { formatPrettyJson, summarizeToolArgs } from './chatUtils';
+import { ToolCallList } from '../components/ToolCallList';
 import { Markdown } from './Markdown';
 
 interface ChatMessageItemProps {
@@ -90,51 +89,7 @@ export function ChatMessageItem({
               </details>
             )}
 
-            {!isUser && hasTools && (
-              <div className="tool-calls-list">
-                {m._toolCalls!.map((tc) => {
-                  const argSummary = summarizeToolArgs(tc.arguments);
-                  const hasArgs = Boolean(tc.arguments && tc.arguments.trim() !== '{}');
-                  return (
-                    <details key={tc.id} className="tool-card">
-                      <summary>
-                        <span
-                          className={`tool-state ${tc.status === 'running' ? 'running' : 'done'}`}
-                        >
-                          {tc.status === 'running' ? '⟳' : '✓'}
-                        </span>
-                        <span className="tool-name">{tc.name}</span>
-                        {tc.status === 'running' ? (
-                          <span className="muted">Running</span>
-                        ) : argSummary ? (
-                          <span className="tool-arg-summary">{argSummary}</span>
-                        ) : null}
-                      </summary>
-                      <div className="tool-detail">
-                        {hasArgs && (
-                          <div>
-                            <span className="tool-label">Arguments</span>
-                            <pre>{formatPrettyJson(tc.arguments)}</pre>
-                          </div>
-                        )}
-                        {tc.output && (
-                          <pre className="terminal-output">{tc.output}</pre>
-                        )}
-                        {tc.diff && (
-                          <DiffViewer diff={tc.diff} title={tc.diffPath || 'Diff'} />
-                        )}
-                        {tc.result !== undefined && (
-                          <div>
-                            <span className="tool-label">Result</span>
-                            <pre>{formatPrettyJson(tc.result)}</pre>
-                          </div>
-                        )}
-                      </div>
-                    </details>
-                  );
-                })}
-              </div>
-            )}
+            {!isUser && hasTools && <ToolCallList tools={m._toolCalls!} />}
 
             {!isUser && hasMemories && (
               <details className="memory-pill-wrap">

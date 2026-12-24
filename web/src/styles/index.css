@@ -3,6 +3,7 @@
 @import './login.css';
 @import './workspace.css';
 @import './chat.css';
+@import './tool-calls.css';
 @import './markdown-composer.css';
 @import './modal-toast.css';
 @import './responsive.css';

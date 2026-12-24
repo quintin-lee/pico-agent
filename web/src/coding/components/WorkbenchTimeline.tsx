@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Markdown } from '../../chat/Markdown';
+import { ToolCallList } from '../../components/ToolCallList';
 import {
   ApprovalCard,
   type ApprovalDecision,
   type ApprovalRequestData,
 } from './ApprovalCard';
-import { DiffViewer } from './DiffViewer';
 import type { UserInputRequestData } from '../localAgent';
-import { isToolError, summarizeToolArgs, type WorkbenchMsg } from '../workbenchTypes';
+import type { WorkbenchMsg } from '../workbenchTypes';
 
 interface WorkbenchTimelineProps {
   workspaceRoot: string;
@@ -128,37 +128,7 @@ export function WorkbenchTimeline({
                 <pre>{m.thinking}</pre>
               </details>
             )}
-            {m.tools.map((t) => {
-              const hasErr = isToolError(t);
-              const argSummary = summarizeToolArgs(t.arguments);
-              const showArgs = Boolean(t.arguments && t.arguments.trim() !== '{}' && !t.diff);
-              const showResult = Boolean(t.result && !t.diff);
-              return (
-                <details
-                  key={t.id}
-                  className={`wb-tool wb-tool-${t.status}${hasErr ? ' wb-tool-err' : ''}`}
-                  open={t.status === 'running' || hasErr}
-                >
-                  <summary className="wb-tool-head">
-                    <span className={`tool-state ${t.status === 'running' ? 'running' : hasErr ? 'err' : 'done'}`}>
-                      {t.status === 'running' ? '⟳' : hasErr ? '✗' : '✓'}
-                    </span>
-                    <span className="wb-tool-name">{t.name}</span>
-                    {t.status === 'running' ? (
-                      <span className="muted-mono">Running…</span>
-                    ) : argSummary ? (
-                      <span className="wb-tool-summary">{argSummary}</span>
-                    ) : null}
-                  </summary>
-                  <div className="wb-tool-body">
-                    {t.diff && <DiffViewer diff={t.diff} title={t.diffPath || 'Patch Diff'} />}
-                    {t.output && <pre className="terminal-output">{t.output}</pre>}
-                    {showArgs && <pre className="wb-tool-args">{t.arguments}</pre>}
-                    {showResult && <pre className="wb-tool-result">{t.result!.slice(0, 4000)}</pre>}
-                  </div>
-                </details>
-              );
-            })}
+            {m.tools.length > 0 && <ToolCallList tools={m.tools} />}
             {m.content && <Markdown content={m.content} />}
             {m.streaming && !m.content && m.tools.length === 0 && (
               <div className="muted">Thinking…</div>

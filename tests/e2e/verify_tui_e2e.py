@@ -1081,7 +1081,7 @@ def main() -> int:
             # Send arrow keys, mouse wheel, Shift+Tab — MUST NOT approve or deny!
             s.write(b"\x1b[A\x1b[B\x1b[<64;10;10M\x1b[<65;10;10M\x1b[Z")
             still = s.read_for(0.35)
-            assert "✓ shell_exec" not in strip_ansi(still), "Escape sequence leaked and approved tool!"
+            assert "● Bash" not in strip_ansi(still), "Escape sequence leaked and approved tool!"
             assert "approval_denied" not in strip_ansi(still), "Escape sequence leaked and denied approval!"
             assert len(state.get_requests()) == 1, (
                 f"Expected tool still awaiting approval (1 LLM req), got {len(state.get_requests())}"
@@ -1089,7 +1089,7 @@ def main() -> int:
             # Allow once with [a]
             p2 = s.mark()
             s.write(b"a")
-            s.wait_for("✓ shell_exec", timeout=8, start_pos=p2)
+            s.wait_for("● Bash", timeout=8, start_pos=p2)
             # Second shell_exec triggers approval again; allow session with [s]
             s.wait_for("AP_SESSION_OK", timeout=8, start_pos=p2)
             s.wait_for("[a] Allow once", timeout=8, start_pos=p2)
@@ -1571,7 +1571,7 @@ def main() -> int:
             s.wait_for("BG_SHELL_LIFECYCLE_OK", timeout=10, start_pos=p16)
             s.wait_for("● AUTO", timeout=5, start_pos=p16)
             raw16 = strip_ansi(s.text_since(p16))
-            assert "shell_start" in raw16 and "shell_poll" in raw16 and "shell_stop" in raw16, f"Missing bg tool cards: {raw16[:400]!r}"
+            assert "Bash (bg)" in raw16 and "Terminal" in raw16 and "Stop" in raw16, f"Missing bg tool cards: {raw16[:400]!r}"
             s.write(b"/exit\r")
             rc16, _ = s.close_wait()
             assert rc16 == 0
@@ -1677,7 +1677,7 @@ def main() -> int:
             s.wait_for("Welcome to pico-agent TUI", timeout=5)
             p20 = s.mark()
             s.write(b"run slow step\r")
-            s.wait_for("shell_exec", timeout=6, start_pos=p20)
+            s.wait_for("Bash", timeout=6, start_pos=p20)
             s.write(b"/steer switch to option B\r")
             s.wait_for("Steer message queued", timeout=4, start_pos=p20)
             s.wait_for("STEER_INJECTED_OK", timeout=10, start_pos=p20)

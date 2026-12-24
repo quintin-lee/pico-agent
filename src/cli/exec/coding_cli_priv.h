@@ -88,6 +88,11 @@ int coding_cli_run_single_turn(const char* workspace_root, const char* const* ex
 
 /* coding_cli_turn shared state */
 typedef struct {
+    char    id[64];
+    int64_t started_ms;
+} cli_tool_timer_t;
+
+typedef struct {
     bool               json_output;
     bool               codex_events;
     bool               verbose;
@@ -97,6 +102,8 @@ typedef struct {
     pico_undo_stack_t* undo_stack;
     ai_runtime_stats_t last_stats;
     int                item_seq;
+    cli_tool_timer_t   tool_timers[16];
+    size_t             tool_timer_count;
     char*              accumulated;
     size_t             acc_len;
     size_t             acc_cap;
@@ -106,6 +113,8 @@ typedef struct {
 } cli_stream_state_t;
 
 /* coding_cli_turn split priv */
+extern bool cli_stderr_use_color(void);
+extern int64_t cli_monotonic_ms(void);
 extern void cli_on_text_chunk(const char* chunk, void* udata);
 extern void cli_next_item_id(cli_stream_state_t* st, char* out, size_t cap);
 extern void cli_on_thinking_chunk(const char* chunk, void* udata);

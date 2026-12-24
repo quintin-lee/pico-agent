@@ -176,6 +176,23 @@ void pico_cli_git_head_short(const char* workspace_root,
                              char*       out_sha,
                              size_t      cap);
 
+typedef enum {
+    PICO_TOOL_CAT_OTHER = 0,
+    PICO_TOOL_CAT_EXPLORE,
+    PICO_TOOL_CAT_EDIT,
+    PICO_TOOL_CAT_EXEC,
+    PICO_TOOL_CAT_CHECK,
+    PICO_TOOL_CAT_WEB,
+    PICO_TOOL_CAT_AGENT,
+    PICO_TOOL_CAT_PLAN,
+    PICO_TOOL_CAT_MEMORY,
+    PICO_TOOL_CAT_MCP
+} pico_tool_category_t;
+
+const char*          pico_cli_tool_display_verb(const char* name, char* buf, size_t cap);
+pico_tool_category_t pico_cli_tool_category(const char* name);
+void                 pico_cli_format_duration_ms(int64_t ms, char* out, size_t cap);
+
 void pico_cli_format_tool_call(const char* name,
                                const char* args_json,
                                char*       out,

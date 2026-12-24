@@ -888,6 +888,7 @@ main(void)
         bool saw_top = false;
         bool saw_more = false;
         bool saw_sum = false;
+        bool saw_elbow = false;
         for (size_t i = 0; i < wvl.count; i++) {
             if (strstr(wvl.items[i].text, "line 1 preview") != NULL) {
                 saw_top = true;
@@ -895,12 +896,15 @@ main(void)
             if (strstr(wvl.items[i].text, "more hidden") != NULL) {
                 saw_more = true;
             }
-            if (strstr(wvl.items[i].text, "15 result(s) [duckduckgo]") != NULL &&
-                strstr(wvl.items[i].text, "→") != NULL) {
+            if (strstr(wvl.items[i].text, "WebSearch") != NULL &&
+                strstr(wvl.items[i].text, "15 result(s) [duckduckgo]") != NULL) {
                 saw_sum = true;
             }
+            if (strstr(wvl.items[i].text, "⎿") != NULL) {
+                saw_elbow = true;
+            }
         }
-        assert(saw_top && saw_more && saw_sum);
+        assert(saw_top && saw_more && saw_sum && saw_elbow);
         vl_free(&wvl);
         sb_free(&wapp->entries[idx].text);
         sb_free(&wapp->entries[idx].output);
@@ -1388,6 +1392,123 @@ main(void)
         free(tapp->entries);
         pthread_mutex_destroy(&tapp->state_lock);
         free(tapp);
+    }
+
+    /* Tool display metadata, extended formatters, live exploration grouping & run_checks preview */
+    {
+        char vbuf[96];
+        assert(strcmp(pico_cli_tool_display_verb("read_file", vbuf, sizeof(vbuf)), "Read") == 0);
+        assert(strcmp(pico_cli_tool_display_verb("find_files", vbuf, sizeof(vbuf)), "Find") == 0);
+        assert(strcmp(pico_cli_tool_display_verb("apply_patch", vbuf, sizeof(vbuf)), "Edit") == 0);
+        assert(strcmp(pico_cli_tool_display_verb("shell_exec", vbuf, sizeof(vbuf)), "Bash") == 0);
+        assert(strcmp(pico_cli_tool_display_verb("mcp__github__list_issues", vbuf, sizeof(vbuf)),
+                      "MCP github/list_issues") == 0);
+        assert(pico_cli_tool_category("find_files") == PICO_TOOL_CAT_EXPLORE);
+        assert(pico_cli_tool_category("run_checks") == PICO_TOOL_CAT_CHECK);
+        assert(pico_cli_tool_category("mcp__github__list_issues") == PICO_TOOL_CAT_MCP);
+
+        char dbuf[32];
+        pico_cli_format_duration_ms(-1, dbuf, sizeof(dbuf));
+        assert(dbuf[0] == '\0');
+        pico_cli_format_duration_ms(42, dbuf, sizeof(dbuf));
+        assert(strcmp(dbuf, "42ms") == 0);
+        pico_cli_format_duration_ms(1250, dbuf, sizeof(dbuf));
+        assert(strcmp(dbuf, "1.2s") == 0 || strcmp(dbuf, "1.3s") == 0);
+        pico_cli_format_duration_ms(65000, dbuf, sizeof(dbuf));
+        assert(strcmp(dbuf, "1m05s") == 0);
+
+        char fbuf[256];
+        bool ferr = false;
+        pico_cli_format_tool_call("find_files", "{\"pattern\":\"*.c\",\"path\":\"src\"}", fbuf, sizeof(fbuf));
+        assert(strcmp(fbuf, "\"*.c\" in src") == 0);
+        pico_cli_format_tool_result("find_files", "{\"files\":[\"a.c\",\"b.c\"],\"truncated\":true}", fbuf, sizeof(fbuf), &ferr);
+        assert(!ferr && strcmp(fbuf, "2 file(s) (truncated)") == 0);
+
+        pico_cli_format_tool_call("file_outline", "{\"paths\":[\"src/main.c\"]}", fbuf, sizeof(fbuf));
+        assert(strcmp(fbuf, "src/main.c") == 0);
+        pico_cli_format_tool_call("run_checks", "{\"commands\":[{\"name\":\"build\"},{\"name\":\"test\"}]}", fbuf, sizeof(fbuf));
+        assert(strcmp(fbuf, "build, test") == 0);
+        pico_cli_format_tool_result("run_checks", "{\"passed\":1,\"failed\":1,\"skipped\":2,\"cancelled\":false}", fbuf, sizeof(fbuf), &ferr);
+        assert(ferr && strstr(fbuf, "1 passed, 1 failed, 2 skipped") != NULL);
+
+        pico_cli_format_tool_call("request_user_input", "{\"questions\":[{\"header\":\"Mode\"}]}", fbuf, sizeof(fbuf));
+        assert(strcmp(fbuf, "Mode") == 0);
+        pico_cli_format_tool_call("save_memory", "{\"scope\":\"global\",\"category\":\"style\",\"content\":\"use C23\"}", fbuf, sizeof(fbuf));
+        assert(strstr(fbuf, "[global/style] use C23") != NULL);
+        pico_cli_format_tool_call("read_mcp_resource", "{\"server\":\"docs\",\"uri\":\"file://a\"}", fbuf, sizeof(fbuf));
+        assert(strcmp(fbuf, "docs file://a") == 0);
+        pico_cli_format_tool_call("send_input", "{\"id\":\"sa_1\",\"message\":\"hi\"}", fbuf, sizeof(fbuf));
+        assert(strcmp(fbuf, "sa_1: hi") == 0);
+        pico_cli_format_tool_call("wait", "{\"ids\":[\"sa_1\",\"sa_2\"]}", fbuf, sizeof(fbuf));
+        assert(strcmp(fbuf, "2 agent(s)") == 0);
+        pico_cli_format_tool_call("resume_agent", "{\"id\":\"sa_2\",\"message\":\"go\"}", fbuf, sizeof(fbuf));
+        assert(strcmp(fbuf, "sa_2: go") == 0);
+        pico_cli_format_tool_result("foo_tool", "{\"ok\":false,\"message\":\"denied\"}", fbuf, sizeof(fbuf), &ferr);
+        assert(ferr && strcmp(fbuf, "denied") == 0);
+
+        sbuf_t cout = {0};
+        tui_format_run_checks_output(
+            "{\"results\":[{\"name\":\"build\",\"passed\":true,\"duration_ms\":120},"
+            "{\"name\":\"unit\",\"passed\":false,\"exit_code\":1,\"duration_ms\":45,\"stderr\":\"boom line\\n\"},"
+            "{\"name\":\"lint\",\"skipped\":true}]}",
+            &cout);
+        assert(cout.data && strstr(cout.data, "PASS build (120ms)") != NULL &&
+               strstr(cout.data, "FAIL unit (exit 1, 45ms)") != NULL &&
+               strstr(cout.data, "boom line") != NULL &&
+               strstr(cout.data, "SKIP lint") != NULL);
+        sb_free(&cout);
+
+        tui_app_t* gapp = (tui_app_t*)calloc(1, sizeof(tui_app_t));
+        assert(gapp != NULL);
+        gapp->spinner_idx = 2;
+        size_t i0 = tui_add_entry_locked(gapp, ENTRY_TOOL, "read_file", "lines 1-5 of 10");
+        gapp->entries[i0].done = true;
+        gapp->entries[i0].elapsed_ms = 12;
+        size_t i1 = tui_add_entry_locked(gapp, ENTRY_TOOL, "find_files", "");
+        gapp->entries[i1].done = false;
+        snprintf(gapp->entries[i1].args, sizeof(gapp->entries[i1].args), "\"*.c\" in src");
+        size_t i2 = tui_add_entry_locked(gapp, ENTRY_TOOL, "shell_exec", "exit 2");
+        gapp->entries[i2].done = true;
+        gapp->entries[i2].is_err = true;
+        sb_append(&gapp->entries[i2].output, "bad flag");
+        size_t i3 = tui_add_entry_locked(gapp, ENTRY_TOOL, "apply_patch", "+3 -1 lines");
+        gapp->entries[i3].done = true;
+        gapp->entries[i3].elapsed_ms = 8;
+
+        vlines_t gvl = {0};
+        tui_render_build_transcript_lines_locked(gapp, &gvl, 100, false, false);
+        bool saw_exploring = false, saw_active_sub = false, saw_err = false, saw_edit_stats = false, saw_spin = false;
+        for (size_t i = 0; i < gvl.count; i++) {
+            const char* ln = gvl.items[i].text ? gvl.items[i].text : "";
+            if (strstr(ln, "Exploring 1 read, 1 find") != NULL) saw_exploring = true;
+            if (strstr(ln, "⠹") != NULL) saw_spin = true;
+            if (strstr(ln, "⎿") != NULL && strstr(ln, "Find") != NULL) saw_active_sub = true;
+            if (strstr(ln, "✗") != NULL && strstr(ln, "Bash") != NULL) saw_err = true;
+            if (strstr(ln, "Edit") != NULL && strstr(ln, "+3") != NULL && strstr(ln, "-1") != NULL) saw_edit_stats = true;
+        }
+        assert(saw_exploring && saw_spin && saw_active_sub && saw_err && saw_edit_stats);
+        vl_free(&gvl);
+
+        /* Error breaks exploration group */
+        gapp->entries[i1].done = true;
+        gapp->entries[i1].is_err = true;
+        gvl = (vlines_t){0};
+        tui_render_build_transcript_lines_locked(gapp, &gvl, 100, false, false);
+        bool saw_explored_broken = false, saw_find_err = false;
+        for (size_t i = 0; i < gvl.count; i++) {
+            const char* ln = gvl.items[i].text ? gvl.items[i].text : "";
+            if (strstr(ln, "Explored ") != NULL) saw_explored_broken = true;
+            if (strstr(ln, "✗") != NULL && strstr(ln, "Find") != NULL) saw_find_err = true;
+        }
+        assert(!saw_explored_broken && saw_find_err);
+        vl_free(&gvl);
+
+        for (size_t i = 0; i < gapp->entry_count; i++) {
+            sb_free(&gapp->entries[i].text);
+            sb_free(&gapp->entries[i].output);
+        }
+        free(gapp->entries);
+        free(gapp);
     }
 
     /* Cleanup */
