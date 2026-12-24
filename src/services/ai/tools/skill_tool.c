@@ -1,4 +1,4 @@
-#include "services/ai/coding/coding_skills.h"
+#include "services/ai/coding/context/coding_skills.h"
 #include "services/ai/tools/skill_tool.h"
 #include "services/ai/tools/registry.h"
 #include "services/ai/tools/tool_helpers.h"

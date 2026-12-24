@@ -1,7 +1,7 @@
 #pragma once
 
 #include "csilk/csilk.h"
-#include "services/ai/coding/coding_types.h"
+#include "services/ai/coding/context/coding_types.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

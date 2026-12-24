@@ -3,7 +3,7 @@
 #include "common/ctx.h"
 #include "common/db.h"
 #include "common/response.h"
-#include "services/ai/coding/coding_types.h"
+#include "services/ai/coding/context/coding_types.h"
 #include "services/ai/runner/runner_broker.h"
 
 #include <stdlib.h>

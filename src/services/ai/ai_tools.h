@@ -2,7 +2,7 @@
 #include "csilk/csilk.h"
 #include "csilk/drivers/ai.h"
 #include "common/db.h"
-#include "services/ai/coding/coding_types.h"
+#include "services/ai/coding/context/coding_types.h"
 
 /**
  * @brief Get the array of tool definitions for AI function calling.

@@ -2,7 +2,7 @@
 #include "services/ai/tools/mask.h"
 #include "services/ai/tools/tool_helpers.h"
 #include "services/ai/tools/validation.h"
-#include "services/ai/coding/coding_local_mcp.h"
+#include "services/ai/coding/mcp/coding_local_mcp.h"
 #include "services/ai/tools/mcp/mcp_bridge.h"
 #include "services/ai/runner/runner_broker.h"
 #include "services/ai/policy/policy.h"

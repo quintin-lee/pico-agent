@@ -1,4 +1,4 @@
-#include "services/ai/coding/coding_bg_proc.h"
+#include "services/ai/coding/context/coding_bg_proc.h"
 
 #include <assert.h>
 #include <signal.h>

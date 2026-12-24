@@ -1,5 +1,5 @@
-#include "cli/coding_config.h"
-#include "services/ai/coding/coding_sandbox.h"
+#include "cli/config/coding_config.h"
+#include "services/ai/coding/sandbox/coding_sandbox.h"
 
 #include <assert.h>
 #include <stdio.h>

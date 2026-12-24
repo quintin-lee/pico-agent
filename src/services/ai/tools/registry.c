@@ -3,7 +3,7 @@
 #include "services/ai/tools/web_search_tool.h"
 #include "services/ai/tools/skill_tool.h"
 #include "services/ai/tools/memory_tool.h"
-#include "services/ai/coding/coding_tools.h"
+#include "services/ai/coding/tools/coding_tools.h"
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>

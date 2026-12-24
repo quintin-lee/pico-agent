@@ -1,8 +1,8 @@
 #include "application/ai/config_provider.h"
-#include "cli/coding_session.h"
-#include "services/ai/coding/coding_compact.h"
-#include "services/ai/coding/coding_hooks.h"
-#include "services/ai/coding/coding_types.h"
+#include "cli/session/coding_session.h"
+#include "services/ai/coding/compact/coding_compact.h"
+#include "services/ai/coding/hooks/coding_hooks.h"
+#include "services/ai/coding/context/coding_types.h"
 #include "services/ai/runtime/context.h"
 #include "services/ai/runtime/loop_internal.h"
 

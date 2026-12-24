@@ -1,4 +1,4 @@
-#include "cli/coding_config.h"
+#include "cli/config/coding_config.h"
 #include "services/ai/model/cmodel_chat.h"
 #include "csilk/core/json/json.h"
 

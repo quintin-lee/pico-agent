@@ -5,7 +5,7 @@
 #include "services/ai/runtime/error.h"
 #include "services/ai/runtime/limits.h"
 #include "services/ai/policy/permission.h"
-#include "services/ai/coding/coding_types.h"
+#include "services/ai/coding/context/coding_types.h"
 #include "services/ai/trace/trace.h"
 #include <stdbool.h>
 #include <stdint.h>

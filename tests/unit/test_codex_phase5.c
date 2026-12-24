@@ -1,6 +1,6 @@
-#include "services/ai/coding/coding_local_mcp.h"
-#include "services/ai/coding/coding_skills.h"
-#include "services/ai/coding/coding_tools.h"
+#include "services/ai/coding/mcp/coding_local_mcp.h"
+#include "services/ai/coding/context/coding_skills.h"
+#include "services/ai/coding/tools/coding_tools.h"
 #include "services/ai/tools/registry.h"
 
 #include <assert.h>

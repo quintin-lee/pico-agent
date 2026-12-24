@@ -8,10 +8,10 @@
  *               JWT_SECRET (required), PICO_AGENT_READ_TIMEOUT_MS (default 0/disabled)
  */
 
-#include "cli/app_server.h"
-#include "cli/coding_cli.h"
-#include "cli/mcp_server.h"
-#include "cli/runner_client.h"
+#include "cli/app_server/app_server.h"
+#include "cli/exec/coding_cli.h"
+#include "cli/mcp/mcp_server.h"
+#include "cli/runner/runner_client.h"
 #include "infrastructure/config/secret.h"
 #include "interfaces/http/server_bootstrap.h"
 

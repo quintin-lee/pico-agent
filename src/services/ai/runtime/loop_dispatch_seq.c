@@ -2,15 +2,15 @@
  * @file loop_dispatch_seq.c
  * @brief AI Runtime serial tool dispatch: PreToolUse hook, exec_policy validation, approval confirmation and sandbox escalation retry.
  */
-#include "services/ai/coding/coding_tools.h"
+#include "services/ai/coding/tools/coding_tools.h"
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/runtime/loop.h"
 #include "services/ai/policy/policy.h"
 #include "services/ai/policy/risk.h"
 #include "services/ai/tools/dispatcher.h"
 #include "services/ai/tools/registry.h"
-#include "services/ai/coding/coding_hooks.h"
-#include "services/ai/coding/coding_sandbox.h"
+#include "services/ai/coding/hooks/coding_hooks.h"
+#include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/ai_tools.h"
 #include <stdio.h>
 #include <stdlib.h>

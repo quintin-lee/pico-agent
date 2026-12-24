@@ -23,7 +23,7 @@
 #include "services/ai/runtime/fast_json.h"
 #include "services/ai/tools/mcp/mcp_stdio_pool.h"
 #include "services/ai/tools/mask.h"
-#include "services/ai/coding/coding_types.h"
+#include "services/ai/coding/context/coding_types.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>

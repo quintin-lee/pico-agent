@@ -3,7 +3,7 @@
 #include "services/ai/runtime/context.h"
 #include "services/ai/runtime/error.h"
 #include "services/ai/runtime/limits.h"
-#include "services/ai/coding/coding_types.h"
+#include "services/ai/coding/context/coding_types.h"
 #include <stdbool.h>
 #include <stdint.h>
 

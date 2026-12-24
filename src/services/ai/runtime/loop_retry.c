@@ -4,7 +4,7 @@
  */
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/runtime/loop.h"
-#include "services/ai/coding/coding_compact.h"
+#include "services/ai/coding/compact/coding_compact.h"
 #include "common/sse_async.h"
 
 #include <ctype.h>
