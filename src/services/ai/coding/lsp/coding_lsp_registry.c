@@ -1,11 +1,14 @@
 #include "services/ai/coding/lsp/coding_lsp_priv.h"
 
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static bool
@@ -152,6 +155,116 @@ probe_compile_commands_dir(const char* ws_root, char* out_dir, size_t cap)
 }
 
 static bool
+file_contains_str(const char* path, const char* needle)
+{
+    FILE* fp = fopen(path, "rb");
+    if (!fp) return false;
+    char buf[8192];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    buf[n] = '\0';
+    return strstr(buf, needle) != NULL;
+}
+
+static bool
+path_within_dir(const char* base, const char* path)
+{
+    size_t blen = strlen(base);
+    if (blen == 1 && base[0] == '/') return path[0] == '/';
+    while (blen > 1 && base[blen - 1] == '/') blen--;
+    return strncmp(path, base, blen) == 0 && (path[blen] == '/' || path[blen] == '\0');
+}
+
+void
+coding_lsp_effective_root(const char* ws_real, const char* resolved_path,
+                          const char* server_key, char* out_root, size_t out_cap)
+{
+    if (!out_root || out_cap == 0) return;
+    snprintf(out_root, out_cap, "%s", (ws_real && ws_real[0]) ? ws_real : ".");
+    if (!ws_real || !ws_real[0] || !resolved_path || !resolved_path[0] || !server_key) return;
+    bool is_rust = (strcmp(server_key, "rust") == 0);
+    bool is_go = (strcmp(server_key, "go") == 0);
+    if (!is_rust && !is_go) return;
+    if (!path_within_dir(ws_real, resolved_path)) return;
+
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s", resolved_path);
+    char* slash = strrchr(dir, '/');
+    if (!slash) return;
+    if (slash == dir) slash[1] = '\0';
+    else *slash = '\0';
+
+    char nearest[PATH_MAX] = {0};
+    char highest_ws[PATH_MAX] = {0};
+    for (;;) {
+        if (!path_within_dir(ws_real, dir)) break;
+        char marker[PATH_MAX + 32];
+        if (is_rust) {
+            if (snprintf(marker, sizeof(marker), "%s/Cargo.toml", dir) < (int)sizeof(marker) &&
+                file_exists(marker)) {
+                if (!nearest[0]) snprintf(nearest, sizeof(nearest), "%s", dir);
+                if (file_contains_str(marker, "[workspace]")) {
+                    snprintf(highest_ws, sizeof(highest_ws), "%s", dir);
+                }
+            }
+        } else {
+            if (snprintf(marker, sizeof(marker), "%s/go.work", dir) < (int)sizeof(marker) &&
+                file_exists(marker)) {
+                snprintf(highest_ws, sizeof(highest_ws), "%s", dir);
+            }
+            if (!nearest[0] &&
+                snprintf(marker, sizeof(marker), "%s/go.mod", dir) < (int)sizeof(marker) &&
+                file_exists(marker)) {
+                snprintf(nearest, sizeof(nearest), "%s", dir);
+            }
+        }
+        if (strcmp(dir, ws_real) == 0 || strcmp(dir, "/") == 0) break;
+        char* p = strrchr(dir, '/');
+        if (!p) break;
+        if (p == dir) p[1] = '\0';
+        else *p = '\0';
+    }
+    if (highest_ws[0]) snprintf(out_root, out_cap, "%s", highest_ws);
+    else if (nearest[0]) snprintf(out_root, out_cap, "%s", nearest);
+}
+
+static bool
+is_rustup_shim(const char* exe)
+{
+    if (strstr(exe, "/rustup/") != NULL) return true;
+    char link[PATH_MAX];
+    ssize_t n = readlink(exe, link, sizeof(link) - 1);
+    if (n <= 0) return false;
+    link[n] = '\0';
+    if (strcmp(link, "rustup") == 0) return true;
+    return n >= 7 && strcmp(link + n - 7, "/rustup") == 0;
+}
+
+static bool
+probe_exe_version_ok(const char* exe)
+{
+    pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, STDIN_FILENO);
+            dup2(dn, STDOUT_FILENO);
+            dup2(dn, STDERR_FILENO);
+            if (dn > STDERR_FILENO) close(dn);
+        }
+        char* const argv[] = {(char*)exe, "--version", NULL};
+        execv(exe, argv);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return false;
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static bool
 resolve_builtin_server(const char* ws_root, const char* server_key,
                        coding_lsp_resolved_server_t* out, char* reason, size_t reason_cap)
 {
@@ -188,6 +301,10 @@ resolve_builtin_server(const char* ws_root, const char* server_key,
     if (strcmp(server_key, "rust") == 0) {
         if (!find_executable_on_path("rust-analyzer", exe, sizeof(exe))) {
             if (reason && reason_cap) snprintf(reason, reason_cap, "rust-analyzer not found on PATH");
+            return false;
+        }
+        if (is_rustup_shim(exe) && !probe_exe_version_ok(exe)) {
+            if (reason && reason_cap) snprintf(reason, reason_cap, "rust-analyzer rustup component not installed");
             return false;
         }
         snprintf(out->command, sizeof(out->command), "%s", exe);

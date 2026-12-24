@@ -138,6 +138,11 @@ void    coding_lsp_terminate_child(coding_lsp_client_t* c);
 /* coding_lsp_registry.c */
 bool coding_lsp_lang_for_path(const char* path, char* out_lang, size_t lang_cap, char* out_key, size_t key_cap);
 bool coding_lsp_server_key_for_lang(const char* lang, char* out_lang, size_t lang_cap, char* out_key, size_t key_cap);
+void coding_lsp_effective_root(const char* ws_real,
+                               const char* resolved_path,
+                               const char* server_key,
+                               char*       out_root,
+                               size_t      out_cap);
 int  coding_lsp_resolve_server(const char*                     workspace_root,
                                const char*                     lang_id,
                                const char*                     server_key,

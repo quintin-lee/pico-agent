@@ -127,3 +127,8 @@ void mf_mcp_client_free(mf_mcp_client_t* c);
  * @brief Check whether a custom env var key name falls in the env_json blacklist/sensitive-word blocklist
  */
 bool mf_mcp_env_key_is_blocked(const char* key);
+
+/**
+ * @brief Check whether an inherited "KEY=VAL" environment entry is sensitive or dangerous
+ */
+bool mf_mcp_is_sensitive_env(const char* entry);

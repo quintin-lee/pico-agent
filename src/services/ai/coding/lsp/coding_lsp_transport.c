@@ -310,15 +310,11 @@ coding_lsp_read_json(coding_lsp_client_t* c, int64_t deadline_ms,
 static bool
 env_entry_blocked(const char* kv)
 {
+    if (!kv || !kv[0]) return true;
     const char* eq = strchr(kv, '=');
     if (!eq || eq == kv) return true;
-    size_t klen = (size_t)(eq - kv);
-    if (klen >= 128) return true;
-    char key[128];
-    memcpy(key, kv, klen);
-    key[klen] = '\0';
-    if (strcmp(key, "TMPDIR") == 0) return true;
-    return mf_mcp_env_key_is_blocked(key);
+    if ((size_t)(eq - kv) == 6 && strncmp(kv, "TMPDIR", 6) == 0) return true;
+    return mf_mcp_is_sensitive_env(kv);
 }
 
 static int

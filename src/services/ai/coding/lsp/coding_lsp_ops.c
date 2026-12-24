@@ -127,6 +127,17 @@ base_ok(const coding_lsp_client_t* c, const char* action, const char* lang)
 }
 
 static csilk_json_t*
+check_rpc_error(const csilk_json_t* resp, const char* action, const char* lang)
+{
+    const csilk_json_t* e = csilk_json_get(resp, "error");
+    if (!e) return NULL;
+    const char* msg = csilk_json_is_object(e) ? csilk_json_get_string(e, "message") : NULL;
+    char buf[256];
+    snprintf(buf, sizeof(buf), "lsp error: %s", (msg && msg[0]) ? msg : "unknown error");
+    return coding_lsp_unavailable(action, lang, buf);
+}
+
+static csilk_json_t*
 exec_location_action(coding_lsp_client_t* c, const coding_lsp_query_req_t* req,
                      const char* ws_real, const char* lang, const char* uri, int timeout_ms)
 {
@@ -139,6 +150,8 @@ exec_location_action(coding_lsp_client_t* c, const coding_lsp_query_req_t* req,
     csilk_json_t* resp = coding_lsp_client_request(
         c, method, make_td_pos_params(uri, req->line - 1, col_0), timeout_ms, req->cancel_token, err, sizeof(err));
     if (!resp) return coding_lsp_unavailable(req->action, lang, err[0] ? err : "lsp request failed");
+    csilk_json_t* rerr = check_rpc_error(resp, req->action, lang);
+    if (rerr) { csilk_json_free(resp); return rerr; }
     csilk_json_t* locs = coding_lsp_format_locations(ws_real, csilk_json_get(resp, "result"), true);
     csilk_json_free(resp);
     csilk_json_t* o = base_ok(c, req->action, lang);
@@ -161,6 +174,8 @@ exec_references(coding_lsp_client_t* c, const coding_lsp_query_req_t* req,
     csilk_json_t* resp = coding_lsp_client_request(
         c, "textDocument/references", p, timeout_ms, req->cancel_token, err, sizeof(err));
     if (!resp) return coding_lsp_unavailable(req->action, lang, err[0] ? err : "lsp request failed");
+    csilk_json_t* rerr = check_rpc_error(resp, req->action, lang);
+    if (rerr) { csilk_json_free(resp); return rerr; }
     bool truncated = false;
     int total = 0;
     char spill[256] = {0};
@@ -190,6 +205,8 @@ exec_hover(coding_lsp_client_t* c, const coding_lsp_query_req_t* req,
         c, "textDocument/hover", make_td_pos_params(uri, req->line - 1, col_0),
         timeout_ms, req->cancel_token, err, sizeof(err));
     if (!resp) return coding_lsp_unavailable(req->action, lang, err[0] ? err : "lsp request failed");
+    csilk_json_t* rerr = check_rpc_error(resp, req->action, lang);
+    if (rerr) { csilk_json_free(resp); return rerr; }
     char* text = coding_lsp_extract_hover_text(csilk_json_get(resp, "result"));
     csilk_json_free(resp);
     csilk_json_t* o = base_ok(c, req->action, lang);
@@ -210,6 +227,8 @@ exec_call_hierarchy(coding_lsp_client_t* c, const coding_lsp_query_req_t* req,
         c, "textDocument/prepareCallHierarchy", make_td_pos_params(uri, req->line - 1, col_0),
         timeout_ms, req->cancel_token, err, sizeof(err));
     if (!prep) return coding_lsp_unavailable(req->action, lang, err[0] ? err : "call hierarchy failed");
+    csilk_json_t* perr = check_rpc_error(prep, req->action, lang);
+    if (perr) { csilk_json_free(prep); return perr; }
     const csilk_json_t* items = csilk_json_get_array(prep, "result");
     if (!items || csilk_json_array_size(items) == 0) {
         csilk_json_free(prep);
@@ -224,6 +243,8 @@ exec_call_hierarchy(coding_lsp_client_t* c, const coding_lsp_query_req_t* req,
     const char* method = outgoing ? "callHierarchy/outgoingCalls" : "callHierarchy/incomingCalls";
     csilk_json_t* resp = coding_lsp_client_request(c, method, cp, timeout_ms, req->cancel_token, err, sizeof(err));
     if (!resp) return coding_lsp_unavailable(req->action, lang, err[0] ? err : "call hierarchy failed");
+    csilk_json_t* rerr = check_rpc_error(resp, req->action, lang);
+    if (rerr) { csilk_json_free(resp); return rerr; }
     csilk_json_t* formatted = coding_lsp_format_call_hierarchy(
         ws_real, csilk_json_get(resp, "result"), outgoing, req->max_results);
     csilk_json_free(resp);
@@ -247,6 +268,8 @@ exec_symbols(coding_lsp_client_t* c, const coding_lsp_query_req_t* req,
         csilk_json_t* resp = coding_lsp_client_request(
             c, "textDocument/documentSymbol", p, timeout_ms, req->cancel_token, err, sizeof(err));
         if (!resp) return coding_lsp_unavailable(req->action, lang, err[0] ? err : "documentSymbol failed");
+        csilk_json_t* rerr = check_rpc_error(resp, req->action, lang);
+        if (rerr) { csilk_json_free(resp); return rerr; }
         csilk_json_t* out = csilk_json_array();
         bool truncated = false;
         coding_lsp_flatten_doc_symbols(csilk_json_get(resp, "result"), req->max_results, out, &truncated);
@@ -262,6 +285,8 @@ exec_symbols(coding_lsp_client_t* c, const coding_lsp_query_req_t* req,
     csilk_json_t* resp = coding_lsp_client_request(
         c, "workspace/symbol", p, timeout_ms, req->cancel_token, err, sizeof(err));
     if (!resp) return coding_lsp_unavailable(req->action, lang, err[0] ? err : "workspace/symbol failed");
+    csilk_json_t* rerr = check_rpc_error(resp, req->action, lang);
+    if (rerr) { csilk_json_free(resp); return rerr; }
     bool truncated = false;
     int total = 0;
     csilk_json_t* out = coding_lsp_format_ws_symbols(
@@ -297,13 +322,15 @@ coding_lsp_query(const coding_lsp_query_req_t* req)
         return coding_lsp_unavailable(req->action, "", "path or language is required");
     }
 
+    char eff_root[PATH_MAX];
+    coding_lsp_effective_root(ws_real, req->resolved_path, key, eff_root, sizeof(eff_root));
     coding_lsp_resolved_server_t spec;
     char reason[256] = {0};
-    if (coding_lsp_resolve_server(ws_real, lang, key, &cfg, &spec, reason, sizeof(reason)) != 0) {
+    if (coding_lsp_resolve_server(eff_root, lang, key, &cfg, &spec, reason, sizeof(reason)) != 0) {
         return coding_lsp_unavailable(req->action, lang, reason);
     }
     coding_lsp_client_t* c = coding_lsp_pool_acquire(
-        ws_real, &spec, req->sandbox_mode, true, req->cancel_token, reason, sizeof(reason));
+        eff_root, &spec, req->sandbox_mode, true, req->cancel_token, reason, sizeof(reason));
     if (!c) return coding_lsp_unavailable(req->action, lang, reason[0] ? reason : "failed to start lsp");
 
     char uri[PATH_MAX + 32] = {0};
@@ -362,11 +389,13 @@ coding_lsp_notify_file_saved(const char* workspace_root, const char* resolved_pa
     if (!realpath(workspace_root, ws_real)) snprintf(ws_real, sizeof(ws_real), "%s", workspace_root);
     char lang[32] = {0}, key[32] = {0};
     if (!coding_lsp_lang_for_path(resolved_path, lang, sizeof(lang), key, sizeof(key))) return NULL;
+    char eff_root[PATH_MAX];
+    coding_lsp_effective_root(ws_real, resolved_path, key, eff_root, sizeof(eff_root));
     coding_lsp_resolved_server_t spec = {0};
     snprintf(spec.language_id, sizeof(spec.language_id), "%s", lang);
     snprintf(spec.server_key, sizeof(spec.server_key), "%s", key);
     coding_lsp_client_t* c = coding_lsp_pool_acquire(
-        ws_real, &spec, AI_SANDBOX_READ_ONLY, false, cancel_token, NULL, 0);
+        eff_root, &spec, AI_SANDBOX_READ_ONLY, false, cancel_token, NULL, 0);
     if (!c) return NULL;
     uint64_t prev_seq = 0;
     pthread_mutex_lock(&c->state_mu);
@@ -398,11 +427,13 @@ coding_lsp_document_symbols_if_active(const char* workspace_root, const char* re
     if (!realpath(workspace_root, ws_real)) snprintf(ws_real, sizeof(ws_real), "%s", workspace_root);
     char lang[32] = {0}, key[32] = {0};
     if (!coding_lsp_lang_for_path(resolved_path, lang, sizeof(lang), key, sizeof(key))) return -1;
+    char eff_root[PATH_MAX];
+    coding_lsp_effective_root(ws_real, resolved_path, key, eff_root, sizeof(eff_root));
     coding_lsp_resolved_server_t spec = {0};
     snprintf(spec.language_id, sizeof(spec.language_id), "%s", lang);
     snprintf(spec.server_key, sizeof(spec.server_key), "%s", key);
     coding_lsp_client_t* c = coding_lsp_pool_acquire(
-        ws_real, &spec, AI_SANDBOX_READ_ONLY, false, cancel_token, NULL, 0);
+        eff_root, &spec, AI_SANDBOX_READ_ONLY, false, cancel_token, NULL, 0);
     if (!c || !c->cap_doc_symbol) {
         if (c) coding_lsp_pool_release(c);
         return -1;
@@ -425,6 +456,7 @@ coding_lsp_document_symbols_if_active(const char* workspace_root, const char* re
     if (dead) coding_lsp_pool_discard(c);
     else coding_lsp_pool_release(c);
     if (!resp) return -1;
+    if (csilk_json_get(resp, "error") != NULL) { csilk_json_free(resp); return -1; }
     const csilk_json_t* result = csilk_json_get(resp, "result");
     if (!result || !csilk_json_is_array(result)) {
         csilk_json_free(resp);

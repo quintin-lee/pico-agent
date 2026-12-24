@@ -120,6 +120,14 @@ def handle_request(msg):
     if MODE == "slow":
         time.sleep(2.5)
 
+    if MODE == "rpc_error":
+        send_msg({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "error": {"code": -32603, "message": "mock rpc error"},
+        })
+        return
+
     if method in ("textDocument/definition", "textDocument/declaration", "textDocument/implementation"):
         if not DID_INTERLEAVE and MODE == "normal":
             DID_INTERLEAVE = True
@@ -182,6 +190,18 @@ def handle_request(msg):
         return
 
     if method == "textDocument/hover":
+        if MODE == "env_check":
+            val = (
+                f"path={int(bool(os.environ.get('PATH')))} "
+                f"secret={int('PICO_TEST_SECRET_KEY' in os.environ)} "
+                f"ld={int('LD_PRELOAD' in os.environ)}"
+            )
+            send_msg({
+                "jsonrpc": "2.0",
+                "id": mid,
+                "result": {"contents": {"kind": "markdown", "value": val}},
+            })
+            return
         td = params.get("textDocument") or {}
         pos = params.get("position") or {}
         ch = int(pos.get("character", 0))

@@ -1,4 +1,5 @@
 #include "services/ai/coding/lsp/coding_lsp.h"
+#include "services/ai/coding/lsp/coding_lsp_priv.h"
 #include "services/ai/coding/context/coding_context.h"
 #include "services/ai/coding/subagent/coding_subagent.h"
 #include "cli/config/coding_config.h"
@@ -533,6 +534,93 @@ test_phase3_outline_async_and_sandbox(const char* ws)
     printf("[PASS] test_phase3_outline_async_and_sandbox\n");
 }
 
+static void
+test_phase4_env_rpc_error_and_roots(const char* ws)
+{
+    /* 1. Verify env filtering preserves PATH and scrubs host secrets / LD_PRELOAD */
+    char env_file[PATH_MAX];
+    snprintf(env_file, sizeof(env_file), "%s/env_check.c", ws);
+    write_text(env_file, "int env_sym = 1;\n");
+
+    setenv("PICO_TEST_SECRET_KEY", "topsecret", 1);
+    setenv("LD_PRELOAD", "/tmp/nonexistent_preload.so", 1);
+    coding_lsp_pool_shutdown();
+    configure_mock_lsp("clangd", "env_check", 5000);
+
+    ai_tool_context_t* ctx = ai_tool_context_create(NULL, 1, 1, "test-lsp-env");
+    snprintf(ctx->workspace_root, sizeof(ctx->workspace_root), "%s", ws);
+    ctx->sandbox_mode = AI_SANDBOX_READ_ONLY;
+    ctx->approval_policy = AI_APPROVAL_NEVER;
+    ctx->permissions = AI_PERM_READ | AI_PERM_WRITE;
+
+    char* r = ai_tool_dispatch(
+        ctx, "lsp_query", "{\"action\":\"hover\",\"path\":\"env_check.c\",\"line\":1,\"symbol\":\"env_sym\"}");
+    assert(r && strstr(r, "\"available\":true") != NULL);
+    assert(strstr(r, "path=1 secret=0 ld=0") != NULL);
+    free(r);
+    unsetenv("PICO_TEST_SECRET_KEY");
+    unsetenv("LD_PRELOAD");
+    coding_lsp_pool_shutdown();
+
+    /* 2. Verify JSON-RPC error responses are surfaced as available:false */
+    configure_mock_lsp("clangd", "rpc_error", 5000);
+    r = ai_tool_dispatch(
+        ctx, "lsp_query", "{\"action\":\"definition\",\"path\":\"env_check.c\",\"line\":1,\"symbol\":\"env_sym\"}");
+    assert(r && strstr(r, "\"available\":false") != NULL);
+    assert(strstr(r, "mock rpc error") != NULL);
+    free(r);
+    r = ai_tool_dispatch(
+        ctx, "lsp_query", "{\"action\":\"hover\",\"path\":\"env_check.c\",\"line\":1,\"symbol\":\"env_sym\"}");
+    assert(r && strstr(r, "\"available\":false") != NULL);
+    assert(strstr(r, "mock rpc error") != NULL);
+    free(r);
+    r = ai_tool_dispatch(
+        ctx, "lsp_query", "{\"action\":\"symbols\",\"path\":\"env_check.c\"}");
+    assert(r && strstr(r, "\"available\":false") != NULL);
+    assert(strstr(r, "mock rpc error") != NULL);
+    free(r);
+    csilk_json_t* syms = NULL;
+    assert(coding_lsp_document_symbols_if_active(ws, env_file, 20, NULL, &syms, NULL, NULL) == -1);
+    assert(syms == NULL);
+    ai_tool_context_free(ctx);
+    coding_lsp_pool_shutdown();
+
+    /* 3. Verify coding_lsp_effective_root for nested Cargo.toml / go.mod and boundary safety */
+    char ws_real[PATH_MAX];
+    assert(realpath(ws, ws_real) != NULL);
+    char rs_sub[PATH_MAX + 32], rs_src[PATH_MAX + 32], rs_toml[PATH_MAX + 32], rs_file[PATH_MAX + 32];
+    snprintf(rs_sub, sizeof(rs_sub), "%s/sub", ws_real);
+    snprintf(rs_src, sizeof(rs_src), "%s/sub/src", ws_real);
+    snprintf(rs_toml, sizeof(rs_toml), "%s/sub/Cargo.toml", ws_real);
+    snprintf(rs_file, sizeof(rs_file), "%s/sub/src/main.rs", ws_real);
+    assert(mkdir(rs_sub, 0755) == 0);
+    assert(mkdir(rs_src, 0755) == 0);
+    write_text(rs_toml, "[package]\nname = \"sub\"\n");
+    write_text(rs_file, "fn main() {}\n");
+
+    char got[PATH_MAX];
+    coding_lsp_effective_root(ws_real, rs_file, "rust", got, sizeof(got));
+    assert(strcmp(got, rs_sub) == 0);
+
+    char go_svc[PATH_MAX + 32], go_mod[PATH_MAX + 32], go_file[PATH_MAX + 32];
+    snprintf(go_svc, sizeof(go_svc), "%s/svc", ws_real);
+    snprintf(go_mod, sizeof(go_mod), "%s/svc/go.mod", ws_real);
+    snprintf(go_file, sizeof(go_file), "%s/svc/main.go", ws_real);
+    assert(mkdir(go_svc, 0755) == 0);
+    write_text(go_mod, "module example.com/svc\n");
+    write_text(go_file, "package main\n");
+    coding_lsp_effective_root(ws_real, go_file, "go", got, sizeof(got));
+    assert(strcmp(got, go_svc) == 0);
+
+    /* Never escape above ws_real even if parent directory has a marker */
+    coding_lsp_effective_root(rs_src, rs_file, "rust", got, sizeof(got));
+    assert(strcmp(got, rs_src) == 0);
+    coding_lsp_effective_root(ws_real, "/etc/hosts", "rust", got, sizeof(got));
+    assert(strcmp(got, ws_real) == 0);
+
+    printf("[PASS] test_phase4_env_rpc_error_and_roots\n");
+}
+
 int
 main(void)
 {
@@ -549,6 +637,7 @@ main(void)
     test_phase2_config_and_trust(ws);
     test_phase2_patch_diags_subagent_prompt(ws);
     test_phase3_outline_async_and_sandbox(ws);
+    test_phase4_env_rpc_error_and_roots(ws);
 
     coding_lsp_pool_shutdown();
     char cmd[PATH_MAX + 32];

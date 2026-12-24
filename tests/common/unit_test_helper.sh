@@ -61,9 +61,15 @@ pico_build_unit_test() {
     read -r -a san_arr <<< "$SAN_FLAGS"
   fi
   local -a objs=()
+  local obj_root="$BUILD_DIR/CMakeFiles/pico-agent.dir/src"
   while IFS= read -r obj; do
+    local rel="${obj#"$obj_root"/}"
+    local src_c="$ROOT/src/${rel%.o}"
+    if [[ "$obj" == *.c.o && ! -f "$src_c" ]]; then
+      continue
+    fi
     objs+=("$obj")
-  done < <(find "$BUILD_DIR/CMakeFiles/pico-agent.dir/src" -name '*.o' ! -name 'main.c.o' | sort)
+  done < <(find "$obj_root" -name '*.o' ! -name 'main.c.o' | sort)
 
   gcc "$C_STD_FLAG" -Wall -Wextra -D_GNU_SOURCE \
     "${san_arr[@]}" \
