@@ -1,21 +1,42 @@
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { copyText } from '../platform';
+import {
+  diffLineClass,
+  highlightCodeLines,
+  resolveCodeLanguage,
+} from './codeHighlight';
 import { MermaidBlock } from './MermaidBlock';
 
 interface CodeBlockProps {
   lang: string;
   code: string;
+  complete: boolean;
   collapsible?: boolean;
   maxLines?: number;
 }
 
-function CodeBlock({ lang, code, collapsible = true, maxLines = 50 }: CodeBlockProps) {
+function CodeBlock({
+  lang,
+  code,
+  complete,
+  collapsible = true,
+  maxLines = 50,
+}: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const lines = code.split('\n');
+  const [wrap, setWrap] = useState(false);
+  const resolvedLang = useMemo(() => resolveCodeLanguage(lang), [lang]);
+  const lines = useMemo(() => code.split('\n'), [code]);
   const lineCount = lines.length;
-  const shouldCollapse = collapsible && lineCount > maxLines && !expanded;
-  const displayLines = shouldCollapse ? lines.slice(0, maxLines) : lines;
+  const shouldCollapse =
+    complete && collapsible && lineCount > maxLines && !expanded;
+  const visibleLines = shouldCollapse ? lines.slice(0, maxLines) : lines;
+  const displayCode = shouldCollapse ? lines.slice(0, maxLines).join('\n') : code;
+  const highlightedLines = useMemo(
+    () => highlightCodeLines(displayCode, resolvedLang),
+    [displayCode, resolvedLang],
+  );
+  const isDiff = resolvedLang.canonical === 'diff';
 
   async function onCopy() {
     const ok = await copyText(code);
@@ -25,12 +46,26 @@ function CodeBlock({ lang, code, collapsible = true, maxLines = 50 }: CodeBlockP
     }
   }
 
+  function onDownload() {
+    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `snippet.${resolvedLang.extension || 'txt'}`;
+    anchor.rel = 'noopener';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   return (
-    <div className="md-code">
+    <div className={complete ? 'md-code' : 'md-code is-streaming'}>
       <div className="md-code-head">
         <div className="md-code-meta">
-          <span>{lang || 'text'}</span>
+          <span>{resolvedLang.label || 'text'}</span>
           <span className="md-code-lines">{lineCount} lines</span>
+          {!complete && <span className="md-code-streaming">streaming</span>}
         </div>
         <div className="md-code-actions">
           {shouldCollapse && (
@@ -38,24 +73,47 @@ function CodeBlock({ lang, code, collapsible = true, maxLines = 50 }: CodeBlockP
               Show all {lineCount} lines
             </button>
           )}
-          {!shouldCollapse && collapsible && lineCount > maxLines && (
+          {!shouldCollapse && complete && collapsible && lineCount > maxLines && (
             <button type="button" className="md-toggle-btn" onClick={() => setExpanded(false)}>
               Collapse
             </button>
           )}
+          <button
+            type="button"
+            className="md-toggle-btn"
+            aria-pressed={wrap}
+            onClick={() => setWrap((v) => !v)}
+          >
+            {wrap ? 'No wrap' : 'Wrap'}
+          </button>
+          <button type="button" className="md-toggle-btn" onClick={onDownload}>
+            Download
+          </button>
           <button type="button" className="md-copy-btn" onClick={() => void onCopy()}>
             {copied ? 'Copied' : 'Copy'}
           </button>
         </div>
       </div>
-      <pre className={shouldCollapse ? 'md-code-pre md-code-collapsed' : 'md-code-pre'}>
+      <pre className={`md-code-pre${shouldCollapse ? ' md-code-collapsed' : ''}${wrap ? ' md-code-wrap' : ''}`}>
         <code>
-          {displayLines.map((line, idx) => (
-            <div key={idx} className="md-code-line">
-              <span className="md-code-line-num">{idx + 1}</span>
-              <span className="md-code-line-text">{line}</span>
-            </div>
-          ))}
+          {visibleLines.map((line, idx) => {
+            const diffClass = isDiff ? diffLineClass(line) : '';
+            const lineClass = diffClass ? `md-code-line ${diffClass}` : 'md-code-line';
+            const html = highlightedLines?.[idx];
+            return (
+              <div key={idx} className={lineClass}>
+                <span className="md-code-line-num">{idx + 1}</span>
+                {html != null ? (
+                  <span
+                    className="md-code-line-text"
+                    dangerouslySetInnerHTML={{ __html: html }}
+                  />
+                ) : (
+                  <span className="md-code-line-text">{line}</span>
+                )}
+              </div>
+            );
+          })}
           {shouldCollapse && (
             <div className="md-code-line md-code-line-ellipsis">…</div>
           )}
@@ -163,7 +221,7 @@ export function Markdown({ content }: { content: string }) {
         lang.toLowerCase() === 'mermaid' ? (
           <MermaidBlock key={`code-${startLine}`} code={code} complete={closed} />
         ) : (
-          <CodeBlock key={`code-${startLine}`} lang={lang} code={code} />
+          <CodeBlock key={`code-${startLine}`} lang={lang} code={code} complete={closed} />
         ),
       );
       continue;

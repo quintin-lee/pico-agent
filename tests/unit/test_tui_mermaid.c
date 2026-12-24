@@ -185,6 +185,69 @@ vlines_contains(const vlines_t* vl, const char* needle)
 }
 
 static void
+test_code_block_enhancements(void)
+{
+    const tui_theme_t* th = tui_theme_get(NULL);
+    const char* py =
+        "Intro\n"
+        "```py\n"
+        "print(1)\n"
+        "# hi\n"
+        "```\n";
+    vlines_t vl = {0};
+    tui_render_assistant_markdown(&vl, py, 60, false, th);
+    assert(vlines_contains(&vl, "python"));
+    assert(vlines_contains(&vl, "2 lines"));
+    assert(vlines_contains(&vl, "│  1 │ "));
+    assert(vlines_contains(&vl, "print(1)"));
+    assert(vlines_contains(&vl, "# hi"));
+    assert(!vlines_contains(&vl, "╭─ py "));
+    assert(vlines_contains(&vl, "╰─"));
+    vl_free(&vl);
+
+    const char* streaming = "```typescript\nconst x = 1;";
+    vl = (vlines_t){0};
+    tui_render_assistant_markdown(&vl, streaming, 60, false, th);
+    assert(vlines_contains(&vl, "typescript"));
+    assert(vlines_contains(&vl, "streaming"));
+    assert(vlines_contains(&vl, "const x = 1;"));
+    assert(!vlines_contains(&vl, "╰─"));
+    vl_free(&vl);
+
+    const char* diff =
+        "```diff\n"
+        "@@ -1 +1 @@\n"
+        "-old\n"
+        "+new\n"
+        "```\n";
+    vl = (vlines_t){0};
+    tui_render_assistant_markdown(&vl, diff, 60, false, th);
+    assert(vlines_contains(&vl, "diff"));
+    assert(vlines_contains(&vl, "@@ -1 +1 @@"));
+    assert(vlines_contains(&vl, "-old"));
+    assert(vlines_contains(&vl, "+new"));
+    vl_free(&vl);
+
+    const char* json = "```json\n{\"key\": \"value\"}\n```\n";
+    vl = (vlines_t){0};
+    tui_render_assistant_markdown(&vl, json, 60, false, th);
+    assert(vlines_contains(&vl, "json"));
+    assert(vlines_contains(&vl, "key"));
+    assert(vlines_contains(&vl, "value"));
+    vl_free(&vl);
+
+    const char* narrow = "```cpp\nint main() { return 0; }\n```\n";
+    vl = (vlines_t){0};
+    tui_render_assistant_markdown(&vl, narrow, 30, false, th);
+    for (size_t i = 0; i < vl.count; i++) {
+        char buf[4096];
+        strip_ansi_copy(vl.items[i].text ? vl.items[i].text : "", buf, sizeof(buf));
+        assert(utf8_display_width(buf, strlen(buf)) <= 30);
+    }
+    vl_free(&vl);
+}
+
+static void
 test_markdown_integration(void)
 {
     const tui_theme_t* th = tui_theme_get(NULL);
@@ -264,6 +327,7 @@ main(void)
     test_flow_lr_and_syntax();
     test_flow_narrow_and_cycles();
     test_invalid_and_limits();
+    test_code_block_enhancements();
     test_markdown_integration();
     test_other_diagram_types();
     printf("ALL test_tui_mermaid assertions PASSED\n");

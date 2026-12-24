@@ -526,6 +526,10 @@ extern void tui_render_banner_card(vlines_t* vl, const tui_app_t* app, int max_c
 extern void tui_render_diff_lines(vlines_t* vl, const char* title, const char* diff, int max_cols, bool expand, const tui_theme_t* th);
 extern void tui_render_plan_lines(vlines_t* vl, const char* plan_json, int max_cols, const tui_theme_t* th);
 extern void tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool show_header, const tui_theme_t* th);
+extern void tui_code_render_block(vlines_t* vl, const char* src, size_t len, const char* lang,
+                                 bool complete, int max_cols, const tui_theme_t* th);
+extern void tui_code_format_line(const char* line, size_t len, const char* lang, sbuf_t* out,
+                                const tui_theme_t* th);
 extern void   tui_tr_ensure_blank_sep(vlines_t* vl);
 extern void   tui_tr_sanitize_single_line(const char* src, sbuf_t* out);
 extern void   tui_format_run_checks_output(const char* result_json, sbuf_t* out);

@@ -431,151 +431,6 @@ render_md_table(vlines_t* vl, const char* start, int max_cols, const tui_theme_t
     return consumed;
 }
 
-static bool
-is_code_keyword(const char* word, size_t len)
-{
-    static const char* const k_kw[] = {
-        "if",     "else",      "for",    "while",   "do",     "switch",   "case",
-        "default","break",     "continue","return", "struct", "union",    "enum",
-        "typedef","sizeof",    "const",  "static",  "extern", "inline",   "volatile",
-        "void",   "char",      "short",  "int",     "long",   "float",    "double",
-        "bool",   "size_t",    "uint8_t","uint16_t","uint32_t","uint64_t","int64_t",
-        "true",   "false",     "NULL",   "nullptr", "fn",     "let",      "mut",
-        "pub",    "use",       "mod",    "impl",    "trait",  "match",    "def",
-        "class",  "import",    "from",   "as",      "with",   "try",      "except",
-        "finally","raise",     "yield",  "lambda",  "None",   "True",     "False",
-        "function","var",      "async",  "await",   "export", "interface","type",
-        "package","func",      "go",     "defer",   "chan",   "select",   "SELECT",
-        "FROM",   "WHERE",     "INSERT", "UPDATE",  "DELETE", NULL,
-    };
-    for (int i = 0; k_kw[i]; i++) {
-        if (strlen(k_kw[i]) == len && strncmp(word, k_kw[i], len) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool
-lang_uses_hash_comment(const char* lang)
-{
-    if (!lang || !lang[0]) {
-        return false;
-    }
-    return strcmp(lang, "py") == 0 || strcmp(lang, "python") == 0 ||
-           strcmp(lang, "sh") == 0 || strcmp(lang, "bash") == 0 ||
-           strcmp(lang, "zsh") == 0 || strcmp(lang, "yaml") == 0 ||
-           strcmp(lang, "yml") == 0 || strcmp(lang, "toml") == 0 ||
-           strcmp(lang, "rb") == 0 || strcmp(lang, "ruby") == 0 ||
-           strcmp(lang, "makefile") == 0 || strcmp(lang, "cmake") == 0;
-}
-
-static void
-format_code_line(const char* line, const char* lang, sbuf_t* out, const tui_theme_t* th)
-{
-    sbuf_t clean = {0};
-    tui_sanitize_plain(line ? line : "", line ? strlen(line) : 0, &clean, false);
-    const char* s = clean.data ? clean.data : "";
-    size_t      len = clean.len;
-    size_t      i = 0;
-    bool        is_sql_lua = (lang && (strcmp(lang, "sql") == 0 || strcmp(lang, "lua") == 0));
-    bool        hash_cmt = lang_uses_hash_comment(lang);
-    bool        is_json = (lang && strcmp(lang, "json") == 0);
-
-    while (i < len && (s[i] == ' ' || s[i] == '\t')) {
-        sb_append_n(out, s + i, 1);
-        i++;
-    }
-    if (i < len && s[i] == '#' && !hash_cmt) {
-        size_t start = i++;
-        while (i < len && (isalpha((unsigned char)s[i]) || s[i] == '_')) {
-            i++;
-        }
-        sb_append(out, th->code_number);
-        sb_append_n(out, s + start, i - start);
-        sb_append(out, ANSI_RESET);
-    }
-
-    while (i < len) {
-        char c = s[i];
-        if ((c == '/' && i + 1 < len && s[i + 1] == '/') ||
-            (c == '#' && hash_cmt) ||
-            (is_sql_lua && c == '-' && i + 1 < len && s[i + 1] == '-')) {
-            sb_append(out, th->code_comment);
-            sb_append_n(out, s + i, len - i);
-            sb_append(out, ANSI_RESET);
-            break;
-        }
-        if (c == '"' || c == '\'' || c == '`') {
-            char   q = c;
-            size_t start = i++;
-            while (i < len) {
-                if (s[i] == '\\' && i + 1 < len) {
-                    i += 2;
-                    continue;
-                }
-                if (s[i] == q) {
-                    i++;
-                    break;
-                }
-                i++;
-            }
-            bool key_col = false;
-            if (is_json && q == '"') {
-                size_t k = i;
-                while (k < len && s[k] == ' ') {
-                    k++;
-                }
-                if (k < len && s[k] == ':') {
-                    key_col = true;
-                }
-            }
-            sb_append(out, key_col ? th->code_key : th->code_string);
-            sb_append_n(out, s + start, i - start);
-            sb_append(out, ANSI_RESET);
-            continue;
-        }
-        if (isdigit((unsigned char)c)) {
-            size_t start = i++;
-            if (c == '0' && i < len && (s[i] == 'x' || s[i] == 'X')) {
-                i++;
-                while (i < len && isxdigit((unsigned char)s[i])) {
-                    i++;
-                }
-            } else {
-                while (i < len && (isdigit((unsigned char)s[i]) || s[i] == '.')) {
-                    i++;
-                }
-            }
-            sb_append(out, th->code_number);
-            sb_append_n(out, s + start, i - start);
-            sb_append(out, ANSI_RESET);
-            continue;
-        }
-        if (isalpha((unsigned char)c) || c == '_') {
-            size_t start = i++;
-            while (i < len && (isalnum((unsigned char)s[i]) || s[i] == '_')) {
-                i++;
-            }
-            if (is_code_keyword(s + start, i - start)) {
-                sb_append(out, th->code_keyword);
-                sb_append_n(out, s + start, i - start);
-                sb_append(out, ANSI_RESET);
-            } else {
-                sb_append(out, th->code_plain);
-                sb_append_n(out, s + start, i - start);
-                sb_append(out, ANSI_RESET);
-            }
-            continue;
-        }
-        sb_append(out, th->code_plain);
-        sb_append_n(out, s + i, 1);
-        sb_append(out, ANSI_RESET);
-        i++;
-    }
-    sb_free(&clean);
-}
-
 static void
 tui_md_sanitize_single_line(const char* src, sbuf_t* out)
 {
@@ -676,34 +531,6 @@ tui_render_plan_lines(vlines_t* vl, const char* plan_json, int max_cols, const t
 }
 
 static void
-render_mermaid_source_fallback(vlines_t* vl, const char* src, size_t len, int max_cols,
-                               const tui_theme_t* th)
-{
-    vl_push_wrapped(vl, "  ", th->border_dim, "╭─ mermaid", max_cols);
-    size_t pos = 0;
-    while (pos < len) {
-        const char* nl = memchr(src + pos, '\n', len - pos);
-        size_t      ll = nl ? (size_t)(nl - (src + pos)) : len - pos;
-        char*       line = (char*)malloc(ll + 1);
-        if (!line) {
-            break;
-        }
-        memcpy(line, src + pos, ll);
-        line[ll] = '\0';
-        sbuf_t cstyled = {0};
-        format_code_line(line, "mermaid", &cstyled, th);
-        vl_push_wrapped_styled(vl, "  │ ", th->border_dim, cstyled.data ? cstyled.data : "", max_cols);
-        sb_free(&cstyled);
-        free(line);
-        if (!nl) {
-            break;
-        }
-        pos = (size_t)(nl - src) + 1;
-    }
-    vl_push_wrapped(vl, "  ", th->border_dim, "╰─", max_cols);
-}
-
-static void
 render_mermaid_fence(vlines_t* vl, const char* src, size_t len, bool complete, int max_cols,
                      const tui_theme_t* th)
 {
@@ -725,7 +552,7 @@ render_mermaid_fence(vlines_t* vl, const char* src, size_t len, bool complete, i
         return;
     }
     tui_mermaid_result_free(&r);
-    render_mermaid_source_fallback(vl, src ? src : "", len, max_cols, th);
+    tui_code_render_block(vl, src ? src : "", len, "mermaid", complete, max_cols, th);
 }
 
 void
@@ -817,36 +644,23 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool
                     code_lang[li++] = (char)tolower((unsigned char)*lp++);
                 }
                 code_lang[li] = '\0';
-                if (strcmp(code_lang, "mermaid") == 0) {
-                    in_mermaid = true;
-                    mcode = (sbuf_t){0};
-                } else {
-                    char hdr[96];
-                    snprintf(hdr, sizeof(hdr), "╭─ %.64s", code_lang[0] ? code_lang : "code");
-                    vl_push_wrapped(vl, "  ", th->border_dim, hdr, max_cols);
-                }
+                in_mermaid = strcmp(code_lang, "mermaid") == 0;
+                mcode = (sbuf_t){0};
             } else {
                 in_code = false;
-                code_lang[0] = '\0';
                 if (in_mermaid) {
-                    in_mermaid = false;
                     render_mermaid_fence(vl, mcode.data, mcode.len, true, max_cols, th);
-                    sb_free(&mcode);
-                    mcode = (sbuf_t){0};
                 } else {
-                    vl_push_wrapped(vl, "  ", th->border_dim, "╰─", max_cols);
+                    tui_code_render_block(vl, mcode.data, mcode.len, code_lang, true, max_cols, th);
                 }
+                in_mermaid = false;
+                code_lang[0] = '\0';
+                sb_free(&mcode);
+                mcode = (sbuf_t){0};
             }
         } else if (in_code) {
-            if (in_mermaid) {
-                sb_append_n(&mcode, line, len);
-                sb_append(&mcode, "\n");
-            } else {
-                sbuf_t cstyled = {0};
-                format_code_line(line, code_lang, &cstyled, th);
-                vl_push_wrapped_styled(vl, "  │ ", th->border_dim, cstyled.data ? cstyled.data : "", max_cols);
-                sb_free(&cstyled);
-            }
+            sb_append_n(&mcode, line, len);
+            sb_append(&mcode, "\n");
         } else if (line[0] == '#') {
             vl_push_wrapped(vl, "  ", th->accent_bold, line, max_cols);
         } else if ((strcmp(line, "---") == 0 || strcmp(line, "***") == 0 ||
@@ -907,8 +721,12 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool
         }
         p = nl + 1;
     }
-    if (in_mermaid) {
-        render_mermaid_fence(vl, mcode.data, mcode.len, false, max_cols, th);
+    if (in_code) {
+        if (in_mermaid) {
+            render_mermaid_fence(vl, mcode.data, mcode.len, false, max_cols, th);
+        } else {
+            tui_code_render_block(vl, mcode.data, mcode.len, code_lang, false, max_cols, th);
+        }
         sb_free(&mcode);
         mcode = (sbuf_t){0};
     }
