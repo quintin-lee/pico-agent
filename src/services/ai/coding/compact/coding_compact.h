@@ -118,6 +118,20 @@ int coding_compact_ai_messages(csilk_ai_message_t**            msgs_pptr,
                                const coding_compact_options_t* opts,
                                coding_compact_result_t*        out_res);
 
+/**
+ * @brief Export a session-compatible JSON history array from live AI messages
+ *        after a mid-turn or overflow full compaction.
+ * @return Newly allocated JSON array owned by caller, or NULL if no summary found.
+ */
+csilk_json_t* coding_compact_export_history_from_ai_messages(const csilk_ai_message_t* msgs,
+                                                             size_t                    mc,
+                                                             const char*               trigger_name,
+                                                             const char*               strategy_name,
+                                                             size_t                    messages_compacted,
+                                                             size_t                    tokens_before,
+                                                             size_t                    tokens_after,
+                                                             const char*               focus);
+
 #ifdef __cplusplus
 }
 #endif

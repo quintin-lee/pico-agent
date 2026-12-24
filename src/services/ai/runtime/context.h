@@ -75,6 +75,7 @@ typedef struct {
     int                          context_window;
     int                          auto_compact_pct;
     char                         compact_session_id[64];
+    csilk_json_t*                compacted_history; /**< non-NULL when mid-turn/overflow full compact occurred */
     char                         active_plan_json[4096];
     int                          subagent_depth;
     int                          subagent_max_depth;

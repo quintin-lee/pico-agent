@@ -92,6 +92,14 @@ coding_compact_is_summary_text(const char* s)
     return s && strncmp(s, "[Compacted conversation summary", 31) == 0;
 }
 
+bool
+coding_compact_is_bridge_text(const char* s)
+{
+    return s &&
+           strcmp(s,
+                  "Acknowledged. I have the compacted context and will continue from here.") == 0;
+}
+
 void
 coding_compact_sanitize_snippet(const char* src, size_t max_bytes, char* out, size_t cap)
 {
@@ -200,9 +208,14 @@ coding_compact_model_context_window(const char* model_name)
     if (strcasestr(model_name, "gpt-5") != NULL) {
         return 400000;
     }
+    if (strcasestr(model_name, "kimi-k2") != NULL ||
+        strcasestr(model_name, "grok-4") != NULL) {
+        return 256000;
+    }
     if (strcasestr(model_name, "claude-4") != NULL ||
         strcasestr(model_name, "claude-sonnet-4") != NULL ||
         strcasestr(model_name, "claude-opus-4") != NULL ||
+        strcasestr(model_name, "claude-haiku-4") != NULL ||
         strcasestr(model_name, "claude-3.7") != NULL ||
         strcasestr(model_name, "claude-3-7") != NULL ||
         strcasestr(model_name, "claude-3.5") != NULL ||
@@ -217,13 +230,18 @@ coding_compact_model_context_window(const char* model_name)
         (strncasecmp(base, "o4", 2) == 0 && (base[2] == '\0' || base[2] == '-'))) {
         return 200000;
     }
+    if (strcasestr(model_name, "grok-3") != NULL) {
+        return 131072;
+    }
     if (strcasestr(model_name, "gpt-3.5") != NULL) {
         return 16385;
     }
     if (strcasestr(model_name, "gpt-4o") != NULL ||
         strcasestr(model_name, "gpt-4-turbo") != NULL ||
         strcasestr(model_name, "deepseek") != NULL ||
+        strcasestr(model_name, "qwen3") != NULL ||
         strcasestr(model_name, "qwen") != NULL ||
+        strcasestr(model_name, "glm-5") != NULL ||
         strcasestr(model_name, "glm-4") != NULL ||
         strcasestr(model_name, "kimi") != NULL ||
         strcasestr(model_name, "minimax") != NULL) {
@@ -283,15 +301,28 @@ coding_compact_estimate_text_tokens(const char* text)
         return 0;
     }
     size_t ascii = 0;
-    size_t mb = 0;
+    size_t code_punct = 0;
+    size_t mb_chars = 0;
+    size_t mb_bytes = 0;
     for (const unsigned char* p = (const unsigned char*)text; *p; p++) {
-        if (*p < 0x80) {
+        unsigned char b = *p;
+        if (b < 0x80) {
             ascii++;
+            if (b == '{' || b == '}' || b == '[' || b == ']' || b == '(' || b == ')' ||
+                b == '<' || b == '>' || b == ':' || b == ';' || b == ',' || b == '"' ||
+                b == '\'' || b == '=' || b == '/' || b == '\\') {
+                code_punct++;
+            }
         } else {
-            mb++;
+            mb_bytes++;
+            if ((b & 0xC0) != 0x80) {
+                mb_chars++;
+            }
         }
     }
-    size_t tok = (ascii + 3) / 4 + (mb * 2 + 2) / 3;
+    size_t ascii_tok = (ascii + 3) / 4 + code_punct / 5;
+    size_t mb_tok = mb_chars > 0 ? (mb_chars * 4 + 2) / 3 : (mb_bytes + 1) / 2;
+    size_t tok = ascii_tok + mb_tok;
     return tok > 0 ? tok : 1;
 }
 
@@ -411,215 +442,4 @@ coding_compact_adjust_prompt_tokens(int old_prompt_tokens, size_t est_before, si
     return (adjusted > (size_t)2147483647) ? 2147483647 : (int)adjusted;
 }
 
-/* -------------------------------------------------------------------------- */
-/* Tier 1: Micro-compaction (older tool outputs)                              */
-/* -------------------------------------------------------------------------- */
-
-static char*
-make_micro_compact_stub(const char* content, size_t len)
-{
-    char   preview[220];
-    size_t plen = coding_compact_utf8_safe_prefix_len(content, 180);
-    memcpy(preview, content, plen);
-    preview[plen] = '\0';
-    for (size_t k = 0; k < plen; k++) {
-        if (preview[k] == '\n' || preview[k] == '\r') {
-            preview[k] = ' ';
-        }
-    }
-
-    char   tail_snip[80] = {0};
-    if (len > 480) {
-        size_t toff = coding_compact_utf8_safe_suffix_offset(content, len, 64);
-        size_t tlen = len - toff;
-        if (tlen > 64) {
-            tlen = 64;
-        }
-        memcpy(tail_snip, content + toff, tlen);
-        tail_snip[tlen] = '\0';
-        for (size_t k = 0; k < tlen; k++) {
-            if (tail_snip[k] == '\n' || tail_snip[k] == '\r') {
-                tail_snip[k] = ' ';
-            }
-        }
-    }
-
-    size_t cap = 512;
-    char*  stub = (char*)malloc(cap);
-    if (!stub) {
-        return NULL;
-    }
-    if (tail_snip[0]) {
-        snprintf(stub,
-                 cap,
-                 "[micro-compacted tool output: %zu bytes; head: %s ... tail: %s]",
-                 len,
-                 preview,
-                 tail_snip);
-    } else {
-        snprintf(stub,
-                 cap,
-                 "[micro-compacted tool output: %zu bytes; preview: %s...]",
-                 len,
-                 preview);
-    }
-    return stub;
-}
-
-size_t
-coding_compact_micro_ai_messages(csilk_ai_message_t* msgs,
-                                 size_t              mc,
-                                 size_t              keep_recent_msgs,
-                                 size_t              min_bytes_to_prune,
-                                 size_t*             out_bytes_saved)
-{
-    if (out_bytes_saved) {
-        *out_bytes_saved = 0;
-    }
-    if (!msgs || mc == 0 || mc <= keep_recent_msgs) {
-        return 0;
-    }
-    if (min_bytes_to_prune < 256) {
-        min_bytes_to_prune = 256;
-    }
-    size_t prune_end = mc - keep_recent_msgs;
-    size_t pruned = 0;
-    size_t saved = 0;
-
-    for (size_t i = 0; i < prune_end; i++) {
-        if (!msgs[i].role || strcmp(msgs[i].role, "tool") != 0 || !msgs[i].content) {
-            continue;
-        }
-        if (strncmp(msgs[i].content, "[micro-compacted tool output:", 29) == 0) {
-            continue;
-        }
-        size_t len = strlen(msgs[i].content);
-        if (len <= min_bytes_to_prune) {
-            continue;
-        }
-        char* stub = make_micro_compact_stub(msgs[i].content, len);
-        if (!stub) {
-            continue;
-        }
-        size_t slen = strlen(stub);
-        if (slen >= len) {
-            free(stub);
-            continue;
-        }
-        free((void*)msgs[i].content);
-        msgs[i].content = stub;
-        saved += (len - slen);
-        pruned++;
-    }
-    if (out_bytes_saved) {
-        *out_bytes_saved = saved;
-    }
-    return pruned;
-}
-
-static csilk_json_t*
-clone_json_msg_with_content(const csilk_json_t* src, const char* new_content)
-{
-    csilk_json_t* dst = csilk_json_object();
-    if (!dst) {
-        return NULL;
-    }
-    const char* role = csilk_json_get_string(src, "role");
-    csilk_json_add_string(dst, "role", role ? role : "tool");
-    csilk_json_add_string(dst, "content", new_content ? new_content : "");
-    const char* tcid = csilk_json_get_string(src, "tool_call_id");
-    if (tcid) {
-        csilk_json_add_string(dst, "tool_call_id", tcid);
-    }
-    const char* name = csilk_json_get_string(src, "name");
-    if (name) {
-        csilk_json_add_string(dst, "name", name);
-    }
-    return dst;
-}
-
-size_t
-coding_compact_micro_history(csilk_json_t** history_ptr,
-                             size_t         keep_recent_msgs,
-                             size_t         min_bytes_to_prune,
-                             size_t*        out_bytes_saved)
-{
-    if (out_bytes_saved) {
-        *out_bytes_saved = 0;
-    }
-    if (!history_ptr || !*history_ptr || !csilk_json_is_array(*history_ptr)) {
-        return 0;
-    }
-    csilk_json_t* old = *history_ptr;
-    size_t        n = csilk_json_array_size(old);
-    if (n <= keep_recent_msgs) {
-        return 0;
-    }
-    if (min_bytes_to_prune < 256) {
-        min_bytes_to_prune = 256;
-    }
-    size_t prune_end = n - keep_recent_msgs;
-    size_t pruned = 0;
-    size_t saved = 0;
-
-    /* First check if anything qualifies so we don't clone needlessly */
-    bool any = false;
-    for (size_t i = 0; i < prune_end; i++) {
-        const csilk_json_t* m = csilk_json_array_get(old, i);
-        const char*         role = m ? csilk_json_get_string(m, "role") : NULL;
-        const char*         content = m ? csilk_json_get_string(m, "content") : NULL;
-        if (role && strcmp(role, "tool") == 0 && content &&
-            strncmp(content, "[micro-compacted tool output:", 29) != 0 &&
-            strlen(content) > min_bytes_to_prune) {
-            any = true;
-            break;
-        }
-    }
-    if (!any) {
-        return 0;
-    }
-
-    csilk_json_t* next = csilk_json_array();
-    if (!next) {
-        return 0;
-    }
-    for (size_t i = 0; i < n; i++) {
-        const csilk_json_t* m = csilk_json_array_get(old, i);
-        if (!m) {
-            continue;
-        }
-        if (i < prune_end) {
-            const char* role = csilk_json_get_string(m, "role");
-            const char* content = csilk_json_get_string(m, "content");
-            if (role && strcmp(role, "tool") == 0 && content &&
-                strncmp(content, "[micro-compacted tool output:", 29) != 0) {
-                size_t len = strlen(content);
-                if (len > min_bytes_to_prune) {
-                    char* stub = make_micro_compact_stub(content, len);
-                    if (stub && strlen(stub) < len) {
-                        csilk_json_t* rep = clone_json_msg_with_content(m, stub);
-                        if (rep) {
-                            csilk_json_array_append(next, rep);
-                            saved += (len - strlen(stub));
-                            pruned++;
-                            free(stub);
-                            continue;
-                        }
-                    }
-                    free(stub);
-                }
-            }
-        }
-        csilk_json_t* cp = csilk_json_copy(m);
-        if (cp) {
-            csilk_json_array_append(next, cp);
-        }
-    }
-    csilk_json_free(old);
-    *history_ptr = next;
-    if (out_bytes_saved) {
-        *out_bytes_saved = saved;
-    }
-    return pruned;
-}
 

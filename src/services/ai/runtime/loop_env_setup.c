@@ -521,7 +521,8 @@ loop_env_build_messages(const ai_runtime_context_t* ctx, loop_exec_env_t* env)
                     .auto_mode = eff_auto,
                     .history_msg_count = msg_cnt,
                     .estimated_context_tokens = est_tok,
-                    .context_window = coding_compact_resolve_context_window(ctx->context_window),
+                    .context_window = coding_compact_resolve_context_window_for_model(
+                        ctx->context_window, env->model ? env->model : ctx->model_name),
                     .subagent_depth = ctx->subagent_depth,
                 };
                 coding_subagent_route_t route;

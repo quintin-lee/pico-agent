@@ -503,11 +503,21 @@ run_interactive_with_opts(cli_opts_t* opts)
                                        total_cost,
                                        history);
                 }
-                printf("Compacted %zu message(s) (%s) (~%zu -> ~%zu est. tokens).\n",
-                       cres.messages_compacted,
-                       cres.strategy_name,
-                       cres.tokens_before,
-                       cres.tokens_after);
+                if (cres.tokens_before > cres.tokens_after && cres.tokens_before > 0) {
+                    size_t pct = ((cres.tokens_before - cres.tokens_after) * 100) / cres.tokens_before;
+                    printf("Compacted %zu message(s) (%s) (~%zu -> ~%zu est. tokens, -%zu%%).\n",
+                           cres.messages_compacted,
+                           cres.strategy_name,
+                           cres.tokens_before,
+                           cres.tokens_after,
+                           pct);
+                } else {
+                    printf("Compacted %zu message(s) (%s) (~%zu -> ~%zu est. tokens).\n",
+                           cres.messages_compacted,
+                           cres.strategy_name,
+                           cres.tokens_before,
+                           cres.tokens_after);
+                }
             } else if (cres.blocked_by_hook) {
                 printf("Compaction blocked by PreCompact hook: %s\n", cres.block_reason);
             } else {
@@ -664,7 +674,7 @@ run_interactive_with_opts(cli_opts_t* opts)
             }
             int ac_pct = coding_compact_resolve_threshold_pct(cfg.auto_compact_pct);
             if (ac_pct > 0 && history && csilk_json_array_size(history) > 4) {
-                int    eff_cw = coding_compact_resolve_context_window(cfg.context_window);
+                int    eff_cw = coding_compact_resolve_context_window_for_model(cfg.context_window, cur_model);
                 size_t est_tok = coding_compact_estimate_history_tokens(history);
                 size_t eff_tok = coding_compact_effective_context_tokens(est_tok, last_prompt_tokens);
                 if ((int)((eff_tok * 100) / (size_t)eff_cw) >= ac_pct) {
@@ -686,11 +696,21 @@ run_interactive_with_opts(cli_opts_t* opts)
                     coding_compact_result_t cres;
                     if (coding_compact_history(&history, &copts, &cres) == 0 && cres.compacted) {
                         last_prompt_tokens = 0;
-                        printf("[auto-compact] %zu message(s) compacted (%s) (~%zu -> ~%zu est. tokens).\n",
-                               cres.messages_compacted,
-                               cres.strategy_name,
-                               cres.tokens_before,
-                               cres.tokens_after);
+                        if (cres.tokens_before > cres.tokens_after && cres.tokens_before > 0) {
+                            size_t pct = ((cres.tokens_before - cres.tokens_after) * 100) / cres.tokens_before;
+                            printf("[auto-compact] %zu message(s) compacted (%s) (~%zu -> ~%zu est. tokens, -%zu%%).\n",
+                                   cres.messages_compacted,
+                                   cres.strategy_name,
+                                   cres.tokens_before,
+                                   cres.tokens_after,
+                                   pct);
+                        } else {
+                            printf("[auto-compact] %zu message(s) compacted (%s) (~%zu -> ~%zu est. tokens).\n",
+                                   cres.messages_compacted,
+                                   cres.strategy_name,
+                                   cres.tokens_before,
+                                   cres.tokens_after);
+                        }
                     } else if (cres.blocked_by_hook) {
                         printf("[auto-compact] blocked by PreCompact hook: %s\n", cres.block_reason);
                     }

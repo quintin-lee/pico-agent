@@ -83,6 +83,12 @@ typedef struct {
     ai_trace_t*            trace;
     int                    auto_created_trace;
     int                    http_timeout_ms;
+    bool                   had_full_compact;
+    char                   last_compact_trigger[24];
+    char                   last_compact_strategy[24];
+    size_t                 last_compact_messages;
+    size_t                 last_compact_tokens_before;
+    size_t                 last_compact_tokens_after;
 } loop_exec_env_t;
 
 /* -------------------------------------------------------------------------- */

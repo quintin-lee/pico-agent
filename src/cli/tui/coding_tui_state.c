@@ -147,11 +147,17 @@ tui_add_compact_entry_locked(tui_app_t*  app,
                              size_t      tok_after,
                              const char* summary)
 {
-    char title[128];
+    char   title[128];
+    size_t saved_pct = (tok_before > tok_after && tok_before > 0)
+                           ? (((tok_before - tok_after) * 100) / tok_before)
+                           : 0;
+    if (saved_pct > 100) {
+        saved_pct = 100;
+    }
     if (strategy && strcmp(strategy, "micro") == 0) {
         snprintf(title,
                  sizeof(title),
-                 "Context micro-compacted (%s · %zu tool outputs · ~%zu -> ~%zu tok)",
+                 "Context micro-compacted (%.16s · %zu tool outputs · ~%zu -> ~%zu tok)",
                  (trigger && trigger[0]) ? trigger : "mid_turn",
                  msgs_compacted,
                  tok_before,
@@ -159,12 +165,18 @@ tui_add_compact_entry_locked(tui_app_t*  app,
     } else {
         snprintf(title,
                  sizeof(title),
-                 "Context compacted (%s · %s · %zu msgs · ~%zu -> ~%zu tok)",
+                 "Context compacted (%.16s · %.16s · %zu msgs · ~%zu -> ~%zu tok)",
                  (trigger && trigger[0]) ? trigger : "manual",
                  (strategy && strategy[0]) ? strategy : "heuristic",
                  msgs_compacted,
                  tok_before,
                  tok_after);
+    }
+    if (saved_pct > 0) {
+        size_t tlen = strlen(title);
+        if (tlen > 0 && title[tlen - 1] == ')' && tlen + 12 < sizeof(title)) {
+            snprintf(title + tlen - 1, sizeof(title) - (tlen - 1), ", -%u%%)", (unsigned)saved_pct);
+        }
     }
     tui_add_entry_locked(app, ENTRY_COMPACT, title, summary ? summary : "");
 }

@@ -32,6 +32,10 @@ ai_runtime_context_free(ai_runtime_context_t* ctx)
         csilk_json_free(ctx->metadata);
         ctx->metadata = NULL;
     }
+    if (ctx->compacted_history) {
+        csilk_json_free(ctx->compacted_history);
+        ctx->compacted_history = NULL;
+    }
 }
 
 csilk_json_t*

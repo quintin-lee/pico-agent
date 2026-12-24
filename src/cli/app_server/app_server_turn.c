@@ -288,6 +288,12 @@ turn_worker_thread(void* arg)
         pico_undo_mark_mutation(&srv->undo_stack);
     }
     pico_undo_commit_turn(&srv->undo_stack);
+    if (rctx.compacted_history &&
+        (status.code == AI_RUNTIME_ERR_OK || (job->accumulated && job->accumulated[0]))) {
+        csilk_json_free(srv->history);
+        srv->history = rctx.compacted_history;
+        rctx.compacted_history = NULL;
+    }
     if (job->accumulated && job->accumulated[0]) {
         csilk_json_t* amsg = csilk_json_object();
         csilk_json_add_string(amsg, "role", "assistant");

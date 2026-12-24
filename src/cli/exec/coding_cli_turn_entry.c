@@ -280,6 +280,13 @@ coding_cli_run_single_turn(const char*                  workspace_root,
         pico_undo_commit_turn(undo_stack);
     }
 
+    if (rctx.compacted_history &&
+        (status.code == AI_RUNTIME_ERR_OK || (st.accumulated && st.accumulated[0]))) {
+        csilk_json_free(*history_ptr);
+        *history_ptr = rctx.compacted_history;
+        history = *history_ptr;
+        rctx.compacted_history = NULL;
+    }
     if (st.accumulated && st.accumulated[0]) {
         csilk_json_t* asst_msg = csilk_json_object();
         csilk_json_add_string(asst_msg, "role", "assistant");

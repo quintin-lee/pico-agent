@@ -482,8 +482,9 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
             size_t old_mc = *mc_ptr;
             size_t tok_before = coding_compact_estimate_ai_messages_tokens(*msgs_pptr, old_mc);
             size_t bytes_saved = 0;
+            size_t keep_micro = (overflow_attempts == 1) ? 2 : 0;
             size_t pruned =
-                coding_compact_micro_ai_messages(*msgs_pptr, old_mc, 4, 256, &bytes_saved);
+                coding_compact_micro_ai_messages(*msgs_pptr, old_mc, keep_micro, 512, &bytes_saved);
 
             coding_compact_options_t copts;
             coding_compact_options_init(&copts);
@@ -503,9 +504,33 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
             coding_compact_result_t cres;
             (void)coding_compact_ai_messages(msgs_pptr, mc_ptr, &copts, &cres);
             size_t tok_after = coding_compact_estimate_ai_messages_tokens(*msgs_pptr, *mc_ptr);
+            if (overflow_attempts == 1 && tok_before > 0 &&
+                tok_after > (tok_before * 85) / 100) {
+                size_t extra_saved = 0;
+                size_t extra_pruned =
+                    coding_compact_micro_ai_messages(*msgs_pptr, *mc_ptr, 0, 8192, &extra_saved);
+                if (extra_pruned > 0) {
+                    pruned += extra_pruned;
+                    tok_after = coding_compact_estimate_ai_messages_tokens(*msgs_pptr, *mc_ptr);
+                }
+            }
             if (!cres.compacted && pruned == 0 && *mc_ptr == old_mc && tok_after >= tok_before) {
                 coding_compact_result_free(&cres);
                 break;
+            }
+            if (cres.compacted && env) {
+                env->had_full_compact = true;
+                snprintf(env->last_compact_trigger,
+                         sizeof(env->last_compact_trigger),
+                         "%s",
+                         cres.trigger_name);
+                snprintf(env->last_compact_strategy,
+                         sizeof(env->last_compact_strategy),
+                         "%s",
+                         cres.strategy_name);
+                env->last_compact_messages = cres.messages_compacted;
+                env->last_compact_tokens_before = tok_before;
+                env->last_compact_tokens_after = tok_after;
             }
             if (ctx) {
                 ctx->stats.last_prompt_tokens = 0;

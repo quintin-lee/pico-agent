@@ -342,6 +342,13 @@ tui_turn_worker(void* arg)
         app->sandbox = app->saved_sandbox_before_turn;
         app->restore_sandbox_after_turn = false;
     }
+    if (rctx.compacted_history &&
+        (status.code == AI_RUNTIME_ERR_OK ||
+         (app->active_asst_acc.data && app->active_asst_acc.len > 0))) {
+        csilk_json_free(app->history);
+        app->history = rctx.compacted_history;
+        rctx.compacted_history = NULL;
+    }
     if (app->active_asst_acc.data && app->active_asst_acc.len > 0) {
         csilk_json_t* amsg = csilk_json_object();
         csilk_json_add_string(amsg, "role", "assistant");

@@ -342,7 +342,7 @@ loop_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
     size_t est_tok = coding_compact_estimate_ai_messages_tokens(env->msgs, env->mc);
     size_t eff_tok = coding_compact_effective_context_tokens(est_tok, ctx->stats.last_prompt_tokens);
 
-    size_t byte_th = 120 * 1024;
+    size_t byte_th = (size_t)ctx_win * 3;
     const char* env_th = getenv("PICO_AGENT_COMPACT_BYTES");
     if (env_th && env_th[0]) {
         long v = atol(env_th);
@@ -357,10 +357,10 @@ loop_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
         }
     }
 
-    int soft_pct = (pct_th > 20) ? (pct_th - 15) : 50;
+    int soft_pct = (pct_th > 20) ? (pct_th - 10) : 50;
     if (eff_tok >= (size_t)ctx_win * (size_t)soft_pct / 100 || total_bytes > byte_th) {
         size_t bytes_saved = 0;
-        size_t pruned = coding_compact_micro_ai_messages(env->msgs, env->mc, 6, 1024, &bytes_saved);
+        size_t pruned = coding_compact_micro_ai_messages(env->msgs, env->mc, 6, 2048, &bytes_saved);
         if (pruned > 0) {
             env->active_response_id[0] = '\0';
             env->chained_msg_idx = 0;
@@ -395,6 +395,18 @@ loop_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
         coding_compact_result_t cres;
         if (coding_compact_ai_messages(&env->msgs, &env->mc, &copts, &cres) == 0 && cres.compacted) {
             (*full_compacts_done)++;
+            env->had_full_compact = true;
+            snprintf(env->last_compact_trigger,
+                     sizeof(env->last_compact_trigger),
+                     "%s",
+                     cres.trigger_name);
+            snprintf(env->last_compact_strategy,
+                     sizeof(env->last_compact_strategy),
+                     "%s",
+                     cres.strategy_name);
+            env->last_compact_messages = cres.messages_compacted;
+            env->last_compact_tokens_before = cres.tokens_before;
+            env->last_compact_tokens_after = cres.tokens_after;
             ctx->stats.last_prompt_tokens = 0;
             ctx->stats.last_cached_tokens = 0;
             env->active_response_id[0] = '\0';
@@ -882,6 +894,21 @@ ai_runtime_execute_stream(csilk_db_pool_t*              pool,
         free(bridge.thinking_accumulated);
     }
     csilk_json_free(tc_record);
+    if (env.had_full_compact && env.msgs && env.mc > 0) {
+        csilk_json_t* exported = coding_compact_export_history_from_ai_messages(
+            env.msgs,
+            env.mc,
+            env.last_compact_trigger,
+            env.last_compact_strategy,
+            env.last_compact_messages,
+            env.last_compact_tokens_before,
+            env.last_compact_tokens_after,
+            NULL);
+        if (exported) {
+            csilk_json_free(ctx->compacted_history);
+            ctx->compacted_history = exported;
+        }
+    }
     loop_cleanup_env(&env);
 
     return status;
