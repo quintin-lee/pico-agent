@@ -219,6 +219,9 @@ test_markdown_integration(void)
     vl = (vlines_t){0};
     tui_render_assistant_markdown(&vl, stream, 50, false, th);
     assert(vl.count > 0);
+    assert(vlines_contains(&vl, "flowchart TD"));
+    assert(vlines_contains(&vl, "A[One]"));
+    assert(!vlines_contains(&vl, "╭─ mermaid · flowchart"));
     for (size_t i = 0; i < vl.count; i++) {
         char buf[4096];
         strip_ansi_copy(vl.items[i].text ? vl.items[i].text : "", buf, sizeof(buf));

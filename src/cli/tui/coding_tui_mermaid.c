@@ -5,7 +5,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 uint64_t
 tm_hash64(const void* data, size_t len)
@@ -17,16 +16,6 @@ tm_hash64(const void* data, size_t len)
         h *= 1099511628211ULL;
     }
     return h;
-}
-
-static int64_t
-tm_now_ms(void)
-{
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
-        return 0;
-    }
-    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
 typedef enum {
@@ -184,7 +173,7 @@ tui_mermaid_render(const char* src, size_t len, int max_cols, const tui_theme_t*
         return false;
     }
     memset(out, 0, sizeof(*out));
-    if (!src || len == 0 || len > TM_MAX_SRC_BYTES) {
+    if (!src || len == 0 || len > TM_MAX_SRC_BYTES || !complete) {
         return false;
     }
     if (max_cols < 16) {
@@ -209,16 +198,6 @@ tui_mermaid_render(const char* src, size_t len, int max_cols, const tui_theme_t*
     if (tm_cache_lookup(&key, out)) {
         return true;
     }
-
-    static bool    s_attempted;
-    static int64_t s_last_attempt;
-    int64_t now = tm_now_ms();
-    if (!complete && s_attempted && now - s_last_attempt >= 0 &&
-        now - s_last_attempt < TM_STREAM_THROTTLE_MS) {
-        return false;
-    }
-    s_attempted = true;
-    s_last_attempt = now;
 
     char* buf = (char*)malloc(len + 1);
     if (!buf) {

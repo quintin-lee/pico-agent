@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { copyText } from '../platform';
 import {
   renderMermaid,
@@ -6,8 +6,6 @@ import {
   subscribeTheme,
   type MermaidTheme,
 } from './mermaidRuntime';
-
-const STREAM_THROTTLE_MS = 300;
 
 interface MermaidBlockProps {
   code: string;
@@ -35,37 +33,28 @@ export function MermaidBlock({ code, complete }: MermaidBlockProps) {
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const theme = useMermaidTheme();
-  const lastAttemptRef = useRef(0);
 
   useEffect(() => {
+    if (!complete) {
+      return;
+    }
     let cancelled = false;
     const controller = new AbortController();
-    const elapsed = Date.now() - lastAttemptRef.current;
-    const delay = complete ? 0 : Math.max(0, STREAM_THROTTLE_MS - elapsed);
-    const timer = window.setTimeout(() => {
-      lastAttemptRef.current = Date.now();
-      void renderMermaid(code, theme, controller.signal).then(
-        (nextSvg) => {
-          if (cancelled) return;
-          setSvg(nextSvg);
-          setError(null);
-        },
-        (err: unknown) => {
-          if (cancelled) return;
-          if (complete) {
-            setSvg(null);
-            setError(formatError(err));
-          } else {
-            // Keep the last successful SVG (if any) and stay quiet while streaming.
-            setError(null);
-          }
-        },
-      );
-    }, delay);
+    void renderMermaid(code, theme, controller.signal).then(
+      (nextSvg) => {
+        if (cancelled) return;
+        setSvg(nextSvg);
+        setError(null);
+      },
+      (err: unknown) => {
+        if (cancelled) return;
+        setSvg(null);
+        setError(formatError(err));
+      },
+    );
     return () => {
       cancelled = true;
       controller.abort();
-      window.clearTimeout(timer);
     };
   }, [code, complete, theme]);
 
@@ -77,14 +66,14 @@ export function MermaidBlock({ code, complete }: MermaidBlockProps) {
     }
   }
 
-  const showDiagram = Boolean(svg) && !showSource;
+  const showDiagram = complete && Boolean(svg) && !showSource;
 
   return (
     <div className="md-mermaid">
       <div className="md-code-head">
         <span>mermaid</span>
         <div className="md-mermaid-actions">
-          {svg && (
+          {complete && svg && (
             <button
               type="button"
               className="md-copy-btn"
@@ -107,9 +96,9 @@ export function MermaidBlock({ code, complete }: MermaidBlockProps) {
         />
       ) : (
         <div className="md-mermaid-source">
-          {!svg && complete && error && <div className="md-mermaid-error">{error}</div>}
-          {!svg && !complete && (
-            <div className="md-mermaid-status">Rendering Mermaid preview…</div>
+          {complete && !svg && error && <div className="md-mermaid-error">{error}</div>}
+          {!complete && (
+            <div className="md-mermaid-status">Mermaid diagram renders when complete.</div>
           )}
           <pre>
             <code>{code}</code>

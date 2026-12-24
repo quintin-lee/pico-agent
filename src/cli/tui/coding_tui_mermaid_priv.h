@@ -13,7 +13,6 @@
 #define TM_MAX_NODES      64u
 #define TM_MAX_EDGES      128u
 #define TM_MAX_GROUPS     16u
-#define TM_STREAM_THROTTLE_MS 120
 
 /* ── Result helpers (coding_tui_mermaid_canvas.c) ─────────────────────── */
 
