@@ -5,7 +5,7 @@
  * Implements uniform writing of X-Frame-Options, X-Content-Type-Options and Referrer-Policy in response headers.
  */
 
-#include "middlewares/security_headers_middleware.h"
+#include "interfaces/http/middlewares/security_headers_middleware.h"
 #include "csilk/core/ctx/response.h"
 
 /**

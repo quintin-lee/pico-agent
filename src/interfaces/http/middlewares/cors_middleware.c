@@ -5,7 +5,7 @@
  * Implements CORS header configuration, request Origin parsing and OPTIONS preflight response logic.
  */
 
-#include "middlewares/cors_middleware.h"
+#include "interfaces/http/middlewares/cors_middleware.h"
 #include "infrastructure/config/secret.h"
 #include <string.h>
 #include <stdlib.h>

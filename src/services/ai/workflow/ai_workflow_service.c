@@ -1,4 +1,4 @@
-#include "services/ai_workflow_service.h"
+#include "services/ai/workflow/ai_workflow_service.h"
 #include "services/ai/workflow/engine.h"
 #include "services/ai/workflow/executor.h"
 #include "infrastructure/repositories/ai_session_repo_impl.h"

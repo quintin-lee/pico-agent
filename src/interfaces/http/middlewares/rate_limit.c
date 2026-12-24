@@ -10,7 +10,7 @@
  *    least-recently-active low-risk bucket, protecting active high-risk rate-limit state from eviction.
  */
 
-#include "middlewares/rate_limit.h"
+#include "interfaces/http/middlewares/rate_limit.h"
 #include "common/response.h"
 #include "common/ctx.h"
 #include "common/jwt.h"

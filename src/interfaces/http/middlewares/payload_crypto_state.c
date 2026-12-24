@@ -3,9 +3,9 @@
  * @brief AES-256-GCM primitives, Nonce replay cache and decryption-failure IP penalty bucket implementation
  */
 
-#include "middlewares/payload_crypto_state.h"
+#include "interfaces/http/middlewares/payload_crypto_state.h"
 #include "infrastructure/config/secret.h"
-#include "middlewares/payload_crypto_middleware.h"
+#include "interfaces/http/middlewares/payload_crypto_middleware.h"
 #include <limits.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>

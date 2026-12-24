@@ -1,7 +1,7 @@
 #include "interfaces/http/controllers/auth_controller.h"
 #include "application/auth/usecases.h"
 #include "infrastructure/config/key_manager.h"
-#include "middlewares/jwt_middleware.h"
+#include "interfaces/http/middlewares/jwt_middleware.h"
 #include "common/response.h"
 #include "common/ctx.h"
 #include "common/db.h"

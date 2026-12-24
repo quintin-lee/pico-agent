@@ -6,7 +6,7 @@
  * and token revocation checks based on the database token_version field.
  */
 
-#include "middlewares/jwt_middleware.h"
+#include "interfaces/http/middlewares/jwt_middleware.h"
 #include "common/db.h"
 #include "common/jwt.h"
 #include "common/token_version_cache.h"

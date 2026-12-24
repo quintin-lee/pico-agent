@@ -4,7 +4,7 @@
 #include "infrastructure/repositories/ai_session_repo_impl.h"
 #include "infrastructure/repositories/ai_trace_repo_impl.h"
 #include "infrastructure/repositories/ai_repo_impl.h"
-#include "services/ai_workflow_service.h"
+#include "services/ai/workflow/ai_workflow_service.h"
 #include "common/db.h"
 #include "csilk/csilk.h"
 #include <stdio.h>

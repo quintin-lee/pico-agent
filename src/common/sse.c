@@ -2,7 +2,7 @@
 #include "common/sse_async.h"
 #include "common/request_body.h"
 #include "csilk/core/primitives/codec.h"
-#include "middlewares/payload_crypto_middleware.h"
+#include "interfaces/http/middlewares/payload_crypto_middleware.h"
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <stdio.h>

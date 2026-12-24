@@ -3,12 +3,12 @@
  * @brief Global API hybrid encryption middleware implementation (RSA-OAEP-SHA256 + AES-256-GCM)
  */
 
-#include "middlewares/payload_crypto_middleware.h"
+#include "interfaces/http/middlewares/payload_crypto_middleware.h"
 #include "common/request_body.h"
 #include "common/response.h"
 #include "infrastructure/config/key_manager.h"
 #include "csilk/core/primitives/codec.h"
-#include "middlewares/payload_crypto_state.h"
+#include "interfaces/http/middlewares/payload_crypto_state.h"
 #include <ctype.h>
 #include <errno.h>
 #include <openssl/crypto.h>
