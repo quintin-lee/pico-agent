@@ -45,6 +45,16 @@ Single-binary C23 backend (`serve` / `cli` / `exec` / `app-server` / `runner` / 
 
 `tests/e2e/verify_*.sh` compiles and runs unit tests by linking directly against `build/CMakeFiles/pico-agent.dir/src/*.o`, so **build before running tests**.
 
+- **Quiet vibe-coding wrapper (preferred to save tokens)**:
+  - Build: `./scripts/vibe.sh build` (add `--strict` to fail on warnings, `--reconfigure` to force CMake reconfigure)
+  - Unit tests: `./scripts/vibe.sh unit <name...>` (e.g. `compact fast_tools`, `--no-build` to skip rebuild)
+  - Verify suites: `./scripts/vibe.sh test <targets|smoke|main|all...>` (`--fail-fast`, `--list`)
+  - Memory safety: `./scripts/vibe.sh sanitize <targets|smoke|main...>` (ASan/LSan/UBSan + auto-restore default build)
+  - Frontend / Desktop: `./scripts/vibe.sh web` | `./scripts/vibe.sh desktop` (`--test` for `cargo test`)
+  - File-size guard: `./scripts/vibe.sh guard` (`--all` to scan full repo, `--strict` to fail on soft warnings)
+  - Change-aware auto plan: `./scripts/vibe.sh auto` (`--dry-run`, `--base <ref>`, `--with-san`)
+  - Arbitrary command: `./scripts/vibe.sh run --label <name> -- <cmd...>`
+  - Logs are written to `/tmp/pico-vibe-logs/` (auto-pruned); pass `-v`/`--verbose` for full output.
 - **Backend build**: `./scripts/build.sh`
 - **Memory safety checks (when changing memory/concurrency/parsing core)**:
   - `PICO_SANITIZE=ON ./scripts/build.sh`
