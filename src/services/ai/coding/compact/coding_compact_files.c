@@ -72,12 +72,27 @@ coding_compact_export_history_from_ai_messages(const csilk_ai_message_t* msgs,
     csilk_json_array_append(out, sum_msg);
 
     const char* last_role = "user";
+    bool        skip_next_ckpt_asst = false;
     for (size_t i = sum_idx + 1; i < mc; i++) {
         const csilk_ai_message_t* m = &msgs[i];
         if (!m->role || !m->content || !m->content[0]) {
             continue;
         }
         if (strcmp(m->role, "user") != 0 && strcmp(m->role, "assistant") != 0) {
+            continue;
+        }
+        if (strcmp(m->role, "user") == 0 &&
+            strncmp(m->content, "[System checkpoint]", 19) == 0) {
+            skip_next_ckpt_asst = true;
+            continue;
+        }
+        if (skip_next_ckpt_asst && strcmp(m->role, "assistant") == 0 && m->tool_call_count == 0) {
+            skip_next_ckpt_asst = false;
+            continue;
+        }
+        skip_next_ckpt_asst = false;
+        if (strcmp(m->role, "user") == 0 &&
+            strncmp(m->content, "[System continuation]", 21) == 0) {
             continue;
         }
         if (strcmp(m->role, "assistant") == 0 && m->tool_call_count > 0) {

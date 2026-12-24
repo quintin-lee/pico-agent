@@ -218,6 +218,30 @@ void loop_dispatch_mixed_tools(csilk_db_pool_t*              pool,
 /* -------------------------------------------------------------------------- */
 
 int loop_effective_max_tokens(bool is_openai_driver, int requested_max_tokens);
+bool loop_append_user_notice(csilk_ai_message_t** msgs_ptr, size_t* mc_ptr, const char* text);
+
+typedef enum {
+    LOOP_TOOL_FREE_VISIBLE = 0,
+    LOOP_TOOL_FREE_HIDDEN,
+} loop_tool_free_mode_t;
+
+typedef struct {
+    char* text;          /* owned strdup'd final text; NULL if empty/failed */
+    bool  got_tool_call; /* model returned tool calls */
+    int   rc;            /* loop_chat_with_retry rc of the last attempt */
+    char  err_msg[256];  /* last error message when rc != 0 */
+} loop_tool_free_out_t;
+
+bool loop_tool_free_call(loop_exec_env_t*              env,
+                         ai_runtime_context_t*         ctx,
+                         loop_tool_free_mode_t         mode,
+                         const char*                   notice,
+                         csilk_ai_message_t**          msgs_pptr,
+                         size_t*                       mc_ptr,
+                         loop_stream_bridge_t*         bridge,
+                         const ai_runtime_callbacks_t* cbs,
+                         void*                         user_data,
+                         loop_tool_free_out_t*         out);
 
 bool loop_execute_budget_wrap(csilk_db_pool_t*              pool,
                               ai_runtime_context_t*         ctx,

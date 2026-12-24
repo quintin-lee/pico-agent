@@ -215,6 +215,25 @@ exec_extra_compact(const char* trigger,
     }
 }
 
+static void
+exec_extra_segment(int                       segment_completed,
+                   int                       max_segments,
+                   int                       segment_iterations,
+                   int                       total_iterations,
+                   const ai_runtime_stats_t* stats,
+                   void*                     udata)
+{
+    exec_extra_ctx_t* e = (exec_extra_ctx_t*)udata;
+    if (e->extra && e->extra->on_segment) {
+        e->extra->on_segment(segment_completed,
+                             max_segments,
+                             segment_iterations,
+                             total_iterations,
+                             stats,
+                             e->extra_udata);
+    }
+}
+
 ai_runtime_result_t
 ai_runtime_execute_with_callbacks(csilk_db_pool_t*              pool,
                                   ai_runtime_context_t*         ctx,
@@ -248,6 +267,7 @@ ai_runtime_execute_with_callbacks(csilk_db_pool_t*              pool,
                                      : NULL,
         .on_steer_poll = (extra_cbs && extra_cbs->on_steer_poll) ? exec_extra_steer_poll : NULL,
         .on_compact = (extra_cbs && extra_cbs->on_compact) ? exec_extra_compact : NULL,
+        .on_segment = (extra_cbs && extra_cbs->on_segment) ? exec_extra_segment : NULL,
     };
 
     ai_trace_t* pre_created = NULL;

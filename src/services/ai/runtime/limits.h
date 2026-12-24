@@ -9,6 +9,7 @@ extern "C" {
 
 typedef struct {
     int     max_iterations; /**< maximum loop turns (default 10) */
+    int     max_segments;   /**< maximum segments per turn when auto-continue enabled (default 1) */
     int64_t timeout_ms;     /**< maximum execution time in milliseconds (0 means unlimited) */
     int     token_budget;   /**< maximum cumulative token budget (0 means unlimited) */
     int     tool_budget;    /**< maximum cumulative tool executions (0 means unlimited) */
@@ -25,15 +26,35 @@ typedef struct {
     int     reasoning_tokens;   /**< cumulative reasoning tokens */
     int     total_tokens;       /**< cumulative total tokens */
     int     tool_calls_count;   /**< cumulative tool call count */
+    int     segments_used;      /**< number of segments executed in this turn */
     int     estimated_fallback_calls; /**< number of calls where usage was missing and estimation fallback was used */
     double  total_cost;         /**< cumulative estimated cost (USD) */
     int64_t elapsed_ms;         /**< cumulative elapsed time (ms) */
     /** finish reason: "stop" normal reply / "budget" converged after budget exhaustion / "cancelled" client interrupt */
     char    finish_reason[24];
+    char    budget_reason[24];     /**< "", "max_turns", "max_segments", "timeout", "token_budget", "cost_budget", "tool_budget" */
     char    last_response_id[128]; /**< most recent Responses API response.id */
 } ai_runtime_stats_t;
 
+typedef enum {
+    AI_RUNTIME_LIMIT_STOP_NONE = 0,
+    AI_RUNTIME_LIMIT_STOP_CANCELLED,
+    AI_RUNTIME_LIMIT_STOP_MAX_ITERATIONS,
+    AI_RUNTIME_LIMIT_STOP_TIMEOUT,
+    AI_RUNTIME_LIMIT_STOP_TOKEN_BUDGET,
+    AI_RUNTIME_LIMIT_STOP_COST_BUDGET,
+    AI_RUNTIME_LIMIT_STOP_TOOL_BUDGET,
+} ai_runtime_limit_stop_t;
+
 ai_runtime_limits_t ai_runtime_limits_default(void);
+
+bool ai_runtime_limits_check_pre_turn_ex(const ai_runtime_limits_t* limits,
+                                         const ai_runtime_stats_t*  stats,
+                                         int                        local_iterations,
+                                         const volatile bool*       cancel_token,
+                                         int64_t                    current_elapsed_ms,
+                                         ai_runtime_status_t*       out_status,
+                                         ai_runtime_limit_stop_t*   out_stop);
 
 bool ai_runtime_limits_check_pre_turn(const ai_runtime_limits_t* limits,
                                       const ai_runtime_stats_t*  stats,

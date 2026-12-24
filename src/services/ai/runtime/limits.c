@@ -6,6 +6,7 @@ ai_runtime_limits_default(void)
 {
     return (ai_runtime_limits_t){
         .max_iterations = 10,
+        .max_segments = 1,
         .timeout_ms = 0,
         .token_budget = 32768,
         .tool_budget = 15,
@@ -14,13 +15,21 @@ ai_runtime_limits_default(void)
 }
 
 bool
-ai_runtime_limits_check_pre_turn(const ai_runtime_limits_t* limits,
-                                 const ai_runtime_stats_t*  stats,
-                                 const volatile bool*       cancel_token,
-                                 int64_t                    current_elapsed_ms,
-                                 ai_runtime_status_t*       out_status)
+ai_runtime_limits_check_pre_turn_ex(const ai_runtime_limits_t* limits,
+                                    const ai_runtime_stats_t*  stats,
+                                    int                        local_iterations,
+                                    const volatile bool*       cancel_token,
+                                    int64_t                    current_elapsed_ms,
+                                    ai_runtime_status_t*       out_status,
+                                    ai_runtime_limit_stop_t*   out_stop)
 {
+    if (out_stop) {
+        *out_stop = AI_RUNTIME_LIMIT_STOP_NONE;
+    }
     if (cancel_token && *cancel_token) {
+        if (out_stop) {
+            *out_stop = AI_RUNTIME_LIMIT_STOP_CANCELLED;
+        }
         ai_runtime_status_set(out_status,
                               AI_RUNTIME_ERR_CANCELLED,
                               "Execution cancelled by client",
@@ -32,7 +41,10 @@ ai_runtime_limits_check_pre_turn(const ai_runtime_limits_t* limits,
         return true;
     }
 
-    if (limits->max_iterations > 0 && stats->iterations_done >= limits->max_iterations) {
+    if (limits->max_iterations > 0 && local_iterations >= limits->max_iterations) {
+        if (out_stop) {
+            *out_stop = AI_RUNTIME_LIMIT_STOP_MAX_ITERATIONS;
+        }
         char detail[128];
         snprintf(
             detail, sizeof(detail), "Reached max_iterations limit (%d)", limits->max_iterations);
@@ -42,6 +54,9 @@ ai_runtime_limits_check_pre_turn(const ai_runtime_limits_t* limits,
     }
 
     if (limits->timeout_ms > 0 && current_elapsed_ms >= limits->timeout_ms) {
+        if (out_stop) {
+            *out_stop = AI_RUNTIME_LIMIT_STOP_TIMEOUT;
+        }
         char detail[128];
         snprintf(detail,
                  sizeof(detail),
@@ -53,6 +68,9 @@ ai_runtime_limits_check_pre_turn(const ai_runtime_limits_t* limits,
     }
 
     if (limits->token_budget > 0 && stats->total_tokens >= limits->token_budget) {
+        if (out_stop) {
+            *out_stop = AI_RUNTIME_LIMIT_STOP_TOKEN_BUDGET;
+        }
         char detail[128];
         snprintf(detail,
                  sizeof(detail),
@@ -65,6 +83,9 @@ ai_runtime_limits_check_pre_turn(const ai_runtime_limits_t* limits,
     }
 
     if (limits->cost_budget > 0.0 && stats->total_cost >= limits->cost_budget) {
+        if (out_stop) {
+            *out_stop = AI_RUNTIME_LIMIT_STOP_COST_BUDGET;
+        }
         char detail[128];
         snprintf(detail,
                  sizeof(detail),
@@ -80,6 +101,23 @@ ai_runtime_limits_check_pre_turn(const ai_runtime_limits_t* limits,
         ai_runtime_status_set(out_status, AI_RUNTIME_ERR_OK, "OK", NULL);
     }
     return true;
+}
+
+bool
+ai_runtime_limits_check_pre_turn(const ai_runtime_limits_t* limits,
+                                 const ai_runtime_stats_t*  stats,
+                                 const volatile bool*       cancel_token,
+                                 int64_t                    current_elapsed_ms,
+                                 ai_runtime_status_t*       out_status)
+{
+    return ai_runtime_limits_check_pre_turn_ex(
+        limits,
+        stats,
+        stats ? stats->iterations_done : 0,
+        cancel_token,
+        current_elapsed_ms,
+        out_status,
+        NULL);
 }
 
 bool

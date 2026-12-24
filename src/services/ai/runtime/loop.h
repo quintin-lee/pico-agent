@@ -50,6 +50,13 @@ typedef struct {
                        size_t      tokens_after,
                        const char* summary,
                        void*       udata);
+    /** Auto-continuation segment boundary callback (may be NULL) */
+    void (*on_segment)(int                       segment_completed,
+                       int                       max_segments,
+                       int                       segment_iterations,
+                       int                       total_iterations,
+                       const ai_runtime_stats_t* stats,
+                       void*                     udata);
 } ai_runtime_callbacks_t;
 
 typedef struct {

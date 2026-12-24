@@ -46,6 +46,8 @@ typedef void (*ai_coding_plan_cb)(const char* call_id, const char* plan_json, vo
 #define AI_APPROVAL_KEY_LEN 128
 #define AI_CODING_DEFAULT_MAX_TURNS 200
 #define AI_CODING_MAX_TURNS_LIMIT 1000
+#define AI_CODING_DEFAULT_MAX_SEGMENTS 10
+#define AI_CODING_MAX_SEGMENTS_LIMIT 100
 
 typedef enum {
     AI_EXEC_RULE_NONE = 0,

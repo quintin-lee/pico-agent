@@ -54,6 +54,8 @@ typedef struct {
     /* 6. Limits, statistics and cancellation */
     ai_runtime_limits_t limits;
     ai_runtime_stats_t  stats;
+    bool                auto_continue;
+    bool                limits_explicit;
     volatile bool*      cancel_token;
 
     /* 7. Extended metadata and tracing */

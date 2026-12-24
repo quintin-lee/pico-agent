@@ -1,0 +1,287 @@
+/**
+ * @file loop_segment_helpers.c
+ * @brief Per-segment helper routines: mid-turn compaction, notices, error/blocker nudges.
+ */
+#include "services/ai/runtime/loop_segment_internal.h"
+#include "services/ai/coding/compact/coding_compact.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int
+loop_effective_max_tokens(bool is_openai_driver, int requested_max_tokens)
+{
+    (void)is_openai_driver;
+    return requested_max_tokens > 0 ? requested_max_tokens : 0;
+}
+
+int64_t
+loop_segment_elapsed_ms(const struct timespec* start_ts)
+{
+    if (!start_ts) {
+        return 0;
+    }
+    struct timespec now_ts;
+    clock_gettime(CLOCK_MONOTONIC, &now_ts);
+    return (now_ts.tv_sec - start_ts->tv_sec) * 1000 +
+           (now_ts.tv_nsec - start_ts->tv_nsec) / 1000000;
+}
+
+static bool
+loop_tool_result_is_env_blocker(const char* content)
+{
+    if (!content || !content[0]) {
+        return false;
+    }
+    return strstr(content, "NewConnectionError") != NULL ||
+           strstr(content, "NameResolutionError") != NULL ||
+           strstr(content, "Temporary failure in name resolution") != NULL ||
+           strstr(content, "Could not resolve host") != NULL ||
+           strstr(content, "Network is unreachable") != NULL ||
+           strstr(content, "not writable by the current user") != NULL ||
+           strstr(content, "externally-managed-environment") != NULL ||
+           strstr(content, "No module named pip") != NULL ||
+           strstr(content, "cannot perform this operation unless you are root") != NULL ||
+           strstr(content, "Read-only file system") != NULL;
+}
+
+static bool
+loop_tool_result_is_error(const char* content)
+{
+    if (!content || !content[0]) {
+        return false;
+    }
+    if (strstr(content, "\"error\"") != NULL) {
+        return true;
+    }
+    const char* ec = strstr(content, "\"exit_code\":");
+    if (ec) {
+        ec += strlen("\"exit_code\":");
+        while (*ec == ' ' || *ec == '\t') {
+            ec++;
+        }
+        if (*ec != '0' || isdigit((unsigned char)ec[1])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static uint64_t
+loop_turn_calls_signature(const csilk_ai_tool_call_t* calls, size_t n_calls)
+{
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < n_calls; i++) {
+        const char* p = calls[i].name ? calls[i].name : "";
+        while (*p) {
+            h ^= (unsigned char)*p++;
+            h *= 1099511628211ULL;
+        }
+        h ^= 0x1e;
+        h *= 1099511628211ULL;
+        p = calls[i].arguments ? calls[i].arguments : "";
+        while (*p) {
+            h ^= (unsigned char)*p++;
+            h *= 1099511628211ULL;
+        }
+        h ^= 0x1f;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+bool
+loop_append_user_notice(csilk_ai_message_t** msgs_ptr, size_t* mc_ptr, const char* text)
+{
+    if (!msgs_ptr || !mc_ptr || !text || !text[0]) {
+        return false;
+    }
+    csilk_ai_message_t* grown =
+        (csilk_ai_message_t*)realloc(*msgs_ptr, sizeof(csilk_ai_message_t) * (*mc_ptr + 1));
+    if (!grown) {
+        return false;
+    }
+    char* copy = strdup(text);
+    if (!copy) {
+        *msgs_ptr = grown;
+        return false;
+    }
+    *msgs_ptr = grown;
+    (*msgs_ptr)[(*mc_ptr)++] = (csilk_ai_message_t){
+        .role = "user",
+        .content = copy,
+        .tool_call_id = NULL,
+        .tool_calls = NULL,
+        .tool_call_count = 0,
+    };
+    return true;
+}
+
+void
+loop_segment_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
+                                    loop_exec_env_t*              env,
+                                    int*                          full_compacts_done,
+                                    const ai_runtime_callbacks_t* cbs,
+                                    void*                         user_data)
+{
+    if (!ctx || !env || !env->msgs || env->mc == 0 || !ctx->enable_coding_tools) {
+        return;
+    }
+    int pct_th = coding_compact_resolve_threshold_pct(ctx->auto_compact_pct);
+    if (pct_th < 0) {
+        return;
+    }
+    int    ctx_win = coding_compact_resolve_context_window_for_model(
+        ctx->context_window, env->model ? env->model : ctx->model_name);
+    size_t est_tok = coding_compact_estimate_ai_messages_tokens(env->msgs, env->mc);
+    size_t eff_tok = coding_compact_effective_context_tokens(est_tok, ctx->stats.last_prompt_tokens);
+
+    size_t      byte_th = (size_t)ctx_win * 3;
+    const char* env_th = getenv("PICO_AGENT_COMPACT_BYTES");
+    if (env_th && env_th[0]) {
+        long v = atol(env_th);
+        if (v >= 8192) {
+            byte_th = (size_t)v;
+        }
+    }
+    size_t total_bytes = 0;
+    for (size_t i = 0; i < env->mc; i++) {
+        if (env->msgs[i].content) {
+            total_bytes += strlen(env->msgs[i].content);
+        }
+    }
+
+    int soft_pct = (pct_th > 20) ? (pct_th - 10) : 50;
+    if (eff_tok >= (size_t)ctx_win * (size_t)soft_pct / 100 || total_bytes > byte_th) {
+        size_t bytes_saved = 0;
+        size_t pruned = coding_compact_micro_ai_messages(env->msgs, env->mc, 6, 2048, &bytes_saved);
+        if (pruned > 0) {
+            env->active_response_id[0] = '\0';
+            env->chained_msg_idx = 0;
+            size_t new_est = coding_compact_estimate_ai_messages_tokens(env->msgs, env->mc);
+            ctx->stats.last_prompt_tokens =
+                coding_compact_adjust_prompt_tokens(ctx->stats.last_prompt_tokens, est_tok, new_est);
+            if (cbs && cbs->on_compact) {
+                cbs->on_compact("mid_turn", "micro", pruned, est_tok, new_est, NULL, user_data);
+            }
+            est_tok = new_est;
+            eff_tok = coding_compact_effective_context_tokens(est_tok, ctx->stats.last_prompt_tokens);
+        }
+    }
+
+    if (eff_tok >= (size_t)ctx_win * (size_t)pct_th / 100 &&
+        full_compacts_done && *full_compacts_done < 3) {
+        coding_compact_options_t copts;
+        coding_compact_options_init(&copts);
+        copts.trigger = CODING_COMPACT_TRIGGER_MID_TURN;
+        copts.provider = (env->prov && env->prov->id[0]) ? env->prov->id : ctx->provider_id;
+        copts.model = env->model ? env->model : ctx->model_name;
+        copts.workspace_root = ctx->workspace_root;
+        copts.session_id = ctx->compact_session_id;
+        copts.active_plan_json = ctx->active_plan_json;
+        copts.context_window = ctx_win;
+        copts.auto_compact_pct = pct_th;
+        copts.keep_min_messages = 4;
+        copts.allow_llm = true;
+        copts.run_hooks = true;
+        copts.cancel_token = ctx->cancel_token;
+
+        coding_compact_result_t cres;
+        if (coding_compact_ai_messages(&env->msgs, &env->mc, &copts, &cres) == 0 && cres.compacted) {
+            (*full_compacts_done)++;
+            env->had_full_compact = true;
+            snprintf(env->last_compact_trigger, sizeof(env->last_compact_trigger), "%s", cres.trigger_name);
+            snprintf(env->last_compact_strategy, sizeof(env->last_compact_strategy), "%s", cres.strategy_name);
+            env->last_compact_messages = cres.messages_compacted;
+            env->last_compact_tokens_before = cres.tokens_before;
+            env->last_compact_tokens_after = cres.tokens_after;
+            ctx->stats.last_prompt_tokens = 0;
+            ctx->stats.last_cached_tokens = 0;
+            env->active_response_id[0] = '\0';
+            env->chained_msg_idx = 0;
+            if (cbs && cbs->on_compact) {
+                cbs->on_compact(cres.trigger_name,
+                                cres.strategy_name,
+                                cres.messages_compacted,
+                                cres.tokens_before,
+                                cres.tokens_after,
+                                cres.summary,
+                                user_data);
+            }
+        }
+        coding_compact_result_free(&cres);
+    }
+}
+
+void
+loop_segment_handle_post_tool_nudges(ai_runtime_context_t* ctx,
+                                     loop_exec_env_t*      env,
+                                     loop_segment_state_t* seg,
+                                     size_t                asst_idx,
+                                     size_t                n_calls,
+                                     size_t                mc_before)
+{
+    size_t appended = (env->mc > mc_before) ? (env->mc - mc_before) : 0;
+    if (appended == 0 || loop_is_cancelled(ctx->cancel_token)) {
+        return;
+    }
+    size_t err_cnt = 0;
+    bool   saw_patch_ok = false;
+    bool   saw_env_blocker = false;
+    for (size_t k = mc_before; k < env->mc; k++) {
+        if (loop_tool_result_is_error(env->msgs[k].content)) {
+            err_cnt++;
+        }
+        if (loop_tool_result_is_env_blocker(env->msgs[k].content)) {
+            saw_env_blocker = true;
+        }
+    }
+    for (size_t ci = 0; ci < n_calls; ci++) {
+        if (env->msgs[asst_idx].tool_calls[ci].name &&
+            strcmp(env->msgs[asst_idx].tool_calls[ci].name, "apply_patch") == 0 &&
+            err_cnt == 0) {
+            saw_patch_ok = true;
+        }
+    }
+    if (saw_patch_ok) {
+        seg->env_blocker_hits = 0;
+    } else if (saw_env_blocker) {
+        seg->env_blocker_hits++;
+    }
+    if (seg->env_blocker_hits >= 3 && seg->env_nudges < 2) {
+        seg->env_nudges++;
+        seg->env_blocker_hits = 0;
+        (void)loop_append_user_notice(
+            &env->msgs,
+            &env->mc,
+            "[Runtime notice] Offline/read-only sandbox blocked repeated commands. "
+            "Skip installs and network calls; use minimal edits and local checks.");
+    }
+    if (err_cnt == appended) {
+        seg->consecutive_all_err_turns++;
+        uint64_t sig = loop_turn_calls_signature(env->msgs[asst_idx].tool_calls, n_calls);
+        if (sig == seg->last_err_sig) {
+            seg->consecutive_same_err++;
+        } else {
+            seg->last_err_sig = sig;
+            seg->consecutive_same_err = 1;
+        }
+    } else {
+        seg->consecutive_all_err_turns = 0;
+        seg->consecutive_same_err = 0;
+        seg->last_err_sig = 0;
+    }
+    if ((seg->consecutive_same_err >= 3 || seg->consecutive_all_err_turns >= 5) && seg->doom_nudges < 2) {
+        seg->doom_nudges++;
+        seg->consecutive_same_err = 0;
+        seg->consecutive_all_err_turns = 0;
+        seg->seen_count = 0;
+        (void)loop_append_user_notice(
+            &env->msgs,
+            &env->mc,
+            "[Runtime notice] Consecutive tool calls failed. Stop retrying the same call; "
+            "check the error, change approach, or report the blocker concisely.");
+    }
+}
