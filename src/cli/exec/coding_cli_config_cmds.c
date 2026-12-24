@@ -104,6 +104,7 @@ pico_cli_run_config(int argc, char** argv)
         else if (strcmp(key, "web_search") == 0) printf("%s\n", (cfg.has_web_search && cfg.web_search) ? "true" : "false");
         else if (strcmp(key, "bell") == 0) printf("%s\n", (cfg.has_bell && cfg.bell) ? "true" : "false");
         else if (strcmp(key, "tui_mouse_scroll") == 0) printf("%s\n", cfg.tui_mouse_scroll ? "true" : "false");
+        else if (strcmp(key, "tui_theme") == 0 || strcmp(key, "tui.theme") == 0) printf("%s\n", cfg.tui_theme[0] ? cfg.tui_theme : "codex");
         else if (strcmp(key, "sandbox_network_access") == 0 ||
                  strcmp(key, "sandbox_workspace_write.network_access") == 0)
             printf("%s\n", (cfg.has_sandbox_network && cfg.sandbox_network_access) ? "true" : "false");
@@ -322,11 +323,15 @@ pico_cli_run_config(int argc, char** argv)
             doc = csilk_json_object();
         }
         csilk_json_t* next = csilk_json_object();
+        const char*   canon_store_key =
+            (strcmp(key, "tui.theme") == 0 || strcmp(key, "tui_theme") == 0)
+                ? "tui_theme"
+                : key;
         size_t        n = csilk_json_object_size(doc);
         for (size_t i = 0; i < n; i++) {
             const char*         k = csilk_json_object_key(doc, i);
             const csilk_json_t* v = csilk_json_object_val(doc, i);
-            if (!k || !v || strcmp(k, key) == 0) {
+            if (!k || !v || strcmp(k, key) == 0 || strcmp(k, canon_store_key) == 0) {
                 continue;
             }
             csilk_json_t* cp = csilk_json_copy(v);
@@ -350,6 +355,8 @@ pico_cli_run_config(int argc, char** argv)
                                         ? "sandbox_network_access"
                                         : key;
             csilk_json_add_bool(next, store_key, bv);
+        } else if (strcmp(key, "tui.theme") == 0 || strcmp(key, "tui_theme") == 0) {
+            csilk_json_add_string(next, "tui_theme", tmp.tui_theme[0] ? tmp.tui_theme : "codex");
         } else if (strcmp(key, "history.persistence") == 0) {
             csilk_json_add_string(next, "history_persistence", val);
         } else if (strcmp(key, "env_policy") == 0 || strcmp(key, "shell_environment_policy") == 0) {
@@ -450,6 +457,7 @@ pico_cli_run_config(int argc, char** argv)
         csilk_json_add_int(o, "auto_compact_pct", cfg.auto_compact_pct == 0 ? 80 : (cfg.auto_compact_pct < 0 ? 0 : cfg.auto_compact_pct));
         csilk_json_add_bool(o, "bell", cfg.has_bell ? cfg.bell : false);
         csilk_json_add_bool(o, "tui_mouse_scroll", cfg.tui_mouse_scroll);
+        csilk_json_add_string(o, "tui_theme", cfg.tui_theme[0] ? cfg.tui_theme : "codex");
         csilk_json_add_bool(o, "sandbox_network_access",
                             cfg.has_sandbox_network ? cfg.sandbox_network_access : false);
         csilk_json_add_int(o, "project_doc_max_bytes",
@@ -503,6 +511,7 @@ pico_cli_run_config(int argc, char** argv)
            cfg.auto_compact_pct == 0 ? 80 : (cfg.auto_compact_pct < 0 ? 0 : cfg.auto_compact_pct));
     printf("  bell:              %s\n", (cfg.has_bell && cfg.bell) ? "on" : "off");
     printf("  tui_mouse_scroll:  %s\n", cfg.tui_mouse_scroll ? "on" : "off");
+    printf("  tui_theme:         %s\n", cfg.tui_theme[0] ? cfg.tui_theme : "codex");
     printf("  sandbox_net:       %s\n", (cfg.has_sandbox_network && cfg.sandbox_network_access) ? "allow" : "blocked");
     printf("  doc_max_bytes:     %d\n", cfg.project_doc_max_bytes > 0 ? cfg.project_doc_max_bytes : 32768);
     printf("  model_verbosity:   %s\n", cfg.model_verbosity[0] ? cfg.model_verbosity : "default");

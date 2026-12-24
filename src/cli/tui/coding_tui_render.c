@@ -23,21 +23,6 @@
 #include <time.h>
 #include <unistd.h>
 
-static const char*
-tui_accent_color(const tui_app_t* app)
-{
-    if (!app) {
-        return ANSI_CYAN;
-    }
-    if (strcmp(app->theme, "nord") == 0) {
-        return ANSI_BLUE;
-    }
-    if (strcmp(app->theme, "mono") == 0) {
-        return ANSI_BOLD;
-    }
-    return ANSI_CYAN;
-}
-
 typedef struct {
     size_t start;
     size_t end;
@@ -160,7 +145,7 @@ tui_render_frame(tui_app_t* app)
     bool                  show_git = app->status_show_git;
     bool                  show_tokens = app->status_show_tokens;
     bool                  show_effort = app->status_show_effort;
-    const char*           accent = tui_accent_color(app);
+    const tui_theme_t*    th = tui_theme_for_app(app);
 
     const char* mode_name = (app->sandbox == AI_SANDBOX_READ_ONLY)
                                 ? "PLAN"
@@ -235,7 +220,7 @@ tui_render_frame(tui_app_t* app)
     /* Build approval/modal/input overlay lines (strictly bounded to cols) */
     vlines_t ap_lines = {0};
     int      ap_fb_cursor_col = 1;
-    tui_render_build_overlay_lines_locked(app, &ap_lines, cols, accent, &ap_fb_cursor_col);
+    tui_render_build_overlay_lines_locked(app, &ap_lines, cols, th, &ap_fb_cursor_col);
 
     /* Composer lines calculation */
     char        prompt_pfx[32];
@@ -449,7 +434,8 @@ tui_render_frame(tui_app_t* app)
     /* Row 1: Header bar (clear-first row positioning prevents xenl last-column erasure) */
     if (header_rows >= 1 && cur_row <= rows) {
         sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
-        sb_append(&frame, ANSI_BG_HEADER ANSI_BOLD ANSI_WHITE);
+        sb_append(&frame, th->bg_header);
+        sb_append(&frame, th->header_fg);
         int right_w = utf8_display_width(status_right, strlen(status_right));
         if (right_w > cols) {
             right_w = cols;
@@ -460,15 +446,15 @@ tui_render_frame(tui_app_t* app)
             sb_append_n(&frame, " ", 1);
         }
         if (ap_pending) {
-            sb_append(&frame, ANSI_YELLOW);
+            sb_append(&frame, th->warning);
         } else if (running) {
-            sb_append(&frame, ANSI_CYAN);
+            sb_append(&frame, th->accent);
         } else if (app->sandbox == AI_SANDBOX_READ_ONLY) {
-            sb_append(&frame, ANSI_BLUE);
+            sb_append(&frame, th->info);
         } else if (app->approval == AI_APPROVAL_NEVER) {
-            sb_append(&frame, ANSI_MAGENTA);
+            sb_append(&frame, th->secondary);
         } else {
-            sb_append(&frame, ANSI_GREEN);
+            sb_append(&frame, th->success);
         }
         if (right_w > 0) {
             sb_append_clipped(&frame, status_right, right_w);
@@ -479,7 +465,7 @@ tui_render_frame(tui_app_t* app)
     /* Row 2: Separator */
     if (header_rows >= 2 && cur_row <= rows) {
         sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
-        sb_append(&frame, ANSI_DIM);
+        sb_append(&frame, th->divider);
         for (int i = 0; i < cols; i++) {
             sb_append(&frame, "─");
         }
@@ -509,7 +495,7 @@ tui_render_frame(tui_app_t* app)
                          app->scroll_offset,
                          max_scroll);
             }
-            sb_append(&frame, ANSI_YELLOW);
+            sb_append(&frame, th->warning);
             sb_append_clipped(&frame, scmsg, cols);
             sb_append(&frame, ANSI_RESET);
         } else if (idx >= 0 && idx < total_lines) {
@@ -561,25 +547,25 @@ tui_render_frame(tui_app_t* app)
             const slash_cmd_t* sc = &k_slash_cmds[hint_indices[i]];
             char               row_plain[256];
             snprintf(row_plain, sizeof(row_plain), "  %-12s %s", sc->cmd, sc->desc);
-            sb_append(&frame, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
+            sb_append(&frame, selected ? th->bg_selected : th->bg_hint);
             sb_append_clipped(&frame, row_plain, cols);
             sb_append(&frame, ANSI_RESET);
         } else if (pkind == POPUP_AT_FILE && i < app->at_cache_count) {
             char row_plain[512];
             snprintf(row_plain, sizeof(row_plain), "  @%s", app->at_cache_items[i]);
-            sb_append(&frame, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
+            sb_append(&frame, selected ? th->bg_selected : th->bg_hint);
             sb_append_clipped(&frame, row_plain, cols);
             sb_append(&frame, ANSI_RESET);
         } else if (pkind == POPUP_SKILL && i < app->skill_cache_count) {
             char row_plain[320];
             snprintf(row_plain, sizeof(row_plain), "  $%-16s %s", app->skill_cache_names[i], app->skill_cache_descs[i]);
-            sb_append(&frame, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
+            sb_append(&frame, selected ? th->bg_selected : th->bg_hint);
             sb_append_clipped(&frame, row_plain, cols);
             sb_append(&frame, ANSI_RESET);
         } else if (pkind == POPUP_PROMPT && i < app->skill_cache_count) {
             char row_plain[320];
             snprintf(row_plain, sizeof(row_plain), "  /prompts:%-14s %s", app->skill_cache_names[i], app->skill_cache_descs[i]);
-            sb_append(&frame, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_BG_HINT ANSI_CYAN);
+            sb_append(&frame, selected ? th->bg_selected : th->bg_hint);
             sb_append_clipped(&frame, row_plain, cols);
             sb_append(&frame, ANSI_RESET);
         }
@@ -615,7 +601,7 @@ tui_render_frame(tui_app_t* app)
                      app->active_status_text[0] ? app->active_status_text : "Working",
                      elapsed);
         }
-        sb_append(&frame, ANSI_CYAN);
+        sb_append(&frame, th->accent);
         sb_append_clipped(&frame, sline, cols);
         sb_append(&frame, ANSI_RESET);
     }
@@ -645,7 +631,7 @@ tui_render_frame(tui_app_t* app)
                      qsan.data ? qsan.data : "");
         }
         sb_free(&qsan);
-        sb_append(&frame, ANSI_YELLOW);
+        sb_append(&frame, th->warning);
         sb_append_clipped(&frame, qline, cols);
         sb_append(&frame, ANSI_RESET);
     }
@@ -653,7 +639,7 @@ tui_render_frame(tui_app_t* app)
     /* Composer separator */
     if (comp_sep_rows && cur_row <= rows) {
         sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
-        sb_append(&frame, ANSI_DIM);
+        sb_append(&frame, th->divider);
         for (int i = 0; i < cols; i++) {
             sb_append(&frame, "─");
         }
@@ -667,10 +653,10 @@ tui_render_frame(tui_app_t* app)
         sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
         int         li = comp_scroll + r;
         const char* pcolor = (ap_pending || ui_pending)
-                                 ? ANSI_YELLOW
+                                 ? th->warning
                                  : (app->sandbox == AI_SANDBOX_READ_ONLY
-                                        ? ANSI_BLUE
-                                        : (app->approval == AI_APPROVAL_NEVER ? ANSI_MAGENTA : accent));
+                                        ? th->info
+                                        : (app->approval == AI_APPROVAL_NEVER ? th->secondary : th->accent));
         if (r == 0) {
             sb_printf(&frame, ANSI_BOLD "%s", pcolor);
             sb_append_clipped(&frame, prompt_pfx, pfx_w);
@@ -682,7 +668,7 @@ tui_render_frame(tui_app_t* app)
         }
         if (li >= 0 && li < total_clines) {
             if (r == 0 && total_clines == 1 && comp_len == 0 && !ap_pending && !ui_pending && !running) {
-                sb_append(&frame, ANSI_DIM);
+                sb_append(&frame, th->muted);
                 sb_append_clipped(&frame, "Ask anything · @file · $skill · !cmd · /help", comp_avail);
                 sb_append(&frame, ANSI_RESET);
             } else {
@@ -766,10 +752,10 @@ tui_render_frame(tui_app_t* app)
         }
         sb_append(&frame,
                   show_toast
-                      ? ANSI_GREEN
+                      ? th->success
                       : ((!running && !ap_pending && !ui_pending && !app->ctrl_c_warned && app->last_turn_failed)
-                             ? ANSI_YELLOW
-                             : ((ctx_pct >= 90) ? ANSI_RED : (ctx_pct >= 75 ? ANSI_YELLOW : ANSI_DIM))));
+                             ? th->warning
+                             : ((ctx_pct >= 90) ? th->error : (ctx_pct >= 75 ? th->warning : th->muted))));
         sb_append_clipped(&frame, footer, cols > 1 ? cols - 1 : 1);
         sb_append(&frame, ANSI_RESET);
     }

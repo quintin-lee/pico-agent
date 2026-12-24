@@ -24,6 +24,33 @@
 #include <unistd.h>
 
 static void
+tui_modal_sync_theme_preview(tui_app_t* app)
+{
+    if (!app || app->modal_kind != MODAL_THEME) {
+        return;
+    }
+    int idx_map[256];
+    int fcnt = tui_modal_filtered_indices(app, idx_map, 256);
+    pthread_mutex_lock(&app->state_lock);
+    if (fcnt > 0) {
+        int sel = app->modal_sel;
+        if (sel < 0) {
+            sel = 0;
+        }
+        if (sel >= fcnt) {
+            sel = fcnt - 1;
+        }
+        const char* val = app->modal_items[idx_map[sel]].value;
+        const char* norm = tui_theme_normalize(val);
+        snprintf(app->theme, sizeof(app->theme), "%s", norm ? norm : "codex");
+    } else if (app->theme_before_modal[0]) {
+        snprintf(app->theme, sizeof(app->theme), "%s", app->theme_before_modal);
+    }
+    app->dirty = true;
+    pthread_mutex_unlock(&app->state_lock);
+}
+
+static void
 tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
 {
     if (ev->kind == EV_PASTE_START) {
@@ -398,15 +425,25 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
         int idx_map[256];
         int fcnt = tui_modal_filtered_indices(app, idx_map, 256);
         if (ev->kind == EV_ESC || ev->kind == EV_CTRL_C) {
+            if (app->modal_kind == MODAL_THEME) {
+                pthread_mutex_lock(&app->state_lock);
+                if (app->theme_before_modal[0]) {
+                    snprintf(app->theme, sizeof(app->theme), "%s", app->theme_before_modal);
+                    app->theme_before_modal[0] = '\0';
+                }
+                pthread_mutex_unlock(&app->state_lock);
+            }
             tui_modal_close(app);
         } else if (ev->kind == EV_UP || ev->kind == EV_CTRL_P || ev->kind == EV_MOUSE_WHEEL_UP) {
             if (fcnt > 0) {
                 app->modal_sel = (app->modal_sel + fcnt - 1) % fcnt;
+                tui_modal_sync_theme_preview(app);
                 app->dirty = true;
             }
         } else if (ev->kind == EV_DOWN || ev->kind == EV_CTRL_N || ev->kind == EV_MOUSE_WHEEL_DOWN) {
             if (fcnt > 0) {
                 app->modal_sel = (app->modal_sel + 1) % fcnt;
+                tui_modal_sync_theme_preview(app);
                 app->dirty = true;
             }
         } else if (ev->kind == EV_PGUP) {
@@ -415,6 +452,7 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
                 if (app->modal_sel < 0) {
                     app->modal_sel = 0;
                 }
+                tui_modal_sync_theme_preview(app);
                 app->dirty = true;
             }
         } else if (ev->kind == EV_PGDN) {
@@ -423,6 +461,7 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
                 if (app->modal_sel >= fcnt) {
                     app->modal_sel = fcnt - 1;
                 }
+                tui_modal_sync_theme_preview(app);
                 app->dirty = true;
             }
         } else if (ev->kind == EV_ENTER) {
@@ -466,12 +505,14 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
                 app->modal_filter.len = p;
                 app->modal_sel = 0;
                 app->modal_scroll = 0;
+                tui_modal_sync_theme_preview(app);
                 app->dirty = true;
             }
         } else if (app->modal_filterable && ev->kind == EV_CHAR && ev->utf8_len > 0) {
             sb_append_n(&app->modal_filter, ev->utf8, ev->utf8_len);
             app->modal_sel = 0;
             app->modal_scroll = 0;
+            tui_modal_sync_theme_preview(app);
             app->dirty = true;
         }
         return;

@@ -8,14 +8,17 @@
 #include <time.h>
 
 void
-tui_render_build_overlay_lines_locked(tui_app_t*  app,
-                                      vlines_t*   ap_lines,
-                                      int         cols,
-                                      const char* accent,
-                                      int*        out_ap_fb_cursor_col)
+tui_render_build_overlay_lines_locked(tui_app_t*         app,
+                                      vlines_t*          ap_lines,
+                                      int                cols,
+                                      const tui_theme_t* th,
+                                      int*               out_ap_fb_cursor_col)
 {
     if (!app || !ap_lines) {
         return;
+    }
+    if (!th) {
+        th = tui_theme_for_app(app);
     }
     if (out_ap_fb_cursor_col) {
         *out_ap_fb_cursor_col = 1;
@@ -41,20 +44,23 @@ tui_render_build_overlay_lines_locked(tui_app_t*  app,
             sb_append(&top_hdr, "─");
         }
         sb_append(&top_hdr, "╮");
-        vl_push_wrapped(ap_lines, "", ANSI_BOLD ANSI_YELLOW, top_hdr.data ? top_hdr.data : "╭─ Approval╮", cols);
+        sbuf_t hdr_sty = {0};
+        sb_printf(&hdr_sty, ANSI_BOLD "%s", th->warning);
+        vl_push_wrapped(ap_lines, "", hdr_sty.data ? hdr_sty.data : th->warning, top_hdr.data ? top_hdr.data : "╭─ Approval╮", cols);
+        sb_free(&hdr_sty);
         sb_free(&top_hdr);
         char s1[384];
         snprintf(s1, sizeof(s1), "Tool: %s  Reason: %s", ap_req.tool_name, ap_req.reason);
-        vl_push_wrapped(ap_lines, "│ ", ANSI_YELLOW, s1, cols);
+        vl_push_wrapped(ap_lines, "│ ", th->warning, s1, cols);
         if (ap_req.command[0]) {
             char sc[1100];
             snprintf(sc, sizeof(sc), "Command: %s", ap_req.command);
-            vl_push_wrapped(ap_lines, "│ ", ANSI_BOLD ANSI_WHITE, sc, cols);
+            vl_push_wrapped(ap_lines, "│ ", th->text_bold, sc, cols);
         }
         if (ap_req.path[0]) {
             char sp[1100];
             snprintf(sp, sizeof(sp), "Path: %s", ap_req.path);
-            vl_push_wrapped(ap_lines, "│ ", ANSI_CYAN, sp, cols);
+            vl_push_wrapped(ap_lines, "│ ", th->accent, sp, cols);
         }
         if (ap_req.diff_preview[0]) {
             const char* dp = ap_req.diff_preview;
@@ -68,7 +74,7 @@ tui_render_build_overlay_lines_locked(tui_app_t*  app,
                 }
                 memcpy(dline, dp, dl);
                 dline[dl] = '\0';
-                const char* ds = dline[0] == '+' ? ANSI_GREEN : (dline[0] == '-' ? ANSI_RED : ANSI_DIM);
+                const char* ds = dline[0] == '+' ? th->success : (dline[0] == '-' ? th->error : th->muted);
                 vl_push_wrapped(ap_lines, "│ ", ds, dline, cols);
                 free(dline);
                 shown++;
@@ -82,7 +88,7 @@ tui_render_build_overlay_lines_locked(tui_app_t*  app,
             const char* fbpfx = "│ Feedback (Enter send, Esc back): ";
             const char* fbtxt = app->feedback_input.data ? app->feedback_input.data : "";
             sbuf_t      fb_line = {0};
-            sb_append(&fb_line, ANSI_BOLD ANSI_RED);
+            sb_append(&fb_line, th->error_bold);
             int pcols = sb_append_clipped(&fb_line, fbpfx, cols);
             int tcols = sb_append_clipped(&fb_line, fbtxt, cols - pcols > 0 ? cols - pcols : 0);
             sb_append(&fb_line, ANSI_RESET);
@@ -111,9 +117,9 @@ tui_render_build_overlay_lines_locked(tui_app_t*  app,
                     used += 1;
                 }
                 if (ap_btn == b) {
-                    sb_append(&bar, ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE);
+                    sb_append(&bar, th->bg_selected);
                 } else {
-                    sb_append(&bar, ANSI_DIM);
+                    sb_append(&bar, th->muted);
                 }
                 int w = sb_append_clipped(&bar, k_btns[b], cols - used);
                 sb_append(&bar, ANSI_RESET);
@@ -148,18 +154,18 @@ tui_render_build_overlay_lines_locked(tui_app_t*  app,
             sb_append(&top_hdr, "─");
         }
         sb_append(&top_hdr, "╮");
-        vl_push_wrapped(ap_lines, "", ANSI_BOLD ANSI_CYAN, top_hdr.data ? top_hdr.data : "╭─ Select╮", cols);
+        vl_push_wrapped(ap_lines, "", th->accent_bold, top_hdr.data ? top_hdr.data : "╭─ Select╮", cols);
         sb_free(&top_hdr);
 
         if (app->modal_filterable) {
             sbuf_t fl = {0};
             sb_printf(&fl, "Filter: %s", app->modal_filter.data ? app->modal_filter.data : "");
-            vl_push_wrapped(ap_lines, "│ ", ANSI_WHITE, fl.data ? fl.data : "Filter:", cols);
+            vl_push_wrapped(ap_lines, "│ ", th->text, fl.data ? fl.data : "Filter:", cols);
             sb_free(&fl);
         }
 
         if (fcnt == 0) {
-            vl_push_wrapped(ap_lines, "│ ", ANSI_DIM, "(no matching items)", cols);
+            vl_push_wrapped(ap_lines, "│ ", th->muted, "(no matching items)", cols);
         } else {
             int end = app->modal_scroll + max_vis;
             if (end > fcnt) {
@@ -171,13 +177,38 @@ tui_render_build_overlay_lines_locked(tui_app_t*  app,
                 sbuf_t                  row = {0};
                 char                    prefix[8];
                 snprintf(prefix, sizeof(prefix), "%s%s ", selected ? "›" : " ", it->active ? "*" : " ");
-                sb_append(&row, selected ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_WHITE);
+                sb_append(&row, selected ? th->bg_selected : th->text);
                 sb_append(&row, "│ ");
                 int w = sb_append_clipped(&row, prefix, cols - 2);
-                w += sb_append_clipped(&row, it->label, cols - 2 - w > 0 ? cols - 2 - w : 0);
+                if (app->modal_kind == MODAL_THEME) {
+                    char lbl_aligned[32];
+                    snprintf(lbl_aligned, sizeof(lbl_aligned), "%-11.24s", it->label);
+                    w += sb_append_clipped(&row, lbl_aligned, cols - 2 - w > 0 ? cols - 2 - w : 0);
+                    if (w + 6 < cols - 2) {
+                        const tui_theme_t* cand = tui_theme_get(it->value);
+                        sb_append_n(&row, " ", 1);
+                        w += 1;
+                        if (cand->is_mono) {
+                            sb_append(&row, "○○○○");
+                        } else {
+                            sb_append(&row, cand->accent);
+                            sb_append(&row, "●");
+                            sb_append(&row, cand->success);
+                            sb_append(&row, "●");
+                            sb_append(&row, cand->warning);
+                            sb_append(&row, "●");
+                            sb_append(&row, cand->secondary);
+                            sb_append(&row, "●");
+                        }
+                        w += 4;
+                        sb_append(&row, selected ? th->bg_selected : th->text);
+                    }
+                } else {
+                    w += sb_append_clipped(&row, it->label, cols - 2 - w > 0 ? cols - 2 - w : 0);
+                }
                 if (it->desc[0] && w + 3 < cols - 2) {
                     if (!selected) {
-                        sb_append(&row, ANSI_DIM);
+                        sb_append(&row, th->muted);
                     }
                     w += sb_append_clipped(&row, "  ", cols - 2 - w);
                     w += sb_append_clipped(&row, it->desc, cols - 2 - w);
@@ -194,7 +225,7 @@ tui_render_build_overlay_lines_locked(tui_app_t*  app,
             sb_append(&bot, "─");
         }
         sb_append(&bot, "╯");
-        vl_push_wrapped(ap_lines, "", ANSI_DIM ANSI_CYAN, bot.data ? bot.data : "╰──╯", cols);
+        vl_push_wrapped(ap_lines, "", th->border_dim, bot.data ? bot.data : "╰──╯", cols);
         sb_free(&bot);
     } else if (ui_pending) {
         sbuf_t top_hdr = {0};
@@ -204,13 +235,13 @@ tui_render_build_overlay_lines_locked(tui_app_t*  app,
             sb_append(&top_hdr, "─");
         }
         sb_append(&top_hdr, "╮");
-        vl_push_wrapped(ap_lines, "", accent, top_hdr.data ? top_hdr.data : "╭─ Question╮", cols);
+        vl_push_wrapped(ap_lines, "", th->accent_bold, top_hdr.data ? top_hdr.data : "╭─ Question╮", cols);
         sb_free(&top_hdr);
-        vl_push_wrapped(ap_lines, "│ ", ANSI_BOLD ANSI_WHITE, ui_q.question, cols);
+        vl_push_wrapped(ap_lines, "│ ", th->text_bold, ui_q.question, cols);
         for (int oi = 0; oi < ui_q.opt_count; oi++) {
             bool   sel = (!ui_custom && oi == ui_opt_sel);
             sbuf_t row = {0};
-            sb_append(&row, sel ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_WHITE);
+            sb_append(&row, sel ? th->bg_selected : th->text);
             sb_printf(&row, "│ %s [%d] %s", sel ? "▸" : " ", oi + 1, ui_q.opt_labels[oi]);
             if (ui_q.opt_descs[oi][0]) {
                 sb_printf(&row, " — %s", ui_q.opt_descs[oi]);
@@ -221,7 +252,7 @@ tui_render_build_overlay_lines_locked(tui_app_t*  app,
         {
             bool   sel = (ui_custom || ui_opt_sel == ui_q.opt_count);
             sbuf_t row = {0};
-            sb_append(&row, sel ? ANSI_BG_SELECTED ANSI_BOLD ANSI_WHITE : ANSI_DIM);
+            sb_append(&row, sel ? th->bg_selected : th->muted);
             sb_printf(&row, "│ %s [Other] Type a custom answer", sel ? "▸" : " ");
             sb_append(&row, ANSI_RESET);
             vl_push_owned(ap_lines, row.data ? row.data : strdup(""));
@@ -233,7 +264,7 @@ tui_render_build_overlay_lines_locked(tui_app_t*  app,
             sb_append(&bot, "─");
         }
         sb_append(&bot, "╯");
-        vl_push_wrapped(ap_lines, "", ANSI_DIM, bot.data ? bot.data : "╰──╯", cols);
+        vl_push_wrapped(ap_lines, "", th->muted, bot.data ? bot.data : "╰──╯", cols);
         sb_free(&bot);
     }
 
@@ -308,11 +339,11 @@ tui_sanitize_single_line(const char* src, sbuf_t* out)
 }
 
 static void
-tui_render_tool_entry_header(vlines_t* vl, const tui_entry_t* e, int cols, bool expand)
+tui_render_tool_entry_header(vlines_t* vl, const tui_entry_t* e, int cols, bool expand, const tui_theme_t* th)
 {
     const char* icon = e->done ? (e->is_err ? "✗" : "✓") : "⟳";
-    const char* icon_sty = e->is_err ? (ANSI_BOLD ANSI_RED) : (e->done ? ANSI_GREEN : ANSI_YELLOW);
-    const char* name_sty = e->is_err ? (ANSI_BOLD ANSI_RED) : ANSI_BOLD;
+    const char* icon_sty = e->is_err ? th->error_bold : (e->done ? th->success : th->warning);
+    const char* name_sty = e->is_err ? th->error_bold : ANSI_BOLD;
 
     sbuf_t title_clean = {0};
     tui_sanitize_single_line(e->title, &title_clean);
@@ -371,12 +402,12 @@ tui_render_tool_entry_header(vlines_t* vl, const tui_entry_t* e, int cols, bool 
                     }
                     memcpy(badge_buf, args, blen);
                     badge_buf[blen] = '\0';
-                    sb_append(&line, ANSI_CYAN);
+                    sb_append(&line, th->accent);
                     int bw = sb_append_clipped_ellipsis(&line, badge_buf, avail);
                     sb_append(&line, ANSI_RESET);
                     if (rest[0] && avail - bw >= 2) {
                         sb_append_n(&line, " ", 1);
-                        sb_append(&line, ANSI_DIM);
+                        sb_append(&line, th->muted);
                         (void)sb_append_clipped_ellipsis(&line, rest, avail - bw - 1);
                         sb_append(&line, ANSI_RESET);
                     }
@@ -385,7 +416,7 @@ tui_render_tool_entry_header(vlines_t* vl, const tui_entry_t* e, int cols, bool 
                 }
             }
             if (dur[0]) {
-                sb_append(&line, ANSI_DIM);
+                sb_append(&line, th->muted);
                 sb_append(&line, dur);
                 sb_append(&line, ANSI_RESET);
             }
@@ -406,11 +437,12 @@ tui_render_tool_entry_header(vlines_t* vl, const tui_entry_t* e, int cols, bool 
     if (args[0]) {
         sb_append_n(&full, " ", 1);
         if (badge_end) {
-            sb_append(&full, ANSI_CYAN);
+            sb_append(&full, th->accent);
             sb_append_n(&full, args, (size_t)(badge_end - args));
             sb_append(&full, ANSI_RESET);
             if (rest[0]) {
-                sb_append(&full, " " ANSI_DIM);
+                sb_append(&full, " ");
+                sb_append(&full, th->muted);
                 sb_append(&full, rest);
                 sb_append(&full, ANSI_RESET);
             }
@@ -419,7 +451,7 @@ tui_render_tool_entry_header(vlines_t* vl, const tui_entry_t* e, int cols, bool 
         }
     }
     if (dur[0]) {
-        sb_append(&full, ANSI_DIM);
+        sb_append(&full, th->muted);
         sb_append(&full, dur);
         sb_append(&full, ANSI_RESET);
     }
@@ -439,7 +471,8 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
     if (!app || !vl) {
         return;
     }
-    bool agent_header_shown = false;
+    const tui_theme_t* th = tui_theme_for_app(app);
+    bool               agent_header_shown = false;
     int  prev_block = 0; /* 0=none, 1=banner/user, 2=assistant, 3=tools, 4=plan/diff/compact, 5=system/error */
 
     for (size_t i = 0; i < app->entry_count; i++) {
@@ -509,14 +542,16 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
                 }
                 if (!agent_header_shown) {
                     vl_ensure_blank_sep(vl);
-                    vl_push_wrapped(vl, "", ANSI_BOLD ANSI_GREEN, "◆ Agent", cols);
+                    vl_push_wrapped(vl, "", th->agent, "◆ Agent", cols);
                     agent_header_shown = true;
                     prev_block = 0;
                 } else if (prev_block != 3) {
                     vl_ensure_blank_sep(vl);
                 }
                 sbuf_t estyled = {0};
-                sb_append(&estyled, ANSI_GREEN "✓ " ANSI_RESET ANSI_DIM);
+                sb_append(&estyled, th->success);
+                sb_append(&estyled, "✓ " ANSI_RESET);
+                sb_append(&estyled, th->muted);
                 sb_append(&estyled, sum);
                 sb_append(&estyled, ANSI_RESET);
                 vl_push_wrapped_styled_cont(vl, "  ", "    ", "", estyled.data ? estyled.data : "", cols);
@@ -534,7 +569,7 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
             break;
         case ENTRY_USER:
             vl_ensure_blank_sep(vl);
-            vl_push_wrapped_cont(vl, "› ", "  ", ANSI_BOLD ANSI_CYAN, e->text.data ? e->text.data : "", cols);
+            vl_push_wrapped_cont(vl, "› ", "  ", th->user, e->text.data ? e->text.data : "", cols);
             agent_header_shown = false;
             prev_block = 1;
             break;
@@ -544,26 +579,26 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
             }
             if (!agent_header_shown) {
                 vl_ensure_blank_sep(vl);
-                vl_push_wrapped(vl, "", ANSI_BOLD ANSI_GREEN, "◆ Agent", cols);
+                vl_push_wrapped(vl, "", th->agent, "◆ Agent", cols);
                 agent_header_shown = true;
                 prev_block = 0;
             } else {
                 vl_ensure_blank_sep(vl);
             }
-            tui_render_assistant_markdown(vl, e->text.data, cols, false);
+            tui_render_assistant_markdown(vl, e->text.data, cols, false, th);
             prev_block = 2;
             break;
         case ENTRY_THINKING:
             if (show_think && !is_whitespace_only(e->text.data)) {
                 if (!agent_header_shown) {
                     vl_ensure_blank_sep(vl);
-                    vl_push_wrapped(vl, "", ANSI_BOLD ANSI_GREEN, "◆ Agent", cols);
+                    vl_push_wrapped(vl, "", th->agent, "◆ Agent", cols);
                     agent_header_shown = true;
                     prev_block = 0;
                 } else if (prev_block != 3) {
                     vl_ensure_blank_sep(vl);
                 }
-                vl_push_wrapped_cont(vl, "  · thinking: ", "    ", ANSI_DIM, e->text.data, cols);
+                vl_push_wrapped_cont(vl, "  · thinking: ", "    ", th->muted, e->text.data, cols);
                 prev_block = 3;
             }
             break;
@@ -575,13 +610,13 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
             }
             if (!agent_header_shown) {
                 vl_ensure_blank_sep(vl);
-                vl_push_wrapped(vl, "", ANSI_BOLD ANSI_GREEN, "◆ Agent", cols);
+                vl_push_wrapped(vl, "", th->agent, "◆ Agent", cols);
                 agent_header_shown = true;
                 prev_block = 0;
             } else if (prev_block != 3) {
                 vl_ensure_blank_sep(vl);
             }
-            tui_render_tool_entry_header(vl, e, cols, expand);
+            tui_render_tool_entry_header(vl, e, cols, expand, th);
             if (e->output.data && e->output.len > 0 &&
                 (expand || e->is_err || !e->done || e->always_preview)) {
                 const char* op = e->output.data;
@@ -604,12 +639,12 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
                         if (htmp) {
                             memcpy(htmp, op, head_end);
                             htmp[head_end] = '\0';
-                            vl_push_wrapped(vl, "    │ ", ANSI_DIM, htmp, cols);
+                            vl_push_wrapped(vl, "    │ ", th->muted, htmp, cols);
                             free(htmp);
                         }
-                        vl_push_wrapped(vl, "    │ ", ANSI_DIM, "... (more hidden — Ctrl+O expand)", cols);
+                        vl_push_wrapped(vl, "    │ ", th->muted, "... (more hidden — Ctrl+O expand)", cols);
                     } else {
-                        vl_push_wrapped(vl, "    │ ", ANSI_DIM, op, cols);
+                        vl_push_wrapped(vl, "    │ ", th->muted, op, cols);
                     }
                 } else {
                     int    max_tail = expand ? 100000 : (e->is_err ? 8 : 4);
@@ -626,16 +661,16 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
                         }
                     }
                     if (tail_start > 0) {
-                        vl_push_wrapped(vl, "    │ ", ANSI_DIM, "... (earlier output hidden — Ctrl+O expand)", cols);
+                        vl_push_wrapped(vl, "    │ ", th->muted, "... (earlier output hidden — Ctrl+O expand)", cols);
                     }
-                    vl_push_wrapped(vl, "    │ ", ANSI_DIM, op + tail_start, cols);
+                    vl_push_wrapped(vl, "    │ ", th->muted, op + tail_start, cols);
                 }
             }
             if (e->done && e->text.data && e->text.len > 0 &&
                 (expand || e->is_err ||
                  strcmp(e->title, "web_search") == 0 ||
                  strcmp(e->title, "fetch_webpage") == 0)) {
-                vl_push_wrapped_cont(vl, "    → ", "      ", e->is_err ? ANSI_RED : ANSI_DIM, e->text.data, cols);
+                vl_push_wrapped_cont(vl, "    → ", "      ", e->is_err ? th->error : th->muted, e->text.data, cols);
             }
             prev_block = 3;
             break;
@@ -643,25 +678,25 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
         case ENTRY_DIFF:
             if (!agent_header_shown) {
                 vl_ensure_blank_sep(vl);
-                vl_push_wrapped(vl, "", ANSI_BOLD ANSI_GREEN, "◆ Agent", cols);
+                vl_push_wrapped(vl, "", th->agent, "◆ Agent", cols);
                 agent_header_shown = true;
                 prev_block = 0;
             } else {
                 vl_ensure_blank_sep(vl);
             }
-            tui_render_diff_lines(vl, e->title, e->text.data ? e->text.data : "", cols, expand);
+            tui_render_diff_lines(vl, e->title, e->text.data ? e->text.data : "", cols, expand, th);
             prev_block = 4;
             break;
         case ENTRY_PLAN:
             if (!agent_header_shown) {
                 vl_ensure_blank_sep(vl);
-                vl_push_wrapped(vl, "", ANSI_BOLD ANSI_GREEN, "◆ Agent", cols);
+                vl_push_wrapped(vl, "", th->agent, "◆ Agent", cols);
                 agent_header_shown = true;
                 prev_block = 0;
             } else {
                 vl_ensure_blank_sep(vl);
             }
-            tui_render_plan_lines(vl, e->text.data ? e->text.data : "", cols);
+            tui_render_plan_lines(vl, e->text.data ? e->text.data : "", cols, th);
             prev_block = 4;
             break;
         case ENTRY_COMPACT: {
@@ -671,16 +706,16 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
                      sizeof(hdr),
                      "──── ✦ %s ────",
                      e->title[0] ? e->title : "Context compacted");
-            vl_push_wrapped(vl, "  ", ANSI_CYAN, hdr, cols);
+            vl_push_wrapped(vl, "  ", th->accent, hdr, cols);
             if (expand && e->text.data && e->text.len > 0) {
-                vl_push_wrapped(vl, "  │ ", ANSI_DIM, e->text.data, cols);
+                vl_push_wrapped(vl, "  │ ", th->muted, e->text.data, cols);
             }
             prev_block = 4;
             break;
         }
         case ENTRY_ERROR:
             vl_ensure_blank_sep(vl);
-            vl_push_wrapped_cont(vl, "✗ ", "  ", ANSI_BOLD ANSI_RED, e->text.data ? e->text.data : "", cols);
+            vl_push_wrapped_cont(vl, "✗ ", "  ", th->error_bold, e->text.data ? e->text.data : "", cols);
             prev_block = 5;
             break;
         case ENTRY_SYSTEM:
@@ -688,7 +723,7 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
             if (prev_block == 1 || prev_block == 2 || prev_block == 4) {
                 vl_ensure_blank_sep(vl);
             }
-            vl_push_wrapped(vl, "  ", ANSI_DIM, e->text.data ? e->text.data : "", cols);
+            vl_push_wrapped(vl, "  ", th->muted, e->text.data ? e->text.data : "", cols);
             prev_block = 5;
             break;
         }

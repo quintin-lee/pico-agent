@@ -4,6 +4,7 @@
 #include "services/ai/coding/context/coding_types.h"
 #include "cli/session/coding_session.h"
 #include "cli/tui/coding_tui_ansi.h"
+#include "cli/tui/coding_tui_theme.h"
 #include "services/ai/coding/compact/coding_compact.h"
 #include "services/ai/coding/context/coding_prompts.h"
 #include "services/ai/coding/context/coding_skills.h"
@@ -269,7 +270,8 @@ typedef struct {
     sbuf_t        active_shell_cmd;
     sbuf_t        queued_prompt;
     sbuf_t        steer_prompt;
-    char          theme[16];
+    char          theme[24];
+    char          theme_before_modal[24];
     bool          status_show_git;
     bool          status_show_tokens;
     bool          status_show_effort;
@@ -390,6 +392,12 @@ typedef struct {
     size_t      clip_pending_chars;
     uint64_t    clip_req_seq;
 } tui_app_t;
+
+static inline const tui_theme_t*
+tui_theme_for_app(const tui_app_t* app)
+{
+    return tui_theme_get(app ? app->theme : NULL);
+}
 
 extern void tui_wake(tui_app_t* app);
 extern size_t tui_add_entry_locked(tui_app_t* app, entry_kind_t kind, const char* title, const char* text);
@@ -512,14 +520,14 @@ extern void tui_submit_input(tui_app_t* app);
 /* ── Rendering ────────────────────────────────────────────────────────── */
 
 extern void tui_render_banner_card(vlines_t* vl, const tui_app_t* app, int max_cols);
-extern void tui_render_diff_lines(vlines_t* vl, const char* title, const char* diff, int max_cols, bool expand);
-extern void tui_render_plan_lines(vlines_t* vl, const char* plan_json, int max_cols);
-extern void tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool show_header);
-extern void tui_render_build_overlay_lines_locked(tui_app_t*  app,
-                                                  vlines_t*   ap_lines,
-                                                  int         cols,
-                                                  const char* accent,
-                                                  int*        out_ap_fb_cursor_col);
+extern void tui_render_diff_lines(vlines_t* vl, const char* title, const char* diff, int max_cols, bool expand, const tui_theme_t* th);
+extern void tui_render_plan_lines(vlines_t* vl, const char* plan_json, int max_cols, const tui_theme_t* th);
+extern void tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool show_header, const tui_theme_t* th);
+extern void tui_render_build_overlay_lines_locked(tui_app_t*         app,
+                                                  vlines_t*          ap_lines,
+                                                  int                cols,
+                                                  const tui_theme_t* th,
+                                                  int*               out_ap_fb_cursor_col);
 extern void tui_render_build_transcript_lines_locked(tui_app_t* app,
                                                      vlines_t*  vl,
                                                      int        cols,

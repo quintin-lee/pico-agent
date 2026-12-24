@@ -106,7 +106,19 @@ pico_tui_run(const pico_tui_options_t* opts)
         if (scfg.tui_theme[0]) {
             const char* nc = getenv("NO_COLOR");
             if (!(nc && nc[0])) {
-                snprintf(app.theme, sizeof(app.theme), "%.15s", scfg.tui_theme);
+                const char* norm = tui_theme_normalize(scfg.tui_theme);
+                if (norm) {
+                    snprintf(app.theme, sizeof(app.theme), "%s", norm);
+                }
+            }
+        }
+        if (opts->theme && opts->theme[0]) {
+            const char* nc = getenv("NO_COLOR");
+            if (!(nc && nc[0])) {
+                const char* norm = tui_theme_normalize(opts->theme);
+                if (norm) {
+                    snprintf(app.theme, sizeof(app.theme), "%s", norm);
+                }
             }
         }
     }

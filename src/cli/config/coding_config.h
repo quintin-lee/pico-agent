@@ -64,7 +64,7 @@ typedef struct {
     bool                  tui_mouse_scroll;
     bool                  has_tui_alt_screen;
     bool                  tui_alt_screen;
-    char                  tui_theme[24];       /* "" | "codex" | "nord" | "mono" */
+    char                  tui_theme[24];       /* "" | "codex" | "nord" | "dracula" | ... */
     bool                  has_sandbox_network;
     bool                  sandbox_network_access;
     int                   project_doc_max_bytes; /* 0=default/env, 4096..131072 */

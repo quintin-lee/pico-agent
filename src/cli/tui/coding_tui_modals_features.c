@@ -109,15 +109,34 @@ tui_modal_fill_features(tui_app_t* app, int keep_sel)
 void
 tui_modal_open_theme(tui_app_t* app)
 {
+    size_t             cnt = 0;
+    const tui_theme_t* list = tui_theme_list(&cnt);
+    const char*        cur = tui_theme_get(app->theme)->name;
+
     app->modal_count = 0;
     app->modal_kind = MODAL_THEME;
-    app->modal_filterable = false;
-    snprintf(app->modal_title, sizeof(app->modal_title), "Select Theme (Enter apply, Esc close)");
-    tui_modal_push(app, "codex", "Default cyan/green Codex styling", "codex", "", strcmp(app->theme, "codex") == 0);
-    tui_modal_push(app, "nord", "Cool blue Nord palette", "nord", "", strcmp(app->theme, "nord") == 0);
-    tui_modal_push(app, "mono", "Monochrome high-contrast (NO_COLOR friendly)", "mono", "", strcmp(app->theme, "mono") == 0);
-    app->modal_sel = 0;
-    app->modal_scroll = 0;
+    app->modal_filterable = true;
+    sb_clear(&app->modal_filter);
+    snprintf(app->theme_before_modal, sizeof(app->theme_before_modal), "%s", app->theme);
+    snprintf(app->modal_title,
+             sizeof(app->modal_title),
+             "Select Theme (↑/↓ preview · Enter apply · Esc cancel)");
+
+    int active_idx = 0;
+    for (size_t i = 0; i < cnt; i++) {
+        bool active = (strcmp(cur, list[i].name) == 0);
+        if (active) {
+            active_idx = (int)i;
+        }
+        tui_modal_push(app,
+                       list[i].name,
+                       list[i].desc,
+                       list[i].name,
+                       list[i].is_light ? "light" : (list[i].is_mono ? "mono" : "dark"),
+                       active);
+    }
+    app->modal_sel = active_idx;
+    app->modal_scroll = active_idx >= 8 ? active_idx - 7 : 0;
     app->dirty = true;
 }
 

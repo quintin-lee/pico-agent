@@ -2,6 +2,7 @@
  * Split out of coding_config.c (single-layer application FSM). */
 
 #include "cli/config/coding_config_priv.h"
+#include "cli/tui/coding_tui_theme.h"
 #include "services/ai/coding/worktree/coding_worktree.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 
@@ -333,13 +334,11 @@ pico_cfg_apply_json_layer(const csilk_json_t*   obj,
             cfg->bell = csilk_json_bool_value(tv);
         }
         const char* thm = csilk_json_get_string(tui_obj, "theme");
-        if (thm && (strcasecmp(thm, "codex") == 0 || strcasecmp(thm, "nord") == 0 ||
-                    strcasecmp(thm, "mono") == 0)) {
-            snprintf(cfg->tui_theme,
-                     sizeof(cfg->tui_theme),
-                     "%s",
-                     strcasecmp(thm, "nord") == 0 ? "nord"
-                                                  : (strcasecmp(thm, "mono") == 0 ? "mono" : "codex"));
+        if (thm) {
+            const char* norm = tui_theme_normalize(thm);
+            if (norm) {
+                snprintf(cfg->tui_theme, sizeof(cfg->tui_theme), "%s", norm);
+            }
         }
     }
     const csilk_json_t* acp = csilk_json_get(obj, "auto_compact_pct");
@@ -364,6 +363,13 @@ pico_cfg_apply_json_layer(const csilk_json_t*   obj,
     if (tas_top && csilk_json_is_bool(tas_top)) {
         cfg->has_tui_alt_screen = true;
         cfg->tui_alt_screen = csilk_json_bool_value(tas_top);
+    }
+    const char* thm_top = csilk_json_get_string(obj, "tui_theme");
+    if (thm_top) {
+        const char* norm = tui_theme_normalize(thm_top);
+        if (norm) {
+            snprintf(cfg->tui_theme, sizeof(cfg->tui_theme), "%s", norm);
+        }
     }
     const csilk_json_t* har = csilk_json_get(obj, "hide_agent_reasoning");
     if (har && csilk_json_is_bool(har)) {

@@ -112,6 +112,7 @@ run_interactive_with_opts(cli_opts_t* opts)
             .enable_bell = cfg.has_bell ? cfg.bell : false,
             .enable_mouse_scroll = cfg.tui_mouse_scroll,
             .no_alt_screen = opts->no_alt_screen || (cfg.has_tui_alt_screen && !cfg.tui_alt_screen),
+            .theme = cfg.tui_theme[0] ? cfg.tui_theme : NULL,
             .history_disabled = cfg.history_disabled,
             .notify_cmd = cfg.notify_cmd,
             .image_count = opts->image_count,

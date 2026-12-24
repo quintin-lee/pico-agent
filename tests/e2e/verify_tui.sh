@@ -235,6 +235,38 @@ with tempfile.TemporaryDirectory(prefix="pico-tui-test-") as tmpdir:
     buf += read_for(master, 0.2)
     assert "Theme set to 'nord'" in buf, "/theme nord failed"
 
+    os.write(master, b"/theme list\r")
+    tlist_chunk = read_for(master, 0.25)
+    buf += tlist_chunk
+    for tname in ("dracula", "tokyonight", "catppuccin", "gruvbox", "light", "mono"):
+        assert tname in tlist_chunk, f"/theme list missing {tname}"
+
+    os.write(master, b"/theme dracula\r")
+    tdrac_chunk = read_for(master, 0.25)
+    buf += tdrac_chunk
+    assert "Theme set to 'dracula'" in tdrac_chunk, "/theme dracula failed"
+    # In PLAN (read-only) mode, header/prompt use th->info (117) and divider/system use th->muted (103)
+    assert "38;5;117m" in tdrac_chunk and "38;5;103m" in tdrac_chunk, "dracula ANSI palette missing after /theme dracula"
+    import json
+    cfg_json_path = os.path.join(env["PICO_AGENT_HOME"], "config.json")
+    with open(cfg_json_path, "r", encoding="utf-8") as cf:
+        persisted_cfg = json.load(cf)
+    assert persisted_cfg.get("tui_theme") == "dracula", f"tui_theme not persisted: {persisted_cfg}"
+
+    # Open /theme modal (uses th->accent_bold = 141 for dracula), move selection to preview tokyonight (111), then Esc to revert
+    os.write(master, b"/theme\r")
+    tmod_chunk = read_for(master, 0.25)
+    assert "Select Theme" in tmod_chunk, "/theme modal did not open"
+    assert "●" in tmod_chunk, "/theme modal missing color swatches"
+    assert "38;5;141m" in tmod_chunk, "dracula accent missing in /theme modal"
+    os.write(master, b"\x1b[B")  # down arrow -> tokyonight preview
+    tprev_chunk = read_for(master, 0.2)
+    assert "38;5;111m" in tprev_chunk, "live preview did not apply tokyonight accent"
+    os.write(master, b"\x1b")  # Esc -> cancel and revert to dracula
+    trev_chunk = read_for(master, 0.2)
+    assert "38;5;117m" in trev_chunk and "38;5;111m" not in trev_chunk.split("Select Theme")[-1], "Esc did not revert live preview back to dracula"
+    buf += tmod_chunk + tprev_chunk + trev_chunk
+
     os.write(master, b"/statusline tokens\r")
     buf += read_for(master, 0.2)
     assert "Statusline tokens: off" in buf, "/statusline tokens failed"

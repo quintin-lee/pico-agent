@@ -728,6 +728,21 @@ test_codex_toml_config_parity(void)
     assert(strcmp(cfg.hooks.pre_tool_matchers[0], "shell_exec|apply_patch") == 0);
     assert(strcmp(cfg.hooks.pre_tool_use[0], "echo pre") == 0);
 
+    /* Also verify CLI override normalization & rejection + JSON top-level tui_theme */
+    assert(pico_coding_config_apply_override(&cfg, "tui.theme=tokyo-night") == 0);
+    assert(strcmp(cfg.tui_theme, "tokyonight") == 0);
+    assert(pico_coding_config_apply_override(&cfg, "tui_theme=DRACULA") == 0);
+    assert(strcmp(cfg.tui_theme, "dracula") == 0);
+    assert(pico_coding_config_apply_override(&cfg, "tui.theme=not-a-theme") == -1);
+
+    char jcfg_path[512];
+    snprintf(jcfg_path, sizeof(jcfg_path), "%s/config.json", tmp_home);
+    write_text(jcfg_path, "{\"tui_theme\": \"one-dark\"}\n");
+    pico_coding_config_t jcfg;
+    pico_coding_config_load(tmp_ws, NULL, &jcfg);
+    assert(strcmp(jcfg.tui_theme, "onedark") == 0);
+    unlink(jcfg_path);
+
     if (prev_home_buf[0]) {
         setenv("PICO_AGENT_HOME", prev_home_buf, 1);
     } else {

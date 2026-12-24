@@ -1254,6 +1254,142 @@ main(void)
         free(mapp);
     }
 
+    /* 17. Built-in TUI theme palettes, aliases, mono safety & rendering */
+    {
+        size_t             tcnt = 0;
+        const tui_theme_t* list = tui_theme_list(&tcnt);
+        assert(list != NULL && tcnt == 10);
+        for (size_t i = 0; i < tcnt; i++) {
+            const tui_theme_t* t = &list[i];
+            assert(t->name && t->name[0] && t->desc && t->desc[0]);
+            for (size_t j = i + 1; j < tcnt; j++) {
+                assert(strcmp(t->name, list[j].name) != 0);
+            }
+            const char* tokens[] = {
+                t->bg_header, t->header_fg, t->bg_selected, t->bg_hint,
+                t->border, t->border_dim, t->divider,
+                t->accent, t->accent_bold, t->secondary, t->text, t->text_bold, t->muted,
+                t->agent, t->user, t->success, t->warning, t->error, t->error_bold, t->info,
+                t->code_keyword, t->code_string, t->code_comment, t->code_number, t->code_key, t->code_plain,
+            };
+            for (size_t k = 0; k < sizeof(tokens) / sizeof(tokens[0]); k++) {
+                assert(tokens[k] != NULL);
+                assert(strstr(tokens[k], "\x1b[0m") == NULL);
+                if (t->is_mono) {
+                    assert(strstr(tokens[k], "\x1b[3") == NULL);
+                    assert(strstr(tokens[k], "\x1b[4") == NULL);
+                    assert(strstr(tokens[k], "\x1b[9") == NULL);
+                    assert(strstr(tokens[k], "38;") == NULL);
+                    assert(strstr(tokens[k], "48;") == NULL);
+                }
+            }
+        }
+        assert(strcmp(tui_theme_normalize("default"), "codex") == 0);
+        assert(strcmp(tui_theme_normalize("DRACULA"), "dracula") == 0);
+        assert(strcmp(tui_theme_normalize("tokyo-night"), "tokyonight") == 0);
+        assert(strcmp(tui_theme_normalize("tokyo_night"), "tokyonight") == 0);
+        assert(strcmp(tui_theme_normalize("catppuccin-mocha"), "catppuccin") == 0);
+        assert(strcmp(tui_theme_normalize("mocha"), "catppuccin") == 0);
+        assert(strcmp(tui_theme_normalize("gruvbox-dark"), "gruvbox") == 0);
+        assert(strcmp(tui_theme_normalize("one-dark"), "onedark") == 0);
+        assert(strcmp(tui_theme_normalize("solarized-dark"), "solarized") == 0);
+        assert(strcmp(tui_theme_normalize("daylight"), "light") == 0);
+        assert(strcmp(tui_theme_normalize("no-color"), "mono") == 0);
+        assert(tui_theme_normalize("nonexistent") == NULL);
+        assert(strcmp(tui_theme_get(NULL)->name, "codex") == 0);
+        assert(strcmp(tui_theme_get("")->name, "codex") == 0);
+        assert(strcmp(tui_theme_get("nope")->name, "codex") == 0);
+
+        char tnames[256];
+        tui_theme_format_names(tnames, sizeof(tnames), "|");
+        assert(strstr(tnames, "codex") != NULL && strstr(tnames, "dracula") != NULL &&
+               strstr(tnames, "light") != NULL && strstr(tnames, "mono") != NULL);
+
+        tui_app_t* tapp = (tui_app_t*)calloc(1, sizeof(tui_app_t));
+        assert(tapp != NULL);
+        pthread_mutex_init(&tapp->state_lock, NULL);
+        snprintf(tapp->workspace_root, sizeof(tapp->workspace_root), "/tmp/theme-ws");
+        snprintf(tapp->provider, sizeof(tapp->provider), "openai");
+        snprintf(tapp->model, sizeof(tapp->model), "gpt-5");
+        tui_add_entry_locked(tapp, ENTRY_BANNER, "", "");
+        tui_add_entry_locked(tapp, ENTRY_USER, "", "hello theme");
+        tui_add_entry_locked(tapp, ENTRY_ASSISTANT, "", "# Title\n\n```c\nint x = 1; // hi\n```");
+        tui_add_entry_locked(tapp, ENTRY_DIFF, "a.c", "@@ -1 +1 @@\n-old\n+new\n");
+        tui_add_entry_locked(tapp, ENTRY_PLAN, "", "{\"plan\":[{\"step\":\"s1\",\"status\":\"in_progress\"}]}");
+        size_t ti = tui_add_entry_locked(tapp, ENTRY_TOOL, "read_file", "ok");
+        tapp->entries[ti].done = true;
+        tui_add_entry_locked(tapp, ENTRY_ERROR, "Error", "boom");
+        tapp->turn_running = true;
+        tapp->turn_plan_active = true;
+        snprintf(tapp->active_plan_json, sizeof(tapp->active_plan_json),
+                 "{\"plan\":[{\"step\":\"s1\",\"status\":\"in_progress\"}]}");
+
+        const char* check_themes[3] = {"dracula", "light", "mono"};
+        for (int ci = 0; ci < 3; ci++) {
+            snprintf(tapp->theme, sizeof(tapp->theme), "%s", check_themes[ci]);
+            vlines_t tvl = {0};
+            tui_render_build_transcript_lines_locked(tapp, &tvl, 80, false, true);
+            assert(tvl.count > 0);
+            bool saw_drac = false;
+            bool saw_light = false;
+            for (size_t i = 0; i < tvl.count; i++) {
+                const char* ln = tvl.items[i].text ? tvl.items[i].text : "";
+                if (ci == 0 && strstr(ln, "38;5;141m")) saw_drac = true;
+                if (ci == 1) {
+                    if (strstr(ln, "38;5;25m")) saw_light = true;
+                    assert(strstr(ln, "\x1b[37m") == NULL);
+                }
+                if (ci == 2) {
+                    assert(strstr(ln, "\x1b[3") == NULL);
+                    assert(strstr(ln, "\x1b[4") == NULL);
+                    assert(strstr(ln, "38;") == NULL);
+                    assert(strstr(ln, "48;") == NULL);
+                }
+            }
+            if (ci == 0) assert(saw_drac);
+            if (ci == 1) assert(saw_light);
+            vl_free(&tvl);
+
+            vlines_t dl = {0};
+            bool sp = false, hr = false;
+            tui_render_build_dock_lines_locked(tapp, NULL, 0, &dl, 80, 8, 0, &sp, &hr);
+            assert(dl.count > 0);
+            if (ci == 2) {
+                for (size_t i = 0; i < dl.count; i++) {
+                    const char* ln = dl.items[i].text ? dl.items[i].text : "";
+                    assert(strstr(ln, "\x1b[3") == NULL && strstr(ln, "38;") == NULL);
+                }
+            }
+            vl_free(&dl);
+        }
+
+        snprintf(tapp->theme, sizeof(tapp->theme), "dracula");
+        tui_modal_open_theme(tapp);
+        assert(tapp->modal_kind == MODAL_THEME && tapp->modal_count == 10);
+        vlines_t ovl = {0};
+        int cur_col = 0;
+        tui_render_build_overlay_lines_locked(tapp, &ovl, 80, tui_theme_for_app(tapp), &cur_col);
+        assert(ovl.count >= 4);
+        bool saw_swatch = false;
+        for (size_t i = 0; i < ovl.count; i++) {
+            if (strstr(ovl.items[i].text, "●") != NULL) {
+                saw_swatch = true;
+            }
+        }
+        assert(saw_swatch);
+        vl_free(&ovl);
+        tui_modal_close(tapp);
+        free(tapp->modal_items);
+
+        for (size_t i = 0; i < tapp->entry_count; i++) {
+            sb_free(&tapp->entries[i].text);
+            sb_free(&tapp->entries[i].output);
+        }
+        free(tapp->entries);
+        pthread_mutex_destroy(&tapp->state_lock);
+        free(tapp);
+    }
+
     /* Cleanup */
     char cmd[600];
     snprintf(cmd, sizeof(cmd), "rm -rf %s %s %s %s", ws, sess_dir, user_home, user_cwd);

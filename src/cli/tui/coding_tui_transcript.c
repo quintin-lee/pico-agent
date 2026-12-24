@@ -46,7 +46,7 @@ const slash_cmd_t k_slash_cmds[] = {
     {"/hooks", "Show configured lifecycle hooks (SessionStart/PreToolUse/PostToolUse/Stop/...)"},
     {"/steer", "Steer active turn at next tool boundary"},
     {"/find", "Search transcript entries (Ctrl+F)"},
-    {"/theme", "Switch TUI theme (codex|nord|mono)"},
+    {"/theme", "Switch TUI theme (10 built-in palettes; /theme list)"},
     {"/statusline", "Toggle header/footer segments (git|tokens|effort)"},
     {"/mcp", "Inspect, toggle & test local MCP servers"},
     {"/export", "Export conversation to Markdown"},

@@ -62,16 +62,17 @@ dock_sa_priority(coding_subagent_status_t st)
 }
 
 static void
-dock_push_border(vlines_t*   vl,
-                 const char* corner,
-                 const char* title,
-                 const char* title_style,
-                 int         cols)
+dock_push_border(vlines_t*          vl,
+                 const char*        corner,
+                 const char*        title,
+                 const char*        title_style,
+                 int                cols,
+                 const tui_theme_t* th)
 {
     sbuf_t line = {0};
     sb_append(&line, "  ");
     int used = 2;
-    sb_append(&line, ANSI_DIM ANSI_CYAN);
+    sb_append(&line, th->border_dim);
     int cw = sb_append_clipped(&line, corner, cols - used);
     sb_append(&line, ANSI_RESET);
     used += cw;
@@ -81,7 +82,7 @@ dock_push_border(vlines_t*   vl,
         used += 1;
         int max_title = cols - used - 1;
         if (max_title > 0) {
-            sb_append(&line, title_style ? title_style : ANSI_BOLD ANSI_CYAN);
+            sb_append(&line, title_style ? title_style : th->accent_bold);
             int tw = sb_append_clipped_ellipsis(&line, title, max_title);
             sb_append(&line, ANSI_RESET);
             used += tw;
@@ -93,7 +94,7 @@ dock_push_border(vlines_t*   vl,
     }
     int fill_to = cols > 2 ? cols - 1 : cols;
     if (used < fill_to) {
-        sb_append(&line, ANSI_DIM ANSI_CYAN);
+        sb_append(&line, th->border_dim);
         while (used < fill_to) {
             sb_append(&line, "─");
             used += 1;
@@ -104,24 +105,30 @@ dock_push_border(vlines_t*   vl,
 }
 
 static void
-dock_push_plan_step(vlines_t* vl, const char* status, const char* step, int cols)
+dock_push_plan_step(vlines_t* vl, const char* status, const char* step, int cols, const tui_theme_t* th)
 {
     sbuf_t clean = {0};
     dock_sanitize_one_line(step ? step : "", &clean);
     const char* txt = clean.data ? clean.data : "";
 
     sbuf_t line = {0};
-    sb_append(&line, "  " ANSI_DIM ANSI_CYAN "│ " ANSI_RESET);
+    sb_append(&line, "  ");
+    sb_append(&line, th->border_dim);
+    sb_append(&line, "│ " ANSI_RESET);
     int avail = cols - 6;
     if (avail < 0) {
         avail = 0;
     }
     if (status && strcmp(status, "completed") == 0) {
-        sb_append(&line, ANSI_GREEN "✔ " ANSI_RESET ANSI_DIM);
+        sb_append(&line, th->success);
+        sb_append(&line, "✔ " ANSI_RESET);
+        sb_append(&line, th->muted);
     } else if (status && strcmp(status, "in_progress") == 0) {
-        sb_append(&line, ANSI_BOLD ANSI_CYAN "▶ " ANSI_RESET ANSI_BOLD);
+        sb_append(&line, th->accent_bold);
+        sb_append(&line, "▶ " ANSI_RESET ANSI_BOLD);
     } else {
-        sb_append(&line, ANSI_DIM "○ ");
+        sb_append(&line, th->muted);
+        sb_append(&line, "○ ");
     }
     if (avail > 0 && txt[0]) {
         (void)sb_append_clipped_ellipsis(&line, txt, avail);
@@ -132,10 +139,14 @@ dock_push_plan_step(vlines_t* vl, const char* status, const char* step, int cols
 }
 
 static void
-dock_push_overflow(vlines_t* vl, const char* msg, int cols)
+dock_push_overflow(vlines_t* vl, const char* msg, int cols, const tui_theme_t* th)
 {
     sbuf_t line = {0};
-    sb_append(&line, "  " ANSI_DIM ANSI_CYAN "│ " ANSI_RESET ANSI_DIM "  ");
+    sb_append(&line, "  ");
+    sb_append(&line, th->border_dim);
+    sb_append(&line, "│ " ANSI_RESET);
+    sb_append(&line, th->muted);
+    sb_append(&line, "  ");
     int avail = cols - 6;
     if (avail > 0 && msg && msg[0]) {
         (void)sb_append_clipped_ellipsis(&line, msg, avail);
@@ -149,25 +160,26 @@ dock_push_subagent_row(vlines_t*                     vl,
                        const coding_subagent_info_t* sa,
                        int                           cols,
                        int                           spinner_idx,
-                       int64_t                       now_sec)
+                       int64_t                       now_sec,
+                       const tui_theme_t*            th)
 {
     static const char* const k_spin[] = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"};
 
     const char* glyph = "⊘";
-    const char* gsty = ANSI_YELLOW;
-    const char* id_sty = ANSI_DIM;
+    const char* gsty = th->warning;
+    const char* id_sty = th->muted;
     if (sa->status == CODING_SUBAGENT_RUNNING) {
         glyph = k_spin[(spinner_idx >= 0 ? spinner_idx : 0) % 10];
-        gsty = ANSI_CYAN;
+        gsty = th->accent;
         id_sty = ANSI_BOLD;
     } else if (sa->status == CODING_SUBAGENT_COMPLETED) {
         glyph = "✔";
-        gsty = ANSI_GREEN;
-        id_sty = ANSI_DIM;
+        gsty = th->success;
+        id_sty = th->muted;
     } else if (sa->status == CODING_SUBAGENT_FAILED) {
         glyph = "✗";
-        gsty = ANSI_RED;
-        id_sty = ANSI_RED;
+        gsty = th->error;
+        id_sty = th->error;
     }
 
     int64_t end_t = (sa->status == CODING_SUBAGENT_RUNNING || sa->finished_at <= 0)
@@ -194,7 +206,9 @@ dock_push_subagent_row(vlines_t*                     vl,
 
     int    rem = cols - 6 - suf_w;
     sbuf_t line = {0};
-    sb_append(&line, "  " ANSI_DIM ANSI_CYAN "│ " ANSI_RESET);
+    sb_append(&line, "  ");
+    sb_append(&line, th->border_dim);
+    sb_append(&line, "│ " ANSI_RESET);
     sb_append(&line, gsty);
     sb_append(&line, glyph);
     sb_append(&line, ANSI_RESET " ");
@@ -221,34 +235,34 @@ dock_push_subagent_row(vlines_t*                     vl,
         }
         sb_append_n(&line, " ", 1);
         rem -= 1;
-        sb_append(&line, ANSI_CYAN);
+        sb_append(&line, th->accent);
         int bw = sb_append_clipped_ellipsis(&line, badge, rem);
         sb_append(&line, ANSI_RESET);
         rem -= bw;
     }
 
     sbuf_t detail_clean = {0};
-    const char* detail_sty = ANSI_DIM;
+    const char* detail_sty = th->muted;
     if (sa->status == CODING_SUBAGENT_RUNNING) {
         if (sa->current_tool[0]) {
             dock_sanitize_one_line(sa->current_tool, &detail_clean);
             detail_sty = "";
         } else if (sa->task_preview[0]) {
             dock_sanitize_one_line(sa->task_preview, &detail_clean);
-            detail_sty = ANSI_DIM;
+            detail_sty = th->muted;
         } else {
             sb_append(&detail_clean, "working");
-            detail_sty = ANSI_DIM;
+            detail_sty = th->muted;
         }
     } else if (sa->status == CODING_SUBAGENT_COMPLETED) {
         sb_append(&detail_clean, "done");
-        detail_sty = ANSI_DIM;
+        detail_sty = th->muted;
     } else if (sa->status == CODING_SUBAGENT_FAILED) {
         dock_sanitize_one_line(sa->error[0] ? sa->error : "failed", &detail_clean);
-        detail_sty = ANSI_RED;
+        detail_sty = th->error;
     } else {
         sb_append(&detail_clean, "cancelled");
-        detail_sty = ANSI_DIM;
+        detail_sty = th->muted;
     }
 
     if (detail_clean.len > 0 && rem >= 3) {
@@ -265,7 +279,7 @@ dock_push_subagent_row(vlines_t*                     vl,
     sb_free(&detail_clean);
 
     if (suf[0]) {
-        sb_append(&line, ANSI_DIM);
+        sb_append(&line, th->muted);
         sb_append(&line, suf);
         sb_append(&line, ANSI_RESET);
     }
@@ -324,6 +338,7 @@ tui_render_build_dock_lines_locked(const tui_app_t*              app,
     if (!app || !dock_lines) {
         return;
     }
+    const tui_theme_t* th = tui_theme_for_app(app);
 
     const coding_subagent_info_t* vis_sa[CODING_SUBAGENT_MAX_SLOTS];
     size_t                        vis_sa_count = 0;
@@ -430,7 +445,10 @@ tui_render_build_dock_lines_locked(const tui_app_t*              app,
                 sb_append(&sum, sclean.data);
             }
             sbuf_t line = {0};
-            sb_append(&line, "  " ANSI_BOLD ANSI_CYAN "▸ " ANSI_RESET ANSI_CYAN);
+            sb_append(&line, "  ");
+            sb_append(&line, th->accent_bold);
+            sb_append(&line, "▸ " ANSI_RESET);
+            sb_append(&line, th->accent);
             (void)sb_append_clipped_ellipsis(&line, sum.data ? sum.data : "", cols > 4 ? cols - 4 : 0);
             sb_append(&line, ANSI_RESET);
             vl_push_owned(dock_lines, line.data ? line.data : strdup(""));
@@ -455,7 +473,10 @@ tui_render_build_dock_lines_locked(const tui_app_t*              app,
                 }
             }
             sbuf_t line = {0};
-            sb_append(&line, "  " ANSI_BOLD ANSI_CYAN "▸ " ANSI_RESET ANSI_CYAN);
+            sb_append(&line, "  ");
+            sb_append(&line, th->accent_bold);
+            sb_append(&line, "▸ " ANSI_RESET);
+            sb_append(&line, th->accent);
             (void)sb_append_clipped_ellipsis(&line, sum.data ? sum.data : "", cols > 4 ? cols - 4 : 0);
             sb_append(&line, ANSI_RESET);
             vl_push_owned(dock_lines, line.data ? line.data : strdup(""));
@@ -522,7 +543,7 @@ tui_render_build_dock_lines_locked(const tui_app_t*              app,
             }
             sb_free(&eclean);
         }
-        dock_push_border(dock_lines, "╭─", phdr.data ? phdr.data : "Plan", ANSI_BOLD ANSI_CYAN, cols);
+        dock_push_border(dock_lines, "╭─", phdr.data ? phdr.data : "Plan", th->accent_bold, cols, th);
         sb_free(&phdr);
 
         if ((int)plan_total <= plan_slots) {
@@ -531,14 +552,16 @@ tui_render_build_dock_lines_locked(const tui_app_t*              app,
                 dock_push_plan_step(dock_lines,
                                     it ? csilk_json_get_string(it, "status") : "pending",
                                     it ? csilk_json_get_string(it, "step") : "",
-                                    cols);
+                                    cols,
+                                    th);
             }
         } else if (plan_slots == 1) {
             const csilk_json_t* it = csilk_json_array_get(plan_arr, focus_idx);
             dock_push_plan_step(dock_lines,
                                 it ? csilk_json_get_string(it, "status") : "pending",
                                 it ? csilk_json_get_string(it, "step") : "",
-                                cols);
+                                cols,
+                                th);
         } else if (plan_slots > 1) {
             size_t show_n = (size_t)(plan_slots - 1);
             size_t start_idx = (focus_idx > 0 && show_n >= 2) ? (focus_idx - 1) : focus_idx;
@@ -550,12 +573,13 @@ tui_render_build_dock_lines_locked(const tui_app_t*              app,
                 dock_push_plan_step(dock_lines,
                                     it ? csilk_json_get_string(it, "status") : "pending",
                                     it ? csilk_json_get_string(it, "step") : "",
-                                    cols);
+                                    cols,
+                                    th);
             }
             char ov[64];
             size_t hidden = plan_total - show_n;
             snprintf(ov, sizeof(ov), "… +%zu more %s", hidden, hidden == 1 ? "step" : "steps");
-            dock_push_overflow(dock_lines, ov, cols);
+            dock_push_overflow(dock_lines, ov, cols, th);
         }
     }
 
@@ -565,27 +589,28 @@ tui_render_build_dock_lines_locked(const tui_app_t*              app,
         dock_push_border(dock_lines,
                          show_plan ? "├─" : "╭─",
                          stitle,
-                         running_sa > 0 ? ANSI_BOLD ANSI_CYAN : ANSI_DIM ANSI_CYAN,
-                         cols);
+                         running_sa > 0 ? th->accent_bold : th->border_dim,
+                         cols,
+                         th);
 
         if ((int)vis_sa_count <= sa_slots) {
             for (size_t i = 0; i < vis_sa_count; i++) {
-                dock_push_subagent_row(dock_lines, vis_sa[i], cols, spinner_idx, now_sec);
+                dock_push_subagent_row(dock_lines, vis_sa[i], cols, spinner_idx, now_sec, th);
             }
         } else if (sa_slots == 1) {
-            dock_push_subagent_row(dock_lines, vis_sa[0], cols, spinner_idx, now_sec);
+            dock_push_subagent_row(dock_lines, vis_sa[0], cols, spinner_idx, now_sec, th);
         } else if (sa_slots > 1) {
             size_t show_n = (size_t)(sa_slots - 1);
             for (size_t i = 0; i < show_n; i++) {
-                dock_push_subagent_row(dock_lines, vis_sa[i], cols, spinner_idx, now_sec);
+                dock_push_subagent_row(dock_lines, vis_sa[i], cols, spinner_idx, now_sec, th);
             }
             char ov[64];
             size_t hidden = vis_sa_count - show_n;
             snprintf(ov, sizeof(ov), "… +%zu more %s", hidden, hidden == 1 ? "subagent" : "subagents");
-            dock_push_overflow(dock_lines, ov, cols);
+            dock_push_overflow(dock_lines, ov, cols, th);
         }
     }
 
-    dock_push_border(dock_lines, "╰─", NULL, NULL, cols);
+    dock_push_border(dock_lines, "╰─", NULL, NULL, cols, th);
     csilk_json_free(parsed);
 }

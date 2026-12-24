@@ -22,6 +22,7 @@ typedef struct {
     bool                 enable_bell;
     bool                 enable_mouse_scroll;
     bool                 no_alt_screen;
+    const char*          theme;
     bool                 history_disabled;
     const char*          notify_cmd;
     const char*          image_paths[AI_VISION_MAX_IMAGES];

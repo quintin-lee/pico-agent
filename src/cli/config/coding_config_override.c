@@ -1,4 +1,5 @@
 #include "cli/config/coding_config_priv.h"
+#include "cli/tui/coding_tui_theme.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 
 #include <ctype.h>
@@ -215,13 +216,9 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
         return -1;
     }
     if (strcmp(key, "tui.theme") == 0 || strcmp(key, "tui_theme") == 0) {
-        if (strcasecmp(val, "codex") == 0 || strcasecmp(val, "nord") == 0 ||
-            strcasecmp(val, "mono") == 0) {
-            snprintf(cfg->tui_theme,
-                     sizeof(cfg->tui_theme),
-                     "%s",
-                     strcasecmp(val, "nord") == 0 ? "nord"
-                                                  : (strcasecmp(val, "mono") == 0 ? "mono" : "codex"));
+        const char* norm = tui_theme_normalize(val);
+        if (norm) {
+            snprintf(cfg->tui_theme, sizeof(cfg->tui_theme), "%s", norm);
             return 0;
         }
         return -1;

@@ -274,15 +274,41 @@ tui_handle_slash_ops(tui_app_t* app, const char* line)
         while (*t == ' ' || *t == '\t') {
             t++;
         }
-        if (strcmp(t, "codex") != 0 && strcmp(t, "nord") != 0 && strcmp(t, "mono") != 0) {
-            tui_add_system_msg(app, "Usage: /theme [codex|nord|mono]");
+        if (strcmp(t, "list") == 0) {
+            size_t             cnt = 0;
+            const tui_theme_t* list = tui_theme_list(&cnt);
+            const char*        cur = tui_theme_get(app->theme)->name;
+            sbuf_t             b = {0};
+            sb_printf(&b, "Built-in themes (%zu):\n", cnt);
+            for (size_t i = 0; i < cnt; i++) {
+                bool active = (strcmp(cur, list[i].name) == 0);
+                sb_printf(&b,
+                          "  %s %-11s %s%s",
+                          active ? "*" : " ",
+                          list[i].name,
+                          list[i].desc,
+                          (i + 1 < cnt) ? "\n" : "");
+            }
+            tui_add_system_msg(app, b.data ? b.data : "");
+            sb_free(&b);
+            return true;
+        }
+        const char* canonical = tui_theme_normalize(t);
+        if (!canonical) {
+            char names[256];
+            tui_theme_format_names(names, sizeof(names), "|");
+            char msg[320];
+            snprintf(msg, sizeof(msg), "Usage: /theme [%s|list]", names);
+            tui_add_system_msg(app, msg);
             return true;
         }
         pthread_mutex_lock(&app->state_lock);
-        snprintf(app->theme, sizeof(app->theme), "%s", t);
+        snprintf(app->theme, sizeof(app->theme), "%s", canonical);
         pthread_mutex_unlock(&app->state_lock);
+        char err[256] = {0};
+        (void)pico_coding_config_set_key("tui_theme", canonical, false, NULL, err, sizeof(err));
         char msg[96];
-        snprintf(msg, sizeof(msg), "Theme set to '%s'.", t);
+        snprintf(msg, sizeof(msg), "Theme set to '%s'.", canonical);
         tui_add_system_msg(app, msg);
         return true;
     }
@@ -470,7 +496,7 @@ tui_handle_slash_ops(tui_app_t* app, const char* line)
                  "Session:   %s%s%s%s\n"
                  "Workspace: %s (trust: %s)\n"
                  "Mode:      %s / %s (%s)\n"
-                 "Model:     %s%s%s (effort: %s, personality: %s)\n"
+                 "Model:     %s%s%s (effort: %s, personality: %s, theme: %s)\n"
                  "Context:   %zu AGENTS.md | Skills: %zu | Prompts: %zu | MCP: %zu | Rules: %zu | Add-dirs: %zu\n"
                  "Runtime:   Web search: %s | Hooks: %zu (%s) | MCP pool: %s | Bg: %zu | Subagents: %zu/%zu (%zu defs) | Undo: %zu | Compact: %d%%\n"
                  "Messages:  %zu (~%zu eff. ctx tokens / %d win, compacted %d×)\n"
@@ -489,6 +515,7 @@ tui_handle_slash_ops(tui_app_t* app, const char* line)
                  app->model[0] ? app->model : "",
                  app->reasoning_effort[0] ? app->reasoning_effort : "auto",
                  app->personality[0] ? app->personality : "pragmatic",
+                 tui_theme_get(app->theme)->name,
                  inst_cnt,
                  sk_cnt,
                  pr_cnt,

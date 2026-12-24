@@ -332,11 +332,18 @@ tui_modal_apply_selected(tui_app_t* app)
         tui_toggle_feature_item(app, sel.value, app->modal_sel);
         return;
     } else if (kind == MODAL_THEME) {
+        const char* canonical = tui_theme_normalize(sel.value);
+        if (!canonical) {
+            canonical = "codex";
+        }
         pthread_mutex_lock(&app->state_lock);
-        snprintf(app->theme, sizeof(app->theme), "%.15s", sel.value);
+        snprintf(app->theme, sizeof(app->theme), "%s", canonical);
+        app->theme_before_modal[0] = '\0';
         pthread_mutex_unlock(&app->state_lock);
+        char err[256] = {0};
+        (void)pico_coding_config_set_key("tui_theme", canonical, false, NULL, err, sizeof(err));
         char msg[96];
-        snprintf(msg, sizeof(msg), "Theme set to '%.15s'.", sel.value);
+        snprintf(msg, sizeof(msg), "Theme set to '%s'.", canonical);
         tui_add_system_msg(app, msg);
     } else if (kind == MODAL_STATUSLINE) {
         pthread_mutex_lock(&app->state_lock);

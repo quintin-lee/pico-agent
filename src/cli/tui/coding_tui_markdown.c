@@ -26,7 +26,8 @@
 void
 tui_render_banner_card(vlines_t* vl, const tui_app_t* app, int max_cols)
 {
-    int inner = max_cols > 6 ? max_cols - 4 : 10;
+    const tui_theme_t* th = tui_theme_for_app(app);
+    int                inner = max_cols > 6 ? max_cols - 4 : 10;
     if (inner > 74) {
         inner = 74;
     }
@@ -44,7 +45,7 @@ tui_render_banner_card(vlines_t* vl, const tui_app_t* app, int max_cols)
         sb_append(&top, "─");
     }
     sb_append(&top, "─╮");
-    vl_push_wrapped(vl, "", ANSI_BOLD ANSI_CYAN, top.data ? top.data : "╭──╮", max_cols);
+    vl_push_wrapped(vl, "", th->accent_bold, top.data ? top.data : "╭──╮", max_cols);
     sb_free(&top);
 
     char model_buf[256];
@@ -87,14 +88,16 @@ tui_render_banner_card(vlines_t* vl, const tui_app_t* app, int max_cols)
     };
     for (int r = 0; r < 4; r++) {
         sbuf_t ln = {0};
-        sb_append(&ln, ANSI_CYAN "│ " ANSI_RESET);
-        sb_append(&ln, r == 3 ? ANSI_DIM : ANSI_WHITE);
+        sb_append(&ln, th->border);
+        sb_append(&ln, "│ " ANSI_RESET);
+        sb_append(&ln, r == 3 ? th->muted : th->text);
         int w = sb_append_clipped(&ln, rows_txt[r], inner);
         sb_append(&ln, ANSI_RESET);
         for (int sp = w; sp < inner; sp++) {
             sb_append_n(&ln, " ", 1);
         }
-        sb_append(&ln, ANSI_CYAN " │" ANSI_RESET);
+        sb_append(&ln, th->border);
+        sb_append(&ln, " │" ANSI_RESET);
         vl_push_owned(vl, ln.data ? ln.data : strdup(""));
     }
 
@@ -104,13 +107,16 @@ tui_render_banner_card(vlines_t* vl, const tui_app_t* app, int max_cols)
         sb_append(&bot, "─");
     }
     sb_append(&bot, "─╯");
-    vl_push_wrapped(vl, "", ANSI_CYAN, bot.data ? bot.data : "╰──╯", max_cols);
+    vl_push_wrapped(vl, "", th->border, bot.data ? bot.data : "╰──╯", max_cols);
     sb_free(&bot);
 }
 
 void
-tui_render_diff_lines(vlines_t* vl, const char* title, const char* diff, int max_cols, bool expand)
+tui_render_diff_lines(vlines_t* vl, const char* title, const char* diff, int max_cols, bool expand, const tui_theme_t* th)
 {
+    if (!th) {
+        th = tui_theme_get(NULL);
+    }
     int added = 0;
     int removed = 0;
     if (diff && diff[0]) {
@@ -135,9 +141,9 @@ tui_render_diff_lines(vlines_t* vl, const char* title, const char* diff, int max
              title && title[0] ? title : "patch",
              added,
              removed);
-    vl_push_wrapped(vl, "", ANSI_BOLD ANSI_CYAN, hdr, max_cols);
+    vl_push_wrapped(vl, "", th->accent_bold, hdr, max_cols);
     if (!diff || !diff[0]) {
-        vl_push_wrapped(vl, "", ANSI_DIM ANSI_CYAN, "╰─", max_cols);
+        vl_push_wrapped(vl, "", th->border_dim, "╰─", max_cols);
         return;
     }
     int         line_count = 0;
@@ -147,7 +153,7 @@ tui_render_diff_lines(vlines_t* vl, const char* title, const char* diff, int max
         const char* nl = strchr(p, '\n');
         size_t      len = nl ? (size_t)(nl - p) : strlen(p);
         if (line_count >= limit) {
-            vl_push_wrapped(vl, "│ ", ANSI_DIM, "... (truncated — press Ctrl+O to expand)", max_cols);
+            vl_push_wrapped(vl, "│ ", th->muted, "... (truncated — press Ctrl+O to expand)", max_cols);
             break;
         }
         char* line = (char*)malloc(len + 1);
@@ -156,16 +162,16 @@ tui_render_diff_lines(vlines_t* vl, const char* title, const char* diff, int max
         }
         memcpy(line, p, len);
         line[len] = '\0';
-        const char* sty = ANSI_DIM;
+        const char* sty = th->muted;
         if (strncmp(line, "+++", 3) == 0 || strncmp(line, "---", 3) == 0 ||
             strncmp(line, "diff ", 5) == 0) {
-            sty = ANSI_BOLD ANSI_WHITE;
+            sty = th->text_bold;
         } else if (strncmp(line, "@@", 2) == 0) {
-            sty = ANSI_CYAN;
+            sty = th->info;
         } else if (line[0] == '+') {
-            sty = ANSI_GREEN;
+            sty = th->success;
         } else if (line[0] == '-') {
-            sty = ANSI_RED;
+            sty = th->error;
         }
         vl_push_wrapped(vl, "│ ", sty, line, max_cols);
         free(line);
@@ -175,11 +181,11 @@ tui_render_diff_lines(vlines_t* vl, const char* title, const char* diff, int max
         }
         p = nl + 1;
     }
-    vl_push_wrapped(vl, "", ANSI_DIM ANSI_CYAN, "╰─", max_cols);
+    vl_push_wrapped(vl, "", th->border_dim, "╰─", max_cols);
 }
 
 static void
-format_inline_md(const char* src, sbuf_t* out)
+format_inline_md(const char* src, sbuf_t* out, const tui_theme_t* th)
 {
     size_t len = strlen(src);
     size_t i = 0;
@@ -187,7 +193,7 @@ format_inline_md(const char* src, sbuf_t* out)
         if (src[i] == '`') {
             const char* close = strchr(src + i + 1, '`');
             if (close && close > src + i + 1) {
-                sb_append(out, ANSI_CYAN);
+                sb_append(out, th->code_key);
                 sb_append_n(out, src + i + 1, (size_t)(close - (src + i + 1)));
                 sb_append(out, ANSI_RESET);
                 i = (size_t)(close - src) + 1;
@@ -229,9 +235,11 @@ format_inline_md(const char* src, sbuf_t* out)
             if (rb && rb > src + i + 1 && rb[1] == '(') {
                 const char* rp = strchr(rb + 2, ')');
                 if (rp && rp > rb + 2) {
-                    sb_append(out, ANSI_BOLD ANSI_CYAN);
+                    sb_append(out, th->accent_bold);
                     sb_append_n(out, src + i + 1, (size_t)(rb - (src + i + 1)));
-                    sb_append(out, ANSI_RESET ANSI_DIM " (");
+                    sb_append(out, ANSI_RESET);
+                    sb_append(out, th->muted);
+                    sb_append(out, " (");
                     sb_append_n(out, rb + 2, (size_t)(rp - (rb + 2)));
                     sb_append(out, ")" ANSI_RESET);
                     i = (size_t)(rp - src) + 1;
@@ -307,7 +315,7 @@ split_md_table_row(const char* line, size_t len, char cells[12][160])
 }
 
 static size_t
-render_md_table(vlines_t* vl, const char* start, int max_cols)
+render_md_table(vlines_t* vl, const char* start, int max_cols, const tui_theme_t* th)
 {
     /* Collect table lines: header, separator, data rows */
     char   rows_cells[64][12][160];
@@ -383,12 +391,17 @@ render_md_table(vlines_t* vl, const char* start, int max_cols)
 
     for (int r = 0; r < row_count; r++) {
         sbuf_t ln = {0};
-        sb_append(&ln, r == 0 ? "  " ANSI_BOLD ANSI_CYAN : "  ");
+        sb_append(&ln, "  ");
+        if (r == 0) {
+            sb_append(&ln, th->accent_bold);
+        }
         for (int c = 0; c < col_count; c++) {
             if (c > 0) {
-                sb_append(&ln, ANSI_RESET ANSI_DIM " │ " ANSI_RESET);
+                sb_append(&ln, ANSI_RESET);
+                sb_append(&ln, th->border_dim);
+                sb_append(&ln, " │ " ANSI_RESET);
                 if (r == 0) {
-                    sb_append(&ln, ANSI_BOLD ANSI_CYAN);
+                    sb_append(&ln, th->accent_bold);
                 }
             }
             const char* cell = (c < 12) ? rows_cells[r][c] : "";
@@ -401,7 +414,8 @@ render_md_table(vlines_t* vl, const char* start, int max_cols)
         vl_push_owned(vl, ln.data ? ln.data : strdup(""));
         if (r == 0) {
             sbuf_t sep = {0};
-            sb_append(&sep, "  " ANSI_DIM);
+            sb_append(&sep, "  ");
+            sb_append(&sep, th->border_dim);
             for (int c = 0; c < col_count; c++) {
                 if (c > 0) {
                     sb_append(&sep, "─┼─");
@@ -457,7 +471,7 @@ lang_uses_hash_comment(const char* lang)
 }
 
 static void
-format_code_line(const char* line, const char* lang, sbuf_t* out)
+format_code_line(const char* line, const char* lang, sbuf_t* out, const tui_theme_t* th)
 {
     sbuf_t clean = {0};
     tui_sanitize_plain(line ? line : "", line ? strlen(line) : 0, &clean, false);
@@ -477,7 +491,7 @@ format_code_line(const char* line, const char* lang, sbuf_t* out)
         while (i < len && (isalpha((unsigned char)s[i]) || s[i] == '_')) {
             i++;
         }
-        sb_append(out, ANSI_MAGENTA);
+        sb_append(out, th->code_number);
         sb_append_n(out, s + start, i - start);
         sb_append(out, ANSI_RESET);
     }
@@ -487,7 +501,7 @@ format_code_line(const char* line, const char* lang, sbuf_t* out)
         if ((c == '/' && i + 1 < len && s[i + 1] == '/') ||
             (c == '#' && hash_cmt) ||
             (is_sql_lua && c == '-' && i + 1 < len && s[i + 1] == '-')) {
-            sb_append(out, ANSI_DIM ANSI_GREEN);
+            sb_append(out, th->code_comment);
             sb_append_n(out, s + i, len - i);
             sb_append(out, ANSI_RESET);
             break;
@@ -516,7 +530,7 @@ format_code_line(const char* line, const char* lang, sbuf_t* out)
                     key_col = true;
                 }
             }
-            sb_append(out, key_col ? ANSI_CYAN : ANSI_YELLOW);
+            sb_append(out, key_col ? th->code_key : th->code_string);
             sb_append_n(out, s + start, i - start);
             sb_append(out, ANSI_RESET);
             continue;
@@ -533,7 +547,7 @@ format_code_line(const char* line, const char* lang, sbuf_t* out)
                     i++;
                 }
             }
-            sb_append(out, ANSI_MAGENTA);
+            sb_append(out, th->code_number);
             sb_append_n(out, s + start, i - start);
             sb_append(out, ANSI_RESET);
             continue;
@@ -544,17 +558,17 @@ format_code_line(const char* line, const char* lang, sbuf_t* out)
                 i++;
             }
             if (is_code_keyword(s + start, i - start)) {
-                sb_append(out, ANSI_BOLD ANSI_CYAN);
+                sb_append(out, th->code_keyword);
                 sb_append_n(out, s + start, i - start);
                 sb_append(out, ANSI_RESET);
             } else {
-                sb_append(out, ANSI_WHITE);
+                sb_append(out, th->code_plain);
                 sb_append_n(out, s + start, i - start);
                 sb_append(out, ANSI_RESET);
             }
             continue;
         }
-        sb_append(out, ANSI_WHITE);
+        sb_append(out, th->code_plain);
         sb_append_n(out, s + i, 1);
         sb_append(out, ANSI_RESET);
         i++;
@@ -589,8 +603,11 @@ tui_md_sanitize_single_line(const char* src, sbuf_t* out)
 }
 
 void
-tui_render_plan_lines(vlines_t* vl, const char* plan_json, int max_cols)
+tui_render_plan_lines(vlines_t* vl, const char* plan_json, int max_cols, const tui_theme_t* th)
 {
+    if (!th) {
+        th = tui_theme_get(NULL);
+    }
     csilk_json_t*       parsed = (plan_json && plan_json[0]) ? csilk_json_parse(plan_json) : NULL;
     const char*         expl = (parsed && csilk_json_is_object(parsed))
                                    ? csilk_json_get_string(parsed, "explanation")
@@ -623,7 +640,7 @@ tui_render_plan_lines(vlines_t* vl, const char* plan_json, int max_cols)
         }
         sb_free(&expl_clean);
     }
-    vl_push_wrapped_cont(vl, "  ", "    ", ANSI_BOLD ANSI_CYAN, hdr.data ? hdr.data : "╭─ Plan", max_cols);
+    vl_push_wrapped_cont(vl, "  ", "    ", th->accent_bold, hdr.data ? hdr.data : "╭─ Plan", max_cols);
     sb_free(&hdr);
 
     if (arr && csilk_json_is_array(arr)) {
@@ -635,34 +652,37 @@ tui_render_plan_lines(vlines_t* vl, const char* plan_json, int max_cols)
             tui_md_sanitize_single_line(step ? step : "", &sclean);
             sbuf_t styled = {0};
             if (st && strcmp(st, "completed") == 0) {
-                sb_append(&styled, ANSI_DIM);
+                sb_append(&styled, th->muted);
                 sb_append(&styled, sclean.data ? sclean.data : "");
                 sb_append(&styled, ANSI_RESET);
-                vl_push_wrapped_styled_cont(vl, "  │ ✔ ", "  │   ", ANSI_GREEN, styled.data ? styled.data : "", max_cols);
+                vl_push_wrapped_styled_cont(vl, "  │ ✔ ", "  │   ", th->success, styled.data ? styled.data : "", max_cols);
             } else if (st && strcmp(st, "in_progress") == 0) {
-                sb_append(&styled, ANSI_BOLD);
+                sb_append(&styled, th->text_bold);
                 sb_append(&styled, sclean.data ? sclean.data : "");
                 sb_append(&styled, ANSI_RESET);
-                vl_push_wrapped_styled_cont(vl, "  │ ▶ ", "  │   ", ANSI_BOLD ANSI_CYAN, styled.data ? styled.data : "", max_cols);
+                vl_push_wrapped_styled_cont(vl, "  │ ▶ ", "  │   ", th->accent_bold, styled.data ? styled.data : "", max_cols);
             } else {
-                sb_append(&styled, ANSI_DIM);
+                sb_append(&styled, th->muted);
                 sb_append(&styled, sclean.data ? sclean.data : "");
                 sb_append(&styled, ANSI_RESET);
-                vl_push_wrapped_styled_cont(vl, "  │ ○ ", "  │   ", ANSI_DIM, styled.data ? styled.data : "", max_cols);
+                vl_push_wrapped_styled_cont(vl, "  │ ○ ", "  │   ", th->muted, styled.data ? styled.data : "", max_cols);
             }
             sb_free(&styled);
             sb_free(&sclean);
         }
     }
-    vl_push_wrapped(vl, "  ", ANSI_DIM ANSI_CYAN, "╰─", max_cols);
+    vl_push_wrapped(vl, "  ", th->border_dim, "╰─", max_cols);
     csilk_json_free(parsed);
 }
 
 void
-tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool show_header)
+tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool show_header, const tui_theme_t* th)
 {
     if (!text) {
         return;
+    }
+    if (!th) {
+        th = tui_theme_get(NULL);
     }
     const char* chk = text;
     while (*chk == ' ' || *chk == '\t' || *chk == '\r' || *chk == '\n') {
@@ -672,7 +692,7 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool
         return;
     }
     if (show_header) {
-        vl_push_wrapped(vl, "", ANSI_BOLD ANSI_GREEN, "◆ Agent", max_cols);
+        vl_push_wrapped(vl, "", th->agent, "◆ Agent", max_cols);
     }
     bool        in_code = false;
     bool        has_content = false;
@@ -710,7 +730,7 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool
                     vl_push_owned(vl, strdup(""));
                     pending_blank = false;
                 }
-                size_t used = render_md_table(vl, p, max_cols);
+                size_t used = render_md_table(vl, p, max_cols, th);
                 if (used > 0) {
                     has_content = true;
                     p += used;
@@ -744,19 +764,19 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool
                 code_lang[li] = '\0';
                 char hdr[96];
                 snprintf(hdr, sizeof(hdr), "╭─ %.64s", code_lang[0] ? code_lang : "code");
-                vl_push_wrapped(vl, "  ", ANSI_DIM ANSI_CYAN, hdr, max_cols);
+                vl_push_wrapped(vl, "  ", th->border_dim, hdr, max_cols);
             } else {
                 in_code = false;
                 code_lang[0] = '\0';
-                vl_push_wrapped(vl, "  ", ANSI_DIM ANSI_CYAN, "╰─", max_cols);
+                vl_push_wrapped(vl, "  ", th->border_dim, "╰─", max_cols);
             }
         } else if (in_code) {
             sbuf_t cstyled = {0};
-            format_code_line(line, code_lang, &cstyled);
-            vl_push_wrapped_styled(vl, "  │ ", ANSI_DIM ANSI_CYAN, cstyled.data ? cstyled.data : "", max_cols);
+            format_code_line(line, code_lang, &cstyled, th);
+            vl_push_wrapped_styled(vl, "  │ ", th->border_dim, cstyled.data ? cstyled.data : "", max_cols);
             sb_free(&cstyled);
         } else if (line[0] == '#') {
-            vl_push_wrapped(vl, "  ", ANSI_BOLD ANSI_CYAN, line, max_cols);
+            vl_push_wrapped(vl, "  ", th->accent_bold, line, max_cols);
         } else if ((strcmp(line, "---") == 0 || strcmp(line, "***") == 0 ||
                     strcmp(line, "___") == 0)) {
             int    rw = max_cols > 8 ? max_cols - 4 : 4;
@@ -764,17 +784,17 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool
             for (int r = 0; r < rw; r++) {
                 sb_append(&rule, "─");
             }
-            vl_push_wrapped(vl, "  ", ANSI_DIM, rule.data ? rule.data : "────", max_cols);
+            vl_push_wrapped(vl, "  ", th->divider, rule.data ? rule.data : "────", max_cols);
             sb_free(&rule);
         } else if (line[0] == '>' && (line[1] == ' ' || line[1] == '\0')) {
             sbuf_t styled = {0};
-            format_inline_md(line[1] ? line + 2 : "", &styled);
-            vl_push_wrapped_styled(vl, "  ▎ ", ANSI_DIM ANSI_CYAN, styled.data ? styled.data : "", max_cols);
+            format_inline_md(line[1] ? line + 2 : "", &styled, th);
+            vl_push_wrapped_styled(vl, "  ▎ ", th->border_dim, styled.data ? styled.data : "", max_cols);
             sb_free(&styled);
         } else if ((line[0] == '-' || line[0] == '*') && line[1] == ' ') {
             sbuf_t styled = {0};
-            format_inline_md(line + 2, &styled);
-            vl_push_wrapped_styled_cont(vl, "  • ", "    ", ANSI_CYAN, styled.data ? styled.data : "", max_cols);
+            format_inline_md(line + 2, &styled, th);
+            vl_push_wrapped_styled_cont(vl, "  • ", "    ", th->accent, styled.data ? styled.data : "", max_cols);
             sb_free(&styled);
         } else if (isdigit((unsigned char)line[0])) {
             size_t di = 0;
@@ -794,18 +814,18 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool
                 memset(cpfx, ' ', (size_t)plen);
                 cpfx[plen] = '\0';
                 sbuf_t styled = {0};
-                format_inline_md(line + di + 2, &styled);
-                vl_push_wrapped_styled_cont(vl, pfx, cpfx, ANSI_CYAN, styled.data ? styled.data : "", max_cols);
+                format_inline_md(line + di + 2, &styled, th);
+                vl_push_wrapped_styled_cont(vl, pfx, cpfx, th->accent, styled.data ? styled.data : "", max_cols);
                 sb_free(&styled);
             } else {
                 sbuf_t styled = {0};
-                format_inline_md(line, &styled);
+                format_inline_md(line, &styled, th);
                 vl_push_wrapped_styled(vl, "  ", "", styled.data ? styled.data : "", max_cols);
                 sb_free(&styled);
             }
         } else {
             sbuf_t styled = {0};
-            format_inline_md(line, &styled);
+            format_inline_md(line, &styled, th);
             vl_push_wrapped_styled(vl, "  ", "", styled.data ? styled.data : "", max_cols);
             sb_free(&styled);
         }
