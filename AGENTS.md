@@ -8,11 +8,11 @@ Single-binary C23 backend (`serve` / `cli` / `exec` / `app-server` / `runner` / 
 
 - `src/domain/`: domain entities and repository interfaces, **must not** depend backwards on `infrastructure/`, `interfaces/`, `cli/`.
 - `src/application/`: use-case orchestration (`ai` / `auth` / `mcp` / `notification` / `skill` / `task`).
-- `src/infrastructure/`: SQLite repository implementations and database guards.
-- `src/interfaces/http/` & `src/middlewares/`: HTTP/SSE/MCP/Runner controllers and middlewares.
+- `src/infrastructure/`: config (`db_config`, `key_manager`, `secret`), SQLite repository implementations and database guards.
+- `src/interfaces/http/`: HTTP/SSE/MCP/Runner controllers, server bootstrap and `middlewares/`.
 - `src/services/ai/`: AI runtime, coding tools, sandbox/ExecPolicy, subagents, memory, models, tracing and workflows.
 - `src/cli/`: CLI subcommands, TUI, configuration, sessions, `app-server`, `mcp-server`, `runner`.
-- `src/common/` & `src/config/`: common infrastructure modules, DB/JWT/SSE/HTTP security and secret configuration.
+- `src/common/`: common infrastructure modules, DB/JWT/SSE/HTTP security and crypto helpers.
 - `web/src/`: frontend code shared by Web and Tauri (`web/dist/` is used directly as the desktop `frontendDist`).
 - `desktop/src-tauri/`: Tauri shell, system capabilities and `app-server` sidecar bridge.
 - `sql/migrations/sqlite/`: sequential SQLite migration scripts (currently up to `V019`).

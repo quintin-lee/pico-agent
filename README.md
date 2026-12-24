@@ -32,19 +32,17 @@ pico-agent/
 ├── src/
 │   ├── domain/            # Entities, repositories, and domain rules
 │   ├── application/       # Use cases (ai, auth, mcp, notification, skill, task)
-│   ├── infrastructure/    # Repository implementations, database backup & guards
-│   ├── interfaces/http/   # Server bootstrap and REST/SSE/MCP/Runner controllers
-│   ├── middlewares/       # CORS, JWT, rate limit, payload crypto, security headers
+│   ├── infrastructure/    # Config (DB/keys/secrets), repository implementations, database backup & guards
+│   ├── interfaces/http/   # Server bootstrap, middlewares, and REST/SSE/MCP/Runner controllers
 │   ├── services/ai/       # Runtime loop, coding tools, sandbox, memory, model, policy, runner, trace, workflow
 │   ├── cli/               # CLI subcommands, TUI, config, sessions, app-server, mcp-server, runner client
-│   ├── common/            # Config, DB, JWT, TOTP, SSE, worker pool, HTTP safety helpers
-│   └── config/            # DB config, RSA key manager, secret resolution
+│   └── common/            # Config, DB, JWT, TOTP, SSE, worker pool, HTTP safety helpers
 ├── web/                   # React 19 + TypeScript + Vite SPA
 ├── desktop/src-tauri/     # Tauri v2 desktop shell (shares web/dist)
 ├── config/                # ai.json and ai_tool_routing.sample.json
 ├── sql/migrations/sqlite/ # SQLite migrations V001–V019
 ├── scripts/               # build.sh, run.sh, build-desktop.sh
-└── tests/                 # Unit, PTY, CLI, app-server, runner, and E2E verification suites
+└── tests/                 # Common helpers, unit, PTY, CLI, app-server, runner, and E2E verification suites
 ```
 
 ---

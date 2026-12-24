@@ -13,4 +13,5 @@ desktop/src-tauri/gen/
 evals/swebench/.venv/
 evals/swebench/cache/
 evals/swebench/runs/
-evals/swebench/__pycache__/
+__pycache__/
+*.py[cod]
