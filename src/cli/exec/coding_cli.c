@@ -501,6 +501,7 @@ coding_cli_apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_codi
     if (out_cfg->has_mcp_lazy_startup) {
         coding_local_mcp_set_lazy_startup(out_cfg->mcp_lazy_startup);
     }
+    pico_coding_config_apply_lsp_runtime(out_cfg);
     coding_subagent_set_limits(out_cfg->subagent_max_concurrent,
                                out_cfg->subagent_max_depth,
                                out_cfg->subagent_default_max_turns);

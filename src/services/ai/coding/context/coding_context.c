@@ -547,7 +547,7 @@ static const char* k_coding_instructions =
     "\n\n[CODING AGENT INSTRUCTIONS]\n"
     "You are a local software engineering agent in the user's workspace.\n"
     "- Check `<environment_context>` before calling `list_dir` or `git status`.\n"
-    "- Explore with parallel read-only tools, never shell: use `search_files` (with `paths` for multiple targets, `output_mode` to narrow, `context_lines` for surrounding lines), `file_outline`, `read_file` (with `ranges`), and `find_files`. Do not run `grep`/`rg`/`sed`/`cat`/`awk` via `shell_exec` to inspect code — those serialize into one command per turn.\n"
+    "- Explore with parallel read-only tools, never shell: use `search_files` (with `paths` for multiple targets, `output_mode` to narrow, `context_lines`), `file_outline`, `lsp_query`, `read_file` (`ranges`), `find_files`. No `grep`/`rg`/`sed`/`cat`/`awk` via `shell_exec`.\n"
     "- Inspect before editing: use `file_outline` and `search_files` (`output_mode: \"files_with_matches\"` or `\"count\"`) before content, then batch parallel read-only calls (`read_file` with `ranges` for multiple slices).\n"
     "- On truncated output with `log_path` or `spill_path`, read/search that file instead of re-running commands.\n"
     "- Track multi-step work with `update_plan`, but never spend a turn calling `update_plan` alone — pair it with real tool calls.\n"

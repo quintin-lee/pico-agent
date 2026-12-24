@@ -19,6 +19,7 @@ ai_exec_rule_action_t pico_cfg_parse_rule_action(const char* s);
 void          pico_cfg_add_or_replace_rule(pico_coding_config_t* cfg, const char* prefix, ai_exec_rule_action_t action, const char* justification);
 const char*   pico_cfg_lookup_trust_in_doc(const csilk_json_t* doc, const char* ws_canon);
 void          pico_cfg_apply_extra_layer(const csilk_json_t* obj, pico_coding_config_t* cfg, bool restricted);
+void          pico_cfg_apply_lsp_json(pico_coding_config_t* cfg, const csilk_json_t* lsp_obj, bool restricted);
 void          pico_coding_config_apply_otel(const pico_coding_config_t* cfg);
 
 /* coding_config_layer.c */

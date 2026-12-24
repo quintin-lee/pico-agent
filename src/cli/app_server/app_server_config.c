@@ -11,6 +11,7 @@
 #include "services/ai/coding/hooks/coding_hooks.h"
 #include "services/ai/coding/context/coding_image.h"
 #include "services/ai/coding/mcp/coding_local_mcp.h"
+#include "services/ai/coding/lsp/coding_lsp.h"
 #include "services/ai/coding/context/coding_prompts.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/coding/context/coding_skills.h"
@@ -134,6 +135,10 @@ app_srv_handle_features_update(app_server_t* srv, const csilk_json_t* id_node, c
         coding_local_mcp_set_lazy_startup(enabled);
         srv->coding_cfg.has_mcp_lazy_startup = true;
         srv->coding_cfg.mcp_lazy_startup = enabled;
+    } else if (strcmp(name, "lsp") == 0) {
+        coding_lsp_set_enabled(enabled);
+        srv->coding_cfg.has_lsp_enabled = true;
+        srv->coding_cfg.lsp_enabled = enabled;
     } else if (strcmp(name, "auto_compact") == 0) {
         srv->coding_cfg.auto_compact_pct = enabled ? 80 : -1;
     } else if (strcmp(name, "bell") == 0) {

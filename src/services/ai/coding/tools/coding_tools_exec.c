@@ -3,6 +3,7 @@
 #include "services/ai/coding/context/coding_image.h"
 #include "services/ai/coding/mcp/coding_local_mcp.h"
 #include "services/ai/coding/context/coding_outline.h"
+#include "services/ai/coding/lsp/coding_lsp.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/coding/subagent/coding_subagent.h"
 #include "services/ai/runtime/loop.h"
@@ -196,6 +197,15 @@ coding_tool_exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx
     if (!dry_run && verify_cmd && verify_cmd[0] &&
         !(ctx->cancel_token && *ctx->cancel_token)) {
         coding_run_apply_patch_verify(ctx, verify_cmd, verify_timeout_ms, res);
+    }
+    if (!dry_run && !(ctx->cancel_token && *ctx->cancel_token)) {
+        csilk_json_t* lsp_diags = coding_lsp_notify_file_saved(
+            ctx->workspace_root, resolved, true, 250, ctx->cancel_token);
+        if (lsp_diags && csilk_json_array_size(lsp_diags) > 0) {
+            csilk_json_add_array(res, "lsp_diagnostics", lsp_diags);
+        } else if (lsp_diags) {
+            csilk_json_free(lsp_diags);
+        }
     }
     return ai_tool_json_serialize_free(res);
 }

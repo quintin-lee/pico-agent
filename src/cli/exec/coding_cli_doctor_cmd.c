@@ -11,6 +11,7 @@
 #include "services/ai/coding/hooks/coding_hooks.h"
 #include "services/ai/coding/context/coding_image.h"
 #include "services/ai/coding/mcp/coding_local_mcp.h"
+#include "services/ai/coding/lsp/coding_lsp.h"
 #include "services/ai/coding/context/coding_prompts.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/coding/context/coding_skills.h"
@@ -164,6 +165,8 @@ pico_cli_run_doctor(int argc, char** argv)
     bool                 f_ws = cfg.has_web_search ? cfg.web_search : false;
     bool                 f_hk = cfg.has_hooks_enabled ? cfg.hooks_enabled : true;
     bool                 f_mp = cfg.has_mcp_pool ? cfg.mcp_pool : true;
+    pico_coding_config_apply_lsp_runtime(&cfg);
+    csilk_json_t*        lsp_info = coding_lsp_detect_workspace(ws_real);
 
     if (json_out) {
         csilk_json_t* o = csilk_json_object();
@@ -215,6 +218,10 @@ pico_cli_run_doctor(int argc, char** argv)
         csilk_json_add_number(slim, "default_max_turns", (double)sa_mt);
         csilk_json_add_string(slim, "auto_mode", sa_auto);
         csilk_json_add_object(o, "subagent_limits", slim);
+        if (lsp_info) {
+            csilk_json_add_object(o, "lsp", lsp_info);
+            lsp_info = NULL;
+        }
         char* s = csilk_json_serialize(o, NULL);
         csilk_json_free(o);
         if (s) {
@@ -263,6 +270,34 @@ pico_cli_run_doctor(int argc, char** argv)
                mcp_cnt,
                sa_def_cnt,
                sa_auto);
+        if (lsp_info) {
+            bool lsp_en = csilk_json_bool_value(csilk_json_get(lsp_info, "enabled"));
+            const csilk_json_t* srvs = csilk_json_get_array(lsp_info, "servers");
+            char avail_buf[256] = {0};
+            size_t apos = 0;
+            if (srvs) {
+                size_t sn = csilk_json_array_size(srvs);
+                for (size_t i = 0; i < sn; i++) {
+                    const csilk_json_t* sv = csilk_json_array_get(srvs, i);
+                    if (csilk_json_bool_value(csilk_json_get(sv, "available"))) {
+                        const char* ln = csilk_json_get_string(sv, "language");
+                        if (ln && apos + strlen(ln) + 2 < sizeof(avail_buf)) {
+                            apos += (size_t)snprintf(avail_buf + apos, sizeof(avail_buf) - apos,
+                                                     "%s%s", apos ? "," : "", ln);
+                        }
+                    }
+                }
+            }
+            const char* hint = csilk_json_get_string(lsp_info, "hint");
+            printf("  lsp:           %s (servers=%s%s%s)\n",
+                   lsp_en ? "on" : "off",
+                   avail_buf[0] ? avail_buf : "none",
+                   (hint && hint[0]) ? "; " : "",
+                   (hint && hint[0]) ? hint : "");
+            csilk_json_free(lsp_info);
+            lsp_info = NULL;
+        }
     }
+    if (lsp_info) csilk_json_free(lsp_info);
     return 0;
 }

@@ -132,6 +132,7 @@ pico_asrv_cfg_reload_into_srv(app_server_t* srv)
     if (next_cfg.has_mcp_lazy_startup) {
         coding_local_mcp_set_lazy_startup(next_cfg.mcp_lazy_startup);
     }
+    pico_coding_config_apply_lsp_runtime(&next_cfg);
     pthread_mutex_lock(&srv->state_lock);
     srv->coding_cfg = next_cfg;
     pthread_mutex_unlock(&srv->state_lock);
@@ -330,6 +331,10 @@ app_srv_handle_config_update(app_server_t* srv, const csilk_json_t* id_node, con
     const csilk_json_t* mp_n = csilk_json_get(params, "mcp_pool");
     if (mp_n && csilk_json_is_bool(mp_n)) {
         coding_local_mcp_set_pool_enabled(csilk_json_bool_value(mp_n));
+    }
+    const csilk_json_t* lsp_n = csilk_json_get(params, "lsp_enabled");
+    if (lsp_n && csilk_json_is_bool(lsp_n)) {
+        coding_lsp_set_enabled(csilk_json_bool_value(lsp_n));
     }
     const csilk_json_t* ws_n = csilk_json_get(params, "web_search");
     if (ws_n && csilk_json_is_bool(ws_n)) {

@@ -215,6 +215,7 @@ pico_app_server_run(int argc, char** argv)
     if (srv.coding_cfg.has_mcp_lazy_startup) {
         coding_local_mcp_set_lazy_startup(srv.coding_cfg.mcp_lazy_startup);
     }
+    pico_coding_config_apply_lsp_runtime(&srv.coding_cfg);
     coding_local_mcp_set_elicitation_handler(app_srv_mcp_elicitation_cb, &srv);
     coding_subagent_set_limits(srv.coding_cfg.subagent_max_concurrent,
                                srv.coding_cfg.subagent_max_depth,

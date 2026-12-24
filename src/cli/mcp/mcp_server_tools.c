@@ -237,6 +237,7 @@ mcp_handle_tools_call(const mcp_srv_opts_t* opts,
     if (cfg.has_mcp_pool) {
         coding_local_mcp_set_pool_enabled(cfg.mcp_pool);
     }
+    pico_coding_config_apply_lsp_runtime(&cfg);
     const char* dev_ovr = args ? csilk_json_get_string(args, "developer-instructions") : NULL;
     if (!dev_ovr || !dev_ovr[0]) {
         dev_ovr = args ? csilk_json_get_string(args, "developer_instructions") : NULL;

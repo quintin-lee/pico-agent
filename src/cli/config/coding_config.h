@@ -2,6 +2,7 @@
 
 #include "csilk/csilk.h"
 #include "services/ai/coding/context/coding_types.h"
+#include "services/ai/coding/lsp/coding_lsp.h"
 
 #include <limits.h>
 #include <stdbool.h>
@@ -90,6 +91,18 @@ typedef struct {
     bool                  mcp_pool;
     bool                  has_mcp_lazy_startup;
     bool                  mcp_lazy_startup;
+    bool                  has_lsp_enabled;
+    bool                  lsp_enabled;
+    int                   lsp_timeout_ms;
+    int                   lsp_idle_ttl_sec;
+    int                   lsp_max_servers;
+    bool                  has_lsp_auto_diagnostics;
+    bool                  lsp_auto_diagnostics;
+    bool                  has_lsp_sandbox;
+    bool                  lsp_sandbox;
+    coding_lsp_server_override_t lsp_servers[CODING_LSP_MAX_CUSTOM_SERVERS];
+    size_t                lsp_server_count;
+    bool                  lsp_custom_commands_restricted;
     bool                  has_subagents_enabled;
     bool                  subagents_enabled;
     bool                  has_memories_enabled;
@@ -143,6 +156,7 @@ typedef struct {
 
 void pico_coding_config_set_default_load_opts(const pico_coding_config_load_opts_t* opts);
 void pico_coding_config_get_default_load_opts(pico_coding_config_load_opts_t* out);
+void pico_coding_config_apply_lsp_runtime(const pico_coding_config_t* cfg);
 
 const char*          pico_cfg_origin_to_string(pico_cfg_origin_t origin);
 int                  pico_coding_requirements_load(pico_config_requirements_t* out,

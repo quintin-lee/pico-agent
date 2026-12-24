@@ -38,6 +38,7 @@ tui_modal_fill_features(tui_app_t* app, int keep_sel)
     pthread_mutex_unlock(&app->state_lock);
     bool f_hk = coding_hooks_is_enabled();
     bool f_mp = coding_local_mcp_is_pool_enabled();
+    bool f_lsp = coding_lsp_is_enabled();
 
     app->modal_count = 0;
     app->modal_kind = MODAL_FEATURES;
@@ -62,6 +63,12 @@ tui_modal_fill_features(tui_app_t* app, int keep_sel)
                    "mcp_pool",
                    "",
                    f_mp);
+    tui_modal_push(app,
+                   f_lsp ? "[x] lsp" : "[ ] lsp",
+                   "Semantic code navigation & post-patch diagnostics via LSP",
+                   "lsp",
+                   "",
+                   f_lsp);
     tui_modal_push(app,
                    f_ac ? "[x] auto_compact" : "[ ] auto_compact",
                    "Auto-compact history near context threshold",
@@ -217,6 +224,9 @@ tui_toggle_feature_item(tui_app_t* app, const char* feat, int keep_sel)
     } else if (strcmp(feat, "mcp_pool") == 0) {
         next_val = !coding_local_mcp_is_pool_enabled();
         coding_local_mcp_set_pool_enabled(next_val);
+    } else if (strcmp(feat, "lsp") == 0) {
+        next_val = !coding_lsp_is_enabled();
+        coding_lsp_set_enabled(next_val);
     } else if (strcmp(feat, "auto_compact") == 0) {
         pthread_mutex_lock(&app->state_lock);
         next_val = (app->auto_compact_pct < 0);

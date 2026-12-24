@@ -35,7 +35,7 @@ pico_cfg_is_known_config_key(const char* k)
         "project_doc_fallback_filenames", "model_verbosity", "history",
         "history_persistence", "notify", "shell_environment_policy", "env_policy",
         "personality", "developer_instructions", "model_instructions_file",
-        "hooks", "features", "subagents", "agents", "memories", "otel",
+        "hooks", "features", "subagents", "agents", "memories", "otel", "lsp",
         "profile", "projects", "profiles", "mcp_servers", "mcpServers",
         "add_dirs", "writable_roots", "exec_policy", NULL
     };
@@ -813,6 +813,11 @@ pico_cfg_apply_json_layer(const csilk_json_t*   obj,
             cfg->has_mcp_lazy_startup = true;
             cfg->mcp_lazy_startup = csilk_json_bool_value(fv);
         }
+        fv = csilk_json_get(feats, "lsp");
+        if (fv && csilk_json_is_bool(fv)) {
+            cfg->has_lsp_enabled = true;
+            cfg->lsp_enabled = csilk_json_bool_value(fv);
+        }
         fv = csilk_json_get(feats, "subagents");
         if (fv && csilk_json_is_bool(fv)) {
             cfg->has_subagents_enabled = true;
@@ -932,6 +937,10 @@ pico_cfg_apply_json_layer(const csilk_json_t*   obj,
             const char* just = csilk_json_get_string(it, "justification");
             pico_cfg_apply_exec_rule(cfg, pfx, pico_cfg_parse_rule_action(act), just, restricted);
         }
+    }
+    const csilk_json_t* lsp_obj = csilk_json_get_object(obj, "lsp");
+    if (lsp_obj && csilk_json_is_object(lsp_obj)) {
+        pico_cfg_apply_lsp_json(cfg, lsp_obj, restricted);
     }
     pico_cfg_apply_extra_layer(obj, cfg, restricted);
 }

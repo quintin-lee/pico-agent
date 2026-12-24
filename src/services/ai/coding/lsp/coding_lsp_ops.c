@@ -68,15 +68,22 @@ fetch_diagnostics_after(coding_lsp_client_t* c, const char* ws_root, const char*
     }
     if (wait_ms > 0) {
         int64_t deadline = coding_lsp_now_ms() + wait_ms;
+        int64_t settle_deadline = 0;
         while (coding_lsp_now_ms() < deadline) {
             if (cancel && *cancel) break;
             pthread_mutex_lock(&c->state_mu);
             uint64_t cur = c->diag_seq;
             pthread_mutex_unlock(&c->state_mu);
-            if (cur > prev_seq) break;
+            if (cur > prev_seq && settle_deadline == 0) {
+                /* Wait briefly to coalesce back-to-back didChange+didSave notifications. */
+                settle_deadline = coding_lsp_now_ms() + 25;
+                if (settle_deadline < deadline) deadline = settle_deadline;
+            }
             /* Pump any queued server notification when running synchronously */
             pthread_mutex_lock(&c->mu);
-            csilk_json_t* msg = coding_lsp_read_json(c, coding_lsp_now_ms() + 40, cancel, NULL, 0);
+            int64_t slice = coding_lsp_now_ms() + 20;
+            if (slice > deadline) slice = deadline;
+            csilk_json_t* msg = coding_lsp_read_json(c, slice, cancel, NULL, 0);
             if (msg) {
                 coding_lsp_client_handle_server_message(c, msg, deadline);
                 csilk_json_free(msg);

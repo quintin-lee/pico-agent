@@ -1,4 +1,5 @@
 #include "services/ai/coding/tools/coding_tools_diff_priv.h"
+#include "services/ai/coding/lsp/coding_lsp.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/tools/tool_helpers.h"
 
@@ -364,6 +365,8 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
     int           total_removed = 0;
     int           applied_count = 0;
     int           failed_count = 0;
+    char          applied_resolved[16][PATH_MAX];
+    size_t        applied_resolved_count = 0;
 
     for (size_t i = 0; i < op_count; i++) {
         codex_file_op_t* op = &ops[i];
@@ -418,6 +421,9 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
                 if (op->has_move && strcmp(op->resolved, op->move_resolved) != 0) {
                     (void)unlink(op->resolved);
                 }
+                if (applied_resolved_count < 16 && dest && dest[0]) {
+                    snprintf(applied_resolved[applied_resolved_count++], PATH_MAX, "%s", dest);
+                }
             }
         }
         csilk_json_array_append(files_arr, csilk_json_string_new(disp));
@@ -459,6 +465,25 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
     if (!dry_run && verify_cmd && verify_cmd[0] && applied_count > 0 &&
         !(ctx->cancel_token && *ctx->cancel_token)) {
         coding_run_apply_patch_verify(ctx, verify_cmd, verify_timeout_ms, res);
+    }
+    if (!dry_run && applied_resolved_count > 0 &&
+        !(ctx->cancel_token && *ctx->cancel_token)) {
+        csilk_json_t* lsp_diags = csilk_json_array();
+        for (size_t k = 0; k < applied_resolved_count && csilk_json_array_size(lsp_diags) < 20; k++) {
+            csilk_json_t* darr = coding_lsp_notify_file_saved(
+                ctx->workspace_root, applied_resolved[k], true, 250, ctx->cancel_token);
+            if (!darr) continue;
+            size_t dn = csilk_json_array_size(darr);
+            for (size_t j = 0; j < dn && csilk_json_array_size(lsp_diags) < 20; j++) {
+                csilk_json_array_append(lsp_diags, csilk_json_copy(csilk_json_array_get(darr, j)));
+            }
+            csilk_json_free(darr);
+        }
+        if (csilk_json_array_size(lsp_diags) > 0) {
+            csilk_json_add_array(res, "lsp_diagnostics", lsp_diags);
+        } else {
+            csilk_json_free(lsp_diags);
+        }
     }
     return ai_tool_json_serialize_free(res);
 }

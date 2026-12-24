@@ -1,4 +1,8 @@
 #include "services/ai/coding/lsp/coding_lsp.h"
+#include "services/ai/coding/context/coding_context.h"
+#include "services/ai/coding/subagent/coding_subagent.h"
+#include "cli/config/coding_config.h"
+#include "cli/config/coding_config_priv.h"
 #include "services/ai/coding/tools/coding_tools.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/policy/permission.h"
@@ -246,6 +250,133 @@ test_crash_backoff_and_cancel(const char* ws)
     printf("[PASS] test_crash_backoff_and_cancel\n");
 }
 
+static void
+test_phase2_config_and_trust(const char* ws)
+{
+    assert(pico_cfg_is_known_config_key("lsp"));
+
+    const char* cfg_json =
+        "{"
+        "  \"features\": {\"lsp\": true},"
+        "  \"lsp\": {"
+        "    \"timeout_ms\": 3500,"
+        "    \"idle_ttl_sec\": 120,"
+        "    \"max_servers\": 2,"
+        "    \"auto_diagnostics\": true,"
+        "    \"servers\": {"
+        "      \"python\": {\"command\": \"python3\", \"args\": [\"-m\", \"pylsp\"]}"
+        "    }"
+        "  }"
+        "}";
+    csilk_json_t* obj = csilk_json_parse(cfg_json);
+    assert(obj != NULL);
+    char err[256] = {0};
+    assert(pico_cfg_validate_config_layer_strict(obj, "test.json", err, sizeof(err)) == 0);
+
+    pico_coding_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    pico_cfg_apply_json_layer(obj, &cfg, false, false, PICO_CFG_ORIGIN_USER);
+    assert(cfg.has_lsp_enabled && cfg.lsp_enabled);
+    assert(cfg.lsp_timeout_ms == 3500);
+    assert(cfg.lsp_idle_ttl_sec == 120);
+    assert(cfg.lsp_max_servers == 2);
+    assert(cfg.has_lsp_auto_diagnostics && cfg.lsp_auto_diagnostics);
+    assert(cfg.lsp_server_count == 1);
+    assert(strcmp(cfg.lsp_servers[0].command, "python3") == 0);
+    csilk_json_free(obj);
+
+    /* Untrusted workspace must block custom LSP executable commands (RCE guard). */
+    csilk_json_t* evil = csilk_json_parse(
+        "{\"lsp\":{\"servers\":{\"c\":{\"command\":\"/tmp/pwn\",\"args\":[\"--evil\"]}}}}");
+    assert(evil != NULL);
+    pico_coding_config_t ucfg;
+    memset(&ucfg, 0, sizeof(ucfg));
+    pico_cfg_apply_json_layer(evil, &ucfg, true, false, PICO_CFG_ORIGIN_WORKSPACE);
+    assert(ucfg.workspace_trust_restricted);
+    assert(ucfg.lsp_custom_commands_restricted);
+    assert(ucfg.lsp_server_count == 1 && ucfg.lsp_servers[0].command[0] == '\0');
+    pico_coding_config_apply_lsp_runtime(&ucfg);
+    coding_lsp_runtime_cfg_t rt;
+    coding_lsp_get_runtime_config(&rt);
+    assert(!rt.allow_custom_commands);
+    csilk_json_free(evil);
+
+    /* Doctor workspace detection reports compile_commands.json accurately */
+    char cc_ws[PATH_MAX];
+    snprintf(cc_ws, sizeof(cc_ws), "%s/cc_detect", ws);
+    assert(mkdir(cc_ws, 0755) == 0);
+    char cm[PATH_MAX + 32];
+    snprintf(cm, sizeof(cm), "%s/CMakeLists.txt", cc_ws);
+    write_text(cm, "cmake_minimum_required(VERSION 3.16)\n");
+    csilk_json_t* d1 = coding_lsp_detect_workspace(cc_ws);
+    assert(d1 != NULL);
+    assert(csilk_json_bool_value(csilk_json_get(d1, "c_project_detected")) == true);
+    assert(csilk_json_bool_value(csilk_json_get(d1, "compile_commands_found")) == false);
+    assert(csilk_json_get_string(d1, "hint") != NULL);
+    csilk_json_free(d1);
+
+    char cc[PATH_MAX + 32];
+    snprintf(cc, sizeof(cc), "%s/compile_commands.json", cc_ws);
+    write_text(cc, "[]\n");
+    csilk_json_t* d2 = coding_lsp_detect_workspace(cc_ws);
+    assert(csilk_json_bool_value(csilk_json_get(d2, "compile_commands_found")) == true);
+    csilk_json_free(d2);
+
+    printf("[PASS] test_phase2_config_and_trust\n");
+}
+
+static void
+test_phase2_patch_diags_subagent_prompt(const char* ws)
+{
+    /* Subagent definitions include lsp_query */
+    coding_subagent_def_t def;
+    assert(coding_subagent_find_def(ws, "explorer", &def));
+    assert(strstr(def.tools, "lsp_query") != NULL);
+    assert(coding_subagent_find_def(ws, "reviewer", &def));
+    assert(strstr(def.tools, "lsp_query") != NULL);
+
+    /* Workspace prompt mentions lsp_query */
+    char* prompt = coding_build_workspace_prompt(ws, AI_SANDBOX_READ_ONLY, AI_APPROVAL_NEVER);
+    assert(prompt && strstr(prompt, "lsp_query") != NULL);
+    free(prompt);
+
+    /* Closed-loop apply_patch post-edit diagnostics */
+    char fpath[PATH_MAX];
+    snprintf(fpath, sizeof(fpath), "%s/patch_diag.c", ws);
+    write_text(fpath, "int ok_fn(void) {\n    return 0;\n}\n");
+
+    configure_mock_lsp("clangd", "normal", 5000);
+    ai_tool_context_t* ctx = ai_tool_context_create(NULL, 1, 1, "test-lsp-patch");
+    snprintf(ctx->workspace_root, sizeof(ctx->workspace_root), "%s", ws);
+    ctx->sandbox_mode = AI_SANDBOX_WORKSPACE_WRITE;
+    ctx->approval_policy = AI_APPROVAL_NEVER;
+    ctx->permissions = AI_PERM_READ | AI_PERM_WRITE;
+
+    /* Warm up mock LSP */
+    char* r = ai_tool_dispatch(ctx, "lsp_query", "{\"action\":\"symbols\",\"path\":\"patch_diag.c\"}");
+    assert(r && strstr(r, "\"available\":true") != NULL);
+    free(r);
+
+    /* Introduce LSP_ERR via apply_patch */
+    r = ai_tool_dispatch(ctx, "apply_patch",
+        "{\"path\":\"patch_diag.c\",\"old_text\":\"return 0;\",\"new_text\":\"return 0; /* LSP_ERR: missing semicolon */\"}");
+    assert(r && strstr(r, "\"ok\":true") != NULL);
+    assert(strstr(r, "lsp_diagnostics") != NULL);
+    assert(strstr(r, "missing semicolon") != NULL);
+    free(r);
+
+    /* Fix LSP_ERR via apply_patch -> lsp_diagnostics omitted */
+    r = ai_tool_dispatch(ctx, "apply_patch",
+        "{\"path\":\"patch_diag.c\",\"old_text\":\"return 0; /* LSP_ERR: missing semicolon */\",\"new_text\":\"return 0;\"}");
+    assert(r && strstr(r, "\"ok\":true") != NULL);
+    assert(strstr(r, "lsp_diagnostics") == NULL);
+    free(r);
+
+    ai_tool_context_free(ctx);
+    coding_lsp_pool_shutdown();
+    printf("[PASS] test_phase2_patch_diags_subagent_prompt\n");
+}
+
 int
 main(void)
 {
@@ -259,6 +390,8 @@ main(void)
     test_policy_and_security(ws);
     test_mock_lsp_actions_and_pool(ws);
     test_crash_backoff_and_cancel(ws);
+    test_phase2_config_and_trust(ws);
+    test_phase2_patch_diags_subagent_prompt(ws);
 
     coding_lsp_pool_shutdown();
     char cmd[PATH_MAX + 32];
