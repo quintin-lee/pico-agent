@@ -1,40 +1,19 @@
 #include "cli/app_server/app_server_priv.h"
-#include "cli/exec/coding_cli_priv.h"
+#include "cli/exec/coding_cli_exec_run_priv.h"
 #include "cli/config/coding_config.h"
 #include "cli/session/coding_session.h"
-#include "cli/tui/coding_tui.h"
 
-#include "application/ai/config_provider.h"
-#include "services/ai/coding/context/coding_bg_proc.h"
-#include "services/ai/coding/compact/coding_compact.h"
-#include "services/ai/coding/context/coding_context.h"
 #include "services/ai/coding/hooks/coding_hooks.h"
-#include "services/ai/coding/context/coding_image.h"
-#include "services/ai/coding/mcp/coding_local_mcp.h"
-#include "services/ai/coding/context/coding_prompts.h"
-#include "services/ai/coding/sandbox/coding_sandbox.h"
-#include "services/ai/coding/context/coding_skills.h"
-#include "services/ai/coding/subagent/coding_subagent.h"
-#include "services/ai/coding/context/coding_types.h"
 #include "services/ai/coding/worktree/coding_worktree.h"
-#include "services/ai/model/vision.h"
 #include "services/ai/policy/permission.h"
 #include "services/ai/runtime/loop.h"
-#include "services/ai/tools/registry.h"
-#include "services/ai/tools/web_search_tool.h"
-#include "services/ai/ai_tools.h"
 
-#include <errno.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
-#include <math.h>
-
 
 int
 pico_cli_run_exec(int argc, char** argv)
@@ -51,106 +30,8 @@ pico_cli_run_exec(int argc, char** argv)
 
     cli_opts_t opts;
     if (is_exec_resume) {
-        memset(&opts, 0, sizeof(opts));
-        opts.cwd = ".";
-        opts.sandbox = AI_SANDBOX_WORKSPACE_WRITE;
-        opts.approval = AI_APPROVAL_ON_REQUEST;
-        opts.max_turns = AI_CODING_DEFAULT_MAX_TURNS;
-        const char* pos1 = NULL;
-        const char* pos2 = NULL;
-        for (int i = 0; i < argc; i++) {
-            const char* a = argv[i];
-            if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
-                opts.help = true;
-                break;
-            } else if (strcmp(a, "--last") == 0 || strcmp(a, "-l") == 0) {
-                opts.continue_latest = true;
-            } else if ((strcmp(a, "--cwd") == 0 || strcmp(a, "--cd") == 0 || strcmp(a, "-C") == 0) &&
-                       i + 1 < argc) {
-                opts.cwd = argv[++i];
-            } else if (strcmp(a, "--add-dir") == 0 && i + 1 < argc) {
-                if (opts.extra_writable_dir_count < AI_MAX_EXTRA_WRITABLE_DIRS) {
-                    opts.extra_writable_dirs[opts.extra_writable_dir_count++] = argv[++i];
-                } else {
-                    i++;
-                }
-            } else if ((strcmp(a, "--sandbox") == 0 || strcmp(a, "-s") == 0) && i + 1 < argc) {
-                opts.sandbox = ai_sandbox_mode_from_string(argv[++i]);
-                opts.has_sandbox = true;
-            } else if ((strcmp(a, "--approval") == 0 || strcmp(a, "--ask-for-approval") == 0 ||
-                        strcmp(a, "-a") == 0) &&
-                       i + 1 < argc) {
-                opts.approval = ai_approval_policy_from_string(argv[++i]);
-                opts.has_approval = true;
-            } else if (strcmp(a, "--full-auto") == 0) {
-                opts.sandbox = AI_SANDBOX_WORKSPACE_WRITE;
-                opts.approval = AI_APPROVAL_ON_REQUEST;
-                opts.has_sandbox = true;
-                opts.has_approval = true;
-            } else if (strcmp(a, "--auto") == 0 || strcmp(a, "--yolo") == 0) {
-                opts.sandbox = AI_SANDBOX_WORKSPACE_WRITE;
-                opts.approval = AI_APPROVAL_NEVER;
-                opts.has_sandbox = true;
-                opts.has_approval = true;
-            } else if (strcmp(a, "--dangerously-bypass-approvals-and-sandbox") == 0) {
-                opts.sandbox = AI_SANDBOX_DANGER_FULL_ACCESS;
-                opts.approval = AI_APPROVAL_NEVER;
-                opts.has_sandbox = true;
-                opts.has_approval = true;
-            } else if ((strcmp(a, "--model") == 0 || strcmp(a, "-m") == 0) && i + 1 < argc) {
-                opts.model = argv[++i];
-            } else if (strcmp(a, "--provider") == 0 && i + 1 < argc) {
-                opts.provider = argv[++i];
-            } else if (strcmp(a, "--effort") == 0 && i + 1 < argc) {
-                opts.reasoning_effort = argv[++i];
-            } else if ((strcmp(a, "--profile") == 0 || strcmp(a, "-p") == 0) && i + 1 < argc) {
-                opts.profile = argv[++i];
-            } else if (strcmp(a, "-c") == 0 && i + 1 < argc && strchr(argv[i + 1], '=') != NULL) {
-                if (opts.config_override_count < 32) {
-                    opts.config_overrides[opts.config_override_count++] = argv[++i];
-                } else {
-                    i++;
-                }
-            } else if (strcmp(a, "--config") == 0 && i + 1 < argc) {
-                opts.config_path = argv[++i];
-            } else if ((strcmp(a, "--output-last-message") == 0 || strcmp(a, "-o") == 0) &&
-                       i + 1 < argc) {
-                opts.output_last_message = argv[++i];
-            } else if (strcmp(a, "--output-schema") == 0 && i + 1 < argc) {
-                opts.output_schema_path = argv[++i];
-            } else if (strcmp(a, "--ephemeral") == 0) {
-                opts.ephemeral = true;
-            } else if (strcmp(a, "--json") == 0) {
-                opts.json_output = true;
-            } else if (strcmp(a, "--experimental-json") == 0 || strcmp(a, "--codex-events") == 0) {
-                opts.json_output = true;
-                opts.codex_events = true;
-            } else if (strcmp(a, "--thinking") == 0) {
-                opts.enable_thinking = true;
-                opts.has_thinking = true;
-            } else if (strcmp(a, "--search") == 0 || strcmp(a, "--web-search") == 0) {
-                opts.enable_web_search = true;
-                opts.has_web_search = true;
-            } else if (strcmp(a, "-v") == 0 || strcmp(a, "--verbose") == 0) {
-                opts.verbose = true;
-            } else if (!pos1) {
-                pos1 = a;
-            } else if (!pos2) {
-                pos2 = a;
-            } else {
-                fprintf(stderr, "Unknown option: %s\n", a);
-                coding_cli_print_exec_usage();
-                return 1;
-            }
-        }
-        if (opts.continue_latest) {
-            opts.prompt = pos1;
-        } else if (pos1 && pos2) {
-            opts.resume_id = pos1;
-            opts.prompt = pos2;
-        } else if (pos1) {
-            opts.continue_latest = true;
-            opts.prompt = pos1;
+        if (coding_cli_exec_run_priv_parse_resume_opts(argc, argv, &opts) != 0) {
+            return 1;
         }
     } else if (coding_cli_parse_opts(argc, argv, &opts, true) != 0) {
         coding_cli_print_exec_usage();
@@ -205,31 +86,14 @@ pico_cli_run_exec(int argc, char** argv)
     char*         schema_wrapped_prompt = NULL;
     csilk_json_t* parsed_output_schema = NULL;
     if (opts.output_schema_path && opts.output_schema_path[0]) {
-        char* schema_text = coding_cli_read_file_text_simple(opts.output_schema_path);
-        if (!schema_text) {
-            fprintf(stderr, "Error: cannot read --output-schema file: %s\n", opts.output_schema_path);
+        if (coding_cli_exec_run_priv_load_output_schema(
+                opts.output_schema_path, prompt, &parsed_output_schema, &schema_wrapped_prompt) != 0) {
             free(stdin_prompt);
             return 1;
         }
-        parsed_output_schema = csilk_json_parse(schema_text);
-        if (!parsed_output_schema) {
-            fprintf(stderr, "Error: invalid JSON in --output-schema file: %s\n", opts.output_schema_path);
-            free(schema_text);
-            free(stdin_prompt);
-            return 1;
-        }
-        size_t slen = strlen(prompt) + strlen(schema_text) + 256;
-        schema_wrapped_prompt = (char*)malloc(slen);
         if (schema_wrapped_prompt) {
-            snprintf(schema_wrapped_prompt,
-                     slen,
-                     "%s\n\n[OUTPUT SCHEMA REQUIREMENT]\n"
-                     "Respond with ONLY valid JSON matching the following JSON Schema (no extra prose):\n%s\n",
-                     prompt,
-                     schema_text);
             prompt = schema_wrapped_prompt;
         }
-        free(schema_text);
     }
 
     if (opts.remote_url && opts.remote_url[0]) {
@@ -322,88 +186,45 @@ pico_cli_run_exec(int argc, char** argv)
     bool               has_tty = (access("/dev/tty", R_OK | W_OK) == 0);
     ai_runtime_stats_t stats;
     memset(&stats, 0, sizeof(stats));
-    char* session_hook_ctx = NULL;
-    char* prompt_hook_ctx = NULL;
-    char* effective_prompt = NULL;
+    char*       effective_prompt = NULL;
     const char* turn_prompt = prompt;
-    coding_hooks_run_session_start(
-        ws_real, session_id, is_exec_resume ? "resume" : "exec", &session_hook_ctx);
-    {
-        char ups_block[512] = {0};
-        if (!coding_hooks_run_user_prompt_submit(
-                ws_real, session_id, prompt, &prompt_hook_ctx, ups_block, sizeof(ups_block))) {
-            fprintf(stderr,
-                    "Error: prompt blocked by UserPromptSubmit hook: %s\n",
-                    ups_block[0] ? ups_block : "blocked");
-            free(session_hook_ctx);
-            free(prompt_hook_ctx);
-            csilk_json_free(history);
-            ai_approval_session_cache_free(&cache);
-            pico_local_runtime_shutdown();
-            csilk_json_free(parsed_output_schema);
-            free(schema_wrapped_prompt);
-            free(stdin_prompt);
-            return 2;
-        }
+    int         hrc = coding_cli_exec_run_priv_prepare_hooks_prompt(
+        ws_real, session_id, is_exec_resume, prompt, &effective_prompt);
+    if (hrc != 0) {
+        csilk_json_free(history);
+        ai_approval_session_cache_free(&cache);
+        pico_local_runtime_shutdown();
+        csilk_json_free(parsed_output_schema);
+        free(schema_wrapped_prompt);
+        free(stdin_prompt);
+        return hrc;
     }
-    if ((session_hook_ctx && session_hook_ctx[0]) || (prompt_hook_ctx && prompt_hook_ctx[0])) {
-        static const char k_ss_hdr[] = "\n\n[SESSION HOOK CONTEXT]\n";
-        static const char k_pr_hdr[] = "\n\n[PROMPT HOOK CONTEXT]\n";
-        size_t need = strlen(prompt) +
-                      ((session_hook_ctx && session_hook_ctx[0])
-                           ? sizeof(k_ss_hdr) - 1 + strlen(session_hook_ctx)
-                           : 0) +
-                      ((prompt_hook_ctx && prompt_hook_ctx[0])
-                           ? sizeof(k_pr_hdr) - 1 + strlen(prompt_hook_ctx)
-                           : 0) +
-                      1;
-        effective_prompt = (char*)malloc(need);
-        if (effective_prompt) {
-            size_t pos = 0;
-            int    w = snprintf(effective_prompt + pos, need - pos, "%s", prompt);
-            if (w > 0) {
-                pos += ((size_t)w < need - pos) ? (size_t)w : (need - pos - 1);
-            }
-            if (session_hook_ctx && session_hook_ctx[0] && pos + 1 < need) {
-                w = snprintf(effective_prompt + pos, need - pos, "%s%s", k_ss_hdr, session_hook_ctx);
-                if (w > 0) {
-                    pos += ((size_t)w < need - pos) ? (size_t)w : (need - pos - 1);
-                }
-            }
-            if (prompt_hook_ctx && prompt_hook_ctx[0] && pos + 1 < need) {
-                w = snprintf(effective_prompt + pos, need - pos, "%s%s", k_pr_hdr, prompt_hook_ctx);
-                if (w > 0) {
-                    pos += ((size_t)w < need - pos) ? (size_t)w : (need - pos - 1);
-                }
-            }
-            turn_prompt = effective_prompt;
-        }
+    if (effective_prompt) {
+        turn_prompt = effective_prompt;
     }
-    free(session_hook_ctx);
-    free(prompt_hook_ctx);
     char* last_msg = NULL;
     int   rc = coding_cli_run_single_turn(ws_real,
-                               opts.extra_writable_dirs,
-                               opts.extra_writable_dir_count,
-                               opts.sandbox,
-                               opts.approval,
-                               opts.provider,
-                               opts.model,
-                               opts.reasoning_effort,
-                               opts.max_turns,
-                               &cfg,
-                               opts.enable_thinking,
-                               opts.enable_web_search,
-                               opts.image_paths,
-                               opts.image_count,
-                               opts.json_output,
-                               &cache,
-                               NULL,
-                               &history,
-                               turn_prompt,
-                               has_tty && !opts.json_output,
-                               &stats,
-                               &last_msg);
+                                          opts.extra_writable_dirs,
+                                          opts.extra_writable_dir_count,
+                                          opts.sandbox,
+                                          opts.approval,
+                                          opts.provider,
+                                          opts.model,
+                                          opts.reasoning_effort,
+                                          opts.max_turns,
+                                          &cfg,
+                                          opts.enable_thinking,
+                                          opts.enable_web_search,
+                                          opts.image_paths,
+                                          opts.image_count,
+                                          opts.json_output,
+                                          &cache,
+                                          NULL,
+                                          &history,
+                                          turn_prompt,
+                                          has_tty && !opts.json_output,
+                                          &stats,
+                                          &last_msg);
     free(effective_prompt);
 
     coding_hooks_run_stop(ws_real,
@@ -426,26 +247,9 @@ pico_cli_run_exec(int argc, char** argv)
                              true);
     }
 
-    bool is_git_repo = false;
-    {
-        char gdir[PATH_MAX];
-        snprintf(gdir, sizeof(gdir), "%s", ws_real);
-        for (int depth = 0; depth < 32; depth++) {
-            char gp[PATH_MAX + 16];
-            if (snprintf(gp, sizeof(gp), "%s/.git", gdir) < (int)sizeof(gp) &&
-                access(gp, F_OK) == 0) {
-                is_git_repo = true;
-                break;
-            }
-            char* sl = strrchr(gdir, '/');
-            if (!sl || sl == gdir) {
-                break;
-            }
-            *sl = '\0';
-        }
-    }
     (void)opts.color_mode;
-    if (!is_git_repo && !opts.skip_git_repo_check && !opts.json_output) {
+    if (!coding_cli_exec_run_priv_is_git_repo(ws_real) && !opts.skip_git_repo_check &&
+        !opts.json_output) {
         fprintf(stderr, "[note] workspace is not a git repository (use --skip-git-repo-check to silence)\n");
         fflush(stderr);
     }
@@ -466,61 +270,9 @@ pico_cli_run_exec(int argc, char** argv)
         }
     }
     if (rc == 0 && parsed_output_schema) {
-        char verr[256] = {0};
-        if (!pico_cli_validate_json_schema(last_msg, parsed_output_schema, verr, sizeof(verr))) {
-            /* Automatic single repair turn matching Codex --output-schema UX */
-            char repair_prompt[1024];
-            snprintf(repair_prompt,
-                     sizeof(repair_prompt),
-                     "Your previous response failed JSON Schema validation: %s\n"
-                     "Respond again with ONLY valid JSON matching the required schema (no extra prose).",
-                     verr[0] ? verr : "schema mismatch");
-            char*              repaired = NULL;
-            ai_runtime_stats_t rstats;
-            memset(&rstats, 0, sizeof(rstats));
-            int rrc = coding_cli_run_single_turn(ws_real,
-                                      opts.extra_writable_dirs,
-                                      opts.extra_writable_dir_count,
-                                      opts.sandbox,
-                                      opts.approval,
-                                      opts.provider,
-                                      opts.model,
-                                      opts.reasoning_effort,
-                                      opts.max_turns,
-                                      NULL,
-                                      opts.enable_thinking,
-                                      opts.enable_web_search,
-                                      NULL,
-                                      0,
-                                      opts.json_output,
-                                      &cache,
-                                      NULL,
-                                      &history,
-                                      repair_prompt,
-                                      false,
-                                      &rstats,
-                                      &repaired);
-            stats.total_tokens += rstats.total_tokens;
-            stats.prompt_tokens += rstats.prompt_tokens;
-            stats.completion_tokens += rstats.completion_tokens;
-            stats.total_cost += rstats.total_cost;
-            if (rrc == 0 && repaired && repaired[0]) {
-                free(last_msg);
-                last_msg = repaired;
-                repaired = NULL;
-                if (opts.output_last_message && opts.output_last_message[0]) {
-                    (void)coding_cli_write_output_file_atomic(opts.output_last_message, last_msg);
-                }
-            }
-            free(repaired);
-            verr[0] = '\0';
-            if (rrc != 0 ||
-                !pico_cli_validate_json_schema(last_msg, parsed_output_schema, verr, sizeof(verr))) {
-                fprintf(stderr,
-                        "Error: final output failed --output-schema validation: %s\n",
-                        verr[0] ? verr : "schema mismatch");
-                rc = 1;
-            }
+        if (coding_cli_exec_run_priv_repair_output_schema(
+                ws_real, &opts, &cache, &history, parsed_output_schema, &stats, &last_msg) != 0) {
+            rc = 1;
         }
     }
 
@@ -528,14 +280,14 @@ pico_cli_run_exec(int argc, char** argv)
         total_tokens += stats.total_tokens;
         total_cost += stats.total_cost;
         coding_cli_plain_save_session(session_id,
-                           ws_real,
-                           opts.provider,
-                           opts.model,
-                           opts.sandbox,
-                           opts.approval,
-                           total_tokens,
-                           total_cost,
-                           history);
+                                      ws_real,
+                                      opts.provider,
+                                      opts.model,
+                                      opts.sandbox,
+                                      opts.approval,
+                                      total_tokens,
+                                      total_cost,
+                                      history);
     }
 
     coding_hooks_run_session_end(ws_real, session_id, rc == 0 ? "exit" : "error");
@@ -551,4 +303,3 @@ pico_cli_run_exec(int argc, char** argv)
     free(stdin_prompt);
     return rc;
 }
-
