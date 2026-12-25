@@ -283,6 +283,8 @@ cd desktop/src-tauri && cargo tauri dev
 ./scripts/build-desktop.sh --binary-only
 ```
 
+When `build/pico-agent` exists, `build-desktop.sh` stages it as a Tauri sidecar (`pico-agent-sidecar`) and bundles it next to the desktop executable, so packaged apps can start the local `app-server` without a separate backend installation; run `./scripts/build.sh` first if the backend binary is missing (otherwise the bundle is built without the sidecar, with a warning).
+
 Linux desktop builds require WebKitGTK 4.1 and related development libraries (e.g., on Ubuntu/Debian: `libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf`; on Arch/Manjaro: `webkit2gtk-4.1 base-devel curl wget file openssl appmenu-gtk-module libappindicator-gtk3 librsvg patchelf`). Cross-platform release builds for Linux, macOS, and Windows are automated in [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml).
 
 ---

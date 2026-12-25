@@ -83,6 +83,27 @@ if [[ "$BINARY_ONLY" -eq 1 ]]; then
   exit 0
 fi
 
+# Stage the backend binary as a Tauri sidecar so bundled apps can spawn
+# `pico-agent app-server` without requiring an external installation.
+# The sidecar is only bundled when --config sidecar-bundle.conf.json is passed,
+# keeping plain `cargo tauri build` (and platforms without a backend build) working.
+SIDE_CAR_CONF_ARGS=()
+BACKEND_BIN="$ROOT/build/pico-agent"
+if [[ -f "$BACKEND_BIN" ]]; then
+  HOST_TRIPLE="$(rustc -Vv | sed -n 's/^host: //p')"
+  if [[ -z "$HOST_TRIPLE" ]]; then
+    echo "Error: could not determine the Rust host target triple." >&2
+    exit 1
+  fi
+  mkdir -p "$TAURI_DIR/binaries"
+  install -m 0755 "$BACKEND_BIN" "$TAURI_DIR/binaries/pico-agent-sidecar-$HOST_TRIPLE"
+  SIDE_CAR_CONF_ARGS=(--config "$TAURI_DIR/sidecar-bundle.conf.json")
+  echo "Staged backend sidecar for bundling: pico-agent-sidecar-$HOST_TRIPLE"
+else
+  echo "Warning: build/pico-agent not found; the bundle will NOT include the backend sidecar." >&2
+  echo "         Run ./scripts/build.sh first for a fully self-contained desktop app." >&2
+fi
+
 TAURI_CMD=()
 if cargo tauri --version >/dev/null 2>&1; then
   TAURI_CMD=(cargo tauri)
@@ -106,6 +127,9 @@ fi
 BUILD_ARGS=(build)
 if [[ -n "$BUNDLES" ]]; then
   BUILD_ARGS+=(--bundles "$BUNDLES")
+fi
+if [[ ${#SIDE_CAR_CONF_ARGS[@]} -gt 0 ]]; then
+  BUILD_ARGS+=("${SIDE_CAR_CONF_ARGS[@]}")
 fi
 
 echo "Bundling desktop with ${TAURI_CMD[*]} ${BUILD_ARGS[*]}..."

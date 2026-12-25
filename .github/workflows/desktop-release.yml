@@ -23,7 +23,9 @@ jobs:
           - platform: macos-latest
             args: ''
           - platform: ubuntu-22.04
-            args: ''
+            # Bundle the backend binary as an app sidecar (see sidecar-bundle.conf.json);
+            # the "Build backend sidecar" step below stages binaries/pico-agent-sidecar-<triple>.
+            args: --config sidecar-bundle.conf.json
           - platform: windows-latest
             args: ''
 
@@ -60,6 +62,102 @@ jobs:
 
       - name: Install web dependencies
         run: npm --prefix web ci
+
+      # Mirrors the backend job in ci.yml (pinned dependency versions). Stages
+      # build/pico-agent as binaries/pico-agent-sidecar-<triple> so the Ubuntu
+      # bundle can spawn the local app-server sidecar (see sidecar-bundle.conf.json).
+      - name: Build backend sidecar (ubuntu)
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            ca-certificates \
+            cmake \
+            git \
+            libcurl4-openssl-dev \
+            libnghttp2-dev \
+            libsqlite3-dev \
+            libssl-dev \
+            libuv1-dev \
+            libyaml-dev \
+            pkg-config \
+            zlib1g-dev
+          DEPS_ROOT="$RUNNER_TEMP/pico-deps"
+          INSTALL_PREFIX="$RUNNER_TEMP/pico-prefix"
+          mkdir -p "$DEPS_ROOT"
+          git clone --depth 1 --branch v2.0.3 https://github.com/csilk-dev/csilk.git "$DEPS_ROOT/csilk"
+          git clone --depth 1 --branch v2.1.1 https://github.com/csilk-dev/csilk-ai.git "$DEPS_ROOT/csilk-ai"
+          git clone https://github.com/csilk-dev/cmod.git "$DEPS_ROOT/cmod"
+          git -C "$DEPS_ROOT/cmod" checkout --detach 4a4f28b727b6b36460e973342e9cfe82c58c27c6
+          git clone --depth 1 --branch release/v9.4.1 https://github.com/nodejs/llhttp.git "$DEPS_ROOT/llhttp"
+          git clone --depth 1 --branch 0.12.0 https://github.com/ibireme/yyjson.git "$DEPS_ROOT/yyjson"
+          cmake -S "$DEPS_ROOT/llhttp" -B "$DEPS_ROOT/llhttp/build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLLHTTP_BUILD_SHARED_LIBS=ON \
+            -DLLHTTP_BUILD_STATIC_LIBS=OFF \
+            -DCMAKE_INSTALL_PREFIX=/usr/local
+          cmake --build "$DEPS_ROOT/llhttp/build" --parallel "$(nproc)"
+          sudo cmake --install "$DEPS_ROOT/llhttp/build"
+          sudo ldconfig
+          cmake -S "$DEPS_ROOT/yyjson" -B "$DEPS_ROOT/yyjson/build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$INSTALL_PREFIX"
+          cmake --build "$DEPS_ROOT/yyjson/build" --parallel "$(nproc)"
+          cmake --install "$DEPS_ROOT/yyjson/build"
+          cmake -S "$DEPS_ROOT/csilk" -B "$DEPS_ROOT/csilk/build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$INSTALL_PREFIX" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DCSILK_BUILD_SHARED=OFF \
+            -DCSILK_ENABLE_DB=ON \
+            -DCSILK_ENABLE_MIDDLEWARE=ON \
+            -DCSILK_ENABLE_MQ=ON \
+            -DCSILK_ENABLE_OBSERVABILITY=OFF \
+            -DCSILK_ENABLE_OPENAPI=OFF \
+            -DCSILK_BUILD_TESTS=OFF \
+            -DCSILK_BUILD_EXAMPLES=OFF \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DFETCHCONTENT_SOURCE_DIR_YYJSON="$DEPS_ROOT/yyjson"
+          cmake --build "$DEPS_ROOT/csilk/build" --parallel "$(nproc)"
+          cmake --install "$DEPS_ROOT/csilk/build"
+          cmake -S "$DEPS_ROOT/cmod" -B "$DEPS_ROOT/cmod/build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$INSTALL_PREFIX" \
+            -DCMAKE_PREFIX_PATH="$INSTALL_PREFIX" \
+            -DCMODEL_BUILD_SHARED=OFF \
+            -DCMODEL_BUILD_STATIC=ON \
+            -DCMODEL_WITH_LIBUV=OFF \
+            -DCMODEL_BUILD_TESTS=OFF \
+            -DCMODEL_BUILD_EXAMPLES=OFF \
+            -DCMODEL_BUILD_BENCHMARKS=OFF \
+            -DCMODEL_ENABLE_FUZZ=OFF \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+          cmake --build "$DEPS_ROOT/cmod/build" --parallel "$(nproc)"
+          cmake --install "$DEPS_ROOT/cmod/build"
+          cmake -S "$DEPS_ROOT/csilk-ai/packages/ai" -B "$DEPS_ROOT/csilk-ai/build-ai" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$INSTALL_PREFIX" \
+            -DCSILK_BUILD_SHARED=OFF \
+            -DCSILK_BUILD_TESTS=OFF \
+            -DCSILK_BUILD_EXAMPLES=OFF \
+            -DCSILK_BUILD_BENCHMARKS=OFF \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+          cmake --build "$DEPS_ROOT/csilk-ai/build-ai" --parallel "$(nproc)"
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPICO_SANITIZE=OFF \
+            -DCSILK_ROOT="$DEPS_ROOT/csilk" \
+            -DCSILK_BUILD_DIR="$DEPS_ROOT/csilk/build" \
+            -DCSILK_AI_ROOT="$DEPS_ROOT/csilk-ai" \
+            -DCSILK_AI_BUILD_DIR="$DEPS_ROOT/csilk-ai/build-ai" \
+            -DCMODEL_ROOT="$DEPS_ROOT/cmod" \
+            -DCMODEL_BUILD_DIR="$DEPS_ROOT/cmod/build/lib"
+          cmake --build build --parallel "$(nproc)"
+          HOST_TRIPLE="$(rustc -Vv | sed -n 's/^host: //p')"
+          mkdir -p desktop/src-tauri/binaries
+          install -m 0755 build/pico-agent "desktop/src-tauri/binaries/pico-agent-sidecar-$HOST_TRIPLE"
 
       - name: Build Tauri bundle
         uses: tauri-apps/tauri-action@v0

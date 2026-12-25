@@ -1,0 +1,5 @@
+{
+  "bundle": {
+    "externalBin": ["binaries/pico-agent-sidecar"]
+  }
+}
