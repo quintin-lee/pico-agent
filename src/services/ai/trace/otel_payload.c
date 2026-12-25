@@ -1,6 +1,7 @@
 #include "services/ai/trace/otel.h"
 #include "csilk/core/json/json.h"
 
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,10 +10,10 @@
 static void
 otel_random_hex(char* out, size_t nbytes)
 {
-    static uint64_t s_seq = 0;
-    s_seq++;
+    static _Atomic uint64_t s_seq = 0;
+    uint64_t seq = atomic_fetch_add_explicit(&s_seq, 1, memory_order_relaxed) + 1;
     uint64_t seed = (uint64_t)time(NULL) ^ ((uint64_t)(uintptr_t)&s_seq << 17) ^
-                    (s_seq * 0x9e3779b97f4a7c15ULL);
+                    (seq * 0x9e3779b97f4a7c15ULL);
     static const char k_hex[] = "0123456789abcdef";
     for (size_t i = 0; i < nbytes; i++) {
         seed ^= seed >> 12;

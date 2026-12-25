@@ -20,15 +20,22 @@ typedef struct {
 static qdrant_col_cache_t s_col_cache = {0};
 static pthread_mutex_t    s_col_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Thread_local CURL* tl_qdrant_curl = NULL;
-/* Cross-thread atomic abort flag: after shutdown sets it to true on the main thread, an in-flight qdrant curl
- * transfer returns non-zero at the next XFERINFO callback and aborts immediately (requires NOPROGRESS=0L). */
-static atomic_bool s_qd_abort = false;
+/* Thread-local abort flag with optional per-worker shared flag binding so memory_sync shutdown
+ * never poisons Qdrant requests on unrelated foreground threads. */
+static _Thread_local atomic_bool        tl_qd_abort = false;
+static _Thread_local const atomic_bool* tl_qd_abort_ptr = NULL;
 
 int
 mf_qdrant_thread_abort_set(bool abort_requested)
 {
-    atomic_store_explicit(&s_qd_abort, abort_requested, memory_order_release);
+    atomic_store_explicit(&tl_qd_abort, abort_requested, memory_order_release);
     return abort_requested ? 1 : 0;
+}
+
+void
+mf_qdrant_thread_abort_bind(const atomic_bool* flag)
+{
+    tl_qd_abort_ptr = flag;
 }
 
 void
@@ -136,7 +143,8 @@ qdrant_http_req(const ai_vector_config_t* cfg,
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms > 0 ? timeout_ms : 2500L);
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, mf_curl_abort_xferinfo_cb);
-    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &s_qd_abort);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA,
+                     (void*)(tl_qd_abort_ptr ? tl_qd_abort_ptr : &tl_qd_abort));
 
     CURLcode crc = curl_easy_perform(curl);
     long     code = 0;

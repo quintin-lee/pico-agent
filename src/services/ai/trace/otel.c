@@ -151,12 +151,15 @@ otel_http_post_json(const char* url, const char* body, const ai_otel_config_t* c
     headers = curl_slist_append(headers, "Content-Type: application/json");
     if (cfg) {
         for (size_t i = 0; i < cfg->header_count && i < AI_OTEL_MAX_HEADERS; i++) {
-            if (!cfg->header_keys[i][0]) {
+            if (!cfg->header_keys[i][0] ||
+                strpbrk(cfg->header_keys[i], "\r\n") != NULL ||
+                strpbrk(cfg->header_vals[i], "\r\n") != NULL) {
                 continue;
             }
             char hline[384];
             snprintf(hline, sizeof(hline), "%s: %s", cfg->header_keys[i], cfg->header_vals[i]);
             headers = curl_slist_append(headers, hline);
+            explicit_bzero(hline, sizeof(hline));
         }
     }
     curl_easy_setopt(curl, CURLOPT_URL, url_buf);
@@ -168,8 +171,11 @@ otel_http_post_json(const char* url, const char* body, const ai_otel_config_t* c
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 1500L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 3000L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    mf_http_curl_apply_security(curl, resolve_entry, NULL, false);
+    struct curl_slist* resolve_list = mf_http_curl_apply_security(curl, resolve_entry, NULL, false);
     (void)curl_easy_perform(curl);
+    if (resolve_list) {
+        curl_slist_free_all(resolve_list);
+    }
     curl_slist_free_all(headers);
     curl_easy_cleanup(curl);
 }

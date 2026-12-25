@@ -216,6 +216,11 @@ ai_usecase_fetch_models(const csilk_json_t*  body,
     const char* k_enc = csilk_json_get_string(body, "api_key_enc");
     const char* k = csilk_json_get_string(body, "api_key");
 
+    const char* req_drv = csilk_json_get_string(body, "driver");
+    const ai_provider_t* old_drv_p = ai_config_find_provider(cfg, id);
+    const char* eff_base_url =
+        (base_url && base_url[0]) ? base_url : ((old_drv_p && old_drv_p->base_url[0]) ? old_drv_p->base_url : NULL);
+
     char        key_buf[512] = {0};
     const char* raw_k = (k_enc && k_enc[0]) ? k_enc : k;
     if (raw_k && raw_k[0]) {
@@ -229,36 +234,43 @@ ai_usecase_fetch_models(const csilk_json_t*  body,
     } else {
         /* Safe API key reuse: only reuse the key when the request shares the same origin as the saved provider,
          * to avoid leaking the key for another domain to an attacker-controlled base_url */
-        ai_provider_t* old_p = ai_config_find_provider(cfg, id);
-        if (old_p && old_p->api_key[0] &&
-            mf_http_same_origin(base_url, old_p->base_url)) {
-            size_t _src_len = strlen(old_p->api_key);
-            size_t _copy_len = _src_len < sizeof(key_buf) - 1 ? _src_len : sizeof(key_buf) - 1;
-            memcpy(key_buf, old_p->api_key, _copy_len);
-            key_buf[_copy_len] = '\0';
+        if (old_drv_p && old_drv_p->api_key[0] &&
+            mf_http_same_origin(eff_base_url, old_drv_p->base_url)) {
+            if (ai_provider_resolve_api_key(old_drv_p, key_buf, sizeof(key_buf)) != 0) {
+                size_t _src_len = strlen(old_drv_p->api_key);
+                size_t _copy_len = _src_len < sizeof(key_buf) - 1 ? _src_len : sizeof(key_buf) - 1;
+                memcpy(key_buf, old_drv_p->api_key, _copy_len);
+                key_buf[_copy_len] = '\0';
+            }
         } else {
             strcpy(key_buf, "dummy");
         }
     }
 
-    const char* req_drv = csilk_json_get_string(body, "driver");
-    const ai_provider_t* old_drv_p = ai_config_find_provider(cfg, id);
+    if (strpbrk(key_buf, "\r\n") != NULL) {
+        explicit_bzero(key_buf, sizeof(key_buf));
+        ai_config_release(cfg);
+        out_res->code = 1002;
+        snprintf(out_res->message, sizeof(out_res->message), "Invalid API key header characters");
+        return -1;
+    }
+
     /* An explicit driver value of "auto" is a reset contract: discard the stored driver and infer it only from provider id / base_url */
     const bool req_drv_reset = (req_drv && req_drv[0] && strcmp(req_drv, "auto") == 0);
     const char* eff_drv =
         (req_drv && req_drv[0] && !req_drv_reset)
             ? req_drv
             : (req_drv_reset ? NULL : (old_drv_p ? old_drv_p->driver : NULL));
-    const char* dname = ai_model_resolve_driver_ex(eff_drv, id, base_url);
+    const char* dname = ai_model_resolve_driver_ex(eff_drv, id, eff_base_url);
     bool        is_anthropic = (strcmp(dname, "anthropic") == 0);
 
     char url[512];
-    if (base_url && base_url[0]) {
-        size_t blen = strlen(base_url);
-        if (base_url[blen - 1] == '/') {
-            snprintf(url, sizeof(url), "%smodels", base_url);
+    if (eff_base_url && eff_base_url[0]) {
+        size_t blen = strlen(eff_base_url);
+        if (eff_base_url[blen - 1] == '/') {
+            snprintf(url, sizeof(url), "%smodels", eff_base_url);
         } else {
-            snprintf(url, sizeof(url), "%s/models", base_url);
+            snprintf(url, sizeof(url), "%s/models", eff_base_url);
         }
     } else {
         snprintf(url,

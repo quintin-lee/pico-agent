@@ -4,9 +4,11 @@
 #include "infrastructure/repositories/ai_memory_repo_impl.h"
 #include "services/ai/memory/embedding_cache.h"
 #include "services/ai/memory/embedding_client.h"
+#include "services/ai/memory/embedding_internal.h"
 #include "services/ai/memory/qdrant_internal.h"
 #include "services/ai/memory/vector_store.h"
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
@@ -23,6 +25,7 @@ typedef struct {
     pthread_mutex_t lock;
     pthread_cond_t  not_empty;
     bool            shutdown;
+    atomic_bool     abort_flag;
     bool            initialized;
     pthread_t       worker;
     bool            worker_started;
@@ -168,7 +171,8 @@ sync_worker_entry(void* arg)
     (void)arg;
     ai_embedding_thread_curl_init();
     mf_vector_store_thread_curl_init();
-    /* Reset the thread-local abort flag to ensure transfers are not mistakenly interrupted when the worker starts */
+    ai_embedding_abort_bind(&s_pool.abort_flag);
+    mf_qdrant_thread_abort_bind(&s_pool.abort_flag);
     ai_embedding_abort_set(false);
     mf_qdrant_thread_abort_set(false);
     while (1) {
@@ -205,6 +209,8 @@ sync_worker_entry(void* arg)
             memory_sync_priv_task_destroy(batch[i]);
         }
     }
+    ai_embedding_abort_bind(NULL);
+    mf_qdrant_thread_abort_bind(NULL);
     ai_embedding_thread_curl_cleanup();
     mf_vector_store_thread_curl_cleanup();
     return NULL;
@@ -219,8 +225,7 @@ ai_memory_sync_init(void)
         return;
     }
     s_pool.shutdown = false;
-    ai_embedding_abort_set(false);
-    mf_qdrant_thread_abort_set(false);
+    atomic_store_explicit(&s_pool.abort_flag, false, memory_order_release);
     s_pool.head = 0;
     s_pool.tail = 0;
     s_pool.count = 0;
@@ -238,9 +243,8 @@ ai_memory_sync_shutdown(void)
         return;
     }
     s_pool.shutdown = true;
-    /* Set the cross-thread curl abort flag before notifying and joining the worker, immediately waking HTTP requests blocked in perform */
-    ai_embedding_abort_set(true);
-    mf_qdrant_thread_abort_set(true);
+    /* Set the worker-scoped curl abort flag before notifying and joining, without affecting foreground threads */
+    atomic_store_explicit(&s_pool.abort_flag, true, memory_order_release);
     bool join_w = s_pool.worker_started;
     s_pool.worker_started = false;
     pthread_cond_broadcast(&s_pool.not_empty);

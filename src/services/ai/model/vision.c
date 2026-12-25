@@ -1,12 +1,28 @@
 #include "services/ai/model/vision_priv.h"
 #include "services/ai/model/provider.h"
 #include "common/http_safety.h"
+#include "common/sse_async.h"
 #include "csilk/csilk.h"
 #include <curl/curl.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static int
+vision_cancel_xfer_cb(void*      clientp,
+                      curl_off_t dltotal,
+                      curl_off_t dlnow,
+                      curl_off_t ultotal,
+                      curl_off_t ulnow)
+{
+    (void)clientp;
+    (void)dltotal;
+    (void)dlnow;
+    (void)ultotal;
+    (void)ulnow;
+    return (mf_sse_async_current_is_closed() || mf_sse_async_is_stopping()) ? 1 : 0;
+}
 
 static void
 build_vision_endpoint_url(const ai_provider_t* prov,
@@ -178,6 +194,9 @@ ai_vision_analyze_images_ex(const ai_provider_t* prov,
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &resp_buf);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, vision_cancel_xfer_cb);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, NULL);
 
     CURLcode curl_rc = curl_easy_perform(curl);
     long     http_code = 0;

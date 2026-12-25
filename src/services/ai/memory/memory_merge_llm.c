@@ -109,7 +109,7 @@ resolve_llm_for_merge(char*  dname,
 bool
 mf_memory_merge_can_use_llm(void)
 {
-    char dk[16] = {0}, ak[512] = {0}, bu[512] = {0}, md[128] = {0};
+    char dk[32] = {0}, ak[512] = {0}, bu[512] = {0}, md[128] = {0};
     bool ok = resolve_llm_for_merge(
         dk, sizeof(dk), ak, sizeof(ak), bu, sizeof(bu), md, sizeof(md));
     explicit_bzero(ak, sizeof(ak));
@@ -172,7 +172,7 @@ mf_memory_merge_try_llm_synthesize(const merge_item_t* items,
                                    char*               out_content,
                                    size_t              c_sz)
 {
-    char dname[16] = {0}, api_key[512] = {0}, base_url[512] = {0}, model[128] = {0};
+    char dname[32] = {0}, api_key[512] = {0}, base_url[512] = {0}, model[128] = {0};
     if (!resolve_llm_for_merge(dname,
                                sizeof(dname),
                                api_key,

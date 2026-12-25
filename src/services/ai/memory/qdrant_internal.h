@@ -32,9 +32,11 @@ bool qdrant_col_cache_lookup(const ai_vector_config_t* cfg, const char* col, siz
 
 void qdrant_col_cache_invalidate(const ai_vector_config_t* cfg, const char* col);
 
-/* Thread-local abort switch: after shutdown sets it to true inside the worker thread, an in-flight qdrant
- * curl transfer returns non-zero at the next XFERINFO callback and is immediately aborted. */
-int mf_qdrant_thread_abort_set(bool abort_requested);
+#include <stdatomic.h>
+
+/* Thread-local abort switch with optional per-worker shared flag binding. */
+int  mf_qdrant_thread_abort_set(bool abort_requested);
+void mf_qdrant_thread_abort_bind(const atomic_bool* flag);
 
 csilk_json_t* qdrant_float_vec_to_json(const float* vec, size_t dim);
 

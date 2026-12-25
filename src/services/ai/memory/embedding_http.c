@@ -14,20 +14,28 @@ static ai_embedding_test_fn_t s_test_fn = NULL;
 static void*                  s_test_ud = NULL;
 static _Thread_local CURL*    tl_emb_curl = NULL;
 
-/* Cross-thread atomic abort switch: after shutdown sets it to true on another thread, an in-flight embedding
- * curl transfer returns non-zero at the next XFERINFO callback and aborts immediately (requires NOPROGRESS=0L). */
-static atomic_bool s_emb_abort = false;
+/* Thread-local abort switch with optional per-worker shared flag binding so shutting down
+ * memory_sync never poisons embedding requests running on foreground threads. */
+static _Thread_local atomic_bool        tl_emb_abort = false;
+static _Thread_local const atomic_bool* tl_emb_abort_ptr = NULL;
 
 void
 ai_embedding_abort_set(bool abort_requested)
 {
-    atomic_store_explicit(&s_emb_abort, abort_requested, memory_order_release);
+    atomic_store_explicit(&tl_emb_abort, abort_requested, memory_order_release);
+}
+
+void
+ai_embedding_abort_bind(const atomic_bool* flag)
+{
+    tl_emb_abort_ptr = flag;
 }
 
 bool
 ai_embedding_abort_get(void)
 {
-    return atomic_load_explicit(&s_emb_abort, memory_order_acquire);
+    const atomic_bool* f = tl_emb_abort_ptr ? tl_emb_abort_ptr : &tl_emb_abort;
+    return atomic_load_explicit(f, memory_order_acquire);
 }
 
 void
@@ -154,7 +162,8 @@ perform_embedding_http(const ai_embedding_endpoint_t* ep,
     /* Progress callback must explicitly turn off NOPROGRESS, working together with the cross-thread atomic abort flag for immediate shutdown interruption */
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, mf_curl_abort_xferinfo_cb);
-    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &s_emb_abort);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA,
+                     (void*)(tl_emb_abort_ptr ? tl_emb_abort_ptr : &tl_emb_abort));
 
     CURLcode crc = curl_easy_perform(curl);
     long     http_code = 0;

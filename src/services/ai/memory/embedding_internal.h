@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdbool.h>
 
@@ -14,4 +15,5 @@ void ai_embedding_format_http_error(long        http_code,
  */
 void ai_embedding_abort_set(bool abort_requested);
 bool ai_embedding_abort_get(void);
+void ai_embedding_abort_bind(const atomic_bool* flag);
 
