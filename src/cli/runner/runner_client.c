@@ -135,6 +135,22 @@ pico_runner_run(int argc, char** argv)
 
     int backoff_sec = 1;
     while (!g_runner_stop) {
+        if (!runner_id) {
+            ai_sandbox_mode_t re_eff_sb = sandbox;
+            runner_id = runner_client_priv_register_runner(
+                server_url, owned_token, name, ws_real, sandbox, approval, &re_eff_sb);
+            if (!runner_id) {
+                sleep(backoff_sec);
+                if (backoff_sec < 5) {
+                    backoff_sec++;
+                }
+                continue;
+            }
+            if (re_eff_sb < sandbox) {
+                sandbox = re_eff_sb;
+            }
+            backoff_sec = 1;
+        }
         char poll_url[1024];
         char poll_body[64];
         snprintf(poll_url, sizeof(poll_url), "%s/api/runners/%s/poll", server_url, runner_id);
@@ -195,6 +211,14 @@ pico_runner_run(int argc, char** argv)
         const char* call_id = csilk_json_get_string(job, "call_id");
         const char* tool_name = csilk_json_get_string(job, "tool_name");
         const char* args_str = csilk_json_get_string(job, "arguments");
+        const char* req_sb_s = csilk_json_get_string(job, "requested_sandbox");
+        ai_sandbox_mode_t job_sb = sandbox;
+        if (req_sb_s && req_sb_s[0]) {
+            ai_sandbox_mode_t parsed_sb = ai_sandbox_mode_from_string(req_sb_s);
+            if (parsed_sb < job_sb) {
+                job_sb = parsed_sb;
+            }
+        }
 
         runner_client_priv_capture_t cap = {0};
         char*                        result_json = NULL;
@@ -212,7 +236,7 @@ pico_runner_run(int argc, char** argv)
                 char pkey[AI_APPROVAL_KEY_LEN] = {0};
                 char reason[256] = {0};
                 if (coding_exec_policy_needs_approval(
-                        tool_name, args, sandbox, approval, NULL, pkey, sizeof(pkey), reason, sizeof(reason))) {
+                        tool_name, args, job_sb, approval, NULL, pkey, sizeof(pkey), reason, sizeof(reason))) {
                     allowed = runner_client_priv_prompt_local_approval(tool_name, args_str, reason);
                 }
             }
@@ -221,7 +245,7 @@ pico_runner_run(int argc, char** argv)
             } else {
                 ai_tool_coding_exec_opts_t opts = {
                     .workspace_root = ws_real,
-                    .sandbox_mode = sandbox,
+                    .sandbox_mode = job_sb,
                     .approval_policy = approval,
                     .tool_call_id = call_id ? call_id : "",
                     .runner_id = "",

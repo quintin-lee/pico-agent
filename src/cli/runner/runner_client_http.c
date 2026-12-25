@@ -19,11 +19,21 @@ typedef struct {
 static size_t
 http_write_cb(void* ptr, size_t size, size_t nmemb, void* userdata)
 {
-    size_t             bytes = size * nmemb;
-    runner_http_buf_t* b = (runner_http_buf_t*)userdata;
+    static const size_t MAX_RUNNER_RESP = 16U * 1024U * 1024U;
+    size_t              bytes = size * nmemb;
+    runner_http_buf_t*  b = (runner_http_buf_t*)userdata;
+    if (size != 0 && nmemb > SIZE_MAX / size) {
+        return 0;
+    }
+    if (bytes > MAX_RUNNER_RESP || b->len > MAX_RUNNER_RESP - bytes) {
+        return 0;
+    }
     if (b->len + bytes + 1 > b->cap) {
         size_t ncap = b->cap == 0 ? (bytes + 1024) : (b->cap * 2 + bytes);
-        char*  nb = (char*)realloc(b->data, ncap);
+        if (ncap > MAX_RUNNER_RESP + 1) {
+            ncap = MAX_RUNNER_RESP + 1;
+        }
+        char* nb = (char*)realloc(b->data, ncap);
         if (!nb) {
             return 0;
         }
@@ -55,6 +65,11 @@ runner_client_priv_http_json_request(const char* method,
     struct curl_slist* headers = NULL;
     headers = curl_slist_append(headers, "Content-Type: application/json");
     if (bearer_token && bearer_token[0]) {
+        if (strpbrk(bearer_token, "\r\n") != NULL) {
+            curl_slist_free_all(headers);
+            curl_easy_cleanup(curl);
+            return -1;
+        }
         char auth_hdr[1024];
         snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %s", bearer_token);
         headers = curl_slist_append(headers, auth_hdr);

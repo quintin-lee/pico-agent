@@ -23,8 +23,9 @@ typedef struct {
     int64_t user_id;
     char    call_id[128];
     char    tool_name[64];
-    char*   args_json;
-    char*   result_json;
+    char*             args_json;
+    ai_sandbox_mode_t requested_sandbox;
+    char*             result_json;
     char*   output_text;
     char*   diff_path;
     char*   diff_text;

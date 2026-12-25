@@ -42,7 +42,13 @@ runner_broker_dispatch_tool(
 
     pthread_mutex_lock(&runner_broker_priv_lock);
     int ridx = runner_broker_priv_find_runner_idx_locked(user_id, runner_id);
-    if (ridx < 0 || !runner_broker_priv_runners[ridx].online) {
+    int64_t now_sec = (int64_t)time(NULL);
+    if (ridx < 0 || !runner_broker_priv_runners[ridx].online ||
+        (runner_broker_priv_runners[ridx].last_seen_at > 0 &&
+         now_sec - runner_broker_priv_runners[ridx].last_seen_at > RUNNER_STALE_SECONDS)) {
+        if (ridx >= 0) {
+            runner_broker_priv_runners[ridx].online = false;
+        }
         pthread_mutex_unlock(&runner_broker_priv_lock);
         *out_result_json = strdup("{\"error\":\"runner_offline\",\"reason\":\"paired local runner is offline\"}");
         return -1;
@@ -74,6 +80,7 @@ runner_broker_dispatch_tool(
     snprintf(j->call_id, sizeof(j->call_id), "%s", call_id ? call_id : "");
     snprintf(j->tool_name, sizeof(j->tool_name), "%s", tool_name ? tool_name : "");
     j->args_json = strdup(args_json ? args_json : "{}");
+    j->requested_sandbox = requested_sandbox;
     j->created_at = (int64_t)time(NULL);
     pthread_cond_broadcast(&runner_broker_priv_cond);
 
@@ -169,6 +176,10 @@ runner_broker_poll_job(int64_t     user_id,
             csilk_json_add_string(job_obj, "job_id", runner_broker_priv_jobs[i].job_id);
             csilk_json_add_string(job_obj, "call_id", runner_broker_priv_jobs[i].call_id);
             csilk_json_add_string(job_obj, "tool_name", runner_broker_priv_jobs[i].tool_name);
+            csilk_json_add_string(
+                job_obj,
+                "requested_sandbox",
+                ai_sandbox_mode_to_string(runner_broker_priv_jobs[i].requested_sandbox));
             csilk_json_add_string(
                 job_obj,
                 "arguments",
