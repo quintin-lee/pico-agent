@@ -67,25 +67,26 @@ ai_usecase_test_connection(const csilk_json_t*  body,
     const char* k = csilk_json_get_string(body, "api_key");
     const char* model = csilk_json_get_string(body, "model");
 
-    char        key_buf[512] = {0};
-    const char* raw_k = (k_enc && k_enc[0]) ? k_enc : k;
-    if (raw_k && raw_k[0]) {
+    char key_buf[512] = {0};
+    if (k_enc && k_enc[0]) {
         size_t dec_len = sizeof(key_buf);
-        if (auth_key_decrypt(raw_k, key_buf, &dec_len) != 0) {
-            size_t _k_len = strlen(raw_k);
-            size_t _copy_len = _k_len < sizeof(key_buf) - 1 ? _k_len : sizeof(key_buf) - 1;
-            memcpy(key_buf, raw_k, _copy_len);
-            key_buf[_copy_len] = '\0';
+        if (auth_key_decrypt(k_enc, key_buf, &dec_len) != 0) {
+            explicit_bzero(key_buf, sizeof(key_buf));
+            ai_config_release(cfg);
+            out_res->code = 1002;
+            snprintf(out_res->message, sizeof(out_res->message), "Failed to decrypt api_key_enc");
+            return -1;
         }
+    } else if (k && k[0]) {
+        snprintf(key_buf, sizeof(key_buf), "%s", k);
     } else {
         /* Safe API key reuse: only reuse the key when the request shares the same origin as the saved provider,
          * to avoid leaking the saved secret to an external base_url supplied by the caller */
         ai_provider_t* old_p = ai_config_find_provider(cfg, id);
         if (old_p && old_p->api_key[0] && mf_http_same_origin(base_url, old_p->base_url)) {
-            size_t _src_len = strlen(old_p->api_key);
-            size_t _copy_len = _src_len < sizeof(key_buf) - 1 ? _src_len : sizeof(key_buf) - 1;
-            memcpy(key_buf, old_p->api_key, _copy_len);
-            key_buf[_copy_len] = '\0';
+            if (ai_provider_resolve_api_key(old_p, key_buf, sizeof(key_buf)) != 0) {
+                snprintf(key_buf, sizeof(key_buf), "%s", old_p->api_key);
+            }
         } else {
             strcpy(key_buf, "dummy");
         }

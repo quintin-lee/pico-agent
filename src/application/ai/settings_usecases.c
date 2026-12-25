@@ -187,50 +187,41 @@ ai_usecase_settings_update_locked(csilk_db_pool_t* pool, const csilk_json_t* bod
                 strncpy(new_provs[i].name,
                         csilk_json_get_string(p, "name") ? csilk_json_get_string(p, "name") : "",
                         sizeof(new_provs[i].name) - 1);
+                const char* in_burl = csilk_json_get_string(p, "base_url");
                 const char* k_enc = csilk_json_get_string(p, "api_key_enc");
                 const char* k = csilk_json_get_string(p, "api_key");
-                const char* raw_k = (k_enc && k_enc[0]) ? k_enc : k;
-                if (raw_k && raw_k[0]) {
+                if (k_enc && k_enc[0]) {
                     char   dec_buf[512] = {0};
                     size_t dec_len = sizeof(dec_buf);
-                    if (auth_key_decrypt(raw_k, dec_buf, &dec_len) == 0) {
-                        size_t _copy_len = dec_len < sizeof(new_provs[i].api_key) - 1
-                                               ? dec_len
-                                               : sizeof(new_provs[i].api_key) - 1;
-                        memcpy(new_provs[i].api_key, dec_buf, _copy_len);
-                        new_provs[i].api_key[_copy_len] = '\0';
-                    } else {
-                        size_t _rk_len = strlen(raw_k);
-                        size_t _copy_len = _rk_len < sizeof(new_provs[i].api_key) - 1
-                                               ? _rk_len
-                                               : sizeof(new_provs[i].api_key) - 1;
-                        memcpy(new_provs[i].api_key, raw_k, _copy_len);
-                        new_provs[i].api_key[_copy_len] = '\0';
+                    if (auth_key_decrypt(k_enc, dec_buf, &dec_len) != 0) {
+                        explicit_bzero(dec_buf, sizeof(dec_buf));
+                        for (int k_i = 0; k_i <= i; k_i++) {
+                            explicit_bzero(new_provs[k_i].api_key, sizeof(new_provs[k_i].api_key));
+                            free(new_provs[k_i].models);
+                        }
+                        free(new_provs);
+                        ai_config_free(&cfg);
+                        out_res->code = 1002;
+                        snprintf(out_res->message, sizeof(out_res->message), "Failed to decrypt api_key_enc");
+                        return -1;
                     }
+                    snprintf(new_provs[i].api_key, sizeof(new_provs[i].api_key), "%.*s", (int)dec_len, dec_buf);
                     explicit_bzero(dec_buf, sizeof(dec_buf));
+                } else if (k && k[0]) {
+                    snprintf(new_provs[i].api_key, sizeof(new_provs[i].api_key), "%s", k);
                 } else {
                     ai_provider_t* old_p = ai_config_find_provider(&cfg, pid);
-                    if (!old_p || old_p->api_key[0] == '\0') {
+                    if (old_p && old_p->api_key[0] && mf_http_same_origin(in_burl, old_p->base_url)) {
+                        snprintf(new_provs[i].api_key, sizeof(new_provs[i].api_key), "%s", old_p->api_key);
+                    } else if (!old_p || old_p->api_key[0] == '\0') {
                         ai_config_t* snap = ai_config_acquire();
                         if (snap) {
                             old_p = ai_config_find_provider(snap, pid);
-                            if (old_p && old_p->api_key[0]) {
-                                size_t _src_len = strlen(old_p->api_key);
-                                size_t _copy_len = _src_len < sizeof(new_provs[i].api_key) - 1
-                                                       ? _src_len
-                                                       : sizeof(new_provs[i].api_key) - 1;
-                                memcpy(new_provs[i].api_key, old_p->api_key, _copy_len);
-                                new_provs[i].api_key[_copy_len] = '\0';
+                            if (old_p && old_p->api_key[0] && mf_http_same_origin(in_burl, old_p->base_url)) {
+                                snprintf(new_provs[i].api_key, sizeof(new_provs[i].api_key), "%s", old_p->api_key);
                             }
                             ai_config_release(snap);
                         }
-                    } else if (old_p && old_p->api_key[0]) {
-                        size_t _src_len = strlen(old_p->api_key);
-                        size_t _copy_len = _src_len < sizeof(new_provs[i].api_key) - 1
-                                               ? _src_len
-                                               : sizeof(new_provs[i].api_key) - 1;
-                        memcpy(new_provs[i].api_key, old_p->api_key, _copy_len);
-                        new_provs[i].api_key[_copy_len] = '\0';
                     }
                 }
                 /* Distinguish a 'missing field' (no driver key in JSON) from an 'explicit value' (including empty string / "auto" / known driver)
@@ -297,7 +288,6 @@ ai_usecase_settings_update_locked(csilk_db_pool_t* pool, const csilk_json_t* bod
                         }
                     }
                 }
-                const char* in_burl = csilk_json_get_string(p, "base_url");
                 if (in_burl && in_burl[0]) {
                     const char* dname =
                         ai_model_resolve_driver_ex(new_provs[i].driver, pid, in_burl);
