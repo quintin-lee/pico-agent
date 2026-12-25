@@ -140,12 +140,17 @@ export function formatDurationMs(ms?: number): string {
 }
 
 const toolTimings = new Map<string, { start: number; end?: number; explicit?: number }>();
+const MAX_TOOL_TIMINGS = 500;
 
 export function recordToolTiming(id: string, status: 'running' | 'done' | undefined, resultDurationMs?: number): number | undefined {
   if (!id) return resultDurationMs;
   const now = Date.now();
   let rec = toolTimings.get(id);
   if (!rec) {
+    if (toolTimings.size >= MAX_TOOL_TIMINGS) {
+      const oldest = toolTimings.keys().next().value;
+      if (oldest !== undefined) toolTimings.delete(oldest);
+    }
     rec = { start: now, end: status === 'running' ? undefined : now, explicit: resultDurationMs };
     toolTimings.set(id, rec);
   }

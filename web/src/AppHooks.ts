@@ -113,6 +113,10 @@ export function useAppBootstrap({
       void listen<string>('auth-ticket', (event) => {
         void exchangeTicket(event.payload).catch(() => undefined);
       }).then((fn) => {
+        if (!alive) {
+          fn();
+          return;
+        }
         unlisten = fn;
       });
     }
@@ -183,7 +187,7 @@ export function useAppSync({
       onSessionsReplaced: (list) => {
         setSessions(sortSessions(list));
         const cur = selectedRef.current;
-        if (cur !== null && list.length > 0 && !list.some((s) => s.id === cur)) {
+        if (cur !== null && !list.some((s) => s.id === cur)) {
           setSelectedId(null);
           setExternal([]);
           pushToast('info', 'Current session was deleted on another device');

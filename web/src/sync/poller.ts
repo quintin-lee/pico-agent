@@ -110,11 +110,13 @@ export class SyncPoller {
     try {
       if (shouldReconcile) {
         const page = await api<Paginated<Session>>('/api/ai/sessions?page=1&page_size=100');
+        if (this.stopped) return;
         const list = Array.isArray(page?.list) ? page.list : [];
         this.callbacks.onSessionsReplaced(list);
         this.advanceSince(list);
       } else {
         const delta = await api<Session[]>(`/api/ai/sessions/sync?since=${this.since}`);
+        if (this.stopped) return;
         if (Array.isArray(delta) && delta.length > 0) {
           this.callbacks.onSessionsDelta(delta);
           this.advanceSince(delta);
@@ -127,6 +129,7 @@ export class SyncPoller {
         const messages = await api<Message[]>(
           `/api/ai/sessions/${activeId}/messages/sync?after_id=${after}`,
         );
+        if (this.stopped) return;
         if (Array.isArray(messages) && messages.length > 0) {
           const maxId = messages[messages.length - 1].id;
           this.noteMessageId(activeId, maxId);
@@ -136,10 +139,12 @@ export class SyncPoller {
         }
       }
 
+      if (this.stopped) return;
       this.tickCount += 1;
       this.currentIntervalMs = this.baseIntervalMs;
       this.callbacks.onStatus?.('synced');
     } catch {
+      if (this.stopped) return;
       this.currentIntervalMs = Math.min(this.currentIntervalMs * 2, this.maxIntervalMs);
       this.callbacks.onStatus?.('offline');
     } finally {
