@@ -9,6 +9,34 @@
 #include <time.h>
 #include <unistd.h>
 
+static void
+url_decode_in_place(char* s)
+{
+    if (!s) {
+        return;
+    }
+    char* r = s;
+    char* w = s;
+    while (*r) {
+        if (*r == '%' && r[1] && r[2]) {
+            char hex[3] = {r[1], r[2], '\0'};
+            char* endp = NULL;
+            long  v = strtol(hex, &endp, 16);
+            if (endp == hex + 2) {
+                *w++ = (char)v;
+                r += 3;
+                continue;
+            }
+        } else if (*r == '+') {
+            *w++ = ' ';
+            r++;
+            continue;
+        }
+        *w++ = *r++;
+    }
+    *w = '\0';
+}
+
 static bool
 extract_query_param(const char* query, const char* key, char* out, size_t cap)
 {
@@ -47,56 +75,93 @@ coding_local_mcp_oauth_await_login(coding_mcp_oauth_pending_t* pending,
     if (timeout_sec <= 0) {
         timeout_sec = 120;
     }
-    struct pollfd pfd = {.fd = pending->listen_fd, .events = POLLIN, .revents = 0};
-    int           prc = poll(&pfd, 1, timeout_sec * 1000);
-    if (prc <= 0) {
-        if (err_buf && err_cap > 0) {
-            snprintf(err_buf, err_cap, "OAuth callback timed out");
+    struct timespec start_ts;
+    clock_gettime(CLOCK_MONOTONIC, &start_ts);
+    int64_t deadline_ms =
+        (int64_t)start_ts.tv_sec * 1000LL + start_ts.tv_nsec / 1000000LL + (int64_t)timeout_sec * 1000LL;
+    char code[512] = {0}, state[128] = {0}, oauth_err[128] = {0};
+    for (;;) {
+        struct timespec now_ts;
+        clock_gettime(CLOCK_MONOTONIC, &now_ts);
+        int64_t now_ms = (int64_t)now_ts.tv_sec * 1000LL + now_ts.tv_nsec / 1000000LL;
+        if (now_ms >= deadline_ms) {
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, err_cap, "OAuth callback timed out");
+            }
+            return -1;
         }
-        return -1;
-    }
-    int cfd = accept(pending->listen_fd, NULL, NULL);
-    if (cfd < 0) {
-        return -1;
-    }
-    char    req[4096];
-    ssize_t n = read(cfd, req, sizeof(req) - 1);
-    if (n <= 0) {
-        close(cfd);
-        return -1;
-    }
-    req[n] = '\0';
-    char* sp1 = strchr(req, ' ');
-    char* sp2 = sp1 ? strchr(sp1 + 1, ' ') : NULL;
-    if (!sp1 || !sp2) {
-        close(cfd);
-        return -1;
-    }
-    *sp2 = '\0';
-    char* qmark = strchr(sp1 + 1, '?');
-    if (!qmark) {
-        close(cfd);
-        return -1;
-    }
-    char code[512] = {0}, state[128] = {0};
-    extract_query_param(qmark + 1, "code", code, sizeof(code));
-    extract_query_param(qmark + 1, "state", state, sizeof(state));
-
-    bool        ok_state = (state[0] && strcmp(state, pending->state) == 0 && code[0]);
-    const char* http_reply = ok_state
-        ? "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
-          "<html><body><h3>Authorization complete. You may close this window.</h3></body></html>"
-        : "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n"
-          "Invalid OAuth callback state or missing code.";
-    ssize_t     hw = write(cfd, http_reply, strlen(http_reply));
-    (void)hw;
-    close(cfd);
-
-    if (!ok_state) {
-        if (err_buf && err_cap > 0) {
-            snprintf(err_buf, err_cap, "OAuth callback state mismatch or missing code");
+        struct pollfd pfd = {.fd = pending->listen_fd, .events = POLLIN, .revents = 0};
+        int           prc = poll(&pfd, 1, (int)(deadline_ms - now_ms));
+        if (prc == 0) {
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, err_cap, "OAuth callback timed out");
+            }
+            return -1;
         }
-        return -1;
+        if (prc < 0) {
+            continue;
+        }
+        int cfd = accept(pending->listen_fd, NULL, NULL);
+        if (cfd < 0) {
+            continue;
+        }
+        char    req[4096];
+        ssize_t n = read(cfd, req, sizeof(req) - 1);
+        if (n <= 0) {
+            close(cfd);
+            continue;
+        }
+        req[n] = '\0';
+        char* sp1 = strchr(req, ' ');
+        char* sp2 = sp1 ? strchr(sp1 + 1, ' ') : NULL;
+        if (!sp1 || !sp2) {
+            close(cfd);
+            continue;
+        }
+        *sp2 = '\0';
+        char* qmark = strchr(sp1 + 1, '?');
+        if (!qmark) {
+            const char* not_found =
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            ssize_t nw = write(cfd, not_found, strlen(not_found));
+            (void)nw;
+            close(cfd);
+            continue;
+        }
+        code[0] = '\0';
+        state[0] = '\0';
+        oauth_err[0] = '\0';
+        extract_query_param(qmark + 1, "code", code, sizeof(code));
+        extract_query_param(qmark + 1, "state", state, sizeof(state));
+        extract_query_param(qmark + 1, "error", oauth_err, sizeof(oauth_err));
+        if (!code[0] && !oauth_err[0]) {
+            const char* not_found =
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            ssize_t nw = write(cfd, not_found, strlen(not_found));
+            (void)nw;
+            close(cfd);
+            continue;
+        }
+        url_decode_in_place(code);
+        url_decode_in_place(state);
+
+        bool        ok_state = (state[0] && strcmp(state, pending->state) == 0 && code[0] && !oauth_err[0]);
+        const char* http_reply = ok_state
+            ? "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+              "<html><body><h3>Authorization complete. You may close this window.</h3></body></html>"
+            : "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n"
+              "Invalid OAuth callback state or missing code.";
+        ssize_t     hw = write(cfd, http_reply, strlen(http_reply));
+        (void)hw;
+        close(cfd);
+
+        if (!ok_state) {
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, err_cap, "OAuth callback state mismatch or missing code");
+            }
+            return -1;
+        }
+        break;
     }
 
     char ecid[256], ecsec[256], eredir[512], ecode[512], ever[256];

@@ -88,13 +88,14 @@ coding_tool_exec_shell_exec(const ai_tool_t* tool, const ai_tool_context_t* ctx,
         int   exit_code = -1;
         bool  truncated = false;
         char  err_buf[256] = {0};
+        int total_wait_ms = timeout_ms > 0 ? (timeout_ms > 60000 ? 60000 : timeout_ms) : 30000;
         coding_bg_start_opts_t sopts = {
             .shell = "/bin/sh",
             .login = true,
             .use_pty = false,
             .pty_cols = 120,
             .pty_rows = 24,
-            .wait_ms = timeout_ms > 0 ? (timeout_ms > 60000 ? 60000 : timeout_ms) : 30000,
+            .wait_ms = total_wait_ms,
             .auto_reap_on_exit = true,
             .yield_until_idle = false,
             .max_output_bytes = 0,
@@ -119,10 +120,66 @@ coding_tool_exec_shell_exec(const ai_tool_t* tool, const ai_tool_context_t* ctx,
             free(out);
             return ai_tool_json_error(err_buf[0] ? err_buf : "shell_command failed", 0);
         }
+        struct timespec start_ts;
+        clock_gettime(CLOCK_MONOTONIC, &start_ts);
+        int64_t deadline_ms =
+            (int64_t)start_ts.tv_sec * 1000LL + start_ts.tv_nsec / 1000000LL + total_wait_ms;
+        size_t out_len = out ? strlen(out) : 0;
+        while (running && proc_id[0]) {
+            struct timespec now_ts;
+            clock_gettime(CLOCK_MONOTONIC, &now_ts);
+            int64_t now_ms = (int64_t)now_ts.tv_sec * 1000LL + now_ts.tv_nsec / 1000000LL;
+            if (now_ms >= deadline_ms || (ctx->cancel_token && *ctx->cancel_token)) {
+                break;
+            }
+            int   rem_ms = (int)(deadline_ms - now_ms);
+            char* chunk = NULL;
+            bool  c_trunc = false;
+            int   prc = coding_bg_proc_poll_unified(proc_id,
+                                                  NULL,
+                                                  rem_ms,
+                                                  false,
+                                                  true,
+                                                  0,
+                                                  ctx->cancel_token,
+                                                  NULL,
+                                                  NULL,
+                                                  0,
+                                                  &chunk,
+                                                  &running,
+                                                  &exit_code,
+                                                  &c_trunc,
+                                                  NULL,
+                                                  0);
+            if (chunk && chunk[0]) {
+                size_t cl = strlen(chunk);
+                char*  nb = (char*)realloc(out, out_len + cl + 1);
+                if (nb) {
+                    out = nb;
+                    memcpy(out + out_len, chunk, cl + 1);
+                    out_len += cl;
+                }
+            }
+            free(chunk);
+            if (c_trunc) {
+                truncated = true;
+            }
+            if (prc != 0) {
+                break;
+            }
+        }
+        bool cancelled = (ctx->cancel_token && *ctx->cancel_token);
+        if (running && proc_id[0]) {
+            int stop_rc = -1;
+            (void)coding_bg_proc_stop(proc_id, &stop_rc, NULL, 0);
+            if (exit_code == -1) {
+                exit_code = stop_rc;
+            }
+        }
         csilk_json_t* res = csilk_json_object();
         csilk_json_add_number(res, "exit_code", (double)exit_code);
-        csilk_json_add_bool(res, "timed_out", running);
-        csilk_json_add_bool(res, "cancelled", false);
+        csilk_json_add_bool(res, "timed_out", running && !cancelled);
+        csilk_json_add_bool(res, "cancelled", cancelled);
         csilk_json_add_bool(res, "truncated", truncated);
         csilk_json_add_bool(res, "network_access", allow_net);
         csilk_json_add_string(res, "sandbox_backend", coding_sandbox_effective_backend_name(ctx->sandbox_mode));

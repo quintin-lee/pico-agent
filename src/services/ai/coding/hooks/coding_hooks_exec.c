@@ -88,7 +88,8 @@ coding_hooks_exec_cmd_cancel(const char*          workspace_root,
     int in_pipe[2] = {-1, -1};
     int out_pipe[2] = {-1, -1};
     int err_pipe[2] = {-1, -1};
-    if (pipe(in_pipe) != 0 || pipe(out_pipe) != 0 || pipe(err_pipe) != 0) {
+    if (pipe2(in_pipe, O_CLOEXEC) != 0 || pipe2(out_pipe, O_CLOEXEC) != 0 ||
+        pipe2(err_pipe, O_CLOEXEC) != 0) {
         if (in_pipe[0] >= 0) {
             close(in_pipe[0]);
             close(in_pipe[1]);

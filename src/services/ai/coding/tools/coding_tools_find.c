@@ -193,7 +193,7 @@ coding_tool_exec_find_files(const ai_tool_t* tool, const ai_tool_context_t* ctx,
     size_t        mcap = 0;
 
     int out_pipe[2] = {-1, -1};
-    if (pipe(out_pipe) == 0) {
+    if (pipe2(out_pipe, O_CLOEXEC) == 0) {
         pid_t pid = fork();
         if (pid == 0) {
             close(out_pipe[0]);

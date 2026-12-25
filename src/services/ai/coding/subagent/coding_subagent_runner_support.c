@@ -19,7 +19,7 @@ sa_git_exec(const char* ws, char* const argv[], char* out_buf, size_t out_cap)
         out_buf[0] = '\0';
     }
     int pfd[2] = {-1, -1};
-    if (out_buf && out_cap > 0 && pipe(pfd) != 0) {
+    if (out_buf && out_cap > 0 && pipe2(pfd, O_CLOEXEC) != 0) {
         return -1;
     }
     pid_t pid = fork();
@@ -77,7 +77,11 @@ sa_git_exec(const char* ws, char* const argv[], char* out_buf, size_t out_cap)
         close(pfd[0]);
     }
     int status = 0;
-    if (waitpid(pid, &status, 0) != pid) {
+    pid_t wrc;
+    do {
+        wrc = waitpid(pid, &status, 0);
+    } while (wrc < 0 && errno == EINTR);
+    if (wrc != pid) {
         return -1;
     }
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;

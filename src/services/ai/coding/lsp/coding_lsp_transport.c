@@ -353,21 +353,41 @@ coding_lsp_spawn(const coding_lsp_resolved_server_t* spec, const char* workspace
     for (size_t i = 0; i < spec->arg_count && cmd_argc < 18; i++) cmd_argv[cmd_argc++] = spec->args[i];
     cmd_argv[cmd_argc] = NULL;
 
-    bool use_bwrap = (sandbox_enabled && sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS &&
-                      coding_bwrap_available());
-    coding_sandbox_launch_plan_t plan;
+    bool need_sandbox = (sandbox_enabled && sandbox_mode != AI_SANDBOX_DANGER_FULL_ACCESS);
+    bool use_bwrap = (need_sandbox && coding_bwrap_available());
+    bool use_landlock = false;
+    coding_sandbox_launch_plan_t* plan = NULL;
     const char* bwrap_argv[CODING_SANDBOX_BWRAP_ARGV_CAP];
     if (use_bwrap) {
-        if (coding_sandbox_plan_prepare(workspace_root, NULL, 0, workspace_root,
-                                        AI_SANDBOX_READ_ONLY, false, &plan, NULL, 0) != 0 ||
-            coding_sandbox_build_bwrap_exec_argv(&plan, true, cmd_argv, cmd_argc,
+        plan = (coding_sandbox_launch_plan_t*)calloc(1, sizeof(*plan));
+        if (!plan ||
+            coding_sandbox_plan_prepare(workspace_root, NULL, 0, workspace_root,
+                                        AI_SANDBOX_READ_ONLY, false, plan, NULL, 0) != 0 ||
+            coding_sandbox_build_bwrap_exec_argv(plan, false, cmd_argv, cmd_argc,
                                                  bwrap_argv, CODING_SANDBOX_BWRAP_ARGV_CAP) == 0) {
+            free(plan);
+            plan = NULL;
             use_bwrap = false;
+        }
+    }
+    if (need_sandbox && !use_bwrap) {
+        if (coding_landlock_available()) {
+            use_landlock = true;
+        } else {
+            free(envp);
+            close(in_p[0]); close(in_p[1]);
+            close(out_p[0]); close(out_p[1]);
+            close(err_p[0]); close(err_p[1]);
+            if (err && err_cap) {
+                snprintf(err, err_cap, "LSP sandbox unavailable (neither bwrap nor landlock)");
+            }
+            return -1;
         }
     }
 
     pid_t pid = fork();
     if (pid < 0) {
+        free(plan);
         free(envp);
         close(in_p[0]); close(in_p[1]);
         close(out_p[0]); close(out_p[1]);
@@ -390,11 +410,16 @@ coding_lsp_spawn(const coding_lsp_resolved_server_t* spec, const char* workspace
         if (workspace_root && workspace_root[0]) {
             if (chdir(workspace_root) != 0) _exit(126);
         }
+        if (use_landlock &&
+            !coding_landlock_apply_ex(workspace_root, NULL, 0, AI_SANDBOX_READ_ONLY, false, false)) {
+            _exit(126);
+        }
         coding_sandbox_apply_child_hardening(sandbox_mode);
         execvpe(cmd_argv[0], (char* const*)cmd_argv, envp);
         _exit(127);
     }
 
+    free(plan);
     free(envp);
     close(in_p[0]);
     close(out_p[1]);
@@ -432,6 +457,6 @@ coding_lsp_terminate_child(coding_lsp_client_t* c)
         nanosleep(&ts, NULL);
     }
     kill(c->child_pid, SIGKILL);
-    (void)waitpid(c->child_pid, &status, 0);
+    while (waitpid(c->child_pid, &status, 0) < 0 && errno == EINTR) {}
     c->child_pid = -1;
 }

@@ -139,7 +139,7 @@ coding_tool_exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ct
     char          spill_path[256] = {0};
 
     int out_pipe[2] = {-1, -1};
-    if (pipe(out_pipe) == 0) {
+    if (pipe2(out_pipe, O_CLOEXEC) == 0) {
         pid_t pid = fork();
         if (pid == 0) {
             close(out_pipe[0]);
@@ -283,9 +283,11 @@ coding_tool_exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ct
                         const char* rel = make_relative_display(ctx->workspace_root, fpath);
                         char        sbuf[PATH_MAX + 32];
                         int         sn = snprintf(sbuf, sizeof(sbuf), "%s:%d\n", rel, cnt);
+                        size_t      sn_len = (sn <= 0) ? 0
+                                             : ((size_t)sn >= sizeof(sbuf) ? sizeof(sbuf) - 1 : (size_t)sn);
                         if (found >= max_results) {
-                            if (sn > 0) {
-                                tb_append_n(&spill_line, sbuf, (size_t)sn);
+                            if (sn_len > 0) {
+                                tb_append_n(&spill_line, sbuf, sn_len);
                             }
                             truncated = true;
                         } else {
@@ -293,8 +295,8 @@ coding_tool_exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ct
                             csilk_json_add_string(m, "file", rel);
                             csilk_json_add_number(m, "count", (double)cnt);
                             csilk_json_array_append(matches, m);
-                            if (spill_preview.len < SEARCH_SPILL_MAX_BYTES && sn > 0) {
-                                tb_append_n(&spill_preview, sbuf, (size_t)sn);
+                            if (spill_preview.len < SEARCH_SPILL_MAX_BYTES && sn_len > 0) {
+                                tb_append_n(&spill_preview, sbuf, sn_len);
                             }
                             found++;
                             continue;
@@ -314,9 +316,11 @@ coding_tool_exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ct
                         const char* rel = make_relative_display(ctx->workspace_root, fpath);
                         char        hdr[PATH_MAX + 32];
                         int         hn = snprintf(hdr, sizeof(hdr), "%s:%d:", rel, ln);
+                        size_t      hn_len = (hn <= 0) ? 0
+                                             : ((size_t)hn >= sizeof(hdr) ? sizeof(hdr) - 1 : (size_t)hn);
                         if (found >= max_results) {
-                            if (hn > 0) {
-                                tb_append_n(&spill_line, hdr, (size_t)hn);
+                            if (hn_len > 0) {
+                                tb_append_n(&spill_line, hdr, hn_len);
                             }
                             tb_append(&spill_line, txt);
                             tb_append_n(&spill_line, "\n", 1);
@@ -333,8 +337,8 @@ coding_tool_exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ct
                             }
                             csilk_json_array_append(matches, m);
                             if (spill_preview.len < SEARCH_SPILL_MAX_BYTES) {
-                                if (hn > 0) {
-                                    tb_append_n(&spill_preview, hdr, (size_t)hn);
+                                if (hn_len > 0) {
+                                    tb_append_n(&spill_preview, hdr, hn_len);
                                 }
                                 tb_append(&spill_preview, txt);
                                 tb_append_n(&spill_preview, "\n", 1);

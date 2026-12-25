@@ -68,7 +68,8 @@ run_bwrap_probe(bool with_unshare_pid, bool with_cap_drop, bool with_unshare_ipc
         _exit(127);
     }
     int status = 0;
-    return (waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
 static void

@@ -86,12 +86,12 @@ coding_bg_proc_spawn_launch(const coding_bg_spawn_plan_t* plan,
     bool pty_ok = false;
 
     if (plan->use_pty) {
-        int m = posix_openpt(O_RDWR | O_NOCTTY);
+        int m = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
         if (m >= 0) {
             char sname[128] = {0};
             if (grantpt(m) == 0 && unlockpt(m) == 0 &&
                 ptsname_r(m, sname, sizeof(sname)) == 0) {
-                int sl = open(sname, O_RDWR | O_NOCTTY);
+                int sl = open(sname, O_RDWR | O_NOCTTY | O_CLOEXEC);
                 if (sl >= 0) {
                     int eff_cols = plan->pty_cols;
                     int eff_rows = plan->pty_rows;
@@ -121,7 +121,7 @@ coding_bg_proc_spawn_launch(const coding_bg_spawn_plan_t* plan,
         }
     }
 
-    if (!pty_ok && (pipe(in_pipe) != 0 || pipe(out_pipe) != 0)) {
+    if (!pty_ok && (pipe2(in_pipe, O_CLOEXEC) != 0 || pipe2(out_pipe, O_CLOEXEC) != 0)) {
         if (in_pipe[0] >= 0) {
             close(in_pipe[0]);
             close(in_pipe[1]);
