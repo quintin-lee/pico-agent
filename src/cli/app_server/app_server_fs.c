@@ -117,14 +117,14 @@ b64_decode(const char* src, size_t* out_len)
     return out;
 }
 
-static bool
-fs_path_is_protected(const char* abs_path)
+bool
+app_server_fs_priv_is_protected(const char* abs_path)
 {
     if (!abs_path) {
         return true;
     }
     static const char* const k_prot[] = {
-        "/.git/hooks", "/.git/config", "/.pico-agent", "/.codex", "/.agents", NULL
+        "/.git", "/.git/hooks", "/.git/config", "/.pico-agent", "/.codex", "/.agents", NULL
     };
     for (int i = 0; k_prot[i]; i++) {
         const char* m = strstr(abs_path, k_prot[i]);
@@ -136,6 +136,12 @@ fs_path_is_protected(const char* abs_path)
         }
     }
     return false;
+}
+
+static bool
+fs_path_is_protected(const char* abs_path)
+{
+    return app_server_fs_priv_is_protected(abs_path);
 }
 
 int

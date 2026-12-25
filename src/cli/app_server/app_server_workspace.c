@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 void
 app_srv_handle_workspace_set(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
@@ -29,6 +30,36 @@ app_srv_handle_workspace_set(app_server_t* srv, const csilk_json_t* id_node, con
             app_srv_send_error_with_id(srv, id_node, -32602, "workspace path does not exist");
             return;
         }
+        struct stat st;
+        if (stat(next_real, &st) != 0 || !S_ISDIR(st.st_mode)) {
+            app_srv_send_error_with_id(srv, id_node, -32602, "workspace path must be a directory");
+            return;
+        }
+    }
+
+    if ((sandbox_s && sandbox_s[0]) || (approval_s && approval_s[0])) {
+        pico_config_requirements_t* reqs = (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+        char                        rerr[256] = {0};
+        if (reqs && pico_coding_requirements_load(reqs, srv->strict_config, rerr, sizeof(rerr)) != 0) {
+            free(reqs);
+            app_srv_send_error_with_id(srv, id_node, -32003, rerr[0] ? rerr : "requirements error");
+            return;
+        }
+        if (reqs && reqs->loaded) {
+            if (sandbox_s && sandbox_s[0] &&
+                !pico_coding_requirements_allows_sandbox(reqs, ai_sandbox_mode_from_string(sandbox_s))) {
+                free(reqs);
+                app_srv_send_error_with_id(srv, id_node, -32003, "sandbox_mode disallowed by requirements");
+                return;
+            }
+            if (approval_s && approval_s[0] &&
+                !pico_coding_requirements_allows_approval(reqs, ai_approval_policy_from_string(approval_s))) {
+                free(reqs);
+                app_srv_send_error_with_id(srv, id_node, -32003, "approval_policy disallowed by requirements");
+                return;
+            }
+        }
+        free(reqs);
     }
 
     pthread_mutex_lock(&srv->state_lock);
@@ -299,13 +330,13 @@ app_srv_handle_review_start(app_server_t* srv, const csilk_json_t* id_node, cons
             app_srv_send_error_with_id(srv, id_node, -32602, "invalid commit ref");
             return;
         }
-        snprintf(cmd, sizeof(cmd), "git show --stat --patch -- %s", esc_ref);
+        snprintf(cmd, sizeof(cmd), "git show --stat --patch %s --", esc_ref);
     } else if (mode && strcmp(mode, "base") == 0 && ref && ref[0]) {
         if (!app_shell_escape_sq(ref, esc_ref, sizeof(esc_ref))) {
             app_srv_send_error_with_id(srv, id_node, -32602, "invalid base ref");
             return;
         }
-        snprintf(cmd, sizeof(cmd), "git diff --stat -- %s...HEAD && git diff -- %s...HEAD", esc_ref, esc_ref);
+        snprintf(cmd, sizeof(cmd), "git diff --stat %s...HEAD -- && git diff %s...HEAD --", esc_ref, esc_ref);
     } else {
         snprintf(cmd, sizeof(cmd), "git status --short && git diff HEAD");
     }

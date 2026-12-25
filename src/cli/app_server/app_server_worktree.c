@@ -57,9 +57,23 @@ app_srv_handle_worktree_list(app_server_t* srv, const csilk_json_t* id_node)
     app_srv_send_result_with_id(srv, id_node, res);
 }
 
+static bool
+wt_deny_if_readonly(app_server_t* srv, const csilk_json_t* id_node)
+{
+    pthread_mutex_lock(&srv->state_lock);
+    bool ro = (srv->sandbox == AI_SANDBOX_READ_ONLY);
+    pthread_mutex_unlock(&srv->state_lock);
+    if (ro) {
+        app_srv_send_error_with_id(srv, id_node, -32003, "worktree mutation disallowed in read-only sandbox");
+        return true;
+    }
+    return false;
+}
+
 void
 app_srv_handle_worktree_create(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
 {
+    if (wt_deny_if_readonly(srv, id_node)) return;
     const char* name = params ? csilk_json_get_string(params, "name") : NULL;
     const char* base_ref = params ? csilk_json_get_string(params, "base_ref") : NULL;
     bool        switch_ws = params ? (csilk_json_get_bool(params, "switch_workspace") != 0) : false;
@@ -114,6 +128,8 @@ app_srv_handle_worktree_diff(app_server_t* srv, const csilk_json_t* id_node, con
 void
 app_srv_handle_worktree_apply(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
 {
+    bool dry_run_chk = params ? (csilk_json_get_bool(params, "dry_run") != 0) : false;
+    if (!dry_run_chk && wt_deny_if_readonly(srv, id_node)) return;
     const char* target = params ? (csilk_json_get_string(params, "name")
                                        ? csilk_json_get_string(params, "name")
                                        : csilk_json_get_string(params, "path"))
@@ -135,6 +151,7 @@ app_srv_handle_worktree_apply(app_server_t* srv, const csilk_json_t* id_node, co
 void
 app_srv_handle_worktree_merge(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
 {
+    if (wt_deny_if_readonly(srv, id_node)) return;
     const char* target = params ? (csilk_json_get_string(params, "name")
                                        ? csilk_json_get_string(params, "name")
                                        : csilk_json_get_string(params, "path"))
@@ -157,6 +174,7 @@ app_srv_handle_worktree_merge(app_server_t* srv, const csilk_json_t* id_node, co
 void
 app_srv_handle_worktree_remove(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
 {
+    if (wt_deny_if_readonly(srv, id_node)) return;
     const char* target = params ? (csilk_json_get_string(params, "name")
                                        ? csilk_json_get_string(params, "name")
                                        : csilk_json_get_string(params, "path"))
@@ -178,6 +196,7 @@ app_srv_handle_worktree_remove(app_server_t* srv, const csilk_json_t* id_node, c
 void
 app_srv_handle_worktree_clean(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
 {
+    if (wt_deny_if_readonly(srv, id_node)) return;
     bool   force = params ? (csilk_json_get_bool(params, "force") != 0) : false;
     char   ws[PATH_MAX];
     size_t removed = 0;

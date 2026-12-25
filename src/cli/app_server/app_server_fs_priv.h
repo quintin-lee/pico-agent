@@ -14,4 +14,5 @@ int app_server_fs_priv_resolve_for_srv(app_server_t* srv,
                                        size_t        out_cap,
                                        char*         err_buf,
                                        size_t        err_cap);
-int app_server_fs_priv_mkdir_p(const char* path);
+int  app_server_fs_priv_mkdir_p(const char* path);
+bool app_server_fs_priv_is_protected(const char* abs_path);

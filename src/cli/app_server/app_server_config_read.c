@@ -304,6 +304,14 @@ validate_auto_continue_dotted_edit(const char* key_path, const csilk_json_t* val
     return true;
 }
 
+static bool
+cfg_key_is_exec_sensitive(const char* key_path)
+{
+    if (!key_path) return false;
+    return (strncmp(key_path, "hooks", 5) == 0 && (key_path[5] == '\0' || key_path[5] == '.')) ||
+           (strncmp(key_path, "mcp", 3) == 0 && (key_path[3] == '\0' || key_path[3] == '.' || key_path[3] == '_'));
+}
+
 void
 app_srv_handle_config_value_write(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
 {
@@ -313,6 +321,10 @@ app_srv_handle_config_value_write(app_server_t* srv, const csilk_json_t* id_node
     const char*         exp_ver = params ? csilk_json_get_string(params, "expectedVersion") : NULL;
     if (!key_path || !key_path[0] || !val) {
         app_srv_send_error_with_id(srv, id_node, -32602, "keyPath and value are required");
+        return;
+    }
+    if (srv->sandbox == AI_SANDBOX_READ_ONLY && cfg_key_is_exec_sensitive(key_path)) {
+        app_srv_send_error_with_id(srv, id_node, -32003, "editing hooks/mcp is disallowed in read-only sandbox");
         return;
     }
     char verr[128] = {0};
@@ -391,6 +403,7 @@ app_srv_handle_config_batch_write(app_server_t* srv, const csilk_json_t* id_node
         const csilk_json_t* val = ed ? csilk_json_get(ed, "value") : NULL;
         char                verr[128] = {0};
         if (!kp || !kp[0] || !val ||
+            (srv->sandbox == AI_SANDBOX_READ_ONLY && cfg_key_is_exec_sensitive(kp)) ||
             !validate_auto_continue_dotted_edit(kp, val, verr, sizeof(verr)) ||
             !pico_asrv_cfg_apply_dotted_edit(doc, kp, val)) {
             csilk_json_free(doc);

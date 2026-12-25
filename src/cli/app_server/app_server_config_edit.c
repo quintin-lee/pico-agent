@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 
 void
 pico_asrv_cfg_compute_version_str(const csilk_json_t* doc, char* out, size_t cap)
@@ -77,25 +78,54 @@ pico_asrv_cfg_apply_dotted_edit(csilk_json_t* doc, const char* key_path, const c
 bool
 pico_asrv_cfg_resolve_write_path(app_server_t* srv, const char* requested, char* out, size_t cap)
 {
-    char home[PATH_MAX] = {0};
-    (void)pico_cfg_get_pico_home(home, sizeof(home));
-    if (requested && requested[0]) {
-        char ws[PATH_MAX];
-        pthread_mutex_lock(&srv->state_lock);
-        snprintf(ws, sizeof(ws), "%s", srv->workspace_root);
-        pthread_mutex_unlock(&srv->state_lock);
-        bool ok_home = (home[0] && strncmp(requested, home, strlen(home)) == 0 && !strstr(requested, ".."));
-        bool ok_ws = (ws[0] && strncmp(requested, ws, strlen(ws)) == 0 &&
-                      strstr(requested, "/.pico-agent/") != NULL && !strstr(requested, ".."));
-        if (!ok_home && !ok_ws) {
-            return false;
-        }
-        return snprintf(out, cap, "%s", requested) < (int)cap;
+    char home_raw[PATH_MAX] = {0};
+    char home_real[PATH_MAX] = {0};
+    (void)pico_cfg_get_pico_home(home_raw, sizeof(home_raw));
+    if (home_raw[0] && !realpath(home_raw, home_real)) {
+        snprintf(home_real, sizeof(home_real), "%s", home_raw);
     }
-    if (!home[0]) {
+    if (!requested || !requested[0]) {
+        if (!home_real[0]) return false;
+        return snprintf(out, cap, "%s/config.json", home_real) < (int)cap;
+    }
+    if (strstr(requested, "..") != NULL) {
         return false;
     }
-    return snprintf(out, cap, "%s/config.json", home) < (int)cap;
+    char ws_raw[PATH_MAX] = {0};
+    char ws_real[PATH_MAX] = {0};
+    pthread_mutex_lock(&srv->state_lock);
+    snprintf(ws_raw, sizeof(ws_raw), "%s", srv->workspace_root);
+    pthread_mutex_unlock(&srv->state_lock);
+    if (ws_raw[0] && !realpath(ws_raw, ws_real)) {
+        snprintf(ws_real, sizeof(ws_real), "%s", ws_raw);
+    }
+    const char* slash = strrchr(requested, '/');
+    if (!slash || strcmp(slash + 1, "config.json") != 0 || slash == requested) {
+        return false;
+    }
+    struct stat lst;
+    if (lstat(requested, &lst) == 0 && S_ISLNK(lst.st_mode)) {
+        return false;
+    }
+    size_t plen = (size_t)(slash - requested);
+    char   parent_raw[PATH_MAX];
+    if (plen >= sizeof(parent_raw)) return false;
+    memcpy(parent_raw, requested, plen);
+    parent_raw[plen] = '\0';
+    char parent_real[PATH_MAX] = {0};
+    if (!realpath(parent_raw, parent_real)) {
+        snprintf(parent_real, sizeof(parent_real), "%s", parent_raw);
+    }
+    char expected_ws_dir[PATH_MAX + 32] = {0};
+    if (ws_real[0]) {
+        snprintf(expected_ws_dir, sizeof(expected_ws_dir), "%s/.pico-agent", ws_real);
+    }
+    bool ok_home = (home_real[0] && strcmp(parent_real, home_real) == 0);
+    bool ok_ws = (expected_ws_dir[0] && strcmp(parent_real, expected_ws_dir) == 0);
+    if (!ok_home && !ok_ws) {
+        return false;
+    }
+    return snprintf(out, cap, "%s/config.json", parent_real) < (int)cap;
 }
 
 void

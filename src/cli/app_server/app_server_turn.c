@@ -129,7 +129,7 @@ app_srv_handle_turn_start(app_server_t* srv, const csilk_json_t* id_node, const 
             if (raw_p && raw_p[0]) {
                 char resolved[PATH_MAX];
                 char ierr[256] = {0};
-                if (coding_resolve_path(srv->workspace_root, raw_p, false, true, false,
+                if (coding_resolve_path(srv->workspace_root, raw_p, false, false, false,
                                         resolved, sizeof(resolved), ierr, sizeof(ierr)) == 0 &&
                     access(resolved, R_OK) == 0) {
                     snprintf(job->image_paths[job->image_count++], PATH_MAX, "%s", resolved);
@@ -140,7 +140,7 @@ app_srv_handle_turn_start(app_server_t* srv, const csilk_json_t* id_node, const 
     for (size_t i = 0; i < extra_img_cnt && job->image_count < AI_VISION_MAX_IMAGES; i++) {
         char resolved[PATH_MAX];
         char ierr[256] = {0};
-        if (coding_resolve_path(srv->workspace_root, extra_imgs[i], false, true, false,
+        if (coding_resolve_path(srv->workspace_root, extra_imgs[i], false, false, false,
                                 resolved, sizeof(resolved), ierr, sizeof(ierr)) == 0 &&
             access(resolved, R_OK) == 0) {
             snprintf(job->image_paths[job->image_count++], PATH_MAX, "%s", resolved);

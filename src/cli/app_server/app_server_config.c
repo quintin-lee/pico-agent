@@ -424,8 +424,8 @@ app_srv_handle_account_read(app_server_t* srv, const csilk_json_t* id_node)
 
     bool has_stored = false;
     if (status_doc && csilk_json_is_object(status_doc)) {
-        const csilk_json_t* cnt = csilk_json_get(status_doc, "count");
-        if (cnt && csilk_json_as_int64(cnt, 0) > 0) {
+        const csilk_json_t* provs = csilk_json_get_array(status_doc, "providers");
+        if (provs && csilk_json_array_size(provs) > 0) {
             has_stored = true;
         }
     }

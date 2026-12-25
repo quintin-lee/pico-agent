@@ -13,6 +13,10 @@
 static int
 remove_recursive(const char* path, bool recursive, bool force)
 {
+    if (app_server_fs_priv_is_protected(path)) {
+        errno = EACCES;
+        return -1;
+    }
     struct stat lst;
     if (lstat(path, &lst) != 0) {
         if (errno == ENOENT && force) {
@@ -56,16 +60,21 @@ remove_recursive(const char* path, bool recursive, bool force)
 static int
 copy_file_bytes(const char* src, const char* dst)
 {
-    int in_fd = open(src, O_RDONLY);
+    if (app_server_fs_priv_is_protected(dst)) {
+        errno = EACCES;
+        return -1;
+    }
+    int in_fd = open(src, O_RDONLY | O_NOFOLLOW);
     if (in_fd < 0) {
         return -1;
     }
     struct stat st;
-    if (fstat(in_fd, &st) != 0) {
+    if (fstat(in_fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         close(in_fd);
+        errno = EINVAL;
         return -1;
     }
-    int out_fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, st.st_mode & 0777);
+    int out_fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, st.st_mode & 0777);
     if (out_fd < 0) {
         close(in_fd);
         return -1;
@@ -95,8 +104,16 @@ copy_file_bytes(const char* src, const char* dst)
 static int
 copy_recursive(const char* src, const char* dst, bool recursive)
 {
+    if (app_server_fs_priv_is_protected(dst)) {
+        errno = EACCES;
+        return -1;
+    }
     struct stat st;
-    if (stat(src, &st) != 0) {
+    if (lstat(src, &st) != 0) {
+        return -1;
+    }
+    if (S_ISLNK(st.st_mode)) {
+        errno = ELOOP;
         return -1;
     }
     if (S_ISDIR(st.st_mode)) {
@@ -163,8 +180,13 @@ app_srv_handle_fs_create_unique_directory(app_server_t* srv, const csilk_json_t*
         app_srv_send_error_with_id(srv, id_node, -32003, err);
         return;
     }
-    char chosen[PATH_MAX];
-    bool created = false;
+    char ws_real[PATH_MAX] = {0};
+    pthread_mutex_lock(&srv->state_lock);
+    snprintf(ws_real, sizeof(ws_real), "%s", srv->workspace_root);
+    pthread_mutex_unlock(&srv->state_lock);
+    size_t ws_len = strlen(ws_real);
+    char   chosen[PATH_MAX];
+    bool   created = false;
     for (int i = 0; i < 1000; i++) {
         if (i == 0) {
             snprintf(chosen, sizeof(chosen), "%s", base);
@@ -172,6 +194,10 @@ app_srv_handle_fs_create_unique_directory(app_server_t* srv, const csilk_json_t*
             if (snprintf(chosen, sizeof(chosen), "%s-%d", base, i) >= (int)sizeof(chosen)) {
                 break;
             }
+        }
+        if (ws_len == 0 || strncmp(chosen, ws_real, ws_len) != 0 ||
+            (chosen[ws_len] != '/' && chosen[ws_len] != '\0')) {
+            break;
         }
         if (mkdir(chosen, 0755) == 0) {
             created = true;
@@ -253,6 +279,13 @@ app_srv_handle_fs_remove(app_server_t* srv, const csilk_json_t* id_node, const c
     char        err[256] = {0};
     if (app_server_fs_priv_resolve_for_srv(srv, raw, true, abs, sizeof(abs), err, sizeof(err)) != 0) {
         app_srv_send_error_with_id(srv, id_node, -32003, err);
+        return;
+    }
+    pthread_mutex_lock(&srv->state_lock);
+    bool is_ws_root = (strcmp(abs, srv->workspace_root) == 0);
+    pthread_mutex_unlock(&srv->state_lock);
+    if (is_ws_root || app_server_fs_priv_is_protected(abs)) {
+        app_srv_send_error_with_id(srv, id_node, -32003, "refusing to remove workspace root or protected path");
         return;
     }
     if (remove_recursive(abs, recursive, force) != 0) {
