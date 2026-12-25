@@ -393,14 +393,19 @@ void
 coding_sa_join_slot_thread_unlocked(int idx, unsigned expected_gen)
 {
     pthread_mutex_lock(&g_coding_sa_lock);
-    if (!g_coding_sa_slots[idx].used || g_coding_sa_slots[idx].generation != expected_gen || !g_coding_sa_slots[idx].has_thread) {
+    if (g_coding_sa_slots[idx].used && g_coding_sa_slots[idx].generation == expected_gen &&
+        g_coding_sa_slots[idx].has_thread) {
+        pthread_t th = g_coding_sa_slots[idx].thread;
+        g_coding_sa_slots[idx].has_thread = false;
         pthread_mutex_unlock(&g_coding_sa_lock);
-        return;
+        pthread_join(th, NULL);
+        pthread_mutex_lock(&g_coding_sa_lock);
     }
-    pthread_t th = g_coding_sa_slots[idx].thread;
-    g_coding_sa_slots[idx].has_thread = false;
+    while (g_coding_sa_slots[idx].used && g_coding_sa_slots[idx].generation == expected_gen &&
+           g_coding_sa_slots[idx].active_exec_count > 0) {
+        pthread_cond_wait(&g_coding_sa_cond, &g_coding_sa_lock);
+    }
     pthread_mutex_unlock(&g_coding_sa_lock);
-    pthread_join(th, NULL);
 }
 
  int

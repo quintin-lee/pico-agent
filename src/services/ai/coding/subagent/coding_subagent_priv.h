@@ -23,6 +23,7 @@ typedef struct {
     bool                     has_thread;
     bool                     thread_exited;
     bool                     closing;
+    int                      active_exec_count;
     pthread_t                thread;
     atomic_bool              cancel_flag;
     volatile bool            cancel_requested;

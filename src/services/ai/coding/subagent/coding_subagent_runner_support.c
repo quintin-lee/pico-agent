@@ -103,14 +103,18 @@ coding_sa_create_worktree(const char* base_ws, char* out_wt_path, size_t cap)
     if (!dir) {
         return false;
     }
-    /* Remove empty placeholder dir so git worktree add can create it cleanly */
-    rmdir(dir);
-    char* const add_argv[] = {
-        (char*)"git", (char*)"worktree", (char*)"add", (char*)"--detach", dir, (char*)"HEAD", NULL};
-    if (sa_git_exec(base_ws, add_argv, NULL, 0) != 0) {
+    char wt_path[PATH_MAX];
+    if (snprintf(wt_path, sizeof(wt_path), "%s/wt", dir) >= (int)sizeof(wt_path)) {
+        (void)rmdir(dir);
         return false;
     }
-    snprintf(out_wt_path, cap, "%s", dir);
+    char* const add_argv[] = {
+        (char*)"git", (char*)"worktree", (char*)"add", (char*)"--detach", wt_path, (char*)"HEAD", NULL};
+    if (sa_git_exec(base_ws, add_argv, NULL, 0) != 0) {
+        (void)rmdir(dir);
+        return false;
+    }
+    snprintf(out_wt_path, cap, "%s", wt_path);
     return true;
 }
 
@@ -123,6 +127,17 @@ coding_sa_remove_worktree(const char* base_ws, const char* wt_path)
     char* const rm_argv[] = {
         (char*)"git", (char*)"worktree", (char*)"remove", (char*)"--force", (char*)wt_path, NULL};
     (void)sa_git_exec(base_ws, rm_argv, NULL, 0);
+    size_t len = strlen(wt_path);
+    if (len > 3 && strcmp(wt_path + len - 3, "/wt") == 0) {
+        char parent[PATH_MAX];
+        if (len - 3 < sizeof(parent)) {
+            memcpy(parent, wt_path, len - 3);
+            parent[len - 3] = '\0';
+            if (strncmp(parent, "/tmp/pico-agent-wt-", 19) == 0) {
+                (void)rmdir(parent);
+            }
+        }
+    }
 }
 
 void

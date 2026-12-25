@@ -36,6 +36,7 @@ coding_sa_run_turn(int                  slot_idx,
     subagent_slot_t* s = &g_coding_sa_slots[slot_idx];
     if (s->used && s->generation == gen && !s->closing) {
         valid = true;
+        s->active_exec_count++;
         sub.user_id = s->user_id;
         sub.enable_coding_tools = true;
         sub.enable_web_search = s->enable_web_search;
@@ -126,6 +127,9 @@ coding_sa_run_turn(int                  slot_idx,
             if (!is_sync) {
                 s->thread_exited = true;
             }
+            if (s->active_exec_count > 0) {
+                s->active_exec_count--;
+            }
             coding_sa_slot_snapshot_info_locked(s, &blk_info);
             emit_blk = true;
             pthread_cond_broadcast(&g_coding_sa_cond);
@@ -196,16 +200,30 @@ coding_sa_run_turn(int                  slot_idx,
 
     ai_runtime_result_t res = ai_runtime_execute_with_callbacks(NULL, &sub, &cbs, &cb_ctx, NULL);
 
-    coding_subagent_info_t end_info;
+    coding_subagent_info_t end_info = {0};
     bool                   emit_end = false;
     const char*            end_ev = "completed";
+    char                   wt_path_copy[PATH_MAX] = {0};
+    char                   wt_diff_copy[512] = {0};
+    bool                   collect_wt = false;
+
+    pthread_mutex_lock(&g_coding_sa_lock);
+    if (g_coding_sa_slots[slot_idx].used && g_coding_sa_slots[slot_idx].generation == gen &&
+        g_coding_sa_slots[slot_idx].is_worktree && g_coding_sa_slots[slot_idx].worktree_path[0]) {
+        collect_wt = true;
+        snprintf(wt_path_copy, sizeof(wt_path_copy), "%s", g_coding_sa_slots[slot_idx].worktree_path);
+    }
+    pthread_mutex_unlock(&g_coding_sa_lock);
+    if (collect_wt) {
+        coding_subagent_runner_priv_collect_worktree_diff(
+            wt_path_copy, wt_diff_copy, sizeof(wt_diff_copy));
+    }
 
     pthread_mutex_lock(&g_coding_sa_lock);
     s = &g_coding_sa_slots[slot_idx];
     if (s->used && s->generation == gen) {
-        if (s->is_worktree && s->worktree_path[0]) {
-            coding_subagent_runner_priv_collect_worktree_diff(
-                s->worktree_path, s->worktree_diff_stat, sizeof(s->worktree_diff_stat));
+        if (collect_wt) {
+            snprintf(s->worktree_diff_stat, sizeof(s->worktree_diff_stat), "%s", wt_diff_copy);
         }
         bool was_cancelled =
             atomic_load(&s->cancel_flag) ||
@@ -275,6 +293,9 @@ coding_sa_run_turn(int                  slot_idx,
         if (!is_sync) {
             s->thread_exited = true;
         }
+        if (s->active_exec_count > 0) {
+            s->active_exec_count--;
+        }
         coding_sa_slot_snapshot_info_locked(s, &end_info);
         emit_end = true;
         pthread_cond_broadcast(&g_coding_sa_cond);
@@ -283,17 +304,16 @@ coding_sa_run_turn(int                  slot_idx,
 
     char sub_ws_copy[PATH_MAX];
     snprintf(sub_ws_copy, sizeof(sub_ws_copy), "%s", sub.workspace_root);
-    char sa_summary[512];
-    snprintf(sa_summary,
-             sizeof(sa_summary),
-             "%s",
-             end_info.error[0]
-                 ? end_info.error
-                 : (res.final_content ? res.final_content : end_info.task_preview));
-    free(res.final_content);
-    ai_runtime_context_free(&sub);
-
     if (emit_end) {
+        char sa_summary[512];
+        snprintf(sa_summary,
+                 sizeof(sa_summary),
+                 "%s",
+                 end_info.error[0]
+                     ? end_info.error
+                     : (res.final_content ? res.final_content : end_info.task_preview));
+        free(res.final_content);
+        ai_runtime_context_free(&sub);
         coding_hooks_run_subagent_stop(sub_ws_copy,
                                        end_info.agent_id,
                                        end_info.role,
@@ -307,6 +327,9 @@ coding_sa_run_turn(int                  slot_idx,
                                       end_info.role,
                                       coding_subagent_status_to_string(end_info.status));
         coding_sa_emit_event(end_ev, &end_info, end_info.error[0] ? end_info.error : end_info.role);
+    } else {
+        free(res.final_content);
+        ai_runtime_context_free(&sub);
     }
 }
 

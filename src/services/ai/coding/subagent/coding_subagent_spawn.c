@@ -163,6 +163,14 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
     unsigned gen = 0;
     coding_subagent_info_t spawned_info;
 
+    /* Create worktree outside g_coding_sa_lock to avoid blocking concurrent subagent ops on git. */
+    char pre_wt_dir[PATH_MAX] = {0};
+    bool has_pre_wt = false;
+    if (opts->use_worktree && sub_sb != AI_SANDBOX_READ_ONLY && opts->workspace_root &&
+        opts->workspace_root[0]) {
+        has_pre_wt = coding_sa_create_worktree(opts->workspace_root, pre_wt_dir, sizeof(pre_wt_dir));
+    }
+
     pthread_mutex_lock(&g_coding_sa_lock);
     for (;;) {
         int running_count = 0;
@@ -173,6 +181,7 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
         }
         if (running_count >= cur_max_conc) {
             pthread_mutex_unlock(&g_coding_sa_lock);
+            if (has_pre_wt) coding_sa_remove_worktree(opts->workspace_root, pre_wt_dir);
             char msg[128];
             snprintf(msg,
                      sizeof(msg),
@@ -187,6 +196,7 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
         slot_idx = coding_sa_alloc_slot_locked(&evict_idx, &evict_gen);
         if (slot_idx < 0) {
             pthread_mutex_unlock(&g_coding_sa_lock);
+            if (has_pre_wt) coding_sa_remove_worktree(opts->workspace_root, pre_wt_dir);
             coding_sa_set_err(err_buf, err_cap, "subagent_concurrency_limit: all slots occupied");
             return -1;
         }
@@ -231,14 +241,10 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
              sizeof(s->base_workspace_root),
              "%s",
              opts->workspace_root ? opts->workspace_root : "");
-    if (opts->use_worktree && sub_sb != AI_SANDBOX_READ_ONLY && opts->workspace_root &&
-        opts->workspace_root[0]) {
-        char wt_dir[PATH_MAX] = {0};
-        if (coding_sa_create_worktree(opts->workspace_root, wt_dir, sizeof(wt_dir))) {
-            s->is_worktree = true;
-            snprintf(s->worktree_path, sizeof(s->worktree_path), "%s", wt_dir);
-            snprintf(s->workspace_root, sizeof(s->workspace_root), "%s", wt_dir);
-        }
+    if (has_pre_wt) {
+        s->is_worktree = true;
+        snprintf(s->worktree_path, sizeof(s->worktree_path), "%s", pre_wt_dir);
+        snprintf(s->workspace_root, sizeof(s->workspace_root), "%s", pre_wt_dir);
     }
     for (size_t i = 0;
          i < opts->extra_writable_dir_count && i < AI_MAX_EXTRA_WRITABLE_DIRS;
@@ -417,29 +423,25 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
     targ->generation = gen;
 
     pthread_t th;
-    if (pthread_create(&th, NULL, coding_sa_worker_thread, targ) != 0) {
-        free(targ);
-        pthread_mutex_lock(&g_coding_sa_lock);
-        if (g_coding_sa_slots[slot_idx].used && g_coding_sa_slots[slot_idx].generation == gen) {
-            coding_sa_slot_free_contents_locked(&g_coding_sa_slots[slot_idx]);
-        }
+    pthread_mutex_lock(&g_coding_sa_lock);
+    if (!g_coding_sa_slots[slot_idx].used || g_coding_sa_slots[slot_idx].generation != gen ||
+        g_coding_sa_slots[slot_idx].closing) {
         pthread_mutex_unlock(&g_coding_sa_lock);
+        free(targ);
+        coding_sa_set_err(err_buf, err_cap, "subagent slot closed during startup");
+        return -1;
+    }
+    if (pthread_create(&th, NULL, coding_sa_worker_thread, targ) != 0) {
+        coding_sa_slot_free_contents_locked(&g_coding_sa_slots[slot_idx]);
+        pthread_mutex_unlock(&g_coding_sa_lock);
+        free(targ);
         coding_sa_set_err(err_buf, err_cap, "failed to create subagent worker thread");
         return -1;
     }
-
-    pthread_mutex_lock(&g_coding_sa_lock);
-    if (g_coding_sa_slots[slot_idx].used && g_coding_sa_slots[slot_idx].generation == gen) {
-        g_coding_sa_slots[slot_idx].thread = th;
-        g_coding_sa_slots[slot_idx].has_thread = true;
-        if (out_info) {
-            coding_sa_slot_snapshot_info_locked(&g_coding_sa_slots[slot_idx], out_info);
-        }
-    } else {
-        pthread_mutex_unlock(&g_coding_sa_lock);
-        pthread_join(th, NULL);
-        coding_sa_set_err(err_buf, err_cap, "subagent slot closed during startup");
-        return -1;
+    g_coding_sa_slots[slot_idx].thread = th;
+    g_coding_sa_slots[slot_idx].has_thread = true;
+    if (out_info) {
+        coding_sa_slot_snapshot_info_locked(&g_coding_sa_slots[slot_idx], out_info);
     }
     pthread_mutex_unlock(&g_coding_sa_lock);
     return 0;

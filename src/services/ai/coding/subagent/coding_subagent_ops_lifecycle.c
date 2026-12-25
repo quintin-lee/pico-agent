@@ -206,15 +206,27 @@ coding_subagent_close(const char* agent_id_or_all, char* err_buf, size_t err_cap
 
     for (size_t k = 0; k < cnt; k++) {
         coding_sa_join_slot_thread_unlocked(idxs[k], gens[k]);
+        char rm_base[PATH_MAX] = {0};
+        char rm_wt[PATH_MAX] = {0};
         pthread_mutex_lock(&g_coding_sa_lock);
         if (g_coding_sa_slots[idxs[k]].used && g_coding_sa_slots[idxs[k]].generation == gens[k]) {
             if (!all) {
                 archive_snapshot_slot_locked(&g_coding_sa_slots[idxs[k]]);
             }
+            if (g_coding_sa_slots[idxs[k]].is_worktree &&
+                g_coding_sa_slots[idxs[k]].worktree_path[0] &&
+                g_coding_sa_slots[idxs[k]].base_workspace_root[0]) {
+                snprintf(rm_base, sizeof(rm_base), "%s", g_coding_sa_slots[idxs[k]].base_workspace_root);
+                snprintf(rm_wt, sizeof(rm_wt), "%s", g_coding_sa_slots[idxs[k]].worktree_path);
+                g_coding_sa_slots[idxs[k]].is_worktree = false;
+            }
             coding_sa_slot_free_contents_locked(&g_coding_sa_slots[idxs[k]]);
         }
         pthread_cond_broadcast(&g_coding_sa_cond);
         pthread_mutex_unlock(&g_coding_sa_lock);
+        if (rm_wt[0]) {
+            coding_sa_remove_worktree(rm_base, rm_wt);
+        }
         coding_sa_emit_event("closed", &closed_infos[k], "closed");
     }
     return 0;
