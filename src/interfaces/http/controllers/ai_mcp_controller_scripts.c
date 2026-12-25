@@ -24,11 +24,17 @@ _Thread_local static bool   g_script_overflow = false;
 static void
 script_part_handler(csilk_multipart_part_t* part)
 {
-    if (!part || g_script_overflow) {
+    if (!part || g_script_overflow || !part->filename[0]) {
         return;
     }
-    if (!g_script_filename && part->filename[0]) {
+    if (!g_script_filename) {
         g_script_filename = strdup(part->filename);
+        if (!g_script_filename) {
+            g_script_overflow = true;
+            return;
+        }
+    } else if (strcmp(g_script_filename, part->filename) != 0) {
+        return;
     }
     if (part->data && part->data_len > 0) {
         static const size_t MAX_SCRIPT_BYTES = 5U * 1024U * 1024U;
