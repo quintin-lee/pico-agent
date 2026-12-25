@@ -8,6 +8,7 @@ import { applyChatStreamFrame } from './useChatStreamEvents';
 interface UseChatStreamOptions {
   sessionId: number | null;
   externalMessages: Message[];
+  onExternalConsumed?: () => void;
   selectedModel: string;
   selectedProvider: string;
   selectedRunnerId: string;
@@ -24,6 +25,7 @@ interface UseChatStreamOptions {
 export function useChatStream({
   sessionId,
   externalMessages,
+  onExternalConsumed,
   selectedModel,
   selectedProvider,
   selectedRunnerId,
@@ -115,7 +117,7 @@ export function useChatStream({
     };
   }, []);
 
-  // Merge polled messages from another client, deduping by real DB id.
+  // Merge polled messages from another client, deduping by real DB id, then clear the batch.
   useEffect(() => {
     if (!sessionId || externalMessages.length === 0) return;
     setMessages((prev) => {
@@ -134,7 +136,8 @@ export function useChatStream({
         return a.id - b.id;
       });
     });
-  }, [externalMessages, sessionId]);
+    onExternalConsumed?.();
+  }, [externalMessages, sessionId, onExternalConsumed]);
 
   async function loadOlderMessages() {
     if (!sessionId || loadingMore || messages.length >= total) return;
@@ -232,6 +235,9 @@ export function useChatStream({
     const tempUserId = -Date.now();
     const tempAssistantId = -(Date.now() + 1);
 
+    if (opts.regenerate || (opts.truncateFromId && opts.truncateFromId > 0)) {
+      onExternalConsumed?.();
+    }
     setMessages((prev) => {
       let base = prev;
       if (opts.regenerate) {
@@ -321,7 +327,8 @@ export function useChatStream({
               (m) =>
                 m._clientKey !== assistantKey ||
                 Boolean(m.content) ||
-                Boolean(m.thinking_content),
+                Boolean(m.thinking_content) ||
+                Boolean(m._toolCalls?.length),
             ),
           );
         }
@@ -329,6 +336,7 @@ export function useChatStream({
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
+        setPendingApproval(null);
         setStreaming(false);
       }
     }

@@ -27,6 +27,7 @@ export class SyncPoller {
   private since = 0;
   private activeSessionId: number | null = null;
   private afterById = new Map<number, number>();
+  private hydratedSessions = new Set<number>();
   private tickCount = 0;
   private running = false;
   private stopped = true;
@@ -81,7 +82,9 @@ export class SyncPoller {
   }
 
   noteMessageId(sessionId: number, messageId: number): void {
-    if (sessionId <= 0 || messageId <= 0) return;
+    if (sessionId <= 0) return;
+    this.hydratedSessions.add(sessionId);
+    if (messageId <= 0) return;
     const prev = this.afterById.get(sessionId) ?? 0;
     if (messageId > prev) {
       this.afterById.set(sessionId, messageId);
@@ -125,7 +128,7 @@ export class SyncPoller {
 
       const activeId = this.activeSessionId;
       const after = activeId ? (this.afterById.get(activeId) ?? 0) : 0;
-      if (activeId && after > 0) {
+      if (activeId && (after > 0 || this.hydratedSessions.has(activeId))) {
         const messages = await api<Message[]>(
           `/api/ai/sessions/${activeId}/messages/sync?after_id=${after}`,
         );

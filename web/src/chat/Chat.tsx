@@ -21,6 +21,7 @@ import { useChatStream } from './useChatStream';
 interface Props {
   session: Session | null;
   externalMessages: Message[];
+  onExternalConsumed?: () => void;
   providers: ProviderModels[];
   defaultProvider: string;
   defaultModel: string;
@@ -34,6 +35,7 @@ interface Props {
 export function Chat({
   session,
   externalMessages,
+  onExternalConsumed,
   providers,
   defaultProvider,
   defaultModel,
@@ -79,6 +81,7 @@ export function Chat({
   } = useChatStream({
     sessionId,
     externalMessages,
+    onExternalConsumed,
     selectedModel,
     selectedProvider,
     selectedRunnerId,

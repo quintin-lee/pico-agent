@@ -261,6 +261,7 @@ export default function App() {
       <Chat
         session={selectedSession}
         externalMessages={external}
+        onExternalConsumed={() => setExternal([])}
         providers={providers}
         defaultProvider={defaultProvider}
         defaultModel={defaultModel}

@@ -193,12 +193,14 @@ export function applyChatStreamFrame(
   } else if (frame.event === 'error') {
     const errObj = parseJsonSafe<{ message?: string }>(frame.data);
     setError(errObj?.message || frame.data || 'AI request failed');
+    setPendingApproval(null);
     setMessages((prev) =>
       prev.filter(
         (m) =>
           m._clientKey !== assistantKey ||
           Boolean(m.content) ||
-          Boolean(m.thinking_content),
+          Boolean(m.thinking_content) ||
+          Boolean(m._toolCalls?.length),
       ),
     );
   }

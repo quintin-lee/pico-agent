@@ -97,7 +97,17 @@ export function ChatMessageItem({
                 <ul className="memory-list">
                   {m._memoryRefs!.map((mem, idx) => (
                     <li key={mem.id ?? idx}>
-                      <strong>{mem.title || mem.category || `Memory ${idx + 1}`}</strong>
+                      <strong>
+                        {mem.title || mem.memory_key || mem.category || mem.kind || `Memory ${idx + 1}`}
+                      </strong>
+                      {(mem.pinned || mem.stale || mem.match_mode || mem.kind) && (
+                        <span>
+                          {' '}
+                          {[mem.kind, mem.match_mode, mem.pinned ? 'pinned' : '', mem.stale ? 'stale' : '']
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      )}
                       {(mem.summary || mem.content) && (
                         <p>{mem.summary || mem.content}</p>
                       )}

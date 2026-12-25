@@ -67,7 +67,12 @@ export interface RunnerInfo {
 
 export interface MemoryRefItem {
   id?: number;
+  kind?: string;
   title?: string;
+  memory_key?: string;
+  pinned?: boolean;
+  match_mode?: string;
+  stale?: boolean;
   content?: string;
   summary?: string;
   category?: string;
