@@ -6,7 +6,7 @@ import {
   type CheckpointInfo,
   type SessionMeta,
 } from '../localAgent';
-import type { ToastFn, WorkbenchMsg } from '../workbenchTypes';
+import { mapTurnsToWorkbenchMsgs, type ToastFn, type WorkbenchMsg } from '../workbenchTypes';
 
 interface GitDiffDrawerProps {
   gitBranch: string;
@@ -132,25 +132,12 @@ export function SessionsDrawer({ running = false, onContextStats, onMessagesHydr
         context_pct?: number;
       }>('session/resume', { session_id: id });
       onContextStats(res);
-      const hydrated: WorkbenchMsg[] = [];
+      let hydrated: WorkbenchMsg[] = [];
       try {
         const readRes = await localAgentRpc<{
           thread?: { turns?: Array<{ role?: string; content?: unknown }> };
         }>('thread/read', { threadId: res.id, includeTurns: true });
-        const turns = readRes.thread?.turns || [];
-        for (let i = 0; i < turns.length; i++) {
-          const t = turns[i];
-          if (t.role !== 'user' && t.role !== 'assistant') continue;
-          const text = typeof t.content === 'string' ? t.content : '';
-          if (!text) continue;
-          hydrated.push({
-            key: `resumed-${res.id}-${i}`,
-            role: t.role,
-            content: text,
-            thinking: '',
-            tools: [],
-          });
-        }
+        hydrated = mapTurnsToWorkbenchMsgs(`resumed-${res.id}`, readRes.thread?.turns || []);
       } catch {
         // Fallback to empty hydrated view when thread/read is unavailable.
       }
@@ -233,6 +220,7 @@ export function SessionsDrawer({ running = false, onContextStats, onMessagesHydr
 interface CheckpointsDrawerProps {
   engineReady: boolean;
   running: boolean;
+  onSyncThread: () => Promise<void>;
   onClose: () => void;
   onToast: ToastFn;
 }
@@ -240,6 +228,7 @@ interface CheckpointsDrawerProps {
 export function CheckpointsDrawer({
   engineReady,
   running,
+  onSyncThread,
   onClose,
   onToast,
 }: CheckpointsDrawerProps) {
@@ -265,6 +254,7 @@ export function CheckpointsDrawer({
         target_count: targetCount,
       });
       onToast('success', `Rolled back ${res.restored ?? 0} files: ${res.summary || ''}`);
+      await onSyncThread();
       await loadCheckpoints();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));

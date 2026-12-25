@@ -285,6 +285,7 @@ export interface LocalAgentInitResult {
   server: string;
   version: string;
   session_id?: string;
+  turn_running?: boolean;
   workspace_root: string;
   sandbox_mode: SandboxMode;
   approval_policy: ApprovalPolicy;

@@ -240,9 +240,7 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
           aria-label="Sandbox mode"
           value={props.sandbox}
           onChange={(e) => {
-            const v = e.target.value as SandboxMode;
-            props.onSandboxChange(v);
-            props.onApplyWorkspace({ sandbox: v });
+            props.onApplyWorkspace({ sandbox: e.target.value as SandboxMode });
           }}
         >
           <option value="read-only">Read-only sandbox</option>
@@ -253,9 +251,7 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
           aria-label="Approval policy"
           value={props.approval}
           onChange={(e) => {
-            const v = e.target.value as ApprovalPolicy;
-            props.onApprovalChange(v);
-            props.onApplyWorkspace({ approval: v });
+            props.onApplyWorkspace({ approval: e.target.value as ApprovalPolicy });
           }}
         >
           <option value="untrusted">Strict approval (untrusted)</option>
@@ -267,9 +263,7 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
           aria-label="Reasoning effort"
           value={props.effort}
           onChange={(e) => {
-            const v = e.target.value as ReasoningEffort;
-            props.onEffortChange(v);
-            props.onUpdateRuntimeConfig({ reasoning_effort: v });
+            props.onUpdateRuntimeConfig({ reasoning_effort: e.target.value as ReasoningEffort });
           }}
         >
           <option value="auto">effort: auto</option>
@@ -283,9 +277,7 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
           aria-label="style"
           value={props.personality}
           onChange={(e) => {
-            const v = e.target.value as Personality;
-            props.onPersonalityChange(v);
-            props.onUpdateRuntimeConfig({ personality: v });
+            props.onUpdateRuntimeConfig({ personality: e.target.value as Personality });
           }}
         >
           <option value="pragmatic">style: pragmatic</option>
@@ -297,9 +289,7 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
             type="checkbox"
             checked={props.webSearch}
             onChange={(e) => {
-              const v = e.target.checked;
-              props.onWebSearchChange(v);
-              props.onUpdateRuntimeConfig({ web_search: v });
+              props.onUpdateRuntimeConfig({ web_search: e.target.checked });
             }}
           />
            Web search

@@ -14,7 +14,7 @@ import {
   type SandboxMode,
   type UserInputRequestData,
 } from '../localAgent';
-import { nextKey, type ToastFn, type WorkbenchMsg } from '../workbenchTypes';
+import { mapTurnsToWorkbenchMsgs, nextKey, type ToastFn, type WorkbenchMsg } from '../workbenchTypes';
 
 export interface LocalAgentSessionOpsParams {
   onToast: ToastFn;
@@ -27,6 +27,10 @@ export interface LocalAgentSessionOpsParams {
   approval: ApprovalPolicy;
   setApproval: Dispatch<SetStateAction<ApprovalPolicy>>;
   effort: ReasoningEffort;
+  setEffort: Dispatch<SetStateAction<ReasoningEffort>>;
+  personality: Personality;
+  setPersonality: Dispatch<SetStateAction<Personality>>;
+  setWebSearch: Dispatch<SetStateAction<boolean>>;
   provider: string;
   model: string;
   engineReady: boolean;
@@ -146,10 +150,36 @@ export function useLocalAgentSessionOps(params: LocalAgentSessionOpsParams) {
   }) {
     if (!engineReady) return;
     try {
-      await localAgentRpc('config/update', patch);
+      const res = await localAgentRpc<{
+        reasoning_effort?: ReasoningEffort;
+        personality?: Personality;
+        web_search?: boolean;
+      }>('config/update', patch);
+      if (res.reasoning_effort) params.setEffort(res.reasoning_effort);
+      if (res.personality) params.setPersonality(res.personality);
+      if (typeof res.web_search === 'boolean') params.setWebSearch(res.web_search);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
     }
+  }
+
+  function applyResumedSession(hydrated: WorkbenchMsg[]) {
+    setMessages(hydrated);
+    setPlanSteps([]);
+    setPlanExplanation('');
+    setPendingApproval(null);
+    setPendingInput(null);
+    setError('');
+    setLastFailedPrompt('');
+  }
+
+  async function syncThreadFromServer(threadId?: string) {
+    const readRes = await localAgentRpc<{
+      thread?: { id?: string; turns?: Array<{ role?: string; content?: unknown }> };
+    }>('thread/read', { ...(threadId ? { threadId } : {}), includeTurns: true }).catch(() => null);
+    if (!readRes) return;
+    const prefix = `sync-${readRes.thread?.id || 'cur'}`;
+    applyResumedSession(mapTurnsToWorkbenchMsgs(prefix, readRes.thread?.turns || []));
   }
 
   async function handlePickDir() {
@@ -165,6 +195,7 @@ export function useLocalAgentSessionOps(params: LocalAgentSessionOpsParams) {
     try {
       const res = await localAgentRpc<{ restored?: number; summary?: string }>('session/undo');
       if ((res.restored || 0) > 0) {
+        await syncThreadFromServer();
         onToast('success', `Rolled back ${res.restored} files: ${res.summary || ''}`);
       } else {
         onToast('info', 'No checkpoint available to roll back to');
@@ -356,5 +387,7 @@ export function useLocalAgentSessionOps(params: LocalAgentSessionOpsParams) {
     handleSubmitUserInput,
     handleResetSession,
     handleRestart,
+    applyResumedSession,
+    syncThreadFromServer,
   };
 }

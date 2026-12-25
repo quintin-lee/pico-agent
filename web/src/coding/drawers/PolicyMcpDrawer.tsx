@@ -90,21 +90,25 @@ export function PolicyMcpDrawer({
   }
 
   async function handleUpdateVerbosity(v: string) {
+    const prev = verbosity;
     setVerbosity(v);
     try {
       await localAgentRpc('config/update', { model_verbosity: v });
       onToast('success', `Verbosity set to ${v}`);
     } catch (err) {
+      setVerbosity(prev);
       onToast('error', err instanceof Error ? err.message : String(err));
     }
   }
 
   async function handleToggleSandboxNet(enabled: boolean) {
+    const prev = sandboxNet;
     setSandboxNet(enabled);
     try {
       await localAgentRpc('config/update', { sandbox_network_access: enabled });
       onToast('success', `Sandbox network access ${enabled ? 'enabled' : 'disabled'} by default`);
     } catch (err) {
+      setSandboxNet(prev);
       onToast('error', err instanceof Error ? err.message : String(err));
     }
   }

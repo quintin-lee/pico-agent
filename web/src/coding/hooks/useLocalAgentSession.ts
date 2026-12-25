@@ -3,6 +3,7 @@ import type { ProviderModels } from '../../api/types';
 import type { ApprovalRequestData } from '../components/ApprovalCard';
 import {
   listenLocalAgentEvents,
+  localAgentRpc,
   localAgentStart,
   localAgentStatus,
   type ApprovalPolicy,
@@ -13,10 +14,12 @@ import {
   type SandboxMode,
   type UserInputRequestData,
 } from '../localAgent';
-import type {
-  SubagentEventSignal,
-  ToastFn,
-  WorkbenchMsg,
+import {
+  mapTurnsToWorkbenchMsgs,
+  nextKey,
+  type SubagentEventSignal,
+  type ToastFn,
+  type WorkbenchMsg,
 } from '../workbenchTypes';
 import { handleLocalAgentEvent } from './useLocalAgentSessionEvents';
 import { useLocalAgentSessionOps } from './useLocalAgentSessionOps';
@@ -109,6 +112,33 @@ export function useLocalAgentSession(onToast: ToastFn) {
         setProvider((prev) => prev || init.default_provider || init.providers?.[0]?.provider_id || '');
         setModel((prev) => prev || init.default_model || init.providers?.[0]?.models?.[0] || '');
         setEngineReady(true);
+        if (init.session_id) {
+          const readRes = await localAgentRpc<{
+            thread?: { turns?: Array<{ role?: string; content?: unknown }> };
+          }>('thread/read', { threadId: init.session_id, includeTurns: true }).catch(() => null);
+          if (!mountedRef.current || seq !== startSeqRef.current) return;
+          const hydrated = mapTurnsToWorkbenchMsgs(
+            `init-${init.session_id}`,
+            readRes?.thread?.turns || [],
+          );
+          if (init.turn_running) {
+            const asstKey = nextKey('a');
+            activeAsstKeyRef.current = asstKey;
+            hydrated.push({
+              key: asstKey,
+              role: 'assistant',
+              content: '',
+              thinking: '',
+              tools: [],
+              streaming: true,
+            });
+            setRunning(true);
+          } else {
+            activeAsstKeyRef.current = null;
+            setRunning(false);
+          }
+          setMessages(hydrated);
+        }
         onToast('success', 'Local coding engine is ready');
       } catch (err) {
         if (!mountedRef.current || seq !== startSeqRef.current) return;
@@ -192,6 +222,10 @@ export function useLocalAgentSession(onToast: ToastFn) {
     approval,
     setApproval,
     effort,
+    setEffort,
+    personality,
+    setPersonality,
+    setWebSearch,
     provider,
     model,
     engineReady,

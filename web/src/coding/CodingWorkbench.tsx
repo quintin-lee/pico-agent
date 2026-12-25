@@ -109,7 +109,7 @@ export function CodingWorkbench({ onBackToCloud, onToast }: WorkbenchProps) {
           <SessionsDrawer
             running={s.running}
             onContextStats={s.setContextStats}
-            onMessagesHydrated={s.setMessages}
+            onMessagesHydrated={s.applyResumedSession}
             onClose={closeDrawer}
             onToast={onToast}
           />
@@ -119,6 +119,7 @@ export function CodingWorkbench({ onBackToCloud, onToast }: WorkbenchProps) {
           <CheckpointsDrawer
             engineReady={s.engineReady}
             running={s.running}
+            onSyncThread={s.syncThreadFromServer}
             onClose={closeDrawer}
             onToast={onToast}
           />

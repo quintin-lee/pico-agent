@@ -115,3 +115,18 @@ export function parsePlanPayload(raw: unknown): { explanation: string; steps: Pl
   }
   return { explanation, steps };
 }
+
+export function mapTurnsToWorkbenchMsgs(
+  prefix: string,
+  turns: Array<{ role?: string; content?: unknown }>,
+): WorkbenchMsg[] {
+  const out: WorkbenchMsg[] = [];
+  for (let i = 0; i < turns.length; i++) {
+    const t = turns[i];
+    if (t.role !== 'user' && t.role !== 'assistant') continue;
+    const text = typeof t.content === 'string' ? t.content : '';
+    if (!text) continue;
+    out.push({ key: `${prefix}-${i}`, role: t.role, content: text, thinking: '', tools: [] });
+  }
+  return out;
+}

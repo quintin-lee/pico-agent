@@ -50,6 +50,7 @@ app_srv_handle_initialize(app_server_t* srv, const csilk_json_t* id_node)
     coding_get_git_diff(srv->workspace_root, &branch, &status, NULL);
     csilk_json_add_string(res, "session_id", srv->session_id);
     csilk_json_add_string(res, "threadId", srv->session_id);
+    csilk_json_add_bool(res, "turn_running", srv->turn_running);
     csilk_json_add_string(res, "workspace_root", srv->workspace_root);
     csilk_json_add_string(res, "sandbox_mode", ai_sandbox_mode_to_string(srv->sandbox));
     csilk_json_add_string(res, "approval_policy", ai_approval_policy_to_string(srv->approval));
