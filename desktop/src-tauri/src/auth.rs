@@ -1,15 +1,15 @@
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
 const KEYRING_SERVICE: &str = "pico-agent";
 const KEYRING_USER: &str = "auth";
 
-pub(crate) struct StorageBackend(Mutex<&'static str>);
+pub(crate) struct StorageBackend(Arc<Mutex<&'static str>>);
 
 impl StorageBackend {
     pub(crate) fn new() -> Self {
-        Self(Mutex::new("keychain"))
+        Self(Arc::new(Mutex::new("keychain")))
     }
 }
 
@@ -48,8 +48,8 @@ fn remove_fallback_auth(app: &tauri::AppHandle) {
     }
 }
 
-fn set_storage_backend(state: &StorageBackend, backend: &'static str) {
-    if let Ok(mut guard) = state.0.lock() {
+fn set_storage_backend(state: &Arc<Mutex<&'static str>>, backend: &'static str) {
+    if let Ok(mut guard) = state.lock() {
         *guard = backend;
     }
 }
@@ -57,9 +57,20 @@ fn set_storage_backend(state: &StorageBackend, backend: &'static str) {
 /// Store serialized auth tokens in the OS keychain, falling back to a 0600 local file
 /// on environments without an active secret service (e.g. headless/minimal Linux desktops).
 #[tauri::command]
-pub(crate) fn auth_store(
+pub(crate) async fn auth_store(
     app: tauri::AppHandle,
     state: tauri::State<'_, StorageBackend>,
+    value: String,
+) -> Result<(), String> {
+    let backend = Arc::clone(&state.0);
+    tauri::async_runtime::spawn_blocking(move || auth_store_sync(app, backend, value))
+        .await
+        .map_err(|e| format!("Failed to join auth_store task: {e}"))?
+}
+
+fn auth_store_sync(
+    app: tauri::AppHandle,
+    state: Arc<Mutex<&'static str>>,
     value: String,
 ) -> Result<(), String> {
     if let Ok(e) = entry() {
@@ -68,6 +79,8 @@ pub(crate) fn auth_store(
             remove_fallback_auth(&app);
             return Ok(());
         }
+        // Best-effort clear to prevent a stale keychain entry from shadowing the new file.
+        let _ = e.delete_credential();
     }
 
     let path = fallback_auth_path(&app)?;
@@ -122,9 +135,19 @@ pub(crate) fn auth_store(
 }
 
 #[tauri::command]
-pub(crate) fn auth_load(
+pub(crate) async fn auth_load(
     app: tauri::AppHandle,
     state: tauri::State<'_, StorageBackend>,
+) -> Result<Option<String>, String> {
+    let backend = Arc::clone(&state.0);
+    tauri::async_runtime::spawn_blocking(move || auth_load_sync(app, backend))
+        .await
+        .map_err(|e| format!("Failed to join auth_load task: {e}"))?
+}
+
+fn auth_load_sync(
+    app: tauri::AppHandle,
+    state: Arc<Mutex<&'static str>>,
 ) -> Result<Option<String>, String> {
     if let Ok(e) = entry() {
         match e.get_password() {
@@ -149,29 +172,37 @@ pub(crate) fn auth_load(
 }
 
 #[tauri::command]
-pub(crate) fn auth_clear(app: tauri::AppHandle) -> Result<(), String> {
-    if let Ok(e) = entry() {
-        let _ = e.delete_credential();
-    }
-    remove_fallback_auth(&app);
-    Ok(())
+pub(crate) async fn auth_clear(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(e) = entry() {
+            let _ = e.delete_credential();
+        }
+        remove_fallback_auth(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Failed to join auth_clear task: {e}"))?
 }
 
 /// A stable per-installation device id used to bind refresh tokens.
 #[tauri::command]
-pub(crate) fn get_device_id(app: tauri::AppHandle) -> Result<String, String> {
-    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join("device-id");
-    if let Ok(existing) = std::fs::read_to_string(&path) {
-        let trimmed = existing.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.to_string());
+pub(crate) async fn get_device_id(app: tauri::AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join("device-id");
+        if let Ok(existing) = std::fs::read_to_string(&path) {
+            let trimmed = existing.trim();
+            if !trimmed.is_empty() {
+                return Ok(trimmed.to_string());
+            }
         }
-    }
-    let id = uuid::Uuid::new_v4().to_string();
-    std::fs::write(&path, &id).map_err(|e| e.to_string())?;
-    Ok(id)
+        let id = uuid::Uuid::new_v4().to_string();
+        std::fs::write(&path, &id).map_err(|e| e.to_string())?;
+        Ok(id)
+    })
+    .await
+    .map_err(|e| format!("Failed to join get_device_id task: {e}"))?
 }
 
 #[tauri::command]

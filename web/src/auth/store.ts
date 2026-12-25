@@ -1,4 +1,4 @@
-import { isTauri, tauriInvoke } from '../platform';
+import { isTauri, tauriInvoke, tauriInvokeStrict } from '../platform';
 
 export interface AuthTokens {
   token: string;
@@ -51,7 +51,7 @@ export async function loadAuth(): Promise<AuthTokens | null> {
 export async function saveAuth(value: AuthTokens): Promise<void> {
   const raw = JSON.stringify(value);
   if (isTauri()) {
-    await tauriInvoke('auth_store', { value: raw });
+    await tauriInvokeStrict<void>('auth_store', { value: raw });
     return;
   }
   localStorage.setItem(STORAGE_KEY, raw);

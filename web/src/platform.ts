@@ -54,9 +54,9 @@ export async function tauriInvokeStrict<T>(
   }
 }
 
-export async function getDesktopInfo(): Promise<DesktopInfo | null> {
+export async function getDesktopInfo(forceRefresh = false): Promise<DesktopInfo | null> {
   if (!isTauri()) return null;
-  if (cachedDesktopInfo) return cachedDesktopInfo;
+  if (cachedDesktopInfo && !forceRefresh) return cachedDesktopInfo;
   const info = await tauriInvoke<DesktopInfo>('get_desktop_info');
   if (info) cachedDesktopInfo = info;
   return info;

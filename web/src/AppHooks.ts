@@ -94,8 +94,8 @@ export function useAppBootstrap({
     });
 
     void (async () => {
-      await getDesktopInfo();
       const tokens = await initClient();
+      await getDesktopInfo(true);
       if (!alive) return;
       setAuthed(Boolean(tokens?.token));
       setReady(true);
@@ -110,8 +110,13 @@ export function useAppBootstrap({
 
     let unlisten: (() => void) | undefined;
     if (isTauri()) {
-      void listen<string>('auth-ticket', (event) => {
-        void exchangeTicket(event.payload).catch(() => undefined);
+      void listen<string>('auth-ticket', () => {
+        void (async () => {
+          const pending = await tauriInvoke<string | null>('take_pending_ticket');
+          if (alive && pending) {
+            void exchangeTicket(pending).catch(() => undefined);
+          }
+        })();
       }).then((fn) => {
         if (!alive) {
           fn();
