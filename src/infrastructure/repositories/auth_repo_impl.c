@@ -1,4 +1,5 @@
 #include "infrastructure/repositories/auth_repo_impl_priv.h"
+#include "infrastructure/config/secret.h"
 #include "common/db.h"
 #include <stdio.h>
 #include <string.h>
@@ -311,29 +312,31 @@ mf_auth_repo_get_instance_admin_id(csilk_db_pool_t* pool)
         "SELECT id as admin_id FROM users WHERE COALESCE(role, 'user') = 'admin' "
            "AND COALESCE(disabled, 0) = 0 ORDER BY id ASC LIMIT 1",
         (const char*[]){NULL});
+    if (!res) {
+        return 0;
+    }
     int64_t admin_id = 0;
-    if (res && csilk_json_array_size(res) > 0) {
+    if (csilk_json_array_size(res) > 0) {
         admin_id = db_get_int(csilk_json_array_get(res, 0), "admin_id");
     }
-    if (res) {
-        csilk_json_free(res);
-    }
-    if (admin_id > 0) {
+    csilk_json_free(res);
+    if (admin_id > 0 || !config_secret_is_test_mode()) {
         return admin_id;
     }
 
-    /* Compatible with pure SQL test fixtures that do not explicitly specify role: only fall back to MIN(id) when the system has no role='admin' account */
+    /* Test-only fallback for pure SQL fixtures without an explicit role='admin' row. */
     csilk_json_t* has_explicit = csilk_db_query_param_json(
         db_pool,
         "SELECT COUNT(*) as cnt FROM users WHERE COALESCE(role, 'user') = 'admin'",
         (const char*[]){NULL});
+    if (!has_explicit) {
+        return 0;
+    }
     int64_t explicit_cnt = 0;
-    if (has_explicit && csilk_json_array_size(has_explicit) > 0) {
+    if (csilk_json_array_size(has_explicit) > 0) {
         explicit_cnt = db_get_int(csilk_json_array_get(has_explicit, 0), "cnt");
     }
-    if (has_explicit) {
-        csilk_json_free(has_explicit);
-    }
+    csilk_json_free(has_explicit);
     if (explicit_cnt > 0) {
         return 0;
     }
@@ -363,9 +366,12 @@ mf_auth_repo_is_instance_admin(csilk_db_pool_t* pool, int64_t user_id)
         "SELECT COALESCE(role, 'user') AS role, COALESCE(disabled, 0) AS disabled "
            "FROM users WHERE id = ?",
         (const csilk_db_param_t[]){db_param_i64(user_id), csilk_db_params_end()});
+    if (!res) {
+        return 0;
+    }
     int  is_admin = 0;
     bool found_active = false;
-    if (res && csilk_json_array_size(res) > 0) {
+    if (csilk_json_array_size(res) > 0) {
         const csilk_json_t* row = csilk_json_array_get(res, 0);
         const char*         role = csilk_json_get_string(row, "role");
         int                 disabled = db_get_bool(row, "disabled");
@@ -376,28 +382,27 @@ mf_auth_repo_is_instance_admin(csilk_db_pool_t* pool, int64_t user_id)
             }
         }
     }
-    if (res) {
-        csilk_json_free(res);
-    }
+    csilk_json_free(res);
     if (is_admin) {
         return 1;
     }
-    if (!found_active) {
+    if (!found_active || !config_secret_is_test_mode()) {
         return 0;
     }
 
-    /* Compatible with pure SQL test fixtures that do not explicitly specify role (no role='admin' user in DB yet) */
+    /* Test-only fallback for pure SQL fixtures without an explicit role='admin' row. */
     csilk_json_t* has_explicit = csilk_db_query_param_json(
         db_pool,
         "SELECT COUNT(*) as cnt FROM users WHERE COALESCE(role, 'user') = 'admin'",
         (const char*[]){NULL});
+    if (!has_explicit) {
+        return 0;
+    }
     int64_t explicit_cnt = 0;
-    if (has_explicit && csilk_json_array_size(has_explicit) > 0) {
+    if (csilk_json_array_size(has_explicit) > 0) {
         explicit_cnt = db_get_int(csilk_json_array_get(has_explicit, 0), "cnt");
     }
-    if (has_explicit) {
-        csilk_json_free(has_explicit);
-    }
+    csilk_json_free(has_explicit);
     if (explicit_cnt > 0) {
         return 0;
     }

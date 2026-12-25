@@ -276,10 +276,12 @@ mf_auth_repo_list_device_sessions(csilk_db_pool_t*     pool,
 
     csilk_json_t* res = csilk_db_query_param_json_typed(
         pool,
-        "SELECT id, device_id, device_name, last_used_at, created_at "
-        "FROM user_refresh_tokens "
-        "WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? "
-        "ORDER BY created_at DESC LIMIT ?",
+        "SELECT t.id, t.device_id, t.device_name, t.last_used_at, t.created_at "
+        "FROM user_refresh_tokens t "
+        "JOIN users u ON u.id = t.user_id "
+        "WHERE t.user_id = ? AND t.revoked_at IS NULL AND t.expires_at > ? "
+        "AND t.token_version = COALESCE(u.token_version, 0) "
+        "ORDER BY t.created_at DESC LIMIT ?",
         (const csilk_db_param_t[]){db_param_i64(user_id),
                                    db_param_i64(now_ts),
                                    db_param_i64((int64_t)cap),

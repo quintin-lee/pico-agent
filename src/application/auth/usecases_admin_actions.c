@@ -79,7 +79,8 @@ auth_usecase_admin_update_user(csilk_db_pool_t*               pool,
     }
 
     if ((changed_disabled && next_disabled) || changed_role) {
-        if (mf_auth_repo_update_token_version(pool, cmd->target_user_id) != 0) {
+        if (mf_auth_repo_update_token_version(pool, cmd->target_user_id) != 0 ||
+            mf_auth_repo_revoke_all_refresh_tokens(pool, cmd->target_user_id, (int64_t)time(NULL)) != 0) {
             db_tx_scope_rollback(pool, &scope);
             out_res->code = 500;
             snprintf(out_res->message, sizeof(out_res->message), "Failed to revoke user sessions");
@@ -169,6 +170,7 @@ auth_usecase_admin_reset_password(csilk_db_pool_t*                  pool,
     }
     if (mf_auth_repo_update_password(pool, cmd->target_user_id, new_hashed) != 0 ||
         mf_auth_repo_update_token_version(pool, cmd->target_user_id) != 0 ||
+        mf_auth_repo_revoke_all_refresh_tokens(pool, cmd->target_user_id, (int64_t)time(NULL)) != 0 ||
         db_tx_scope_commit(pool, &scope) != 0) {
         db_tx_scope_rollback(pool, &scope);
         out_res->code = 500;
@@ -218,6 +220,7 @@ auth_usecase_admin_disable_2fa(csilk_db_pool_t*       pool,
     }
     if (mf_auth_repo_disable_totp(pool, target_user_id) != 0 ||
         mf_auth_repo_update_token_version(pool, target_user_id) != 0 ||
+        mf_auth_repo_revoke_all_refresh_tokens(pool, target_user_id, (int64_t)time(NULL)) != 0 ||
         db_tx_scope_commit(pool, &scope) != 0) {
         db_tx_scope_rollback(pool, &scope);
         out_res->code = 500;

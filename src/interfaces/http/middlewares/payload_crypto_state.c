@@ -176,6 +176,56 @@ should_trust_proxy(void)
     return v && (strcmp(v, "1") == 0 || strcasecmp(v, "true") == 0 || strcasecmp(v, "yes") == 0);
 }
 
+static void
+sanitize_client_ip(const char* raw, char* out, size_t out_cap)
+{
+    out[0] = '\0';
+    if (!raw || out_cap == 0) {
+        return;
+    }
+    while (*raw == ' ' || *raw == '\t') {
+        raw++;
+    }
+    size_t n = 0;
+    while (raw[n] && raw[n] != ' ' && raw[n] != '\t' && raw[n] != ',' &&
+           raw[n] != '\r' && raw[n] != '\n' && n + 1 < out_cap) {
+        out[n] = raw[n];
+        n++;
+    }
+    out[n] = '\0';
+}
+
+static bool
+extract_rightmost_xff_sanitized(const char* xff, char* out, size_t out_cap)
+{
+    if (!xff || !xff[0]) {
+        return false;
+    }
+    const char* end = xff + strlen(xff);
+    while (end > xff && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == ',')) {
+        end--;
+    }
+    if (end == xff) {
+        return false;
+    }
+    const char* start = end;
+    while (start > xff && start[-1] != ',') {
+        start--;
+    }
+    while (start < end && (*start == ' ' || *start == '\t')) {
+        start++;
+    }
+    size_t len = (size_t)(end - start);
+    if (len == 0 || len >= 128) {
+        return false;
+    }
+    char tok[128];
+    memcpy(tok, start, len);
+    tok[len] = '\0';
+    sanitize_client_ip(tok, out, out_cap);
+    return out[0] != '\0';
+}
+
 void
 mf_effective_client_ip(csilk_ctx_t* c, char* out, size_t out_cap)
 {
@@ -190,21 +240,29 @@ mf_effective_client_ip(csilk_ctx_t* c, char* out, size_t out_cap)
 
     bool trust_proxy = should_trust_proxy();
     if (trust_proxy) {
-        const char* xreal = csilk_ctx_get_header(c, "X-Real-IP");
-        if (xreal && xreal[0]) {
-            snprintf(out, out_cap, "%s", xreal);
-            return;
+        char        hdr_pref[32] = {0};
+        const char* pref = config_env_get("TRUST_PROXY_HEADER", hdr_pref, sizeof(hdr_pref), NULL);
+        bool        prefer_xreal = (pref && strcasecmp(pref, "x-real-ip") == 0);
+        if (prefer_xreal) {
+            const char* xreal = csilk_ctx_get_header(c, "X-Real-IP");
+            if (xreal && xreal[0]) {
+                sanitize_client_ip(xreal, out, out_cap);
+                if (out[0]) {
+                    return;
+                }
+            }
         }
         const char* xff = csilk_ctx_get_header(c, "X-Forwarded-For");
-        if (xff && xff[0]) {
-            const char* comma = strrchr(xff, ',');
-            const char* p = comma ? (comma + 1) : xff;
-            while (*p == ' ' || *p == '\t') {
-                p++;
-            }
-            if (*p) {
-                snprintf(out, out_cap, "%s", p);
-                return;
+        if (extract_rightmost_xff_sanitized(xff, out, out_cap)) {
+            return;
+        }
+        if (!prefer_xreal) {
+            const char* xreal = csilk_ctx_get_header(c, "X-Real-IP");
+            if (xreal && xreal[0]) {
+                sanitize_client_ip(xreal, out, out_cap);
+                if (out[0]) {
+                    return;
+                }
             }
         }
     }

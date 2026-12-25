@@ -305,6 +305,7 @@ auth_usecase_2fa_disable(csilk_db_pool_t*         pool,
     }
     if (mf_auth_repo_disable_totp(pool, cmd->user_id) != 0 ||
         mf_auth_repo_update_token_version(pool, cmd->user_id) != 0 ||
+        mf_auth_repo_revoke_all_refresh_tokens(pool, cmd->user_id, (int64_t)time(NULL)) != 0 ||
         db_tx_scope_commit(pool, &scope) != 0) {
         db_tx_scope_rollback(pool, &scope);
         out_res->code = 500;

@@ -104,16 +104,30 @@ rate_limit_effective_ip(csilk_ctx_t* c, char* out, size_t out_cap)
      * preventing clients from forging the leftmost X-Forwarded-For to bypass rate limits. */
     bool trust_proxy = rate_limit_trust_proxy();
     if (trust_proxy) {
-        const char* xreal = csilk_ctx_get_header(c, "X-Real-IP");
-        if (xreal && xreal[0] != '\0') {
-            sanitize_ip_token(xreal, out, out_cap);
-            if (out[0] != '\0') {
-                return;
+        char        hdr_pref[32] = {0};
+        const char* pref = config_env_get("TRUST_PROXY_HEADER", hdr_pref, sizeof(hdr_pref), NULL);
+        bool        prefer_xreal = (pref && strcasecmp(pref, "x-real-ip") == 0);
+        if (prefer_xreal) {
+            const char* xreal = csilk_ctx_get_header(c, "X-Real-IP");
+            if (xreal && xreal[0] != '\0') {
+                sanitize_ip_token(xreal, out, out_cap);
+                if (out[0] != '\0') {
+                    return;
+                }
             }
         }
         const char* xff = csilk_ctx_get_header(c, "X-Forwarded-For");
         if (extract_rightmost_xff_ip(xff, out, out_cap)) {
             return;
+        }
+        if (!prefer_xreal) {
+            const char* xreal = csilk_ctx_get_header(c, "X-Real-IP");
+            if (xreal && xreal[0] != '\0') {
+                sanitize_ip_token(xreal, out, out_cap);
+                if (out[0] != '\0') {
+                    return;
+                }
+            }
         }
     }
 

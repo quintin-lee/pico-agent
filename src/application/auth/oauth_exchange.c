@@ -384,7 +384,7 @@ mf_auth_oauth_exchange_oidc(const char* code,
             OPENSSL_cleanse(client_id, sizeof(client_id));
             return -3;
         }
-    } else if (jwks_url[0] && expected_nonce && expected_nonce[0] && !userinfo_url[0]) {
+    } else if (jwks_url[0] && expected_nonce && expected_nonce[0]) {
         csilk_json_free(tok_resp);
         OPENSSL_cleanse(client_id, sizeof(client_id));
         return -3;

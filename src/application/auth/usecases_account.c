@@ -128,6 +128,7 @@ auth_usecase_change_password(csilk_db_pool_t*             pool,
     }
     if (mf_auth_repo_update_password(pool, cmd->user_id, new_hashed) != 0 ||
         mf_auth_repo_update_token_version(pool, cmd->user_id) != 0 ||
+        mf_auth_repo_revoke_all_refresh_tokens(pool, cmd->user_id, (int64_t)time(NULL)) != 0 ||
         db_tx_scope_commit(pool, &scope) != 0) {
         db_tx_scope_rollback(pool, &scope);
         out_res->code = 500;
@@ -166,6 +167,7 @@ auth_usecase_logout(csilk_db_pool_t* pool, int64_t user_id, auth_usecase_result_
         return -1;
     }
     if (mf_auth_repo_update_token_version(pool, user_id) != 0 ||
+        mf_auth_repo_revoke_all_refresh_tokens(pool, user_id, (int64_t)time(NULL)) != 0 ||
         db_tx_scope_commit(pool, &scope) != 0) {
         db_tx_scope_rollback(pool, &scope);
         out_res->code = 500;
