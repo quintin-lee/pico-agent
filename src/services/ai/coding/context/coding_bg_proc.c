@@ -173,13 +173,14 @@ coding_bg_proc_start_unified(const char*                   workspace_root,
     if (wait_ms > CODING_BG_WAIT_MAX) {
         wait_ms = CODING_BG_WAIT_MAX;
     }
+    const volatile bool* cancel_tok = opts ? opts->cancel_token : NULL;
     return coding_bg_proc_poll_unified(proc_id_copy,
                                        NULL,
                                        wait_ms,
                                        yield_idle,
                                        auto_reap,
                                        max_out,
-                                       NULL,
+                                       cancel_tok,
                                        out_session_id,
                                        out_proc_id,
                                        id_cap,

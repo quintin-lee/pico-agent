@@ -33,8 +33,9 @@ typedef struct {
     int         pty_rows;
     int         wait_ms;
     bool        auto_reap_on_exit;
-    bool        yield_until_idle;
-    size_t      max_output_bytes;
+    bool                 yield_until_idle;
+    size_t               max_output_bytes;
+    const volatile bool* cancel_token;
 } coding_bg_start_opts_t;
 
 int coding_bg_proc_start_unified(const char*                   workspace_root,

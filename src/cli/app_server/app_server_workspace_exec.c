@@ -87,6 +87,7 @@ app_srv_handle_command_exec(app_server_t* srv, const csilk_json_t* id_node, cons
             .auto_reap_on_exit = false,
             .yield_until_idle = true,
             .max_output_bytes = 0,
+            .cancel_token = &srv->shutdown_requested,
         };
         char  proc_id[32] = {0};
         int   session_id = -1;

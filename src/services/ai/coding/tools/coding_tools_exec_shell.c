@@ -99,6 +99,7 @@ coding_tool_exec_shell_exec(const ai_tool_t* tool, const ai_tool_context_t* ctx,
             .auto_reap_on_exit = true,
             .yield_until_idle = false,
             .max_output_bytes = 0,
+            .cancel_token = ctx->cancel_token,
         };
         if (coding_bg_proc_start_unified(ctx->workspace_root,
                                          (const char* const*)ctx->extra_writable_dirs,
@@ -280,6 +281,7 @@ coding_tool_exec_exec_command(const ai_tool_t* tool, const ai_tool_context_t* ct
         .auto_reap_on_exit = true,
         .yield_until_idle = true,
         .max_output_bytes = max_bytes,
+        .cancel_token = ctx->cancel_token,
     };
 
     char  proc_id[32] = {0};
