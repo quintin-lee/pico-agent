@@ -1,7 +1,7 @@
 #include "common/crypto/mf_totp_crypto.h"
 #include "infrastructure/config/secret.h"
+#include "common/crypto/aes_gcm.h"
 #include "csilk/core/primitives/codec.h"
-#include "interfaces/http/middlewares/payload_crypto_middleware.h"
 #include <openssl/crypto.h>
 #include <openssl/hmac.h>
 #include <openssl/rand.h>
