@@ -258,17 +258,33 @@ th_schedule_next_after(const char* kind, const char* expr, const char* tz,
         if (sscanf(expr, "%d-%d-%dT%d:%d:%dZ", &y, &mo, &d, &h, &mi, &s) != 6) {
             return 0;
         }
+        if (y < 1970 || y > 9999 || mo < 1 || mo > 12 || d < 1 || d > 31 ||
+            h < 0 || h > 23 || mi < 0 || mi > 59 || s < 0 || s > 59) {
+            return 0;
+        }
+        /* timegm() normalizes its input struct in place, so keep the
+         * requested fields for the overflow round-trip check below. */
+        int req_year = y - 1900, req_mon = mo - 1, req_mday = d;
+        int req_hour = h, req_min = mi;
         struct tm tmv;
         memset(&tmv, 0, sizeof(tmv));
-        tmv.tm_year = y - 1900;
-        tmv.tm_mon = mo - 1;
-        tmv.tm_mday = d;
-        tmv.tm_hour = h;
-        tmv.tm_min = mi;
+        tmv.tm_year = req_year;
+        tmv.tm_mon = req_mon;
+        tmv.tm_mday = req_mday;
+        tmv.tm_hour = req_hour;
+        tmv.tm_min = req_min;
         tmv.tm_sec = s;
         tmv.tm_isdst = 0;
         time_t t = timegm(&tmv);
         if (t == (time_t)-1) {
+            return 0;
+        }
+        /* Reject calendar overflow such as Feb 30. */
+        struct tm chk;
+        if (!gmtime_r(&t, &chk) || chk.tm_year != req_year ||
+            chk.tm_mon != req_mon || chk.tm_mday != req_mday ||
+            chk.tm_hour != req_hour || chk.tm_min != req_min ||
+            chk.tm_sec != s) {
             return 0;
         }
         if (ok) *ok = true;

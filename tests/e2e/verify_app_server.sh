@@ -496,10 +496,166 @@ with tempfile.TemporaryDirectory() as tmp:
     print("app-server unix:// transport check PASSED.")
 PY
 
+echo "[1c/3] Testing Phase 4 automations (thread host: scheduler, catalog, review, templates)..."
+python3 - "$ROOT" <<'PY'
+import json, os, subprocess, sys, tempfile, time
+
+root = sys.argv[1]
+bin_path = os.path.join(root, "build", "pico-agent")
+
+with tempfile.TemporaryDirectory(prefix="pico-p4-") as td:
+    home = os.path.join(td, "home")
+    proj = os.path.join(td, "proj")
+    os.makedirs(home, exist_ok=True)
+    os.makedirs(proj, exist_ok=True)
+    with open(os.path.join(proj, "a.txt"), "w") as f:
+        f.write("hello\n")
+    sk_dir = os.path.join(proj, ".agents", "skills", "demo-skill")
+    os.makedirs(sk_dir, exist_ok=True)
+    with open(os.path.join(sk_dir, "SKILL.md"), "w") as f:
+        f.write("---\nname: demo-skill\n---\n\ndemo body\n")
+
+    env = os.environ.copy()
+    env["PICO_AGENT_HOME"] = home
+
+    def start():
+        p = subprocess.Popen(
+            [bin_path, "app-server", "--thread-host", "--listen", "stdio", "--cwd", proj],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, env=env,
+        )
+        return p
+
+    proc = start()
+    notifs = []
+
+    def rpc(req_id, method, params=None, timeout=20):
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}) + "\n")
+        proc.stdin.flush()
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            line = proc.stdout.readline()
+            assert line, f"EOF waiting for {method}"
+            msg = json.loads(line)
+            if "id" not in msg:
+                notifs.append(msg)
+                continue
+            if msg.get("id") == req_id:
+                return msg
+        raise TimeoutError(f"timeout waiting for {method}")
+
+    # 1. Capabilities advertise automations on the local thread host.
+    info = rpc(1, "workspace/hostInfo")
+    caps = info.get("result", {}).get("capabilities", {})
+    assert caps.get("automations") is True, f"automations capability missing: {info}"
+
+    # 2. Create automations (nested schedule/worktree), list them sorted by name.
+    a1 = rpc(2, "workspace/automation/save", {
+        "name": "Zeta", "projectPath": proj,
+        "schedule": {"kind": "cron", "expr": "0 9 * * 1-5", "tz": "system"},
+        "prompt": "hello",
+        "worktree": {"mode": "project", "autoCleanup": True},
+    })["result"]["automation"]
+    a2 = rpc(3, "workspace/automation/save", {
+        "name": "Alpha", "projectPath": proj,
+        "schedule": {"kind": "interval", "expr": "600000", "tz": "system"},
+        "skills": ["demo-skill"],
+        "worktree": {"mode": "dedicated", "name": "wt-alpha", "autoCleanup": False},
+    })["result"]["automation"]
+    lst = rpc(4, "workspace/automation/list")["result"]["automations"]
+    assert [x["name"] for x in lst] == ["Alpha", "Zeta"], lst
+    assert lst[0]["schedule"]["kind"] == "interval"
+    assert lst[0]["worktree"]["mode"] == "dedicated"
+    assert lst[1]["worktree"]["mode"] == "project"
+
+    # 3. Validation errors: cron field count, tz, unknown id, bad worktree.
+    for rid, params, want_code in [
+        (5, {"name": "Bad", "projectPath": proj, "schedule": {"kind": "cron", "expr": "* * * *"}}, -32602),
+        (6, {"name": "Bad", "projectPath": proj, "schedule": {"kind": "cron", "expr": "0 9 * * *", "tz": "America/New_York"}}, -32602),
+        (7, {"id": "auto_missing", "name": "X", "projectPath": proj, "schedule": {"kind": "interval", "expr": "600000"}, "prompt": "x"}, -32004),
+        (8, {"name": "Bad", "projectPath": proj, "schedule": {"kind": "cron", "expr": "* * 31 2 *"}}, -32602),
+        (9, {"name": "Bad", "projectPath": proj, "schedule": {"kind": "interval", "expr": "600000"}, "prompt": "x", "skills": ["../escape"]}, -32602),
+    ]:
+        err = rpc(rid, "workspace/automation/save", params).get("error", {})
+        assert err.get("code") == want_code, f"rid {rid}: {err}"
+
+    # 4. Templates: save with nested worktree, list, fork.
+    tpl = rpc(10, "workspace/threadTemplate/save", {
+        "name": "Tpl1", "projectPath": proj,
+        "systemPrompt": "sys", "firstPrompt": "first",
+        "worktree": {"mode": "project"}, "model": "",
+    })["result"]["template"]
+    tpls = rpc(11, "workspace/threadTemplate/list")["result"]["templates"]
+    assert any(t["id"] == tpl["id"] for t in tpls), tpls
+    fork = rpc(12, "workspace/threadTemplate/fork", {"id": "tpl_missing"})
+    assert fork.get("error", {}).get("code") == -32004, fork
+
+    # 5. Review queue starts empty and resolves with error on unknown id.
+    rv = rpc(13, "workspace/review/list", {"status": "pending"})
+    assert isinstance(rv["result"]["items"], list)
+    bad = rpc(14, "workspace/review/resolve", {"id": "review_missing", "action": "approve"})
+    assert bad.get("error", {}).get("code") == -32004, bad
+
+    # 6. runNow queues a pending run on the scheduler, never inline.
+    rn = rpc(15, "workspace/automation/runNow", {"id": a1["id"]})["result"]
+    assert rn.get("status") == "pending" and rn.get("runId"), rn
+    # wait for runUpdated notification and a run record with threadId populated
+    deadline = time.time() + 25
+    run = None
+    while time.time() < deadline:
+        runs = rpc(16, "workspace/automation/runList", {"automationId": a1["id"], "limit": 5})["result"]["runs"]
+        if runs:
+            run = runs[0]
+            if run.get("threadId") and run.get("status") in ("running", "done", "failed"):
+                break
+        time.sleep(0.3)
+    assert run is not None, "no run record"
+    assert run.get("id") == rn["runId"], run
+    assert run.get("status") != "pending", f"run never advanced: {run}"
+    assert run.get("threadId"), f"run has no threadId: {run}"
+    methods = {n.get("method") for n in notifs}
+    assert "workspace/automation/runUpdated" in methods, methods
+    assert "workspace/automation/heartbeat" in methods, methods
+    assert any(n.get("method") == "workspace/automation/runUpdated"
+               and json.dumps(n.get("params", {})).find(rn["runId"]) >= 0 for n in notifs)
+
+    # 7. Disable, delete automation -> {ok: true}.
+    assert rpc(17, "workspace/automation/remove", {"id": a2["id"]})["result"].get("ok") is True
+
+    # 8. Catalog files are versioned and private (0600).
+    desk = os.path.join(home, "desktop")
+    for fn in ("automations.json", "automation_runs.json", "thread_templates.json"):
+        path = os.path.join(desk, fn)
+        assert os.path.exists(path), fn
+        st = os.stat(path)
+        assert (st.st_mode & 0o777) == 0o600, (fn, oct(st.st_mode & 0o777))
+        with open(path) as f:
+            doc = json.load(f)
+        assert doc.get("version") == 2, (fn, doc.get("version"))
+
+    # 9. Graceful shutdown cancels pending/running runs and returns ok.
+    shut = rpc(18, "shutdown")
+    assert shut.get("result", {}).get("ok") is True
+    proc.wait(timeout=15)
+
+    # 10. Restart reloads persisted definitions.
+    proc = start()
+    notifs = []
+    info2 = rpc(1, "workspace/hostInfo")
+    assert info2.get("result", {}).get("capabilities", {}).get("automations") is True
+    lst2 = rpc(2, "workspace/automation/list")["result"]["automations"]
+    assert any(x["id"] == a1["id"] for x in lst2), lst2
+    assert not any(x["id"] == a2["id"] for x in lst2), lst2
+    assert rpc(3, "workspace/threadTemplate/list")["result"]["templates"]
+    assert rpc(4, "shutdown")["result"].get("ok") is True
+    proc.wait(timeout=15)
+    print("Phase 4 automation checks PASSED.")
+PY
+
 echo "[2/3] Running Tauri Rust unit tests (offline)..."
 cargo test --manifest-path desktop/src-tauri/Cargo.toml --offline
 
 echo "[3/3] Building Web/Tauri frontend..."
 npm --prefix web run build
 
-echo "Commit 2 verification PASSED."
+echo "app-server verification PASSED."
