@@ -17,7 +17,7 @@ tauri-build = { version = "2", features = [] }
 devtools = ["tauri/devtools"]
 
 [dependencies]
-tauri = { version = "2" }
+tauri = { version = "2", features = [] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
