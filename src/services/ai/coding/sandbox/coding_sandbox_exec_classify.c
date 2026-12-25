@@ -191,6 +191,21 @@ coding_sandbox_exec_is_safe_readonly_command(const char* command)
     if (cmd_references_sensitive_path(command)) {
         return false;
     }
+    const char* raw_trim = command;
+    while (*raw_trim && isspace((unsigned char)*raw_trim)) {
+        raw_trim++;
+    }
+    if (coding_exec_policy_skip_leading_env_assignments(raw_trim) != raw_trim) {
+        return false;
+    }
+    {
+        char        first_tok[512] = {0};
+        const char* probe = raw_trim;
+        if (!coding_sandbox_exec_extract_next_shell_token(&probe, first_tok, sizeof(first_tok)) ||
+            !first_tok[0] || strchr(first_tok, '/') != NULL) {
+            return false;
+        }
+    }
     char norm[2048];
     coding_sandbox_exec_normalize_segment_tokens(command, norm, sizeof(norm));
     if (!norm[0]) {
@@ -231,17 +246,30 @@ coding_sandbox_exec_is_safe_readonly_command(const char* command)
         }
         if (strncmp(cmd, "git branch", 10) == 0 &&
             (cmd[10] == '\0' || isspace((unsigned char)cmd[10]))) {
-            static const char* const k_branch_mut[] = {
-                "-d", "-D", "-m", "-M", "-c", "-C", "-f",
-                "--delete", "--move", "--copy", "--force",
-                "--set-upstream-to", "--unset-upstream",
-            };
-            for (size_t i = 0; i < sizeof(k_branch_mut) / sizeof(k_branch_mut[0]); i++) {
-                if (cmd_contains_flag_token(cmd, k_branch_mut[i])) {
-                    return false;
-                }
+            const char* rest = cmd + 10;
+            while (*rest && isspace((unsigned char)*rest)) {
+                rest++;
             }
-            return true;
+            if (*rest == '\0' || strcmp(rest, "-a") == 0 || strcmp(rest, "-r") == 0 ||
+                strcmp(rest, "-v") == 0 || strcmp(rest, "-vv") == 0 ||
+                strcmp(rest, "--show-current") == 0) {
+                return true;
+            }
+            if (strncmp(rest, "--list", 6) == 0 &&
+                (rest[6] == '\0' || isspace((unsigned char)rest[6]))) {
+                static const char* const k_branch_mut[] = {
+                    "-d", "-D", "-m", "-M", "-c", "-C", "-f",
+                    "--delete", "--move", "--copy", "--force",
+                    "--set-upstream-to", "--unset-upstream",
+                };
+                for (size_t i = 0; i < sizeof(k_branch_mut) / sizeof(k_branch_mut[0]); i++) {
+                    if (cmd_contains_flag_token(rest, k_branch_mut[i])) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            return false;
         }
     }
 

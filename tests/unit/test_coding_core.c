@@ -2145,6 +2145,37 @@ main(void)
         assert(!ev.is_safe_readonly && ev.needs_approval);
         csilk_json_free(a_ssh);
 
+        {
+            static const char* const k_unsafe_ro[] = {
+                "LD_PRELOAD=/tmp/a.so ls",
+                "GIT_EXTERNAL_DIFF=/tmp/a.sh git diff",
+                "PATH=/tmp/bin ls",
+                "./ls",
+                "/tmp/evil/git status",
+                "git branch evil-branch",
+            };
+            for (size_t i = 0; i < sizeof(k_unsafe_ro) / sizeof(k_unsafe_ro[0]); i++) {
+                csilk_json_t* a = csilk_json_object();
+                csilk_json_add_string(a, "command", k_unsafe_ro[i]);
+                coding_exec_policy_evaluate("shell_exec", a, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, NULL, &ev);
+                assert(!ev.is_safe_readonly && ev.needs_approval);
+                csilk_json_free(a);
+            }
+            static const char* const k_safe_ro[] = {
+                "git branch",
+                "git branch --show-current",
+                "git branch -a",
+                "git branch --list",
+            };
+            for (size_t i = 0; i < sizeof(k_safe_ro) / sizeof(k_safe_ro[0]); i++) {
+                csilk_json_t* a = csilk_json_object();
+                csilk_json_add_string(a, "command", k_safe_ro[i]);
+                coding_exec_policy_evaluate("shell_exec", a, AI_SANDBOX_WORKSPACE_WRITE, AI_APPROVAL_ON_REQUEST, NULL, &ev);
+                assert(ev.is_safe_readonly && !ev.needs_approval);
+                csilk_json_free(a);
+            }
+        }
+
         coding_exec_policy_evaluate("list_memories", NULL, AI_SANDBOX_READ_ONLY, AI_APPROVAL_ON_REQUEST, NULL, &ev);
         assert(ev.is_safe_readonly && !ev.needs_approval);
         coding_exec_policy_evaluate("send_input", NULL, AI_SANDBOX_READ_ONLY, AI_APPROVAL_ON_REQUEST, NULL, &ev);
