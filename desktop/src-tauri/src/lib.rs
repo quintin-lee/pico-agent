@@ -3,6 +3,7 @@ mod deep_link;
 mod local_agent;
 mod workspace;
 
+use tauri::Manager;
 use tauri_plugin_deep_link::DeepLinkExt;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -53,6 +54,11 @@ pub fn run() {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running pico-agent desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building pico-agent desktop")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<local_agent::LocalAgentState>().stop_sync();
+            }
+        });
 }
