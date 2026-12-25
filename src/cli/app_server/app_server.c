@@ -259,6 +259,10 @@ pico_app_server_run(int argc, char** argv)
     srv.sandbox = has_sb ? sandbox : (srv.coding_cfg.has_sandbox ? srv.coding_cfg.sandbox : sandbox);
     srv.approval = has_ap ? approval : (srv.coding_cfg.has_approval ? srv.coding_cfg.approval : approval);
     srv.enable_web_search = srv.coding_cfg.has_web_search ? srv.coding_cfg.web_search : false;
+    int                         listen_fd = -1;
+    int                         client_fd = -1;
+    const char*                 unix_sock_path = NULL;
+    FILE*                       in_fp = stdin;
     {
         pico_config_requirements_t* reqs =
             (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
@@ -266,8 +270,7 @@ pico_app_server_run(int argc, char** argv)
             if (pico_coding_requirements_load(reqs, strict_config, err_buf, sizeof(err_buf)) != 0) {
                 fprintf(stderr, "app-server: requirements error: %s\n", err_buf[0] ? err_buf : "invalid requirements");
                 free(reqs);
-                pico_local_runtime_shutdown();
-                return 1;
+                goto startup_fail;
             }
             if (reqs->loaded) {
                 if (!pico_coding_requirements_allows_sandbox(reqs, srv.sandbox)) {
@@ -277,8 +280,7 @@ pico_app_server_run(int argc, char** argv)
                                 ai_sandbox_mode_to_string(srv.sandbox),
                                 reqs->source_path);
                         free(reqs);
-                        pico_local_runtime_shutdown();
-                        return 1;
+                        goto startup_fail;
                     }
                     srv.sandbox = pico_coding_requirements_clamp_sandbox(reqs, srv.sandbox, NULL);
                 }
@@ -289,8 +291,7 @@ pico_app_server_run(int argc, char** argv)
                                 ai_approval_policy_to_string(srv.approval),
                                 reqs->source_path);
                         free(reqs);
-                        pico_local_runtime_shutdown();
-                        return 1;
+                        goto startup_fail;
                     }
                     srv.approval = pico_coding_requirements_clamp_approval(reqs, srv.approval, NULL);
                 }
@@ -320,47 +321,36 @@ pico_app_server_run(int argc, char** argv)
     srv.history = csilk_json_array();
     ai_approval_session_cache_init(&srv.approval_cache);
 
-    int         listen_fd = -1;
-    int         client_fd = -1;
-    const char* unix_sock_path = NULL;
-    FILE*       in_fp = stdin;
     if (listen_url && strncmp(listen_url, "unix://", 7) == 0) {
         unix_sock_path = listen_url + 7;
         listen_fd = app_srv_listen_unix(unix_sock_path);
         if (listen_fd < 0) {
             fprintf(stderr, "app-server: failed to listen on %s\n", listen_url);
-            pico_local_runtime_shutdown();
-            return 1;
+            goto startup_fail;
         }
         client_fd = accept(listen_fd, NULL, NULL);
         if (client_fd < 0) {
-            close(listen_fd);
-            (void)unlink(unix_sock_path);
-            pico_local_runtime_shutdown();
-            return 1;
+            goto startup_fail;
         }
         srv.transport_write_fd = client_fd;
-        in_fp = fdopen(dup(client_fd), "r");
+        int dup_fd = dup(client_fd);
+        in_fp = (dup_fd >= 0) ? fdopen(dup_fd, "r") : NULL;
         if (!in_fp) {
-            close(client_fd);
-            close(listen_fd);
-            (void)unlink(unix_sock_path);
-            pico_local_runtime_shutdown();
-            return 1;
+            if (dup_fd >= 0) {
+                close(dup_fd);
+            }
+            goto startup_fail;
         }
     } else if (listen_url && strncmp(listen_url, "ws://", 5) == 0) {
         int ws_port = 0;
         listen_fd = app_srv_listen_ws(listen_url + 5, &ws_port);
         if (listen_fd < 0) {
             fprintf(stderr, "app-server: failed to listen on %s\n", listen_url);
-            pico_local_runtime_shutdown();
-            return 1;
+            goto startup_fail;
         }
         client_fd = app_srv_ws_accept_handshake(listen_fd);
         if (client_fd < 0) {
-            close(listen_fd);
-            pico_local_runtime_shutdown();
-            return 1;
+            goto startup_fail;
         }
         srv.transport_write_fd = client_fd;
         srv.transport_is_ws = true;
@@ -461,4 +451,23 @@ pico_app_server_run(int argc, char** argv)
         pico_local_runtime_shutdown();
     }
     return 0;
+
+startup_fail:
+    coding_local_mcp_set_elicitation_handler(NULL, NULL);
+    coding_subagent_set_event_callback(NULL, NULL);
+    if (in_fp && in_fp != stdin) {
+        fclose(in_fp);
+    }
+    if (client_fd >= 0) {
+        close(client_fd);
+    }
+    if (listen_fd >= 0) {
+        close(listen_fd);
+    }
+    if (unix_sock_path) {
+        (void)unlink(unix_sock_path);
+    }
+    app_srv_release(srv_ptr);
+    pico_local_runtime_shutdown();
+    return 1;
 }
