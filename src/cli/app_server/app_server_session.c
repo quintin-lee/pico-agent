@@ -110,11 +110,20 @@ app_srv_handle_session_resume(app_server_t* srv, const csilk_json_t* id_node, co
         return;
     }
     pthread_mutex_lock(&srv->state_lock);
+    if (srv->turn_running) {
+        pthread_mutex_unlock(&srv->state_lock);
+        csilk_json_free(hist);
+        app_srv_send_error_with_id(srv, id_node, -32001, "cannot resume session while a turn is running");
+        return;
+    }
     csilk_json_free(srv->history);
     srv->history = hist;
+    srv->session_gen++;
     srv->last_prompt_tokens = meta.last_prompt_tokens;
     srv->compact_count = meta.compact_count;
     srv->active_plan_json[0] = '\0';
+    ai_approval_session_cache_clear(&srv->approval_cache);
+    pico_undo_stack_clear(&srv->undo_stack);
     snprintf(srv->session_id, sizeof(srv->session_id), "%s", meta.id);
     snprintf(srv->session_title, sizeof(srv->session_title), "%s", meta.title);
     size_t mc = csilk_json_array_size(srv->history);

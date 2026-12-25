@@ -441,6 +441,10 @@ pico_app_server_run(int argc, char** argv)
     if (in_fp && in_fp != stdin) {
         fclose(in_fp);
     }
+    pthread_mutex_lock(&srv.stdout_lock);
+    srv.transport_write_fd = -1;
+    srv.transport_is_ws = false;
+    pthread_mutex_unlock(&srv.stdout_lock);
     if (client_fd >= 0) {
         close(client_fd);
     }
@@ -451,7 +455,10 @@ pico_app_server_run(int argc, char** argv)
         (void)unlink(unix_sock_path);
     }
     #undef srv
+    bool all_workers_exited = (atomic_load(&srv_ptr->ref_count) == 1);
     app_srv_release(srv_ptr);
-    pico_local_runtime_shutdown();
+    if (all_workers_exited) {
+        pico_local_runtime_shutdown();
+    }
     return 0;
 }

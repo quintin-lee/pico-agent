@@ -36,6 +36,7 @@ app_server_turn_priv_worker_thread(void* arg)
     rctx.enable_coding_tools = true;
     rctx.enable_web_search = job->enable_web_search;
     pthread_mutex_lock(&srv->state_lock);
+    uint64_t gen_snap = srv->session_gen;
     bool sa_on = job->subagents_enabled;
     char sa_auto_copy[16];
     snprintf(sa_auto_copy, sizeof(sa_auto_copy), "%s", job->subagent_auto_mode[0] ? job->subagent_auto_mode : "auto");
@@ -78,21 +79,27 @@ app_server_turn_priv_worker_thread(void* arg)
         copts.cancel_token = &srv->turn_cancel;
         coding_compact_result_t cres;
         if (coding_compact_history(&pre_hcopy, &copts, &cres) == 0 && cres.compacted) {
+            bool committed = false;
             pthread_mutex_lock(&srv->state_lock);
-            csilk_json_free(srv->history);
-            srv->history = pre_hcopy;
-            srv->compact_count++;
-            srv->last_prompt_tokens = 0;
+            if (srv->session_gen == gen_snap) {
+                csilk_json_free(srv->history);
+                srv->history = pre_hcopy;
+                srv->compact_count++;
+                srv->last_prompt_tokens = 0;
+                pre_hcopy = NULL;
+                committed = true;
+            }
             pthread_mutex_unlock(&srv->state_lock);
-            app_srv_emit_session_compacted(srv,
-                                   job->session_id,
-                                   cres.trigger_name,
-                                   cres.strategy_name,
-                                   cres.messages_compacted,
-                                   cres.tokens_before,
-                                   cres.tokens_after,
-                                   cres.summary);
-            pre_hcopy = NULL;
+            if (committed) {
+                app_srv_emit_session_compacted(srv,
+                                       job->session_id,
+                                       cres.trigger_name,
+                                       cres.strategy_name,
+                                       cres.messages_compacted,
+                                       cres.tokens_before,
+                                       cres.tokens_after,
+                                       cres.summary);
+            }
         }
         coding_compact_result_free(&cres);
         csilk_json_free(pre_hcopy);
@@ -173,9 +180,11 @@ app_server_turn_priv_worker_thread(void* arg)
         csilk_json_add_string(dp, "finish_reason", "blocked_by_hook");
         app_srv_send_notification(srv, "turn/done", dp);
         ai_runtime_context_free(&rctx);
+        csilk_json_free(job->done_payload);
         free(job->prompt);
         free(job->accumulated);
         free(job);
+        app_srv_release(srv);
         return NULL;
     }
 
@@ -262,66 +271,75 @@ app_server_turn_priv_worker_thread(void* arg)
         job->srv->turn_cancel ? "Turn cancelled" : (status.code == AI_RUNTIME_ERR_OK ? "Turn completed" : "Turn failed"));
 
     pthread_mutex_lock(&srv->state_lock);
-    if (job->had_patch_success) {
-        pico_undo_mark_mutation(&srv->undo_stack);
-    }
-    pico_undo_commit_turn(&srv->undo_stack);
-    if (rctx.compacted_history &&
-        (status.code == AI_RUNTIME_ERR_OK || (job->accumulated && job->accumulated[0]))) {
-        csilk_json_free(srv->history);
-        srv->history = rctx.compacted_history;
-        rctx.compacted_history = NULL;
-    }
-    if (job->accumulated && job->accumulated[0]) {
-        csilk_json_t* amsg = csilk_json_object();
-        csilk_json_add_string(amsg, "role", "assistant");
-        csilk_json_add_string(amsg, "content", job->accumulated);
-        csilk_json_array_append(srv->history, amsg);
-    } else if (status.code != AI_RUNTIME_ERR_OK && srv->history && csilk_json_is_array(srv->history)) {
-        size_t hn = csilk_json_array_size(srv->history);
-        if (hn > 0) {
-            csilk_json_t* last = csilk_json_array_get(srv->history, hn - 1);
-            const char*   role = last ? csilk_json_get_string(last, "role") : NULL;
-            if (role && strcmp(role, "user") == 0) {
-                csilk_json_t* next = csilk_json_array();
-                for (size_t i = 0; i + 1 < hn; i++) {
-                    csilk_json_t* item = csilk_json_array_get(srv->history, i);
-                    if (item) {
-                        csilk_json_array_append(next, csilk_json_copy(item));
+    bool same_session = (srv->session_gen == gen_snap);
+    if (same_session) {
+        if (job->had_patch_success) {
+            pico_undo_mark_mutation(&srv->undo_stack);
+        }
+        pico_undo_commit_turn(&srv->undo_stack);
+        if (rctx.compacted_history &&
+            (status.code == AI_RUNTIME_ERR_OK || (job->accumulated && job->accumulated[0]))) {
+            csilk_json_free(srv->history);
+            srv->history = rctx.compacted_history;
+            rctx.compacted_history = NULL;
+        }
+        if (job->accumulated && job->accumulated[0]) {
+            csilk_json_t* amsg = csilk_json_object();
+            csilk_json_add_string(amsg, "role", "assistant");
+            csilk_json_add_string(amsg, "content", job->accumulated);
+            csilk_json_array_append(srv->history, amsg);
+        } else if (status.code != AI_RUNTIME_ERR_OK && srv->history && csilk_json_is_array(srv->history)) {
+            size_t hn = csilk_json_array_size(srv->history);
+            if (hn > 0) {
+                csilk_json_t* last = csilk_json_array_get(srv->history, hn - 1);
+                const char*   role = last ? csilk_json_get_string(last, "role") : NULL;
+                if (role && strcmp(role, "user") == 0) {
+                    csilk_json_t* next = csilk_json_array();
+                    for (size_t i = 0; i + 1 < hn; i++) {
+                        csilk_json_t* item = csilk_json_array_get(srv->history, i);
+                        if (item) {
+                            csilk_json_array_append(next, csilk_json_copy(item));
+                        }
                     }
+                    csilk_json_free(srv->history);
+                    srv->history = next;
                 }
-                csilk_json_free(srv->history);
-                srv->history = next;
             }
         }
-    }
-    if (srv->history && csilk_json_array_size(srv->history) > 0) {
-        pico_cli_session_meta_t smeta;
-        memset(&smeta, 0, sizeof(smeta));
-        snprintf(smeta.id, sizeof(smeta.id), "%s", srv->session_id);
-        snprintf(smeta.title, sizeof(smeta.title), "%s", srv->session_title);
-        snprintf(smeta.workspace_root, sizeof(smeta.workspace_root), "%s", srv->workspace_root);
-        snprintf(smeta.provider, sizeof(smeta.provider), "%s", job->provider[0] ? job->provider : srv->coding_cfg.provider);
-        snprintf(smeta.model, sizeof(smeta.model), "%s", job->model[0] ? job->model : srv->coding_cfg.model);
-        snprintf(smeta.reasoning_effort, sizeof(smeta.reasoning_effort), "%s", job->reasoning_effort[0] ? job->reasoning_effort : srv->coding_cfg.reasoning_effort);
-        smeta.sandbox = srv->sandbox;
-        smeta.approval = srv->approval;
-        smeta.updated_at = (int64_t)time(NULL);
-        smeta.total_tokens = rctx.stats.total_tokens;
-        smeta.prompt_tokens = rctx.stats.prompt_tokens;
-        smeta.completion_tokens = rctx.stats.completion_tokens;
-        smeta.cached_tokens = rctx.stats.cached_tokens;
-        smeta.reasoning_tokens = rctx.stats.reasoning_tokens;
-        smeta.compact_count = srv->compact_count;
-        smeta.last_prompt_tokens = srv->last_prompt_tokens;
-        smeta.total_cost = rctx.stats.total_cost;
-        if (rctx.stats.last_response_id[0]) {
-            snprintf(smeta.last_response_id, sizeof(smeta.last_response_id), "%s", rctx.stats.last_response_id);
+        if (srv->history && csilk_json_array_size(srv->history) > 0) {
+            pico_cli_session_meta_t smeta;
+            memset(&smeta, 0, sizeof(smeta));
+            snprintf(smeta.id, sizeof(smeta.id), "%s", srv->session_id);
+            snprintf(smeta.title, sizeof(smeta.title), "%s", srv->session_title);
+            snprintf(smeta.workspace_root, sizeof(smeta.workspace_root), "%s", srv->workspace_root);
+            snprintf(smeta.provider, sizeof(smeta.provider), "%s", job->provider[0] ? job->provider : srv->coding_cfg.provider);
+            snprintf(smeta.model, sizeof(smeta.model), "%s", job->model[0] ? job->model : srv->coding_cfg.model);
+            snprintf(smeta.reasoning_effort, sizeof(smeta.reasoning_effort), "%s", job->reasoning_effort[0] ? job->reasoning_effort : srv->coding_cfg.reasoning_effort);
+            smeta.sandbox = srv->sandbox;
+            smeta.approval = srv->approval;
+            smeta.updated_at = (int64_t)time(NULL);
+            smeta.total_tokens = rctx.stats.total_tokens;
+            smeta.prompt_tokens = rctx.stats.prompt_tokens;
+            smeta.completion_tokens = rctx.stats.completion_tokens;
+            smeta.cached_tokens = rctx.stats.cached_tokens;
+            smeta.reasoning_tokens = rctx.stats.reasoning_tokens;
+            smeta.compact_count = srv->compact_count;
+            smeta.last_prompt_tokens = srv->last_prompt_tokens;
+            smeta.total_cost = rctx.stats.total_cost;
+            if (rctx.stats.last_response_id[0]) {
+                snprintf(smeta.last_response_id, sizeof(smeta.last_response_id), "%s", rctx.stats.last_response_id);
+            }
+            pico_cli_session_save(&smeta, srv->history);
         }
-        pico_cli_session_save(&smeta, srv->history);
     }
     srv->turn_running = false;
+    csilk_json_t* done_payload = job->done_payload;
+    job->done_payload = NULL;
     pthread_mutex_unlock(&srv->state_lock);
+
+    if (done_payload) {
+        app_srv_send_notification(srv, "turn/done", done_payload);
+    }
 
     ai_runtime_context_free(&rctx);
     free(job->prompt);

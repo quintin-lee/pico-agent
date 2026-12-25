@@ -410,7 +410,10 @@ srv_on_done(const ai_runtime_stats_t* stats, void* udata)
     csilk_json_add_int(p, "segments_used", stats ? stats->segments_used : 0);
     csilk_json_add_int(p, "max_segments", pico_coding_task_effective_max_segments(&job->task_limits));
     csilk_json_add_string(p, "budget_reason", stats ? stats->budget_reason : "");
-    app_srv_send_notification(srv, "turn/done", p);
+    /* Defer turn/done emission until app_server_turn_priv_worker_thread finishes Stop hooks,
+     * persists history, and clears srv->turn_running. */
+    csilk_json_free(job->done_payload);
+    job->done_payload = p;
 }
 
 void

@@ -123,6 +123,7 @@ typedef struct {
     char*                  accumulated;
     size_t        acc_len;
     size_t        acc_cap;
+    csilk_json_t* done_payload;
 } app_srv_turn_job_t;
 
 void app_srv_retain(app_server_t* srv);
