@@ -182,7 +182,12 @@ pico_server_create(const pico_server_options_t* opts,
     }
     task_ready = true;
     runner_broker_init();
-    runner_broker_set_max_concurrent_polls(workers >= 2 ? workers / 2 : 1);
+    runner_broker_set_max_concurrent_polls(16);
+    if (runner_controller_init(8) != 0) {
+        runner_broker_shutdown();
+        set_err(err_buf, err_cap, "Failed to initialize runner poll worker pool");
+        goto fail;
+    }
     runner_ready = true;
     printf("pico-agent: RSA-2048 key pair initialized.\n");
 
@@ -257,6 +262,7 @@ pico_server_create(const pico_server_options_t* opts,
 fail:
     if (runner_ready) {
         runner_broker_shutdown();
+        runner_controller_shutdown();
     }
     if (task_ready) {
         task_controller_shutdown();
@@ -314,6 +320,7 @@ pico_server_destroy(pico_server_t* srv)
     }
     mf_sse_async_pool_shutdown();
     runner_broker_shutdown();
+    runner_controller_shutdown();
     task_controller_shutdown();
     if (srv->app) {
         csilk_app_free(srv->app);
