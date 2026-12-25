@@ -99,7 +99,7 @@ loop_dispatch_seq_priv_check_coding_approval(ai_runtime_context_t*         ctx,
     char                        pr_reason[512] = {0};
     coding_hook_perm_decision_t pr_dec = CODING_HOOK_PERM_UNDECIDED;
     /* Security invariant: never let PermissionRequest override AI_EXEC_RULE_FORBID */
-    if (!(pr_cmd && coding_exec_policy_match_rule(pr_cmd) == AI_EXEC_RULE_FORBID)) {
+    if (!coding_exec_policy_tool_is_forbidden(tc->name, args)) {
         pr_dec = coding_hooks_run_permission_request(
             ctx->workspace_root, tc->name, pr_target, tc->arguments, pr_reason, sizeof(pr_reason));
     }

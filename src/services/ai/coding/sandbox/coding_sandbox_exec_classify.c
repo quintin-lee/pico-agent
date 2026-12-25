@@ -53,11 +53,35 @@ is_dangerous_command_text(const char* command)
     return false;
 }
 
+static bool
+cmd_references_protected_config(const char* cmd)
+{
+    if (!cmd || !cmd[0]) {
+        return false;
+    }
+    static const char* const k_protected[] = {
+        ".pico-agent",
+        ".codex",
+        ".agents",
+        ".git/hooks",
+        ".git/config",
+    };
+    for (size_t i = 0; i < sizeof(k_protected) / sizeof(k_protected[0]); i++) {
+        if (strstr(cmd, k_protected[i]) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool
 coding_sandbox_exec_is_dangerous_command(const char* command)
 {
     if (!command || !command[0]) {
         return false;
+    }
+    if (cmd_references_protected_config(command)) {
+        return true;
     }
     if (is_dangerous_command_text(command)) {
         return true;

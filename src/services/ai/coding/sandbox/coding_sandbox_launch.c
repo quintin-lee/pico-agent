@@ -89,6 +89,12 @@ collect_protected_ro_for_dir(coding_sandbox_launch_plan_t* plan, const char* dir
         if (snprintf(cand, sizeof(cand), "%s/objects", git_dir) < (int)sizeof(cand)) {
             maybe_add_ro(plan, cand, true);
         }
+        if (snprintf(cand, sizeof(cand), "%s/info", git_dir) < (int)sizeof(cand)) {
+            maybe_add_ro(plan, cand, true);
+        }
+        if (snprintf(cand, sizeof(cand), "%s/modules", git_dir) < (int)sizeof(cand)) {
+            maybe_add_ro(plan, cand, true);
+        }
         if (common_dir[0]) {
             if (snprintf(cand, sizeof(cand), "%s/hooks", common_dir) < (int)sizeof(cand)) {
                 maybe_add_ro(plan, cand, true);
@@ -97,6 +103,12 @@ collect_protected_ro_for_dir(coding_sandbox_launch_plan_t* plan, const char* dir
                 maybe_add_ro(plan, cand, false);
             }
             if (snprintf(cand, sizeof(cand), "%s/objects", common_dir) < (int)sizeof(cand)) {
+                maybe_add_ro(plan, cand, true);
+            }
+            if (snprintf(cand, sizeof(cand), "%s/info", common_dir) < (int)sizeof(cand)) {
+                maybe_add_ro(plan, cand, true);
+            }
+            if (snprintf(cand, sizeof(cand), "%s/modules", common_dir) < (int)sizeof(cand)) {
                 maybe_add_ro(plan, cand, true);
             }
         }

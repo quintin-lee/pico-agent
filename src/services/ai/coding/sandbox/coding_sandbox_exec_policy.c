@@ -213,6 +213,91 @@ match_single_segment_locked(const char* seg, char* out_just, size_t just_cap)
     return match_single_segment_depth_locked(seg, out_just, just_cap, 0);
 }
 
+static ai_exec_rule_action_t
+scan_cmd_substitutions_locked(const char* cmd, char* out_just, size_t just_cap, int depth)
+{
+    if (!cmd || depth >= 4) {
+        return AI_EXEC_RULE_NONE;
+    }
+    ai_exec_rule_action_t worst = AI_EXEC_RULE_NONE;
+    bool                  in_squote = false;
+    bool                  in_dquote = false;
+    for (const char* p = cmd; *p; p++) {
+        if (*p == '\\' && !in_squote && p[1]) {
+            p++;
+            continue;
+        }
+        if (*p == '\'' && !in_dquote) {
+            in_squote = !in_squote;
+            continue;
+        }
+        if (*p == '"' && !in_squote) {
+            in_dquote = !in_dquote;
+            continue;
+        }
+        if (in_squote) {
+            continue;
+        }
+        const char* sub_start = NULL;
+        const char* sub_end = NULL;
+        if (p[0] == '$' && p[1] == '(' && p[2] != '(') {
+            sub_start = p + 2;
+            int         nest = 1;
+            const char* q = sub_start;
+            char        sq = 0;
+            while (*q && nest > 0) {
+                if (*q == '\\' && sq != '\'' && q[1]) { q += 2; continue; }
+                if (sq) { if (*q == sq) sq = 0; q++; continue; }
+                if (*q == '\'' || *q == '"') { sq = *q++; continue; }
+                if (q[0] == '$' && q[1] == '(') { nest++; q += 2; continue; }
+                if (*q == '(') { nest++; q++; continue; }
+                if (*q == ')') { nest--; if (nest == 0) break; }
+                q++;
+            }
+            if (nest == 0) {
+                sub_end = q;
+            }
+        } else if (*p == '`') {
+            sub_start = p + 1;
+            const char* q = sub_start;
+            while (*q && *q != '`') {
+                if (*q == '\\' && q[1]) { q += 2; continue; }
+                q++;
+            }
+            if (*q == '`') {
+                sub_end = q;
+            }
+        }
+        if (sub_start && sub_end && sub_end > sub_start) {
+            size_t slen = (size_t)(sub_end - sub_start);
+            char*  inner = (char*)malloc(slen + 1);
+            if (inner) {
+                memcpy(inner, sub_start, slen);
+                inner[slen] = '\0';
+                char                  ij[160] = {0};
+                ai_exec_rule_action_t act =
+                    match_single_segment_depth_locked(inner, ij, sizeof(ij), depth + 1);
+                if (act < AI_EXEC_RULE_FORBID) {
+                    ai_exec_rule_action_t nested =
+                        scan_cmd_substitutions_locked(inner, ij, sizeof(ij), depth + 1);
+                    if (nested > act) act = nested;
+                }
+                free(inner);
+                if (act == AI_EXEC_RULE_FORBID) {
+                    if (out_just && just_cap > 0) snprintf(out_just, just_cap, "%s", ij);
+                    return AI_EXEC_RULE_FORBID;
+                }
+                if (act == AI_EXEC_RULE_PROMPT && worst < AI_EXEC_RULE_PROMPT) {
+                    worst = AI_EXEC_RULE_PROMPT;
+                    if (out_just && just_cap > 0) snprintf(out_just, just_cap, "%s", ij);
+                }
+            }
+            p = sub_end;
+        }
+    }
+    return worst;
+}
+
 ai_exec_rule_action_t
 coding_exec_policy_match_rule_ex(const char* command,
                                  char*       out_justification,
@@ -294,6 +379,18 @@ coding_exec_policy_match_rule_ex(const char* command,
                     char                  seg_just[160] = {0};
                     ai_exec_rule_action_t act =
                         match_single_segment_locked(seg, seg_just, sizeof(seg_just));
+                    if (act != AI_EXEC_RULE_FORBID) {
+                        char                  sub_just[160] = {0};
+                        ai_exec_rule_action_t sub_act =
+                            scan_cmd_substitutions_locked(seg, sub_just, sizeof(sub_just), 0);
+                        if (sub_act == AI_EXEC_RULE_FORBID) {
+                            act = AI_EXEC_RULE_FORBID;
+                            snprintf(seg_just, sizeof(seg_just), "%s", sub_just);
+                        } else if (sub_act == AI_EXEC_RULE_PROMPT && act < AI_EXEC_RULE_PROMPT) {
+                            act = AI_EXEC_RULE_PROMPT;
+                            snprintf(seg_just, sizeof(seg_just), "%s", sub_just);
+                        }
+                    }
                     free(seg);
                     saw_segment = true;
                     if (act == AI_EXEC_RULE_FORBID) {
@@ -351,4 +448,42 @@ ai_exec_rule_action_t
 coding_exec_policy_match_rule(const char* command)
 {
     return coding_exec_policy_match_rule_ex(command, NULL, 0);
+}
+
+bool
+coding_exec_policy_tool_is_forbidden(const char* tool_name, const csilk_json_t* args)
+{
+    if (!tool_name || !args) {
+        return false;
+    }
+    if (strcmp(tool_name, "shell_exec") == 0 || strcmp(tool_name, "shell_start") == 0 ||
+        strcmp(tool_name, "exec_command") == 0 || strcmp(tool_name, "shell") == 0 ||
+        strcmp(tool_name, "container.exec") == 0) {
+        const char* cmd = csilk_json_get_string(args, "command");
+        if (!cmd || !cmd[0]) {
+            cmd = csilk_json_get_string(args, "cmd");
+        }
+        return (cmd && coding_exec_policy_match_rule(cmd) == AI_EXEC_RULE_FORBID);
+    }
+    if (strcmp(tool_name, "run_checks") == 0) {
+        const csilk_json_t* cmds = csilk_json_get_array(args, "commands");
+        if (cmds && csilk_json_is_array(cmds)) {
+            size_t n = csilk_json_array_size(cmds);
+            for (size_t i = 0; i < n; i++) {
+                const csilk_json_t* it = csilk_json_array_get(cmds, i);
+                const char*         cs = csilk_json_is_string(it)
+                                             ? csilk_json_string_value(it)
+                                             : (it ? csilk_json_get_string(it, "command") : NULL);
+                if (cs && coding_exec_policy_match_rule(cs) == AI_EXEC_RULE_FORBID) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    if (strcmp(tool_name, "apply_patch") == 0) {
+        const char* verify = csilk_json_get_string(args, "verify");
+        return (verify && verify[0] && coding_exec_policy_match_rule(verify) == AI_EXEC_RULE_FORBID);
+    }
+    return false;
 }

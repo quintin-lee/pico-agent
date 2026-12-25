@@ -64,14 +64,7 @@ execute_coding_tool_call(csilk_db_pool_t*              pool,
                       "result or answer directly\"}");
     }
 
-    const char* sh_cmd = NULL;
-    if (coding_tool_is_shell_exec_family(tc->name) && args) {
-        sh_cmd = csilk_json_get_string(args, "command");
-        if (!sh_cmd || !sh_cmd[0]) {
-            sh_cmd = csilk_json_get_string(args, "cmd");
-        }
-    }
-    if (sh_cmd && coding_exec_policy_match_rule(sh_cmd) == AI_EXEC_RULE_FORBID) {
+    if (coding_exec_policy_tool_is_forbidden(tc->name, args)) {
         return strdup("{\"error\":\"exec_policy_forbidden\",\"reason\":\"Command blocked by configured exec_policy rule\"}");
     }
 
@@ -96,14 +89,8 @@ execute_coding_tool_call(csilk_db_pool_t*              pool,
             csilk_json_free(args);
             args = rep_args;
             *args_ptr = rep_args;
-            if (coding_tool_is_shell_exec_family(tc->name)) {
-                const char* new_cmd = csilk_json_get_string(args, "command");
-                if (!new_cmd || !new_cmd[0]) {
-                    new_cmd = csilk_json_get_string(args, "cmd");
-                }
-                if (new_cmd && coding_exec_policy_match_rule(new_cmd) == AI_EXEC_RULE_FORBID) {
-                    hook_forbid_rewritten = true;
-                }
+            if (coding_exec_policy_tool_is_forbidden(tc->name, args)) {
+                hook_forbid_rewritten = true;
             }
         } else if (rep_args) {
             csilk_json_free(rep_args);

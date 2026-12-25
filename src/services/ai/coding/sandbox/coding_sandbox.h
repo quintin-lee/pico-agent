@@ -223,6 +223,7 @@ ai_exec_rule_action_t coding_exec_policy_match_rule(const char* command);
 ai_exec_rule_action_t coding_exec_policy_match_rule_ex(const char* command,
                                                        char*       out_justification,
                                                        size_t      just_cap);
+bool coding_exec_policy_tool_is_forbidden(const char* tool_name, const csilk_json_t* args);
 size_t                coding_exec_policy_parse_rules_text(const char*            text,
                                                           ai_exec_policy_rule_t* out_rules,
                                                           size_t                 max_rules);
