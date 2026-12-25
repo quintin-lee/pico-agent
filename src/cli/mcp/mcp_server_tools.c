@@ -202,12 +202,13 @@ mcp_handle_tools_call(const mcp_srv_opts_t* opts,
             return;
         }
         snprintf(session_id, sizeof(session_id), "%s", meta.id);
-        if (meta.workspace_root[0]) {
-            if (!realpath(meta.workspace_root, ws_real)) {
-                snprintf(ws_real, sizeof(ws_real), "%s", meta.workspace_root);
-            }
-        } else if (!realpath(opts->default_cwd, ws_real)) {
-            snprintf(ws_real, sizeof(ws_real), "%s", opts->default_cwd);
+        char        def_real[PATH_MAX];
+        const char* use_cwd = meta.workspace_root[0] ? meta.workspace_root : opts->default_cwd;
+        if (!realpath(opts->default_cwd, def_real) || !realpath(use_cwd, ws_real) ||
+            !coding_path_is_within(def_real, ws_real)) {
+            csilk_json_free(history);
+            mcp_send_error(id_node, -32602, "session workspace outside allowed cwd");
+            return;
         }
     } else {
         pico_cli_session_generate_id(session_id, sizeof(session_id));
@@ -266,6 +267,9 @@ mcp_handle_tools_call(const mcp_srv_opts_t* opts,
     if (!is_reply && cfg.has_sandbox && !opts->has_sandbox) {
         eff_sb = cfg.sandbox;
     }
+    if (opts->has_sandbox && opts->sandbox < eff_sb) {
+        eff_sb = opts->sandbox;
+    }
     const char* req_sb = args ? csilk_json_get_string(args, "sandbox") : NULL;
     if (req_sb && req_sb[0]) {
         ai_sandbox_mode_t asked_sb = ai_sandbox_mode_from_string(req_sb);
@@ -278,6 +282,9 @@ mcp_handle_tools_call(const mcp_srv_opts_t* opts,
     ai_approval_policy_t eff_ap = meta.approval;
     if (!is_reply && cfg.has_approval && !opts->has_approval) {
         eff_ap = cfg.approval;
+    }
+    if (opts->has_approval && opts->approval < eff_ap) {
+        eff_ap = opts->approval;
     }
     const char* req_ap = args ? csilk_json_get_string(args, "approval-policy") : NULL;
     if (!req_ap || !req_ap[0]) {
