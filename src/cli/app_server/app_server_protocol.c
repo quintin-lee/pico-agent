@@ -76,22 +76,25 @@ app_srv_send_notification(app_server_t* srv, const char* method, csilk_json_t* p
     csilk_json_free(msg);
 }
 
+static void
+append_rpc_id(csilk_json_t* msg, const csilk_json_t* id_node)
+{
+    if (id_node && (csilk_json_is_number(id_node) || csilk_json_is_string(id_node))) {
+        csilk_json_t* id_copy = csilk_json_copy(id_node);
+        if (id_copy) {
+            csilk_json_add_object(msg, "id", id_copy);
+            return;
+        }
+    }
+    csilk_json_add_null(msg, "id");
+}
+
 void
 app_srv_send_result_with_id(app_server_t* srv, const csilk_json_t* id_node, csilk_json_t* result)
 {
     csilk_json_t* msg = csilk_json_object();
     csilk_json_add_string(msg, "jsonrpc", "2.0");
-    if (id_node) {
-        if (csilk_json_is_number(id_node)) {
-            csilk_json_add_number(msg, "id", csilk_json_number_value(id_node));
-        } else if (csilk_json_is_string(id_node)) {
-            csilk_json_add_string(msg, "id", csilk_json_string_value(id_node));
-        } else {
-            csilk_json_add_null(msg, "id");
-        }
-    } else {
-        csilk_json_add_null(msg, "id");
-    }
+    append_rpc_id(msg, id_node);
     if (result) {
         csilk_json_add_object(msg, "result", result);
     } else {
@@ -106,19 +109,9 @@ app_srv_send_error_with_id(app_server_t* srv, const csilk_json_t* id_node, int c
 {
     csilk_json_t* msg = csilk_json_object();
     csilk_json_add_string(msg, "jsonrpc", "2.0");
-    if (id_node) {
-        if (csilk_json_is_number(id_node)) {
-            csilk_json_add_number(msg, "id", csilk_json_number_value(id_node));
-        } else if (csilk_json_is_string(id_node)) {
-            csilk_json_add_string(msg, "id", csilk_json_string_value(id_node));
-        } else {
-            csilk_json_add_null(msg, "id");
-        }
-    } else {
-        csilk_json_add_null(msg, "id");
-    }
+    append_rpc_id(msg, id_node);
     csilk_json_t* err = csilk_json_object();
-    csilk_json_add_number(err, "code", (double)code);
+    csilk_json_add_int(err, "code", code);
     csilk_json_add_string(err, "message", message ? message : "error");
     csilk_json_add_object(msg, "error", err);
     write_json_line(srv, msg);

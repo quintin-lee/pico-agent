@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix="pico-app-srv-") as td:
             msg = json.loads(line)
             if "id" not in msg:
                 continue
-            assert msg.get("id") == req_id, f"unexpected id: {msg}"
+            assert type(msg.get("id")) is type(req_id) and msg.get("id") == req_id, f"unexpected id: {msg}"
             assert "result" in msg, f"RPC error for {method}: {msg}"
             return msg["result"]
 
@@ -141,7 +141,12 @@ with tempfile.TemporaryDirectory(prefix="pico-app-srv-") as td:
     proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 27, "method": "turn/steer", "params": {"message": "hi"}}) + "\n")
     proc.stdin.flush()
     steer_err = json.loads(proc.stdout.readline())
-    assert steer_err.get("id") == 27 and steer_err.get("error", {}).get("code") == -32002, steer_err
+    assert (
+        type(steer_err.get("id")) is int
+        and steer_err.get("id") == 27
+        and type(steer_err.get("error", {}).get("code")) is int
+        and steer_err.get("error", {}).get("code") == -32002
+    ), steer_err
 
     # Phase 6: config/update verbosity + net, config/trust, doctor/run, session/search, session/export, mcp/add+remove
     upd3 = rpc(29, "config/update", {"model_verbosity": "low", "sandbox_network_access": True})
