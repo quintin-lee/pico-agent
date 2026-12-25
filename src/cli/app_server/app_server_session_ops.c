@@ -185,11 +185,11 @@ app_srv_handle_session_compact(app_server_t* srv, const csilk_json_t* id_node, c
     csilk_json_add_string(res, "block_reason", cres.block_reason);
     csilk_json_add_string(res, "trigger", cres.trigger_name[0] ? cres.trigger_name : "manual");
     csilk_json_add_string(res, "strategy", cres.strategy_name[0] ? cres.strategy_name : "none");
-    csilk_json_add_number(res, "message_count", (double)mc);
-    csilk_json_add_number(res, "messages_before", (double)cres.messages_before);
-    csilk_json_add_number(res, "messages_compacted", (double)cres.messages_compacted);
-    csilk_json_add_number(res, "tokens_before", (double)cres.tokens_before);
-    csilk_json_add_number(res, "tokens_after", (double)cres.tokens_after);
+    csilk_json_add_int(res, "message_count", (int64_t)mc);
+    csilk_json_add_int(res, "messages_before", (int64_t)cres.messages_before);
+    csilk_json_add_int(res, "messages_compacted", (int64_t)cres.messages_compacted);
+    csilk_json_add_int(res, "tokens_before", (int64_t)cres.tokens_before);
+    csilk_json_add_int(res, "tokens_after", (int64_t)cres.tokens_after);
     csilk_json_add_int(res, "context_window", eff_cw);
     csilk_json_add_int(res, "context_pct", ctx_pct);
     csilk_json_add_bool(res, "used_llm", cres.strategy == CODING_COMPACT_STRATEGY_LLM);
@@ -227,9 +227,9 @@ app_srv_handle_session_undo(app_server_t* srv, const csilk_json_t* id_node)
     pthread_mutex_unlock(&srv->state_lock);
 
     csilk_json_t* res = csilk_json_object();
-    csilk_json_add_number(res, "restored", (double)cnt);
+    csilk_json_add_int(res, "restored", (int64_t)cnt);
     csilk_json_add_string(res, "summary", summary);
-    csilk_json_add_number(res, "message_count", (double)mc);
+    csilk_json_add_int(res, "message_count", (int64_t)mc);
     app_srv_send_result_with_id(srv, id_node, res);
 }
 
@@ -328,7 +328,7 @@ app_srv_handle_thread_read(app_server_t* srv, const csilk_json_t* id_node, const
     csilk_json_add_int(th, "message_count", meta.message_count);
     csilk_json_add_int(th, "total_tokens", meta.total_tokens);
     csilk_json_add_number(th, "total_cost", meta.total_cost);
-    csilk_json_add_number(th, "updated_at", (double)meta.updated_at);
+    csilk_json_add_int(th, "updated_at", (int64_t)meta.updated_at);
     if (include_turns) {
         csilk_json_add_array(th, "turns", hist ? hist : csilk_json_array());
     } else {

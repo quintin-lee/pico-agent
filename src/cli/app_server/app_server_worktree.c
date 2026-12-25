@@ -208,6 +208,6 @@ app_srv_handle_worktree_clean(app_server_t* srv, const csilk_json_t* id_node, co
     }
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_bool(res, "ok", true);
-    csilk_json_add_number(res, "removed", (double)removed);
+    csilk_json_add_int(res, "removed", (int64_t)removed);
     app_srv_send_result_with_id(srv, id_node, res);
 }

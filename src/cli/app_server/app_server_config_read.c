@@ -71,7 +71,7 @@ app_srv_handle_initialize(app_server_t* srv, const csilk_json_t* id_node)
         }
         csilk_json_add_int(res, "context_window", eff_cw);
         csilk_json_add_int(res, "auto_compact_pct", ac_pct);
-        csilk_json_add_number(res, "context_tokens", (double)eff_tok);
+        csilk_json_add_int(res, "context_tokens", (int64_t)eff_tok);
         csilk_json_add_int(res, "context_pct", ctx_pct);
     }
     csilk_json_add_object(res, "features", pico_asrv_build_features_json_locked(srv));

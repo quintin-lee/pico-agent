@@ -47,7 +47,7 @@ app_srv_handle_mcp_list(app_server_t* srv, const csilk_json_t* id_node)
         csilk_json_add_string(o, "transport", items[i].transport);
         csilk_json_add_string(o, "target", items[i].target);
         csilk_json_add_bool(o, "enabled", items[i].enabled);
-        csilk_json_add_number(o, "timeout_ms", (double)items[i].timeout_ms);
+        csilk_json_add_int(o, "timeout_ms", (int64_t)items[i].timeout_ms);
         csilk_json_array_append(arr, o);
     }
     csilk_json_t* res = csilk_json_object();

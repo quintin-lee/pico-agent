@@ -71,10 +71,10 @@ app_srv_emit_session_compacted(app_server_t* srv,
     csilk_json_add_string(p, "session_id", (session_id && session_id[0]) ? session_id : "default");
     csilk_json_add_string(p, "trigger", (trigger && trigger[0]) ? trigger : "manual");
     csilk_json_add_string(p, "strategy", (strategy && strategy[0]) ? strategy : "heuristic");
-    csilk_json_add_number(p, "messages_compacted", (double)msgs_compacted);
-    csilk_json_add_number(p, "tokens_before", (double)tok_before);
-    csilk_json_add_number(p, "tokens_after", (double)tok_after);
-    csilk_json_add_number(p, "context_tokens", (double)eff_tok);
+    csilk_json_add_int(p, "messages_compacted", (int64_t)msgs_compacted);
+    csilk_json_add_int(p, "tokens_before", (int64_t)tok_before);
+    csilk_json_add_int(p, "tokens_after", (int64_t)tok_after);
+    csilk_json_add_int(p, "context_tokens", (int64_t)eff_tok);
     csilk_json_add_int(p, "context_window", ctx_win);
     csilk_json_add_int(p, "context_pct", ctx_pct);
     if (summary && summary[0]) {

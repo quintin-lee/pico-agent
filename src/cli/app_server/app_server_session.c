@@ -80,10 +80,10 @@ app_srv_handle_session_list(app_server_t* srv, const csilk_json_t* id_node)
         if (items[i].forked_from[0]) {
             csilk_json_add_string(o, "forked_from", items[i].forked_from);
         }
-        csilk_json_add_number(o, "message_count", (double)items[i].message_count);
-        csilk_json_add_number(o, "created_at", (double)items[i].created_at);
-        csilk_json_add_number(o, "updated_at", (double)items[i].updated_at);
-        csilk_json_add_number(o, "total_tokens", (double)items[i].total_tokens);
+        csilk_json_add_int(o, "message_count", (int64_t)items[i].message_count);
+        csilk_json_add_int(o, "created_at", (int64_t)items[i].created_at);
+        csilk_json_add_int(o, "updated_at", (int64_t)items[i].updated_at);
+        csilk_json_add_int(o, "total_tokens", (int64_t)items[i].total_tokens);
         csilk_json_array_append(arr, o);
     }
     csilk_json_t* res = csilk_json_object();
@@ -140,8 +140,8 @@ app_srv_handle_session_resume(app_server_t* srv, const csilk_json_t* id_node, co
 
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_string(res, "id", meta.id);
-    csilk_json_add_number(res, "message_count", (double)mc);
-    csilk_json_add_number(res, "context_tokens", (double)eff_tok);
+    csilk_json_add_int(res, "message_count", (int64_t)mc);
+    csilk_json_add_int(res, "context_tokens", (int64_t)eff_tok);
     csilk_json_add_int(res, "context_window", eff_cw);
     csilk_json_add_int(res, "context_pct", ctx_pct);
     csilk_json_add_int(res, "compact_count", meta.compact_count);
@@ -170,7 +170,7 @@ app_srv_handle_session_fork(app_server_t* srv, const csilk_json_t* id_node, cons
     csilk_json_free(hist);
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_string(res, "id", meta.id);
-    csilk_json_add_number(res, "message_count", (double)mc);
+    csilk_json_add_int(res, "message_count", (int64_t)mc);
     app_srv_send_result_with_id(srv, id_node, res);
 }
 

@@ -321,9 +321,9 @@ srv_on_retry(int attempt, int max_retries, int delay_ms, const char* reason, voi
     app_srv_turn_job_t*   job = (app_srv_turn_job_t*)udata;
     csilk_json_t* p = csilk_json_object();
     csilk_json_add_string(p, "session_id", job->session_id);
-    csilk_json_add_number(p, "attempt", (double)attempt);
-    csilk_json_add_number(p, "max_retries", (double)max_retries);
-    csilk_json_add_number(p, "delay_ms", (double)delay_ms);
+    csilk_json_add_int(p, "attempt", (int64_t)attempt);
+    csilk_json_add_int(p, "max_retries", (int64_t)max_retries);
+    csilk_json_add_int(p, "delay_ms", (int64_t)delay_ms);
     csilk_json_add_string(p, "reason", reason ? reason : "");
     app_srv_send_notification(job->srv, "turn/retry", p);
 }
@@ -337,7 +337,7 @@ srv_on_error(const ai_runtime_status_t* status, void* udata)
                           : ((status && status->message[0]) ? status->message : "error");
     csilk_json_t* p = csilk_json_object();
     csilk_json_add_string(p, "session_id", job->session_id);
-    csilk_json_add_number(p, "code", status ? (double)status->code : -1);
+    csilk_json_add_int(p, "code", status ? (int64_t)status->code : -1);
     csilk_json_add_string(p, "message", msg);
     app_srv_send_notification(job->srv, "turn/error", p);
 }
@@ -359,8 +359,8 @@ srv_on_segment(int                       segment_completed,
     csilk_json_add_int(p, "next_segment", segment_completed + 1);
     csilk_json_add_int(p, "segment_iterations", segment_iterations);
     csilk_json_add_int(p, "iterations", total_iterations);
-    csilk_json_add_number(p, "total_tokens", stats ? (double)stats->total_tokens : 0);
-    csilk_json_add_number(p, "elapsed_ms", stats ? (double)stats->elapsed_ms : 0);
+    csilk_json_add_int(p, "total_tokens", stats ? (int64_t)stats->total_tokens : 0);
+    csilk_json_add_int(p, "elapsed_ms", stats ? (int64_t)stats->elapsed_ms : 0);
     app_srv_send_notification(srv, "turn/segment", p);
 }
 
@@ -391,22 +391,22 @@ srv_on_done(const ai_runtime_stats_t* stats, void* udata)
     csilk_json_t* p = csilk_json_object();
     csilk_json_add_string(p, "session_id", job->session_id);
     csilk_json_add_string(p, "finish_reason", stats ? stats->finish_reason : "stop");
-    csilk_json_add_number(p, "iterations", stats ? (double)stats->iterations_done : 0);
-    csilk_json_add_number(p, "tool_calls", stats ? (double)stats->tool_calls_count : 0);
-    csilk_json_add_number(p, "total_tokens", stats ? (double)stats->total_tokens : 0);
-    csilk_json_add_number(p, "prompt_tokens", stats ? (double)stats->prompt_tokens : 0);
-    csilk_json_add_number(p, "completion_tokens", stats ? (double)stats->completion_tokens : 0);
-    csilk_json_add_number(p, "cached_tokens", stats ? (double)stats->cached_tokens : 0);
-    csilk_json_add_number(p, "reasoning_tokens", stats ? (double)stats->reasoning_tokens : 0);
+    csilk_json_add_int(p, "iterations", stats ? (int64_t)stats->iterations_done : 0);
+    csilk_json_add_int(p, "tool_calls", stats ? (int64_t)stats->tool_calls_count : 0);
+    csilk_json_add_int(p, "total_tokens", stats ? (int64_t)stats->total_tokens : 0);
+    csilk_json_add_int(p, "prompt_tokens", stats ? (int64_t)stats->prompt_tokens : 0);
+    csilk_json_add_int(p, "completion_tokens", stats ? (int64_t)stats->completion_tokens : 0);
+    csilk_json_add_int(p, "cached_tokens", stats ? (int64_t)stats->cached_tokens : 0);
+    csilk_json_add_int(p, "reasoning_tokens", stats ? (int64_t)stats->reasoning_tokens : 0);
     csilk_json_add_number(p, "cost_usd", stats ? stats->total_cost : 0.0);
     if (stats && stats->last_response_id[0]) {
         csilk_json_add_string(p, "response_id", stats->last_response_id);
     }
     csilk_json_add_int(p, "last_prompt_tokens", last_pt);
-    csilk_json_add_number(p, "context_tokens", (double)eff_tok);
+    csilk_json_add_int(p, "context_tokens", (int64_t)eff_tok);
     csilk_json_add_int(p, "context_window", ctx_win);
     csilk_json_add_int(p, "context_pct", ctx_pct);
-    csilk_json_add_number(p, "elapsed_ms", stats ? (double)stats->elapsed_ms : 0);
+    csilk_json_add_int(p, "elapsed_ms", stats ? (int64_t)stats->elapsed_ms : 0);
     csilk_json_add_int(p, "segments_used", stats ? stats->segments_used : 0);
     csilk_json_add_int(p, "max_segments", pico_coding_task_effective_max_segments(&job->task_limits));
     csilk_json_add_string(p, "budget_reason", stats ? stats->budget_reason : "");
