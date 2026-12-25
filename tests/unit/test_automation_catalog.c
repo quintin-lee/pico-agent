@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <fcntl.h>
 
 static void
 write_text(const char* path, const char* text)
@@ -209,6 +210,43 @@ main(void)
     assert(th_automation_catalog_load(&h) == 0);
     assert(h.review_count == 0);
     assert(h.warning_count == 1);
+    destroy_host(&h);
+
+    /* 7. Review enqueue: creates a pending item tied to the run and persists. */
+    write_catalog(home, "review_queue.json", "{\"version\":2,\"items\":[]}");
+    init_host(&h, home);
+    assert(th_automation_catalog_load(&h) == 0);
+    th_automation_t a_enq;
+    memset(&a_enq, 0, sizeof(a_enq));
+    snprintf(a_enq.id, sizeof(a_enq.id), "auto_9");
+    snprintf(a_enq.name, sizeof(a_enq.name), "Nightly");
+    th_run_t r_enq;
+    memset(&r_enq, 0, sizeof(r_enq));
+    snprintf(r_enq.id, sizeof(r_enq.id), "run_9");
+    snprintf(r_enq.thread_id, sizeof(r_enq.thread_id), "th_9");
+    int saved_fd = dup(STDOUT_FILENO);
+    int devnull = open("/dev/null", O_WRONLY);
+    assert(saved_fd >= 0 && devnull >= 0);
+    dup2(devnull, STDOUT_FILENO);
+    th_auto_enqueue_review(&h, &a_enq, &r_enq, "proposed change");
+    fflush(stdout);
+    dup2(saved_fd, STDOUT_FILENO);
+    close(saved_fd);
+    close(devnull);
+    assert(h.review_count == 1);
+    assert(strncmp(h.reviews[0].id, "review_", 7) == 0);
+    assert(strcmp(h.reviews[0].automation_id, "auto_9") == 0);
+    assert(strcmp(h.reviews[0].run_id, "run_9") == 0);
+    assert(strcmp(h.reviews[0].thread_id, "th_9") == 0);
+    assert(strcmp(h.reviews[0].status, "pending") == 0);
+    assert(strcmp(h.reviews[0].content, "proposed change") == 0);
+    assert(strcmp(h.reviews[0].title, "Review: Nightly") == 0);
+    destroy_host(&h);
+    /* Persisted to review_queue.json. */
+    init_host(&h, home);
+    assert(th_automation_catalog_load(&h) == 0);
+    assert(h.review_count == 1);
+    assert(strcmp(h.reviews[0].automation_id, "auto_9") == 0);
     destroy_host(&h);
 
     snprintf(cmd, sizeof(cmd), "rm -rf %s", root);

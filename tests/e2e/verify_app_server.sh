@@ -619,6 +619,62 @@ with tempfile.TemporaryDirectory(prefix="pico-p4-") as td:
     assert any(n.get("method") == "workspace/automation/runUpdated"
                and json.dumps(n.get("params", {})).find(rn["runId"]) >= 0 for n in notifs)
 
+    # 6b. Scheduler auto-fires a due "once" definition without runNow.
+    once_at = int(time.time() * 1000) + 1500
+    once_auto = rpc(19, "workspace/automation/save", {
+        "name": "OnceSoon", "projectPath": proj,
+        "schedule": {"kind": "once", "expr": str(once_at), "tz": "system"},
+        "prompt": "echo once",
+    })["result"]["automation"]
+    deadline = time.time() + 30
+    fired = None
+    while time.time() < deadline:
+        runs = rpc(20, "workspace/automation/runList", {"automationId": once_auto["id"]})["result"]["runs"]
+        if runs and runs[0].get("status") != "pending":
+            fired = runs[0]
+            break
+        time.sleep(0.3)
+    assert fired is not None, "scheduler did not auto-fire once definition"
+    assert fired.get("status") in ("running", "done", "failed"), fired
+    lst3 = rpc(21, "workspace/automation/list")["result"]["automations"]
+    once_rec = [x for x in lst3 if x["id"] == once_auto["id"]]
+    assert once_rec and once_rec[0].get("enabled") is False, once_rec
+
+    # 6c. Review queue: autoCleanup=false + a successful run with non-empty
+    #     summary enqueues a review item; approve executes a turn and
+    #     re-resolving is rejected with -32602. Provider-dependent, so only
+    #     asserted when the turn actually produced output.
+    rev_auto = rpc(22, "workspace/automation/save", {
+        "name": "RevAuto", "projectPath": proj,
+        "schedule": {"kind": "interval", "expr": "3600000", "tz": "system"},
+        "prompt": "echo review",
+        "worktree": {"mode": "project", "autoCleanup": False},
+    })["result"]["automation"]
+    rpc(23, "workspace/automation/runNow", {"id": rev_auto["id"]})
+    deadline = time.time() + 45
+    done_run = None
+    while time.time() < deadline:
+        runs = rpc(24, "workspace/automation/runList", {"automationId": rev_auto["id"]})["result"]["runs"]
+        if runs and runs[0].get("status") in ("done", "failed"):
+            done_run = runs[0]
+            break
+        time.sleep(0.3)
+    if done_run and done_run.get("status") == "done" and done_run.get("summary"):
+        rv = rpc(25, "workspace/review/list", {"status": "pending"})["result"]["items"]
+        mine = [x for x in rv if x.get("automationId") == rev_auto["id"]]
+        assert mine, f"review item not enqueued: {rv}"
+        rv_item = mine[0]
+        res = rpc(26, "workspace/review/resolve", {"id": rv_item["id"], "action": "approve"})
+        assert res["result"]["item"]["status"] == "approved", res
+        again = rpc(27, "workspace/review/resolve", {"id": rv_item["id"], "action": "reject"})
+        assert again.get("error", {}).get("code") == -32602, again
+    else:
+        print("  (review enqueue skipped: turn did not complete with output)")
+
+    # 6d. threadTemplate/fork creates a thread and returns threadId.
+    fork_ok = rpc(29, "workspace/threadTemplate/fork", {"id": tpl["id"]})
+    assert fork_ok.get("result", {}).get("threadId"), fork_ok
+
     # 7. Disable, delete automation -> {ok: true}.
     assert rpc(17, "workspace/automation/remove", {"id": a2["id"]})["result"].get("ok") is True
 
@@ -638,6 +694,23 @@ with tempfile.TemporaryDirectory(prefix="pico-p4-") as td:
     assert shut.get("result", {}).get("ok") is True
     proc.wait(timeout=15)
 
+    # Seed a pending review item so resolve semantics are covered without
+    # depending on an upstream model response.
+    rq_path = os.path.join(desk, "review_queue.json")
+    if os.path.exists(rq_path):
+        with open(rq_path) as f:
+            rq_doc = json.load(f)
+    else:
+        rq_doc = {"version": 2, "items": []}
+    rq_doc.setdefault("items", []).append({
+        "id": "review_seed", "automationId": "", "runId": "", "threadId": "",
+        "title": "Seeded review", "content": "echo seed", "createdMs": 1,
+        "status": "pending", "resolvedMs": 0,
+    })
+    with open(rq_path, "w") as f:
+        json.dump(rq_doc, f)
+    os.chmod(rq_path, 0o600)
+
     # 10. Restart reloads persisted definitions.
     proc = start()
     notifs = []
@@ -647,7 +720,51 @@ with tempfile.TemporaryDirectory(prefix="pico-p4-") as td:
     assert any(x["id"] == a1["id"] for x in lst2), lst2
     assert not any(x["id"] == a2["id"] for x in lst2), lst2
     assert rpc(3, "workspace/threadTemplate/list")["result"]["templates"]
-    assert rpc(4, "shutdown")["result"].get("ok") is True
+    # Seeded review item resolves deterministically (no provider needed).
+    rq = rpc(4, "workspace/review/list", {"status": "pending"})["result"]["items"]
+    seeded = [x for x in rq if x.get("id") == "review_seed"]
+    assert seeded, rq
+    rj = rpc(5, "workspace/review/resolve", {"id": "review_seed", "action": "reject"})["result"]["item"]
+    assert rj.get("status") == "rejected", rj
+    rr = rpc(6, "workspace/review/resolve", {"id": "review_seed", "action": "skip"})
+    assert rr.get("error", {}).get("code") == -32602, rr
+    pend = rpc(7, "workspace/review/list", {"status": "pending"})["result"]["items"]
+    assert not any(x.get("id") == "review_seed" for x in pend), pend
+    assert rpc(8, "shutdown")["result"].get("ok") is True
+    proc.wait(timeout=15)
+    # 11. Read-only sandbox rejects dedicated worktrees with -32003 on fork.
+    ro = subprocess.Popen(
+        [bin_path, "app-server", "--thread-host", "--listen", "stdio",
+         "--cwd", proj, "--sandbox", "read-only"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, env=env,
+    )
+    proc = ro
+    notifs = []
+    ro_tpl = rpc(10, "workspace/threadTemplate/save", {
+        "name": "RoTpl", "projectPath": proj, "firstPrompt": "echo ro",
+        "worktree": {"mode": "dedicated", "name": "wt-ro"},
+    })["result"]["template"]
+    fork_ro = rpc(11, "workspace/threadTemplate/fork", {"id": ro_tpl["id"]})
+    assert fork_ro.get("error", {}).get("code") == -32003, fork_ro
+    ro_auto = rpc(12, "workspace/automation/save", {
+        "name": "RoAuto", "projectPath": proj,
+        "schedule": {"kind": "interval", "expr": "3600000", "tz": "system"},
+        "prompt": "echo ro",
+        "worktree": {"mode": "dedicated", "name": "wt-ro"},
+    })["result"]["automation"]
+    rpc(13, "workspace/automation/runNow", {"id": ro_auto["id"]})
+    deadline = time.time() + 20
+    ro_run = None
+    while time.time() < deadline:
+        runs = rpc(14, "workspace/automation/runList", {"automationId": ro_auto["id"]})["result"]["runs"]
+        if runs and runs[0].get("status") in ("failed", "done", "skipped"):
+            ro_run = runs[0]
+            break
+        time.sleep(0.3)
+    assert ro_run is not None and ro_run.get("status") == "failed", ro_run
+    assert "read-only" in (ro_run.get("error") or ""), ro_run
+    assert rpc(15, "shutdown")["result"].get("ok") is True
     proc.wait(timeout=15)
     print("Phase 4 automation checks PASSED.")
 PY
