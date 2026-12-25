@@ -144,6 +144,8 @@ bool          app_srv_validate_add_dirs(app_server_t*       srv,
                                         char*               err_buf,
                                         size_t              err_cap);
 bool          pico_asrv_cfg_apply_dotted_edit(csilk_json_t* doc, const char* key_path, const csilk_json_t* val);
+bool          pico_asrv_cfg_apply_dotted_edit_ex(csilk_json_t* doc, const char* key_path, const csilk_json_t* val, bool upsert);
+bool          pico_asrv_cfg_check_requirements(app_server_t* srv, char* err_buf, size_t err_cap);
 bool          pico_asrv_cfg_resolve_write_path(app_server_t* srv, const char* requested, char* out, size_t cap);
 void          pico_asrv_cfg_compute_version_str(const csilk_json_t* doc, char* out, size_t cap);
 csilk_json_t* pico_asrv_build_providers_json(ai_config_t* cfg);

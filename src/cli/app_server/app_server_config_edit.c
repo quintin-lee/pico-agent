@@ -37,42 +37,65 @@ pico_asrv_cfg_compute_version_str(const csilk_json_t* doc, char* out, size_t cap
     snprintf(out, cap, "%016llx", (unsigned long long)h);
 }
 
-bool
-pico_asrv_cfg_apply_dotted_edit(csilk_json_t* doc, const char* key_path, const csilk_json_t* val)
+static void
+json_merge_upsert(csilk_json_t* dst, const csilk_json_t* src)
 {
-    if (!doc || !key_path || !key_path[0] || !val) {
+    size_t n = csilk_json_object_size(src);
+    for (size_t i = 0; i < n; i++) {
+        const char* k = csilk_json_object_key(src, i);
+        if (!k || !k[0]) continue;
+        const csilk_json_t* sv = csilk_json_get(src, k);
+        csilk_json_t*       dv = csilk_json_get_object(dst, k);
+        if (sv && csilk_json_is_object(sv) && dv && csilk_json_is_object(dv)) {
+            csilk_json_t* merged = csilk_json_copy(dv);
+            if (merged) {
+                json_merge_upsert(merged, sv);
+                csilk_json_replace_object(dst, k, merged);
+            }
+        } else if (sv) {
+            csilk_json_t* vcp = csilk_json_copy((csilk_json_t*)sv);
+            if (vcp && !csilk_json_replace_object(dst, k, vcp)) csilk_json_free(vcp);
+        }
+    }
+}
+
+bool
+pico_asrv_cfg_apply_dotted_edit_ex(csilk_json_t* doc, const char* key_path, const csilk_json_t* val, bool upsert)
+{
+    if (!doc || !csilk_json_is_object(doc) || !key_path || !key_path[0] || !val) {
         return false;
     }
     const char* dot = strchr(key_path, '.');
     if (!dot) {
+        csilk_json_t* existing = upsert ? csilk_json_get_object(doc, key_path) : NULL;
+        if (upsert && existing && csilk_json_is_object(existing) && csilk_json_is_object(val)) {
+            csilk_json_t* merged = csilk_json_copy(existing);
+            if (!merged) return false;
+            json_merge_upsert(merged, val);
+            return csilk_json_replace_object(doc, key_path, merged);
+        }
         csilk_json_t* vcp = csilk_json_copy((csilk_json_t*)val);
-        if (!vcp) {
-            return false;
-        }
-        if (!csilk_json_replace_object(doc, key_path, vcp)) {
-            csilk_json_free(vcp);
-            return false;
-        }
+        if (!vcp) return false;
+        if (!csilk_json_replace_object(doc, key_path, vcp)) { csilk_json_free(vcp); return false; }
         return true;
     }
-    char head[128];
+    char   head[128];
     size_t hlen = (size_t)(dot - key_path);
-    if (hlen == 0 || hlen >= sizeof(head)) {
-        return false;
-    }
+    if (hlen == 0 || hlen >= sizeof(head)) return false;
     memcpy(head, key_path, hlen);
     head[hlen] = '\0';
     csilk_json_t* sub = csilk_json_get_object(doc, head);
-    csilk_json_t* next_sub = (sub && csilk_json_is_object(sub))
-                                 ? csilk_json_copy(sub)
-                                 : csilk_json_object();
-    bool ok = pico_asrv_cfg_apply_dotted_edit(next_sub, dot + 1, val);
-    if (ok) {
-        csilk_json_replace_object(doc, head, next_sub);
-    } else {
-        csilk_json_free(next_sub);
-    }
+    csilk_json_t* next_sub = (sub && csilk_json_is_object(sub)) ? csilk_json_copy(sub) : csilk_json_object();
+    bool ok = pico_asrv_cfg_apply_dotted_edit_ex(next_sub, dot + 1, val, upsert);
+    if (ok) csilk_json_replace_object(doc, head, next_sub);
+    else csilk_json_free(next_sub);
     return ok;
+}
+
+bool
+pico_asrv_cfg_apply_dotted_edit(csilk_json_t* doc, const char* key_path, const csilk_json_t* val)
+{
+    return pico_asrv_cfg_apply_dotted_edit_ex(doc, key_path, val, false);
 }
 
 bool
@@ -132,14 +155,21 @@ void
 pico_asrv_cfg_reload_into_srv(app_server_t* srv)
 {
     pthread_mutex_lock(&srv->state_lock);
-    char ws[PATH_MAX];
-    char prof[64];
+    char ws[PATH_MAX], prof[64];
     snprintf(ws, sizeof(ws), "%s", srv->workspace_root);
     snprintf(prof, sizeof(prof), "%s", srv->profile);
+    pico_coding_config_load_opts_t lopts = {
+        .strict = srv->strict_config,
+        .ignore_user_config = srv->ignore_user_config,
+        .ignore_rules = srv->ignore_rules,
+    };
     pthread_mutex_unlock(&srv->state_lock);
 
     pico_coding_config_t next_cfg;
-    pico_coding_config_load(ws, prof[0] ? prof : NULL, &next_cfg);
+    char                 err[256] = {0};
+    if (pico_coding_config_load_ex(ws, prof[0] ? prof : NULL, &lopts, &next_cfg, err, sizeof(err)) != 0) {
+        return;
+    }
     coding_exec_policy_set_rules(next_cfg.exec_rules, next_cfg.exec_rule_count);
     coding_hooks_set(&next_cfg.hooks);
     if (next_cfg.has_hooks_enabled) {

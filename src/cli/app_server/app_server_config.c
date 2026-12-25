@@ -97,6 +97,15 @@ app_srv_handle_features_update(app_server_t* srv, const csilk_json_t* id_node, c
         return;
     }
     bool enabled = params ? csilk_json_as_bool(csilk_json_get(params, "enabled"), false) : false;
+    if (strcmp(name, "web_search") == 0) {
+        pico_config_requirements_t reqs;
+        char                       rerr[256] = {0};
+        if (pico_coding_requirements_load(&reqs, srv->strict_config, rerr, sizeof(rerr)) != 0 ||
+            (reqs.loaded && !pico_coding_requirements_allows_web_search(&reqs, enabled ? "live" : "disabled"))) {
+            app_srv_send_error_with_id(srv, id_node, -32003, rerr[0] ? rerr : "web_search disallowed by requirements");
+            return;
+        }
+    }
     char err[256] = {0};
     if (pico_coding_config_set_feature(name, enabled, false, NULL, err, sizeof(err)) != 0) {
         app_srv_send_error_with_id(srv, id_node, -32602, err[0] ? err : "unknown feature");
@@ -352,6 +361,10 @@ app_srv_handle_exec_policy_list(app_server_t* srv, const csilk_json_t* id_node)
 void
 app_srv_handle_exec_policy_add(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
 {
+    if (srv->sandbox == AI_SANDBOX_READ_ONLY) {
+        app_srv_send_error_with_id(srv, id_node, -32003, "modifying exec_policy is disallowed in read-only sandbox");
+        return;
+    }
     const char* prefix = params ? csilk_json_get_string(params, "prefix") : NULL;
     const char* act_s = params ? csilk_json_get_string(params, "action") : NULL;
     if (!prefix || !prefix[0] || !act_s || !act_s[0]) {
@@ -384,6 +397,10 @@ app_srv_handle_exec_policy_add(app_server_t* srv, const csilk_json_t* id_node, c
 void
 app_srv_handle_exec_policy_remove(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
 {
+    if (srv->sandbox == AI_SANDBOX_READ_ONLY) {
+        app_srv_send_error_with_id(srv, id_node, -32003, "modifying exec_policy is disallowed in read-only sandbox");
+        return;
+    }
     const char* prefix = params ? csilk_json_get_string(params, "prefix") : NULL;
     if (!prefix || !prefix[0]) {
         app_srv_send_error_with_id(srv, id_node, -32602, "prefix is required");

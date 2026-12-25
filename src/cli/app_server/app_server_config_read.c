@@ -308,8 +308,53 @@ static bool
 cfg_key_is_exec_sensitive(const char* key_path)
 {
     if (!key_path) return false;
-    return (strncmp(key_path, "hooks", 5) == 0 && (key_path[5] == '\0' || key_path[5] == '.')) ||
-           (strncmp(key_path, "mcp", 3) == 0 && (key_path[3] == '\0' || key_path[3] == '.' || key_path[3] == '_'));
+    const char* p = key_path;
+    while (*p) {
+        const char* dot = strchr(p, '.');
+        size_t      len = dot ? (size_t)(dot - p) : strlen(p);
+        if ((len == 5 && strncmp(p, "hooks", 5) == 0) ||
+            (len >= 3 && strncmp(p, "mcp", 3) == 0) ||
+            (len >= 3 && strncmp(p, "lsp", 3) == 0) ||
+            (len == 10 && strncmp(p, "exec_rules", 10) == 0) ||
+            (len >= 7 && strncmp(p, "sandbox", 7) == 0) ||
+            (len >= 8 && strncmp(p, "approval", 8) == 0) ||
+            (len >= 10 && strncmp(p, "web_search", 10) == 0)) {
+            return true;
+        }
+        if (!dot) break;
+        p = dot + 1;
+    }
+    return false;
+}
+
+static bool
+cfg_check_requirements_for_srv(app_server_t* srv, const char* kp, const csilk_json_t* val, char* err, size_t err_cap)
+{
+    pico_config_requirements_t* reqs = (pico_config_requirements_t*)calloc(1, sizeof(*reqs));
+    if (!reqs) return true;
+    if (pico_coding_requirements_load(reqs, srv->strict_config, err, err_cap) != 0) {
+        free(reqs); return false;
+    }
+    bool ok = true;
+    if (reqs->loaded && kp && val) {
+        const char* leaf = strrchr(kp, '.');
+        leaf = leaf ? leaf + 1 : kp;
+        if ((strcmp(leaf, "sandbox_mode") == 0 || strcmp(leaf, "sandbox") == 0) && csilk_json_is_string(val) &&
+            !pico_coding_requirements_allows_sandbox(reqs, ai_sandbox_mode_from_string(csilk_json_string_value(val)))) {
+            snprintf(err, err_cap, "sandbox_mode disallowed by requirements"); ok = false;
+        } else if ((strcmp(leaf, "approval_policy") == 0 || strcmp(leaf, "approval") == 0) && csilk_json_is_string(val) &&
+                   !pico_coding_requirements_allows_approval(reqs, ai_approval_policy_from_string(csilk_json_string_value(val)))) {
+            snprintf(err, err_cap, "approval_policy disallowed by requirements"); ok = false;
+        } else if (strcmp(leaf, "web_search") == 0 && csilk_json_is_bool(val) &&
+                   !pico_coding_requirements_allows_web_search(reqs, csilk_json_bool_value(val) ? "live" : "disabled")) {
+            snprintf(err, err_cap, "web_search disallowed by requirements"); ok = false;
+        } else if (strcmp(leaf, "sandbox_network_access") == 0 && csilk_json_is_bool(val) &&
+                   !pico_coding_requirements_allows_sandbox_network(reqs, csilk_json_bool_value(val))) {
+            snprintf(err, err_cap, "sandbox_network_access disallowed by requirements"); ok = false;
+        }
+    }
+    free(reqs);
+    return ok;
 }
 
 void
@@ -319,15 +364,21 @@ app_srv_handle_config_value_write(app_server_t* srv, const csilk_json_t* id_node
     const csilk_json_t* val = params ? csilk_json_get(params, "value") : NULL;
     const char*         file_path = params ? csilk_json_get_string(params, "filePath") : NULL;
     const char*         exp_ver = params ? csilk_json_get_string(params, "expectedVersion") : NULL;
+    const char*         ms = params ? csilk_json_get_string(params, "mergeStrategy") : NULL;
+    bool                upsert = (ms && strcmp(ms, "upsert") == 0);
     if (!key_path || !key_path[0] || !val) {
         app_srv_send_error_with_id(srv, id_node, -32602, "keyPath and value are required");
         return;
     }
     if (srv->sandbox == AI_SANDBOX_READ_ONLY && cfg_key_is_exec_sensitive(key_path)) {
-        app_srv_send_error_with_id(srv, id_node, -32003, "editing hooks/mcp is disallowed in read-only sandbox");
+        app_srv_send_error_with_id(srv, id_node, -32003, "editing sensitive config is disallowed in read-only sandbox");
         return;
     }
-    char verr[128] = {0};
+    char verr[256] = {0};
+    if (!cfg_check_requirements_for_srv(srv, key_path, val, verr, sizeof(verr))) {
+        app_srv_send_error_with_id(srv, id_node, -32003, verr[0] ? verr : "disallowed by requirements");
+        return;
+    }
     if (!validate_auto_continue_dotted_edit(key_path, val, verr, sizeof(verr))) {
         app_srv_send_error_with_id(srv, id_node, -32602, verr);
         return;
@@ -340,9 +391,7 @@ app_srv_handle_config_value_write(app_server_t* srv, const csilk_json_t* id_node
     csilk_json_t* raw = pico_cfg_read_json_file(target);
     csilk_json_t* doc = (raw && csilk_json_is_object(raw)) ? csilk_json_copy(raw) : csilk_json_object();
     csilk_json_free(raw);
-    if (!doc) {
-        doc = csilk_json_object();
-    }
+    if (!doc) doc = csilk_json_object();
     char cur_ver[32];
     pico_asrv_cfg_compute_version_str(doc, cur_ver, sizeof(cur_ver));
     if (exp_ver && exp_ver[0] && strcmp(exp_ver, cur_ver) != 0) {
@@ -350,7 +399,7 @@ app_srv_handle_config_value_write(app_server_t* srv, const csilk_json_t* id_node
         app_srv_send_error_with_id(srv, id_node, -32001, "config version conflict");
         return;
     }
-    if (!pico_asrv_cfg_apply_dotted_edit(doc, key_path, val) ||
+    if (!pico_asrv_cfg_apply_dotted_edit_ex(doc, key_path, val, upsert) ||
         pico_cfg_write_json_file_atomic(target, doc) != 0) {
         csilk_json_free(doc);
         app_srv_send_error_with_id(srv, id_node, -32005, "failed to write config value");
@@ -401,13 +450,16 @@ app_srv_handle_config_batch_write(app_server_t* srv, const csilk_json_t* id_node
         const csilk_json_t* ed = csilk_json_array_get(edits, i);
         const char*         kp = ed ? csilk_json_get_string(ed, "keyPath") : NULL;
         const csilk_json_t* val = ed ? csilk_json_get(ed, "value") : NULL;
-        char                verr[128] = {0};
+        const char*         ms = ed ? csilk_json_get_string(ed, "mergeStrategy") : NULL;
+        bool                upsert = (ms && strcmp(ms, "upsert") == 0);
+        char                verr[256] = {0};
         if (!kp || !kp[0] || !val ||
             (srv->sandbox == AI_SANDBOX_READ_ONLY && cfg_key_is_exec_sensitive(kp)) ||
+            !cfg_check_requirements_for_srv(srv, kp, val, verr, sizeof(verr)) ||
             !validate_auto_continue_dotted_edit(kp, val, verr, sizeof(verr)) ||
-            !pico_asrv_cfg_apply_dotted_edit(doc, kp, val)) {
+            !pico_asrv_cfg_apply_dotted_edit_ex(doc, kp, val, upsert)) {
             csilk_json_free(doc);
-            app_srv_send_error_with_id(srv, id_node, -32602, verr[0] ? verr : "invalid edit in batchWrite");
+            app_srv_send_error_with_id(srv, id_node, -32003, verr[0] ? verr : "invalid edit in batchWrite");
             return;
         }
     }

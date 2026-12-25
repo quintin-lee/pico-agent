@@ -76,6 +76,10 @@ app_srv_build_mcp_servers_array(const char* ws)
 void
 app_srv_handle_mcp_add(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
 {
+    if (srv->sandbox == AI_SANDBOX_READ_ONLY) {
+        app_srv_send_error_with_id(srv, id_node, -32003, "modifying MCP servers is disallowed in read-only sandbox");
+        return;
+    }
     const char* name = params ? csilk_json_get_string(params, "name") : NULL;
     const char* url = params ? csilk_json_get_string(params, "url") : NULL;
     const char* cmd = params ? csilk_json_get_string(params, "command") : NULL;
@@ -128,6 +132,10 @@ app_srv_handle_mcp_add(app_server_t* srv, const csilk_json_t* id_node, const csi
 void
 app_srv_handle_mcp_remove(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
 {
+    if (srv->sandbox == AI_SANDBOX_READ_ONLY) {
+        app_srv_send_error_with_id(srv, id_node, -32003, "modifying MCP servers is disallowed in read-only sandbox");
+        return;
+    }
     const char* name = params ? csilk_json_get_string(params, "name") : NULL;
     if (!name || !name[0]) {
         app_srv_send_error_with_id(srv, id_node, -32602, "params.name is required");
@@ -151,6 +159,10 @@ app_srv_handle_mcp_remove(app_server_t* srv, const csilk_json_t* id_node, const 
 void
 app_srv_handle_mcp_toggle(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
 {
+    if (srv->sandbox == AI_SANDBOX_READ_ONLY) {
+        app_srv_send_error_with_id(srv, id_node, -32003, "modifying MCP servers is disallowed in read-only sandbox");
+        return;
+    }
     const char* name = params ? csilk_json_get_string(params, "name") : NULL;
     if (!name || !name[0]) {
         app_srv_send_error_with_id(srv, id_node, -32602, "name is required");
