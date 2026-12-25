@@ -147,8 +147,14 @@ async function refreshTokens(): Promise<boolean> {
           device_session_id?: number;
         }>;
         if (json.code !== 0 || !json.data?.token) return false;
-        // Guard against logout while refresh was in flight.
-        if (!tokens) return false;
+        // Guard against logout or account switch while refresh was in flight.
+        if (
+          !tokens ||
+          tokens.refreshToken !== snapshot.refreshToken ||
+          tokens.deviceId !== snapshot.deviceId
+        ) {
+          return false;
+        }
         tokens = {
           ...tokens,
           token: json.data.token,
@@ -272,30 +278,35 @@ export async function* chatStream(
     data = '';
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let nl: number;
-    while ((nl = buffer.indexOf('\n')) !== -1) {
-      const line = buffer.slice(0, nl).replace(/\r$/, '');
-      buffer = buffer.slice(nl + 1);
-      if (line === '') {
-        yield* emit();
-      } else if (line.startsWith(':')) {
-        // SSE comment / heartbeat frame.
-        continue;
-      } else if (line.startsWith('event:')) {
-        event = line.slice(6).trim();
-      } else if (line.startsWith('data:')) {
-        data += (data ? '\n' : '') + line.slice(5).trimStart();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl: number;
+      while ((nl = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, nl).replace(/\r$/, '');
+        buffer = buffer.slice(nl + 1);
+        if (line === '') {
+          yield* emit();
+        } else if (line.startsWith(':')) {
+          // SSE comment / heartbeat frame.
+          continue;
+        } else if (line.startsWith('event:')) {
+          event = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          data += (data ? '\n' : '') + line.slice(5).trimStart();
+        }
       }
     }
+    if (buffer.trim().startsWith('data:')) {
+      data += (data ? '\n' : '') + buffer.trim().slice(5).trimStart();
+    }
+    yield* emit();
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
-  if (buffer.trim().startsWith('data:')) {
-    data += (data ? '\n' : '') + buffer.trim().slice(5).trimStart();
-  }
-  yield* emit();
 }
 
 export async function listRunners(): Promise<RunnerInfo[]> {

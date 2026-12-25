@@ -55,6 +55,12 @@ export function useChatStream({
 
   // Load history when session changes (and abort any in-flight stream).
   useEffect(() => {
+    // If this session was just created locally by send(), avoid aborting/wiping optimistic stream state.
+    if (sessionId && skipHydrateIdRef.current === sessionId) {
+      skipHydrateIdRef.current = null;
+      return;
+    }
+
     abortRef.current?.abort();
     abortRef.current = null;
     setStreaming(false);
@@ -67,12 +73,6 @@ export function useChatStream({
       setPage(1);
       setTotal(0);
       setLoadingHistory(false);
-      return;
-    }
-
-    // If this session was just created locally by send(), avoid wiping optimistic stream state.
-    if (skipHydrateIdRef.current === sessionId) {
-      skipHydrateIdRef.current = null;
       return;
     }
 
@@ -138,14 +138,16 @@ export function useChatStream({
 
   async function loadOlderMessages() {
     if (!sessionId || loadingMore || messages.length >= total) return;
+    const reqSessionId = sessionId;
     const el = messagesWrapRef.current;
     const prevHeight = el?.scrollHeight ?? 0;
     const nextPage = page + 1;
     setLoadingMore(true);
     try {
       const res = await api<Paginated<Message>>(
-        `/api/ai/sessions/${sessionId}/messages?page=${nextPage}&page_size=100`,
+        `/api/ai/sessions/${reqSessionId}/messages?page=${nextPage}&page_size=100`,
       );
+      if (activeSessionRef.current !== reqSessionId) return;
       const older = Array.isArray(res?.list) ? res.list.map(hydrateMessage) : [];
       setPage(nextPage);
       setTotal(typeof res?.total === 'number' ? res.total : total);
@@ -155,14 +157,18 @@ export function useChatStream({
         return filtered.length > 0 ? [...filtered, ...prev] : prev;
       });
       requestAnimationFrame(() => {
-        if (el) {
+        if (el && activeSessionRef.current === reqSessionId) {
           el.scrollTop = el.scrollHeight - prevHeight;
         }
       });
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to load history messages');
+      if (activeSessionRef.current === reqSessionId) {
+        onToast('error', err instanceof Error ? err.message : 'Failed to load history messages');
+      }
     } finally {
-      setLoadingMore(false);
+      if (activeSessionRef.current === reqSessionId) {
+        setLoadingMore(false);
+      }
     }
   }
 
@@ -305,24 +311,26 @@ export function useChatStream({
       }
       updateAssistant((m) => ({ ...m, _streaming: false }));
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        updateAssistant((m) => ({ ...m, _streaming: false }));
-      } else {
-        setError(err instanceof Error ? err.message : String(err));
-        setMessages((prev) =>
-          prev.filter(
-            (m) =>
-              m._clientKey !== assistantKey ||
-              Boolean(m.content) ||
-              Boolean(m.thinking_content),
-          ),
-        );
+      if (activeSessionRef.current === targetSessionId) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          updateAssistant((m) => ({ ...m, _streaming: false }));
+        } else {
+          setError(err instanceof Error ? err.message : String(err));
+          setMessages((prev) =>
+            prev.filter(
+              (m) =>
+                m._clientKey !== assistantKey ||
+                Boolean(m.content) ||
+                Boolean(m.thinking_content),
+            ),
+          );
+        }
       }
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
+        setStreaming(false);
       }
-      setStreaming(false);
     }
   }
 
