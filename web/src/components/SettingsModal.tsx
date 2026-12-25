@@ -24,6 +24,7 @@ interface Props {
   onClose: () => void;
   onLogoutCurrent: () => Promise<void>;
   onLogoutAll: () => Promise<void>;
+  onServerOriginChanged: () => Promise<void>;
   onAiSettingsSaved: () => Promise<void>;
   onToast: (type: 'info' | 'success' | 'error', text: string) => void;
 }
@@ -35,6 +36,7 @@ export function SettingsModal({
   onClose,
   onLogoutCurrent,
   onLogoutAll,
+  onServerOriginChanged,
   onAiSettingsSaved,
   onToast,
 }: Props) {
@@ -73,20 +75,22 @@ export function SettingsModal({
   async function handleSaveAndTestServer() {
     setTestingHealth(true);
     const prev = getApiBaseUrl();
-    const next = setApiBaseUrl(serverUrl);
-    setServerUrl(next);
-    const res = await checkServerHealth(next);
+    const candidate = serverUrl.trim();
+    const res = await checkServerHealth(candidate);
     setHealthText(
       res.ok
         ? { ok: true, text: `OK · ${res.latencyMs}ms` }
         : { ok: false, text: res.error || 'Connection failed' },
     );
+    const next = setApiBaseUrl(candidate);
+    setServerUrl(next);
+    setTestingHealth(false);
     if (prev !== next) {
-      onToast('info', 'Server URL updated; please log in again if the account differs');
+      await onServerOriginChanged();
+      onToast('info', 'Server URL changed; please log in again');
     } else if (res.ok) {
       onToast('success', 'Server connection OK');
     }
-    setTestingHealth(false);
   }
 
   return (

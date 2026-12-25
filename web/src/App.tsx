@@ -288,6 +288,11 @@ export default function App() {
           onClose={() => setSettingsOpen(false)}
           onLogoutCurrent={handleLogoutCurrent}
           onLogoutAll={handleLogoutAll}
+          onServerOriginChanged={async () => {
+            await setTokens(null);
+            clearWorkspaceState();
+            setLoginNotice('Server URL changed; please log in again');
+          }}
           onAiSettingsSaved={loadAiMetadata}
           onToast={pushToast}
         />
