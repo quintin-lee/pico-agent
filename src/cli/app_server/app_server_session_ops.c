@@ -33,6 +33,24 @@ app_srv_handle_session_checkpoints(app_server_t* srv, const csilk_json_t* id_nod
     app_srv_send_result_with_id(srv, id_node, res);
 }
 
+static void
+snapshot_rewound_session_locked(app_server_t* srv, pico_cli_session_meta_t* out_meta, csilk_json_t** out_hist)
+{
+    memset(out_meta, 0, sizeof(*out_meta));
+    snprintf(out_meta->id, sizeof(out_meta->id), "%s", srv->session_id);
+    snprintf(out_meta->title, sizeof(out_meta->title), "%s", srv->session_title);
+    snprintf(out_meta->workspace_root, sizeof(out_meta->workspace_root), "%s", srv->workspace_root);
+    snprintf(out_meta->provider, sizeof(out_meta->provider), "%s", srv->coding_cfg.provider);
+    snprintf(out_meta->model, sizeof(out_meta->model), "%s", srv->coding_cfg.model);
+    snprintf(out_meta->reasoning_effort, sizeof(out_meta->reasoning_effort), "%s", srv->coding_cfg.reasoning_effort);
+    out_meta->sandbox = srv->sandbox;
+    out_meta->approval = srv->approval;
+    out_meta->updated_at = (int64_t)time(NULL);
+    out_meta->compact_count = srv->compact_count;
+    out_meta->last_prompt_tokens = srv->last_prompt_tokens;
+    *out_hist = srv->history ? csilk_json_copy(srv->history) : csilk_json_array();
+}
+
 void
 app_srv_handle_session_rewind(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
 {
@@ -68,7 +86,17 @@ app_srv_handle_session_rewind(app_server_t* srv, const csilk_json_t* id_node, co
     }
     size_t mc = srv->history ? csilk_json_array_size(srv->history) : 0;
     size_t tc = srv->undo_stack.turn_count;
+    pico_cli_session_meta_t smeta;
+    csilk_json_t*           hist_snap = NULL;
+    if (restored > 0) {
+        snapshot_rewound_session_locked(srv, &smeta, &hist_snap);
+    }
     pthread_mutex_unlock(&srv->state_lock);
+
+    if (hist_snap) {
+        (void)pico_cli_session_save(&smeta, hist_snap);
+        csilk_json_free(hist_snap);
+    }
 
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_int(res, "restored", restored);
@@ -224,7 +252,17 @@ app_srv_handle_session_undo(app_server_t* srv, const csilk_json_t* id_node)
         srv->history = next;
     }
     size_t mc = srv->history ? csilk_json_array_size(srv->history) : 0;
+    pico_cli_session_meta_t smeta;
+    csilk_json_t*           hist_snap = NULL;
+    if (cnt > 0) {
+        snapshot_rewound_session_locked(srv, &smeta, &hist_snap);
+    }
     pthread_mutex_unlock(&srv->state_lock);
+
+    if (hist_snap) {
+        (void)pico_cli_session_save(&smeta, hist_snap);
+        csilk_json_free(hist_snap);
+    }
 
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_int(res, "restored", (int64_t)cnt);
