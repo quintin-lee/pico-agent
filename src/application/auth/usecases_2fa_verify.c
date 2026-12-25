@@ -364,6 +364,10 @@ auth_usecase_2fa_verify_login(csilk_db_pool_t*              pool,
     if (token) {
         free(token);
     }
+    if (cmd->device_id && cmd->device_id[0]) {
+        (void)auth_usecase_issue_refresh_token(
+            pool, user_id, cmd->device_id, cmd->device_name, user.token_version, resp);
+    }
 
     *out_data = resp;
     out_res->code = 0;

@@ -235,6 +235,10 @@ auth_usecase_register(csilk_db_pool_t*                      pool,
     if (token) {
         free(token);
     }
+    if (cmd->device_id && cmd->device_id[0]) {
+        (void)auth_usecase_issue_refresh_token(
+            db_pool, user_id, cmd->device_id, cmd->device_name, 0, resp);
+    }
 
     *out_data = resp;
     out_res->code = 0;

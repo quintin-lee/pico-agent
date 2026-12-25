@@ -135,6 +135,7 @@ api_ai_sessions_update_handler(csilk_ctx_t* c)
         .id = id,
         .title = csilk_json_get_string(body, "title"),
         .model = csilk_json_get_string(body, "model"),
+        .provider = csilk_json_get_string(body, "provider"),
     };
 
     ai_usecase_result_t res = {0};

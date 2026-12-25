@@ -153,7 +153,7 @@ export function Chat({
       try {
         await api(`/api/ai/sessions/${sessionId}`, {
           method: 'PUT',
-          body: JSON.stringify({ model }),
+          body: JSON.stringify({ model, provider }),
         });
         onSessionUpdated();
       } catch (err) {

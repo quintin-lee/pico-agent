@@ -19,6 +19,8 @@ api_auth_register(csilk_ctx_t* c)
         .username = csilk_json_get_string(body, "username"),
         .password_enc = csilk_json_get_string(body, "password_enc"),
         .plain_password = csilk_json_get_string(body, "password"),
+        .device_id = csilk_json_get_string(body, "device_id"),
+        .device_name = csilk_json_get_string(body, "device_name"),
     };
 
     csilk_json_t*         out_data = NULL;

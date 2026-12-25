@@ -109,7 +109,12 @@ export function Login({ onLogin, onExchangeTicket, notice }: Props) {
       if (tempToken) {
         result = await api<TokenResponse>('/api/auth/2fa/verify-login', {
           method: 'POST',
-          body: JSON.stringify({ temp_token: tempToken, code: code.trim() }),
+          body: JSON.stringify({
+            temp_token: tempToken,
+            code: code.trim(),
+            device_id: deviceId,
+            device_name: platformName(),
+          }),
         });
       } else if (mode === 'register') {
         result = await api<TokenResponse>('/api/auth/register', {
@@ -117,6 +122,8 @@ export function Login({ onLogin, onExchangeTicket, notice }: Props) {
           body: JSON.stringify({
             username: username.trim(),
             password,
+            device_id: deviceId,
+            device_name: platformName(),
           }),
         });
       } else {

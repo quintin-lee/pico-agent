@@ -14,4 +14,5 @@ typedef struct ai_update_session_cmd {
     int64_t     id;
     const char* title;
     const char* model;
+    const char* provider;
 } ai_update_session_cmd_t;

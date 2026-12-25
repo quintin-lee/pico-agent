@@ -264,7 +264,7 @@ ai_chat_handler(csilk_ctx_t* c)
             title[sizeof(title) - 1] = '\0';
             ai_service_priv_utf8_truncate(title, 20, 60);
             if (title[0] != '\0') {
-                mf_ai_session_update(pool, user_id, sid, title, NULL);
+                mf_ai_session_update(pool, user_id, sid, title, NULL, NULL);
             }
         }
         csilk_json_free(sess);

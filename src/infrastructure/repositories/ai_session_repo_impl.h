@@ -27,8 +27,12 @@ int64_t mf_ai_session_insert(csilk_db_pool_t* pool,
                              const char*      model,
                              const char*      provider);
 
-int mf_ai_session_update(
-    csilk_db_pool_t* pool, int64_t user_id, int64_t id, const char* title, const char* model);
+int mf_ai_session_update(csilk_db_pool_t* pool,
+                         int64_t          user_id,
+                         int64_t          id,
+                         const char*      title,
+                         const char*      model,
+                         const char*      provider);
 
 int mf_ai_session_delete(csilk_db_pool_t* pool, int64_t user_id, int64_t id);
 

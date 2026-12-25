@@ -140,10 +140,14 @@ mf_ai_session_insert(csilk_db_pool_t* pool,
 }
 
 int
-mf_ai_session_update(
-    csilk_db_pool_t* pool, int64_t user_id, int64_t id, const char* title, const char* model)
+mf_ai_session_update(csilk_db_pool_t* pool,
+                     int64_t          user_id,
+                     int64_t          id,
+                     const char*      title,
+                     const char*      model,
+                     const char*      provider)
 {
-    if ((!title || !title[0]) && (!model || !model[0])) {
+    if ((!title || !title[0]) && (!model || !model[0]) && (!provider || !provider[0])) {
         return 1;
     }
 
@@ -158,6 +162,9 @@ mf_ai_session_update(
     }
     if (model && model[0]) {
         mf_sql_set_str(&qb, &has_set, "model", model);
+    }
+    if (provider && provider[0]) {
+        mf_sql_set_str(&qb, &has_set, "provider", provider);
     }
     mf_sql_append(&qb, " WHERE id=? AND user_id=? RETURNING id");
     mf_sql_bind_i64(&qb, id);

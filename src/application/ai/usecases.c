@@ -216,7 +216,7 @@ ai_usecase_sessions_update(csilk_db_pool_t*                          pool,
     }
 
     int ok =
-        mf_ai_session_update(pool, cmd->user_id, cmd->id, cmd->title, cmd->model);
+        mf_ai_session_update(pool, cmd->user_id, cmd->id, cmd->title, cmd->model, cmd->provider);
     if (!ok) {
         out_res->code = 1003;
         snprintf(out_res->message, sizeof(out_res->message), "Session not found");

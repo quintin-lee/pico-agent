@@ -7,6 +7,8 @@ typedef struct register_user_cmd {
     const char* username;
     const char* password_enc;
     const char* plain_password;
+    const char* device_id;
+    const char* device_name;
 } register_user_cmd_t;
 
 typedef struct login_user_cmd {
@@ -39,6 +41,8 @@ typedef struct disable_2fa_cmd {
 typedef struct verify_2fa_login_cmd {
     const char* temp_token;
     const char* code;
+    const char* device_id;
+    const char* device_name;
 } verify_2fa_login_cmd_t;
 
 typedef struct oauth_callback_cmd {

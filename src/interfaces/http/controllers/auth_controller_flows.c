@@ -118,6 +118,8 @@ api_auth_2fa_verify_login(csilk_ctx_t* c)
     verify_2fa_login_cmd_t cmd = {
         .temp_token = csilk_json_get_string(body, "temp_token"),
         .code = csilk_json_get_string(body, "code"),
+        .device_id = csilk_json_get_string(body, "device_id"),
+        .device_name = csilk_json_get_string(body, "device_name"),
     };
 
     csilk_json_t*         out_data = NULL;
