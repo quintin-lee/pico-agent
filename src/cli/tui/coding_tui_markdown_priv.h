@@ -10,3 +10,18 @@ size_t coding_tui_markdown_priv_render_table(vlines_t*          vl,
                                              const char*        start,
                                              int                max_cols,
                                              const tui_theme_t* th);
+void   coding_tui_markdown_priv_format_inline(const char*        src,
+                                              sbuf_t*            out,
+                                              const tui_theme_t* th,
+                                              const char*        base_style);
+int    coding_tui_markdown_priv_parse_heading(const char* line,
+                                              size_t      len,
+                                              size_t*     out_title_off,
+                                              size_t*     out_title_len);
+void   coding_tui_markdown_priv_render_heading(vlines_t*          vl,
+                                               const char*        line,
+                                               int                level,
+                                               size_t             title_off,
+                                               size_t             title_len,
+                                               int                max_cols,
+                                               const tui_theme_t* th);

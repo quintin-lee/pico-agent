@@ -6,75 +6,6 @@
 #include <string.h>
 
 static void
-format_inline_md(const char* src, sbuf_t* out, const tui_theme_t* th)
-{
-    size_t len = strlen(src);
-    size_t i = 0;
-    while (i < len) {
-        if (src[i] == '`') {
-            const char* close = strchr(src + i + 1, '`');
-            if (close && close > src + i + 1) {
-                sb_append(out, th->code_key);
-                sb_append_n(out, src + i + 1, (size_t)(close - (src + i + 1)));
-                sb_append(out, ANSI_RESET);
-                i = (size_t)(close - src) + 1;
-                continue;
-            }
-        }
-        if (i + 1 < len && src[i] == '*' && src[i + 1] == '*') {
-            const char* close = strstr(src + i + 2, "**");
-            if (close && close > src + i + 2) {
-                sb_append(out, ANSI_BOLD);
-                sb_append_n(out, src + i + 2, (size_t)(close - (src + i + 2)));
-                sb_append(out, ANSI_RESET);
-                i = (size_t)(close - src) + 2;
-                continue;
-            }
-        }
-        if (i + 1 < len && src[i] == '~' && src[i + 1] == '~') {
-            const char* close = strstr(src + i + 2, "~~");
-            if (close && close > src + i + 2) {
-                sb_append(out, "\x1b[9m");
-                sb_append_n(out, src + i + 2, (size_t)(close - (src + i + 2)));
-                sb_append(out, ANSI_RESET);
-                i = (size_t)(close - src) + 2;
-                continue;
-            }
-        }
-        if (src[i] == '*' && i + 1 < len && !isspace((unsigned char)src[i + 1])) {
-            const char* close = strchr(src + i + 1, '*');
-            if (close && close > src + i + 1 && !isspace((unsigned char)close[-1])) {
-                sb_append(out, "\x1b[3m");
-                sb_append_n(out, src + i + 1, (size_t)(close - (src + i + 1)));
-                sb_append(out, ANSI_RESET);
-                i = (size_t)(close - src) + 1;
-                continue;
-            }
-        }
-        if (src[i] == '[') {
-            const char* rb = strchr(src + i + 1, ']');
-            if (rb && rb > src + i + 1 && rb[1] == '(') {
-                const char* rp = strchr(rb + 2, ')');
-                if (rp && rp > rb + 2) {
-                    sb_append(out, th->accent_bold);
-                    sb_append_n(out, src + i + 1, (size_t)(rb - (src + i + 1)));
-                    sb_append(out, ANSI_RESET);
-                    sb_append(out, th->muted);
-                    sb_append(out, " (");
-                    sb_append_n(out, rb + 2, (size_t)(rp - (rb + 2)));
-                    sb_append(out, ")" ANSI_RESET);
-                    i = (size_t)(rp - src) + 1;
-                    continue;
-                }
-            }
-        }
-        size_t next = utf8_next_char(src, len, i, NULL);
-        sb_append_n(out, src + i, next - i);
-        i = next;
-    }
-}
-
-static void
 render_mermaid_fence(vlines_t* vl, const char* src, size_t len, bool complete, int max_cols,
                      const tui_theme_t* th)
 {
@@ -164,6 +95,8 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool
                 }
             }
         }
+        bool had_content = has_content;
+        bool had_pending = pending_blank;
         if (pending_blank) {
             vl_push_owned(vl, strdup(""));
             pending_blank = false;
@@ -175,6 +108,12 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool
         }
         memcpy(line, p, len);
         line[len] = '\0';
+        size_t heading_off = 0;
+        size_t heading_len = 0;
+        int    heading_level = 0;
+        if (!in_code) {
+            heading_level = coding_tui_markdown_priv_parse_heading(line, len, &heading_off, &heading_len);
+        }
         if (strncmp(line, "```", 3) == 0) {
             if (!in_code) {
                 in_code = true;
@@ -205,8 +144,18 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool
         } else if (in_code) {
             sb_append_n(&mcode, line, len);
             sb_append(&mcode, "\n");
-        } else if (line[0] == '#') {
-            vl_push_wrapped(vl, "  ", th->accent_bold, line, max_cols);
+        } else if (heading_level > 0) {
+            if (had_content && !had_pending) {
+                vl_push_owned(vl, strdup(""));
+            }
+            coding_tui_markdown_priv_render_heading(vl,
+                                                    line,
+                                                    heading_level,
+                                                    heading_off,
+                                                    heading_len,
+                                                    max_cols,
+                                                    th);
+            pending_blank = true;
         } else if ((strcmp(line, "---") == 0 || strcmp(line, "***") == 0 ||
                     strcmp(line, "___") == 0)) {
             int    rw = max_cols > 8 ? max_cols - 4 : 4;
@@ -218,12 +167,12 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool
             sb_free(&rule);
         } else if (line[0] == '>' && (line[1] == ' ' || line[1] == '\0')) {
             sbuf_t styled = {0};
-            format_inline_md(line[1] ? line + 2 : "", &styled, th);
+            coding_tui_markdown_priv_format_inline(line[1] ? line + 2 : "", &styled, th, NULL);
             vl_push_wrapped_styled(vl, "  ▎ ", th->border_dim, styled.data ? styled.data : "", max_cols);
             sb_free(&styled);
         } else if ((line[0] == '-' || line[0] == '*') && line[1] == ' ') {
             sbuf_t styled = {0};
-            format_inline_md(line + 2, &styled, th);
+            coding_tui_markdown_priv_format_inline(line + 2, &styled, th, NULL);
             vl_push_wrapped_styled_cont(vl, "  • ", "    ", th->accent, styled.data ? styled.data : "", max_cols);
             sb_free(&styled);
         } else if (isdigit((unsigned char)line[0])) {
@@ -244,18 +193,18 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool
                 memset(cpfx, ' ', (size_t)plen);
                 cpfx[plen] = '\0';
                 sbuf_t styled = {0};
-                format_inline_md(line + di + 2, &styled, th);
+                coding_tui_markdown_priv_format_inline(line + di + 2, &styled, th, NULL);
                 vl_push_wrapped_styled_cont(vl, pfx, cpfx, th->accent, styled.data ? styled.data : "", max_cols);
                 sb_free(&styled);
             } else {
                 sbuf_t styled = {0};
-                format_inline_md(line, &styled, th);
+                coding_tui_markdown_priv_format_inline(line, &styled, th, NULL);
                 vl_push_wrapped_styled(vl, "  ", "", styled.data ? styled.data : "", max_cols);
                 sb_free(&styled);
             }
         } else {
             sbuf_t styled = {0};
-            format_inline_md(line, &styled, th);
+            coding_tui_markdown_priv_format_inline(line, &styled, th, NULL);
             vl_push_wrapped_styled(vl, "  ", "", styled.data ? styled.data : "", max_cols);
             sb_free(&styled);
         }
