@@ -5,8 +5,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define READ_FILE_DEFAULT_MAX_LINES  400
-#define READ_FILE_MAX_BYTES          32768
+#define READ_FILE_DEFAULT_MAX_LINES  600
+#define READ_FILE_MAX_BYTES          65536
 #define READ_FILE_MAX_LINE_BYTES     2048
 #define LIST_DIR_DEFAULT_MAX_ENTRIES 150
 

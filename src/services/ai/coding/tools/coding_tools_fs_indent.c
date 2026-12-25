@@ -146,6 +146,7 @@ coding_tools_fs_priv_exec_read_file_indentation(const char*         workspace_ro
         csilk_json_add_number(res, "total_lines", 0);
         csilk_json_add_bool(res, "truncated", false);
         csilk_json_add_string(res, "content", "");
+        csilk_json_add_number(res, "next_start_line", 1);
         return ai_tool_json_serialize_free(res);
     }
 
@@ -324,6 +325,10 @@ coding_tools_fs_priv_exec_read_file_indentation(const char*         workspace_ro
     csilk_json_add_number(res, "end_line", (double)last_out);
     csilk_json_add_number(res, "total_lines", (double)total);
     csilk_json_add_bool(res, "truncated", truncated);
+    /* Resume hint: first line after the emitted window. */
+    if (truncated && win_end + 1 < total) {
+        csilk_json_add_number(res, "next_start_line", (double)(win_end + 2));
+    }
     csilk_json_add_string(res, "content", out.data ? out.data : "");
     free(out.data);
     return ai_tool_json_serialize_free(res);

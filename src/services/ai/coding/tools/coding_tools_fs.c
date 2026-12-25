@@ -104,6 +104,7 @@ exec_read_file_ranges(const char*         workspace_root,
     int    emitted_lines = 0;
     int    ranges_returned = 0;
     bool   truncated = false;
+    int64_t last_ln = 0;
     for (size_t r = 0; r < valid_n; r++) {
         if (ranges[r].start > (int64_t)total) {
             continue;
@@ -147,6 +148,7 @@ exec_read_file_ranges(const char*         workspace_root,
                 }
             }
             emitted_lines++;
+            last_ln = ln;
         }
     }
 
@@ -162,6 +164,11 @@ exec_read_file_ranges(const char*         workspace_root,
     csilk_json_add_number(res, "ranges_returned", (double)ranges_returned);
     csilk_json_add_number(res, "total_lines", (double)total);
     csilk_json_add_bool(res, "truncated", truncated);
+    /* Resume hint: first line not yet emitted, so the model can continue
+     * reading without guessing where the output stopped. */
+    if (truncated && last_ln > 0 && last_ln < (int64_t)total) {
+        csilk_json_add_number(res, "next_start_line", (double)(last_ln + 1));
+    }
     csilk_json_add_string(res, "content", out.data ? out.data : "");
     free(out.data);
     return ai_tool_json_serialize_free(res);
@@ -299,6 +306,9 @@ coding_tool_exec_read_file(const ai_tool_t* tool, const ai_tool_context_t* ctx, 
     csilk_json_add_number(res, "end_line", (double)last_out);
     csilk_json_add_number(res, "total_lines", (double)line_no);
     csilk_json_add_bool(res, "truncated", truncated);
+    if (truncated && last_out < line_no) {
+        csilk_json_add_number(res, "next_start_line", (double)(last_out + 1));
+    }
     csilk_json_add_string(res, "content", out.data ? out.data : "");
     free(out.data);
     return ai_tool_json_serialize_free(res);

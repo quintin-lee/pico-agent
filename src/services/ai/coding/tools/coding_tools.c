@@ -78,8 +78,8 @@ ai_tool_coding_register_all(void)
         csilk_json_t* s = ai_schema_create_object();
         ai_schema_add_prop(s, "path", "string", "File path");
         ai_schema_add_prop(s, "start_line", "integer", "1-based start (def 1)");
-        ai_schema_add_prop(s, "end_line", "integer", "1-based end (def +400, max 2000)");
-        ai_schema_add_prop(s, "limit", "integer", "Max lines (def 400, max 2000)");
+        ai_schema_add_prop(s, "end_line", "integer", "1-based end (def +600, max 2000)");
+        ai_schema_add_prop(s, "limit", "integer", "Max lines (def 600, max 2000)");
         static const char* const k_read_modes[] = {"slice", "indentation"};
         ai_schema_add_prop_enum(s, "mode", "Read mode", k_read_modes, 2);
         {
@@ -106,7 +106,9 @@ ai_tool_coding_register_all(void)
         ai_schema_add_required(s, "path");
         ai_tool_t t = {
             .name = "read_file",
-            .description = "Read numbered lines or multi-range slices via `ranges`.",
+            .description =
+                "Read numbered lines or multi-range slices via `ranges`. "
+                "When `truncated` is true, call again with `start_line` = `next_start_line` to continue.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,

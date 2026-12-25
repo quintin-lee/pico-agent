@@ -676,6 +676,57 @@ test_p1a_file_outline_and_ranges(const char* ws)
     csilk_json_free(j_rg);
     free(r_rg);
 
+    /* read_file line-limit truncation exposes next_start_line for auto-continue */
+    char    pl[512];
+    snprintf(pl, sizeof(pl), "%s/lines.txt", ws);
+    FILE* fl = fopen(pl, "wb");
+    assert(fl != NULL);
+    for (int i = 1; i <= 700; i++) {
+        fprintf(fl, "line %d payload\n", i);
+    }
+    fclose(fl);
+
+    char* r_ln = call_tool(&ctx, "read_file", "{\"path\":\"lines.txt\"}");
+    csilk_json_t* j_ln = csilk_json_parse(r_ln);
+    assert(j_ln != NULL);
+    assert(csilk_json_as_bool(csilk_json_get(j_ln, "truncated"), false) == true);
+    assert((int)db_get_int(j_ln, "total_lines") == 700);
+    assert((int)db_get_int(j_ln, "next_start_line") == 601);
+
+    /* Continuing from the hint yields the remaining lines, untruncated. */
+    char* r_ln2 = call_tool(&ctx, "read_file", "{\"path\":\"lines.txt\",\"start_line\":601}");
+    csilk_json_t* j_ln2 = csilk_json_parse(r_ln2);
+    assert(j_ln2 != NULL);
+    assert(csilk_json_as_bool(csilk_json_get(j_ln2, "truncated"), false) == false);
+    assert((int)db_get_int(j_ln2, "start_line") == 601);
+    assert((int)db_get_int(j_ln2, "end_line") == 700);
+    assert(csilk_json_get(j_ln2, "next_start_line") == NULL);
+
+    /* ranges byte-limit truncation also reports the resume point after the
+     * last requested range end (6000 lines x 17 bytes > 64KB budget) */
+    char    pl2[512];
+    snprintf(pl2, sizeof(pl2), "%s/lines_big.txt", ws);
+    FILE* fb = fopen(pl2, "wb");
+    assert(fb != NULL);
+    for (int i = 1; i <= 6000; i++) {
+        fprintf(fb, "line %04d payload\n", i);
+    }
+    fclose(fb);
+
+    char* r_rg2 = call_tool(&ctx, "read_file", "{\"path\":\"lines_big.txt\",\"ranges\":[[1,6000]]}");
+    csilk_json_t* j_rg2 = csilk_json_parse(r_rg2);
+    assert(j_rg2 != NULL);
+    assert(csilk_json_as_bool(csilk_json_get(j_rg2, "truncated"), false) == true);
+    /* Hint is the first line not emitted (after the 2000-line cap). */
+    assert((int)db_get_int(j_rg2, "next_start_line") == 2001);
+    csilk_json_free(j_rg2);
+    free(r_rg2);
+
+    csilk_json_free(j_ln2);
+    free(r_ln2);
+    csilk_json_free(j_ln);
+    free(r_ln);
+
     printf("[PASS] test_p1a_file_outline_and_ranges\n");
 }
 
