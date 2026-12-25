@@ -1,222 +1,65 @@
-#include "cli/tui/coding_tui_priv.h"
-#include "cli/config/coding_config.h"
-#include "application/ai/config_provider.h"
-#include "services/ai/coding/context/coding_bg_proc.h"
-#include <ctype.h>
+#include "cli/tui/coding_tui_render_priv.h"
+
 #include <errno.h>
-#include <fcntl.h>
 #include <limits.h>
-#include <locale.h>
-#include <poll.h>
 #include <pthread.h>
-#include <signal.h>
-#include <stdarg.h>
-#include <stdatomic.h>
-#include <stdbool.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#include <termios.h>
-#include <time.h>
 #include <unistd.h>
-
-typedef struct {
-    size_t start;
-    size_t end;
-} comp_line_t;
-
-static int
-build_composer_lines(const char*  buf,
-                     size_t       blen,
-                     size_t       cur,
-                     int          avail,
-                     comp_line_t* lines,
-                     int          max_lines,
-                     int*         out_cur_line,
-                     int*         out_cur_col)
-{
-    int count = 0;
-    int cur_line = 0;
-    int cur_col = 0;
-    if (avail < 4) {
-        avail = 4;
-    }
-    if (!buf || blen == 0) {
-        lines[0] = (comp_line_t){0, 0};
-        if (out_cur_line) {
-            *out_cur_line = 0;
-        }
-        if (out_cur_col) {
-            *out_cur_col = 0;
-        }
-        return 1;
-    }
-
-    size_t pos = 0;
-    while (pos <= blen && count < max_lines) {
-        size_t lstart = pos;
-        int    col = 0;
-        while (pos < blen) {
-            if (buf[pos] == '\n') {
-                break;
-            }
-            int    cw = 0;
-            size_t next = utf8_next_char(buf, blen, pos, &cw);
-            if (next <= pos) {
-                break;
-            }
-            if (col > 0 && col + cw > avail) {
-                break;
-            }
-            if (pos == cur) {
-                cur_line = count;
-                cur_col = col;
-            }
-            col += cw;
-            pos = next;
-        }
-        if (pos == cur) {
-            cur_line = count;
-            cur_col = col;
-        }
-        lines[count++] = (comp_line_t){lstart, pos};
-        if (pos >= blen) {
-            break;
-        }
-        if (buf[pos] == '\n') {
-            pos++;
-            if (pos == blen && count < max_lines) {
-                lines[count] = (comp_line_t){blen, blen};
-                if (cur == blen) {
-                    cur_line = count;
-                    cur_col = 0;
-                }
-                count++;
-                break;
-            }
-        }
-    }
-    if (count == 0) {
-        lines[0] = (comp_line_t){0, 0};
-        count = 1;
-    }
-    if (cur_line >= count) {
-        cur_line = count - 1;
-    }
-    if (cur_col > avail) {
-        cur_col = avail;
-    }
-    if (out_cur_line) {
-        *out_cur_line = cur_line;
-    }
-    if (out_cur_col) {
-        *out_cur_col = cur_col;
-    }
-    return count;
-}
 
 void
 tui_render_frame(tui_app_t* app)
 {
-    static const char* const k_spin[] = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"};
-
     /* Snapshot subagents before locking state_lock to preserve lock ordering */
     coding_subagent_info_t sa_infos[CODING_SUBAGENT_MAX_SLOTS];
     size_t                 sa_count = coding_subagent_list(sa_infos, CODING_SUBAGENT_MAX_SLOTS);
 
     pthread_mutex_lock(&app->state_lock);
-    int                   rows = app->rows > 0 ? (app->rows < 4 ? 4 : app->rows) : 24;
-    int                   cols = app->cols > 0 ? (app->cols < 16 ? 16 : app->cols) : 80;
-    bool                  running = app->turn_running;
-    bool                  shell_run = app->shell_mode;
-    bool                  web_run = app->web_mode;
-    bool                  ws_on = app->enable_web_search;
-    bool                  ap_pending = app->approval_pending;
-    bool                  ap_fb_mode = app->approval_feedback_mode;
-    bool                  ui_pending = app->user_input_pending && !ap_pending;
-    bool                  ui_custom = app->ui_custom_mode;
-    time_t                turn_start = app->turn_start_sec;
-    int                   spin = app->spinner_idx;
-    bool                  show_think = app->show_thinking;
-    bool                  expand = app->expand_outputs;
-    bool                  show_git = app->status_show_git;
-    bool                  show_tokens = app->status_show_tokens;
-    bool                  show_effort = app->status_show_effort;
-    const tui_theme_t*    th = tui_theme_for_app(app);
+    int                rows = app->rows > 0 ? (app->rows < 4 ? 4 : app->rows) : 24;
+    int                cols = app->cols > 0 ? (app->cols < 16 ? 16 : app->cols) : 80;
+    bool               running = app->turn_running;
+    bool               shell_run = app->shell_mode;
+    bool               web_run = app->web_mode;
+    bool               ws_on = app->enable_web_search;
+    bool               ap_pending = app->approval_pending;
+    bool               ap_fb_mode = app->approval_feedback_mode;
+    bool               ui_pending = app->user_input_pending && !ap_pending;
+    bool               ui_custom = app->ui_custom_mode;
+    time_t             turn_start = app->turn_start_sec;
+    int                spin = app->spinner_idx;
+    bool               show_think = app->show_thinking;
+    bool               expand = app->expand_outputs;
+    bool               show_git = app->status_show_git;
+    bool               show_tokens = app->status_show_tokens;
+    bool               show_effort = app->status_show_effort;
+    const tui_theme_t* th = tui_theme_for_app(app);
 
     const char* mode_name = (app->sandbox == AI_SANDBOX_READ_ONLY)
                                 ? "PLAN"
                                 : (app->approval == AI_APPROVAL_NEVER ? "AUTO" : "EDIT");
-    const char* ws_base = strrchr(app->workspace_root, '/');
-    const char* ws_disp = (ws_base && ws_base[1]) ? (ws_base + 1) : app->workspace_root;
-    char        dirty_buf[24] = {0};
-    if (show_git && app->git_dirty_count > 0) {
-        snprintf(dirty_buf, sizeof(dirty_buf), "*%d", app->git_dirty_count);
-    }
-    char effort_hdr[48] = {0};
-    if (show_effort) {
-        bool has_eff = app->reasoning_effort[0] && strcmp(app->reasoning_effort, "auto") != 0;
-        bool has_tier = app->service_tier[0] && strcmp(app->service_tier, "auto") != 0 &&
-                        strcmp(app->service_tier, "default") != 0;
-        if (has_eff && has_tier) {
-            snprintf(effort_hdr, sizeof(effort_hdr), "(%.10s·%.10s)", app->reasoning_effort, app->service_tier);
-        } else if (has_eff) {
-            snprintf(effort_hdr, sizeof(effort_hdr), "(%.10s)", app->reasoning_effort);
-        } else if (has_tier) {
-            snprintf(effort_hdr, sizeof(effort_hdr), "(%.10s)", app->service_tier);
-        }
-    }
-    char web_badge[24] = {0};
-    if (ws_on) {
-        const char* wmode = ai_web_search_get_mode();
-        snprintf(web_badge,
-                 sizeof(web_badge),
-                 "%s",
-                 (wmode && strcmp(wmode, "cached") == 0) ? "[web:cached]" : "[web]");
-    }
     char header_left[512];
-    snprintf(header_left,
-             sizeof(header_left),
-             " pico-agent TUI %.24s%s%.14s%s [%s][%s]%s%s%.20s%s",
-             ws_disp,
-             (show_git && app->git_branch[0]) ? " git:" : "",
-             (show_git && app->git_branch[0]) ? app->git_branch : "",
-             dirty_buf,
-             ai_sandbox_mode_to_string(app->sandbox),
-             ai_approval_policy_to_string(app->approval),
-             web_badge,
-             app->model[0] ? " " : "",
-             app->model[0] ? app->model : "",
-             effort_hdr);
-
     char status_right[96];
-    if (ap_pending) {
-        snprintf(status_right, sizeof(status_right), " ⚠ APPROVAL ");
-    } else if (ui_pending) {
-        snprintf(status_right, sizeof(status_right), " ? INPUT ");
-    } else if (running) {
-        long elapsed = (long)(time(NULL) - turn_start);
-        if (elapsed < 0) {
-            elapsed = 0;
-        }
-        snprintf(status_right,
-                 sizeof(status_right),
-                 " %s %s %lds ",
-                 k_spin[spin % 10],
-                 shell_run ? "sh" : (web_run ? "web" : "run"),
-                 elapsed);
-    } else {
-        snprintf(status_right, sizeof(status_right), " ● %s ", mode_name);
-    }
+    coding_tui_render_priv_build_header_strings(app,
+                                                show_git,
+                                                show_effort,
+                                                ws_on,
+                                                ap_pending,
+                                                ui_pending,
+                                                running,
+                                                shell_run,
+                                                web_run,
+                                                turn_start,
+                                                spin,
+                                                mode_name,
+                                                header_left,
+                                                sizeof(header_left),
+                                                status_right,
+                                                sizeof(status_right));
 
     int          hint_indices[TUI_MAX_POPUP_ITEMS];
     int          hint_count = 0;
     popup_kind_t pkind = tui_update_popup(app, hint_indices, &hint_count);
 
-    /* Build approval overlay lines (strictly bounded to cols) */
     /* Build approval/modal/input overlay lines (strictly bounded to cols) */
     vlines_t ap_lines = {0};
     int      ap_fb_cursor_col = 1;
@@ -258,10 +101,10 @@ tui_render_frame(tui_app_t* app)
     if (comp_avail < 4) {
         comp_avail = 4;
     }
-    comp_line_t clines[128];
-    int         cur_cline = 0;
-    int         cur_ccol = 0;
-    int         total_clines = build_composer_lines(
+    coding_tui_render_comp_line_t clines[128];
+    int                           cur_cline = 0;
+    int                           cur_ccol = 0;
+    int                           total_clines = coding_tui_render_priv_build_composer_lines(
         comp_text,
         comp_len,
         comp_cur,
@@ -377,11 +220,9 @@ tui_render_frame(tui_app_t* app)
         view_rows = 0;
     }
 
-
     /* Build transcript virtual lines */
     vlines_t vl = {0};
     tui_render_build_transcript_lines_locked(app, &vl, cols, show_think, expand);
-
 
     int total_lines = (int)vl.count;
     int max_scroll = total_lines > view_rows ? (total_lines - view_rows) : 0;
@@ -431,46 +272,17 @@ tui_render_frame(tui_app_t* app)
     sb_append(&frame, ANSI_SYNC_BEGIN ANSI_HIDE_CURSOR ANSI_HOME);
     int cur_row = 1;
 
-    /* Row 1: Header bar (clear-first row positioning prevents xenl last-column erasure) */
-    if (header_rows >= 1 && cur_row <= rows) {
-        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
-        sb_append(&frame, th->bg_header);
-        sb_append(&frame, th->header_fg);
-        int right_w = utf8_display_width(status_right, strlen(status_right));
-        if (right_w > cols) {
-            right_w = cols;
-        }
-        int max_left = cols - right_w;
-        int printed_w = (max_left > 0) ? sb_append_clipped(&frame, header_left, max_left) : 0;
-        for (int pad = printed_w; pad < cols - right_w; pad++) {
-            sb_append_n(&frame, " ", 1);
-        }
-        if (ap_pending) {
-            sb_append(&frame, th->warning);
-        } else if (running) {
-            sb_append(&frame, th->accent);
-        } else if (app->sandbox == AI_SANDBOX_READ_ONLY) {
-            sb_append(&frame, th->info);
-        } else if (app->approval == AI_APPROVAL_NEVER) {
-            sb_append(&frame, th->secondary);
-        } else {
-            sb_append(&frame, th->success);
-        }
-        if (right_w > 0) {
-            sb_append_clipped(&frame, status_right, right_w);
-        }
-        sb_append(&frame, ANSI_RESET);
-    }
-
-    /* Row 2: Separator */
-    if (header_rows >= 2 && cur_row <= rows) {
-        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
-        sb_append(&frame, th->divider);
-        for (int i = 0; i < cols; i++) {
-            sb_append(&frame, "─");
-        }
-        sb_append(&frame, ANSI_RESET);
-    }
+    coding_tui_render_priv_append_header_and_sep(&frame,
+                                                 app,
+                                                 th,
+                                                 header_rows,
+                                                 rows,
+                                                 cols,
+                                                 &cur_row,
+                                                 header_left,
+                                                 status_right,
+                                                 ap_pending,
+                                                 running);
 
     /* Transcript viewport rows */
     if (app->scroll_offset == 0) {
@@ -540,36 +352,8 @@ tui_render_frame(tui_app_t* app)
     }
 
     /* Autocomplete popup rows */
-    for (int i = 0; i < hint_vis && cur_row <= rows; i++) {
-        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
-        bool selected = (i == app->popup_sel);
-        if (pkind == POPUP_SLASH) {
-            const slash_cmd_t* sc = &k_slash_cmds[hint_indices[i]];
-            char               row_plain[256];
-            snprintf(row_plain, sizeof(row_plain), "  %-12s %s", sc->cmd, sc->desc);
-            sb_append(&frame, selected ? th->bg_selected : th->bg_hint);
-            sb_append_clipped(&frame, row_plain, cols);
-            sb_append(&frame, ANSI_RESET);
-        } else if (pkind == POPUP_AT_FILE && i < app->at_cache_count) {
-            char row_plain[512];
-            snprintf(row_plain, sizeof(row_plain), "  @%s", app->at_cache_items[i]);
-            sb_append(&frame, selected ? th->bg_selected : th->bg_hint);
-            sb_append_clipped(&frame, row_plain, cols);
-            sb_append(&frame, ANSI_RESET);
-        } else if (pkind == POPUP_SKILL && i < app->skill_cache_count) {
-            char row_plain[320];
-            snprintf(row_plain, sizeof(row_plain), "  $%-16s %s", app->skill_cache_names[i], app->skill_cache_descs[i]);
-            sb_append(&frame, selected ? th->bg_selected : th->bg_hint);
-            sb_append_clipped(&frame, row_plain, cols);
-            sb_append(&frame, ANSI_RESET);
-        } else if (pkind == POPUP_PROMPT && i < app->skill_cache_count) {
-            char row_plain[320];
-            snprintf(row_plain, sizeof(row_plain), "  /prompts:%-14s %s", app->skill_cache_names[i], app->skill_cache_descs[i]);
-            sb_append(&frame, selected ? th->bg_selected : th->bg_hint);
-            sb_append_clipped(&frame, row_plain, cols);
-            sb_append(&frame, ANSI_RESET);
-        }
-    }
+    coding_tui_render_priv_append_popup_rows(
+        &frame, app, th, pkind, hint_indices, hint_vis, rows, cols, &cur_row);
 
     /* Pinned Plan + Subagent dock rows directly above working status bar */
     for (int i = 0; i < dock_vis && cur_row <= rows; i++) {
@@ -577,187 +361,35 @@ tui_render_frame(tui_app_t* app)
         sb_append(&frame, dock_lines.items[i].text ? dock_lines.items[i].text : "");
     }
 
-    /* Live working status row above composer */
-    if (status_vis && cur_row <= rows) {
-        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
-        long elapsed = (long)(time(NULL) - turn_start);
-        if (elapsed < 0) {
-            elapsed = 0;
-        }
-        char sline[320];
-        if (!dock_shows_plan && app->active_plan_summary[0]) {
-            snprintf(sline,
-                     sizeof(sline),
-                     "  %s %s · %.96s (%lds · esc to interrupt)",
-                     k_spin[spin % 10],
-                     app->active_status_text[0] ? app->active_status_text : "Working",
-                     app->active_plan_summary,
-                     elapsed);
-        } else {
-            snprintf(sline,
-                     sizeof(sline),
-                     "  %s %s (%lds · esc to interrupt)",
-                     k_spin[spin % 10],
-                     app->active_status_text[0] ? app->active_status_text : "Working",
-                     elapsed);
-        }
-        sb_append(&frame, th->accent);
-        sb_append_clipped(&frame, sline, cols);
-        sb_append(&frame, ANSI_RESET);
-    }
+    coding_tui_render_priv_append_status_and_queued(
+        &frame, app, th, status_vis, queued_vis, dock_shows_plan, turn_start, spin, rows, cols, &cur_row);
 
-    /* Queued follow-up / steer prompt banner */
-    if (queued_vis && cur_row <= rows) {
-        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
-        sbuf_t qsan = {0};
-        char   qline[320];
-        if (app->steer_prompt.len > 0) {
-            tui_sanitize_plain(app->steer_prompt.data ? app->steer_prompt.data : "",
-                               app->steer_prompt.len,
-                               &qsan,
-                               false);
-            snprintf(qline,
-                     sizeof(qline),
-                     "  ⚡ Steer queued: %.180s (applies at next tool boundary)",
-                     qsan.data ? qsan.data : "");
-        } else {
-            tui_sanitize_plain(app->queued_prompt.data ? app->queued_prompt.data : "",
-                               app->queued_prompt.len,
-                               &qsan,
-                               false);
-            snprintf(qline,
-                     sizeof(qline),
-                     "  ↳ Queued: %.180s (Alt+↑ edit · Esc clear)",
-                     qsan.data ? qsan.data : "");
-        }
-        sb_free(&qsan);
-        sb_append(&frame, th->warning);
-        sb_append_clipped(&frame, qline, cols);
-        sb_append(&frame, ANSI_RESET);
-    }
-
-    /* Composer separator */
-    if (comp_sep_rows && cur_row <= rows) {
-        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
-        sb_append(&frame, th->divider);
-        for (int i = 0; i < cols; i++) {
-            sb_append(&frame, "─");
-        }
-        sb_append(&frame, ANSI_RESET);
-    }
-
-    /* Composer prompt lines (tabs expanded identically to build_composer_lines) */
-    int         first_comp_row = cur_row;
-    const char* inp_buf = comp_text;
-    for (int r = 0; r < vis_clines && cur_row <= rows; r++) {
-        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
-        int         li = comp_scroll + r;
-        const char* pcolor = (ap_pending || ui_pending)
-                                 ? th->warning
-                                 : (app->sandbox == AI_SANDBOX_READ_ONLY
-                                        ? th->info
-                                        : (app->approval == AI_APPROVAL_NEVER ? th->secondary : th->accent));
-        if (r == 0) {
-            sb_printf(&frame, ANSI_BOLD "%s", pcolor);
-            sb_append_clipped(&frame, prompt_pfx, pfx_w);
-            sb_append(&frame, ANSI_RESET);
-        } else {
-            for (int sp = 0; sp < pfx_w; sp++) {
-                sb_append_n(&frame, " ", 1);
-            }
-        }
-        if (li >= 0 && li < total_clines) {
-            if (r == 0 && total_clines == 1 && comp_len == 0 && !ap_pending && !ui_pending && !running) {
-                sb_append(&frame, th->muted);
-                sb_append_clipped(&frame, "Ask anything · @file · $skill · !cmd · /help", comp_avail);
-                sb_append(&frame, ANSI_RESET);
-            } else {
-                sbuf_t seg = {0};
-                tui_sanitize_plain(inp_buf + clines[li].start,
-                                   clines[li].end - clines[li].start,
-                                   &seg,
-                                   false);
-                if (seg.data) {
-                    sb_append_clipped(&frame, seg.data, comp_avail);
-                }
-                sb_free(&seg);
-            }
-        }
-    }
+    int first_comp_row = cur_row;
+    coding_tui_render_priv_append_composer(&frame,
+                                           app,
+                                           th,
+                                           comp_sep_rows,
+                                           vis_clines,
+                                           comp_scroll,
+                                           total_clines,
+                                           clines,
+                                           prompt_pfx,
+                                           pfx_w,
+                                           comp_text,
+                                           comp_len,
+                                           comp_avail,
+                                           ap_pending,
+                                           ui_pending,
+                                           running,
+                                           rows,
+                                           cols,
+                                           &cur_row,
+                                           &first_comp_row);
 
     /* Footer (strictly clipped to cols - 1 so bottom-right cell never auto-scrolls) */
-    if (footer_rows && cur_row <= rows) {
-        sb_printf(&frame, "\x1b[%d;1H\x1b[2K", cur_row++);
-        size_t est_tok = coding_compact_estimate_history_tokens(app->history);
-        size_t ctx_tok = coding_compact_effective_context_tokens(est_tok, app->last_prompt_tokens);
-        long   ctx_win = (long)coding_compact_resolve_context_window_for_model(
-            app->context_window, app->model);
-        int    ctx_pct = (int)((ctx_tok * 100) / (size_t)ctx_win);
-        if (ctx_pct > 100) {
-            ctx_pct = 100;
-        }
-        char img_badge[32] = {0};
-        if (app->pending_image_count > 0) {
-            snprintf(img_badge, sizeof(img_badge), " [img:%u]", (unsigned)app->pending_image_count);
-        }
-        char footer[280];
-        bool show_toast = false;
-        if (app->toast_msg[0]) {
-            if (tui_monotonic_ms() < app->toast_until_ms) {
-                show_toast = !app->ctrl_c_warned && !ap_pending && !ui_pending;
-            } else {
-                app->toast_msg[0] = '\0';
-            }
-        }
-        if (app->ctrl_c_warned) {
-            snprintf(footer, sizeof(footer), " Press Ctrl+C again or Ctrl+D to exit");
-        } else if (ap_pending) {
-            snprintf(footer, sizeof(footer), " a/1: once  s/2: session  d/3: deny  f/4: feedback  p/5: always");
-        } else if (ui_pending) {
-            snprintf(footer, sizeof(footer), " ↑/↓ select  1-6 pick  Enter confirm  Esc cancel");
-        } else if (show_toast) {
-            snprintf(footer, sizeof(footer), "%s", app->toast_msg);
-        } else if (!running && app->last_turn_failed) {
-            snprintf(footer,
-                     sizeof(footer),
-                     " Model call failed — /retry or Alt+R to retry  |  Shift+Tab mode  Ctrl+O %s  ctx %d%%%s",
-                     expand ? "collapse" : "expand",
-                     ctx_pct,
-                     img_badge);
-        } else if (show_tokens && (app->session_total_tokens > 0 || app->session_tool_calls > 0)) {
-            char cache_badge[32] = "";
-            if (app->session_cached_tokens > 0 && app->session_prompt_tokens > 0) {
-                int cpct = (int)(((long long)app->session_cached_tokens * 100LL) /
-                                 (long long)app->session_prompt_tokens);
-                snprintf(cache_badge, sizeof(cache_badge), " · cache %d%%", cpct);
-            }
-            snprintf(footer,
-                     sizeof(footer),
-                     " Shift+Tab mode  Ctrl+O %s  Ctrl+C %s  | %d tools · %d tok%s · ctx %d%% · $%.4f%s",
-                     expand ? "collapse" : "expand",
-                     running ? "cancel" : "quit",
-                     app->session_tool_calls,
-                     app->session_total_tokens,
-                     cache_badge,
-                     ctx_pct,
-                     app->session_cost,
-                     img_badge);
-        } else {
-            snprintf(footer,
-                     sizeof(footer),
-                     " /help  Shift+Tab mode  @file  $skill  !cmd  Ctrl+O %s  Ctrl+D exit  | ctx %d%%%s",
-                     expand ? "collapse" : "expand",
-                     ctx_pct,
-                     img_badge);
-        }
-        sb_append(&frame,
-                  show_toast
-                      ? th->success
-                      : ((!running && !ap_pending && !ui_pending && !app->ctrl_c_warned && app->last_turn_failed)
-                             ? th->warning
-                             : ((ctx_pct >= 90) ? th->error : (ctx_pct >= 75 ? th->warning : th->muted))));
-        sb_append_clipped(&frame, footer, cols > 1 ? cols - 1 : 1);
-        sb_append(&frame, ANSI_RESET);
+    if (footer_rows) {
+        coding_tui_render_priv_append_footer(
+            &frame, app, th, running, ap_pending, ui_pending, expand, show_tokens, rows, cols, &cur_row);
     }
 
     /* Position cursor inside composer or approval feedback box */
