@@ -38,6 +38,9 @@ toml_skip_ws_nl_comments(const char** pp)
 static size_t
 toml_encode_utf8(unsigned int cp, char* out, size_t rem)
 {
+    if (cp == 0) {
+        return 0;
+    }
     if (cp <= 0x7F && rem >= 1) {
         out[0] = (char)cp;
         return 1;
@@ -263,12 +266,13 @@ coding_config_toml_priv_parse_value(const char** pp, int depth)
             }
             csilk_json_t* elem = coding_config_toml_priv_parse_value(&p, depth + 1);
             if (!elem) {
-                break;
+                csilk_json_free(arr);
+                return NULL;
             }
             csilk_json_array_append(arr, elem);
         }
-        *pp = p;
-        return arr;
+        csilk_json_free(arr);
+        return NULL;
     }
     if (*p == '{') {
         p++;
@@ -286,21 +290,24 @@ coding_config_toml_priv_parse_value(const char** pp, int depth)
             }
             char key[256];
             if (!coding_config_toml_priv_parse_key_segment(&p, key, sizeof(key))) {
-                break;
+                csilk_json_free(tbl);
+                return NULL;
             }
             coding_config_toml_priv_skip_ws(&p);
             if (*p != '=') {
-                break;
+                csilk_json_free(tbl);
+                return NULL;
             }
             p++;
             csilk_json_t* v = coding_config_toml_priv_parse_value(&p, depth + 1);
             if (!v) {
-                break;
+                csilk_json_free(tbl);
+                return NULL;
             }
             coding_config_toml_priv_set_object_value(tbl, key, v);
         }
-        *pp = p;
-        return tbl;
+        csilk_json_free(tbl);
+        return NULL;
     }
     if (strncmp(p, "true", 4) == 0 &&
         (!p[4] || isspace((unsigned char)p[4]) || p[4] == ',' || p[4] == ']' || p[4] == '}' || p[4] == '#')) {

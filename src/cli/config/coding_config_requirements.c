@@ -191,41 +191,16 @@ req_merge_rules_file(pico_config_requirements_t* out, const char* path)
     free(tmp);
 }
 
-int
-pico_coding_requirements_load(pico_config_requirements_t* out,
-                              bool                        strict,
-                              char*                       err_buf,
-                              size_t                      err_cap)
+static int
+req_load_one_file(const char*                 req_path,
+                  bool                        must_fail_closed,
+                  bool                        strict,
+                  pico_config_requirements_t* out,
+                  char*                       err_buf,
+                  size_t                      err_cap)
 {
-    if (err_buf && err_cap > 0) {
-        err_buf[0] = '\0';
-    }
-    if (!out) {
-        return -1;
-    }
-    memset(out, 0, sizeof(*out));
-
-    const char* req_path = NULL;
-    bool        explicit_env = false;
-    const char* env_pico = getenv("PICO_AGENT_REQUIREMENTS_FILE");
-    const char* env_codex = getenv("CODEX_REQUIREMENTS_FILE");
-    if (env_pico && env_pico[0]) {
-        req_path = env_pico;
-        explicit_env = true;
-    } else if (env_codex && env_codex[0]) {
-        req_path = env_codex;
-        explicit_env = true;
-    } else if (access("/etc/pico-agent/requirements.toml", R_OK) == 0) {
-        req_path = "/etc/pico-agent/requirements.toml";
-    } else if (access("/etc/codex/requirements.toml", R_OK) == 0) {
-        req_path = "/etc/codex/requirements.toml";
-    }
-
-    if (!req_path) {
-        return 0;
-    }
     if (access(req_path, R_OK) != 0) {
-        if (explicit_env && strict) {
+        if (must_fail_closed || strict) {
             if (err_buf && err_cap > 0) {
                 snprintf(err_buf,
                          err_cap,
@@ -241,13 +216,10 @@ pico_coding_requirements_load(pico_config_requirements_t* out,
     bool          found = false;
     csilk_json_t* doc = pico_coding_toml_parse_file_ex(req_path, strict, &found, err_buf, err_cap);
     if (!doc) {
-        if (strict || explicit_env) {
-            if (err_buf && err_cap > 0 && !err_buf[0]) {
-                snprintf(err_buf, err_cap, "failed to parse requirements file: %s", req_path);
-            }
-            return strict ? -1 : 0;
+        if (err_buf && err_cap > 0 && !err_buf[0]) {
+            snprintf(err_buf, err_cap, "failed to parse requirements file: %s", req_path);
         }
-        return 0;
+        return (strict || must_fail_closed) ? -1 : 0;
     }
 
     int rc = 0;
@@ -265,11 +237,7 @@ pico_coding_requirements_load(pico_config_requirements_t* out,
                 out->allowed_approval[(int)pol] = true;
             } else if (strict) {
                 if (err_buf && err_cap > 0) {
-                    snprintf(err_buf,
-                             err_cap,
-                             "invalid approval policy '%s' in %s",
-                             vs ? vs : "",
-                             req_path);
+                    snprintf(err_buf, err_cap, "invalid approval policy '%s' in %s", vs ? vs : "", req_path);
                 }
                 rc = -1;
                 goto done;
@@ -288,11 +256,7 @@ pico_coding_requirements_load(pico_config_requirements_t* out,
                 out->allowed_sandbox[(int)sb] = true;
             } else if (strict) {
                 if (err_buf && err_cap > 0) {
-                    snprintf(err_buf,
-                             err_cap,
-                             "invalid sandbox mode '%s' in %s",
-                             vs ? vs : "",
-                             req_path);
+                    snprintf(err_buf, err_cap, "invalid sandbox mode '%s' in %s", vs ? vs : "", req_path);
                 }
                 rc = -1;
                 goto done;
@@ -314,11 +278,7 @@ pico_coding_requirements_load(pico_config_requirements_t* out,
                 out->allow_web_live = true;
             } else if (strict) {
                 if (err_buf && err_cap > 0) {
-                    snprintf(err_buf,
-                             err_cap,
-                             "invalid web_search mode '%s' in %s",
-                             vs ? vs : "",
-                             req_path);
+                    snprintf(err_buf, err_cap, "invalid web_search mode '%s' in %s", vs ? vs : "", req_path);
                 }
                 rc = -1;
                 goto done;
@@ -343,27 +303,94 @@ pico_coding_requirements_load(pico_config_requirements_t* out,
     const csilk_json_t* rules_obj = csilk_json_get_object(doc, "rules");
     if (rules_obj && csilk_json_is_object(rules_obj)) {
         const char* pfx_rules = csilk_json_get_string(rules_obj, "prefix_rules");
-        if (pfx_rules && pfx_rules[0]) {
-            req_merge_rules_text(out, pfx_rules);
-        }
+        if (pfx_rules && pfx_rules[0]) req_merge_rules_text(out, pfx_rules);
         const char* rules_file = csilk_json_get_string(rules_obj, "rules_file");
-        if (rules_file && rules_file[0]) {
-            req_merge_rules_file(out, rules_file);
-        }
+        if (rules_file && rules_file[0]) req_merge_rules_file(out, rules_file);
         const csilk_json_t* sub_arr = csilk_json_get_array(rules_obj, "rules");
-        if (sub_arr) {
-            req_merge_rule_array(out, sub_arr);
-        }
+        if (sub_arr) req_merge_rule_array(out, sub_arr);
     }
     const csilk_json_t* top_rules = csilk_json_get_array(doc, "rules");
-    if (top_rules) {
-        req_merge_rule_array(out, top_rules);
-    }
+    if (top_rules) req_merge_rule_array(out, top_rules);
 
 done:
     csilk_json_free(doc);
-    if (rc != 0) {
-        memset(out, 0, sizeof(*out));
-    }
+    if (rc != 0) memset(out, 0, sizeof(*out));
     return rc;
+}
+
+static void
+req_intersect_tighter(pico_config_requirements_t* dst, const pico_config_requirements_t* extra)
+{
+    if (!extra->loaded) return;
+    if (!dst->loaded) { *dst = *extra; return; }
+    if (extra->has_allowed_approval_policies) {
+        if (!dst->has_allowed_approval_policies) {
+            dst->has_allowed_approval_policies = true;
+            memcpy(dst->allowed_approval, extra->allowed_approval, sizeof(dst->allowed_approval));
+        } else {
+            for (int i = 0; i < 4; i++) dst->allowed_approval[i] = dst->allowed_approval[i] && extra->allowed_approval[i];
+        }
+    }
+    if (extra->has_allowed_sandbox_modes) {
+        if (!dst->has_allowed_sandbox_modes) {
+            dst->has_allowed_sandbox_modes = true;
+            memcpy(dst->allowed_sandbox, extra->allowed_sandbox, sizeof(dst->allowed_sandbox));
+        } else {
+            for (int i = 0; i < 3; i++) dst->allowed_sandbox[i] = dst->allowed_sandbox[i] && extra->allowed_sandbox[i];
+        }
+    }
+    if (extra->has_allowed_web_search_modes) {
+        if (!dst->has_allowed_web_search_modes) {
+            dst->has_allowed_web_search_modes = true;
+            dst->allow_web_disabled = extra->allow_web_disabled;
+            dst->allow_web_cached = extra->allow_web_cached;
+            dst->allow_web_live = extra->allow_web_live;
+        } else {
+            dst->allow_web_disabled = dst->allow_web_disabled && extra->allow_web_disabled;
+            dst->allow_web_cached = dst->allow_web_cached && extra->allow_web_cached;
+            dst->allow_web_live = dst->allow_web_live && extra->allow_web_live;
+        }
+    }
+    if (extra->has_allow_sandbox_network && !extra->allow_sandbox_network) {
+        dst->has_allow_sandbox_network = true;
+        dst->allow_sandbox_network = false;
+    }
+}
+
+int
+pico_coding_requirements_load(pico_config_requirements_t* out,
+                              bool                        strict,
+                              char*                       err_buf,
+                              size_t                      err_cap)
+{
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (!out) return -1;
+    memset(out, 0, sizeof(*out));
+
+    const char* sys_path = NULL;
+    if (access("/etc/pico-agent/requirements.toml", F_OK) == 0) {
+        sys_path = "/etc/pico-agent/requirements.toml";
+    } else if (access("/etc/codex/requirements.toml", F_OK) == 0) {
+        sys_path = "/etc/codex/requirements.toml";
+    }
+    if (sys_path && req_load_one_file(sys_path, true, strict, out, err_buf, err_cap) != 0) {
+        return -1;
+    }
+
+    const char* env_path = getenv("PICO_AGENT_REQUIREMENTS_FILE");
+    if (!env_path || !env_path[0]) env_path = getenv("CODEX_REQUIREMENTS_FILE");
+    if (env_path && env_path[0]) {
+        pico_config_requirements_t* env_req =
+            (pico_config_requirements_t*)calloc(1, sizeof(*env_req));
+        if (!env_req) return -1;
+        int rc = req_load_one_file(env_path, false, strict, env_req, err_buf, err_cap);
+        if (rc != 0) {
+            free(env_req);
+            if (!out->loaded) memset(out, 0, sizeof(*out));
+            return -1;
+        }
+        req_intersect_tighter(out, env_req);
+        free(env_req);
+    }
+    return 0;
 }

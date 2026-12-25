@@ -264,7 +264,11 @@ mcp_handle_tools_call(const mcp_srv_opts_t* opts,
     }
     const char* req_sb = args ? csilk_json_get_string(args, "sandbox") : NULL;
     if (req_sb && req_sb[0]) {
-        eff_sb = ai_sandbox_mode_from_string(req_sb);
+        ai_sandbox_mode_t asked_sb = ai_sandbox_mode_from_string(req_sb);
+        /* Only allow tightening sandbox per-call beyond startup/session ceiling */
+        if (asked_sb < eff_sb) {
+            eff_sb = asked_sb;
+        }
     }
 
     ai_approval_policy_t eff_ap = meta.approval;
@@ -276,7 +280,11 @@ mcp_handle_tools_call(const mcp_srv_opts_t* opts,
         req_ap = args ? csilk_json_get_string(args, "approval_policy") : NULL;
     }
     if (req_ap && req_ap[0]) {
-        eff_ap = ai_approval_policy_from_string(req_ap);
+        ai_approval_policy_t asked_ap = ai_approval_policy_from_string(req_ap);
+        /* Only allow tightening approval policy per-call */
+        if (asked_ap < eff_ap) {
+            eff_ap = asked_ap;
+        }
     }
 
     const char* req_prov = args ? csilk_json_get_string(args, "provider") : NULL;

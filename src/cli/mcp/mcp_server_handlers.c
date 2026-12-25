@@ -74,11 +74,14 @@ mcp_handle_prompts_get(const mcp_srv_opts_t* opts,
             if (!k || !vs) {
                 continue;
             }
-            if (strcmp(k, "arguments") == 0) {
-                pos += snprintf(line_buf + pos, sizeof(line_buf) - (size_t)pos, " %s", vs);
-            } else {
-                pos += snprintf(line_buf + pos, sizeof(line_buf) - (size_t)pos, " %s=%s", k, vs);
+            int n = (strcmp(k, "arguments") == 0)
+                        ? snprintf(line_buf + pos, sizeof(line_buf) - (size_t)pos, " %s", vs)
+                        : snprintf(line_buf + pos, sizeof(line_buf) - (size_t)pos, " %s=%s", k, vs);
+            if (n < 0 || pos + n >= (int)sizeof(line_buf)) {
+                pos = (int)sizeof(line_buf) - 1;
+                break;
             }
+            pos += n;
         }
     }
     char  out_name[128] = {0};

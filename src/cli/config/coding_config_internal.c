@@ -3,7 +3,9 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <openssl/crypto.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -152,23 +154,43 @@ pico_cfg_write_json_file_atomic(const char* path, const csilk_json_t* obj)
         return -1;
     }
     char tmp[PATH_MAX + 32];
-    if (snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid()) >= (int)sizeof(tmp)) {
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp.XXXXXX", path) >= (int)sizeof(tmp)) {
+        OPENSSL_cleanse(s, len);
         free(s);
         return -1;
     }
-    FILE* fp = fopen(tmp, "wb");
-    if (!fp) {
+    int fd = mkstemp(tmp);
+    if (fd < 0) {
+        OPENSSL_cleanse(s, len);
         free(s);
         return -1;
     }
-    size_t w = fwrite(s, 1, len, fp);
-    int    cr = fclose(fp);
-    free(s);
-    if (w != len || cr != 0) {
+    if (fchmod(fd, 0600) != 0) {
+        close(fd);
         (void)unlink(tmp);
+        OPENSSL_cleanse(s, len);
+        free(s);
         return -1;
     }
-    if (chmod(tmp, 0600) != 0 || rename(tmp, path) != 0) {
+    size_t off = 0;
+    bool   ok = true;
+    while (off < len) {
+        ssize_t w = write(fd, s + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            ok = false;
+            break;
+        }
+        if (w == 0) {
+            ok = false;
+            break;
+        }
+        off += (size_t)w;
+    }
+    OPENSSL_cleanse(s, len);
+    free(s);
+    if (!ok || close(fd) != 0 || rename(tmp, path) != 0) {
+        if (!ok) close(fd);
         (void)unlink(tmp);
         return -1;
     }
