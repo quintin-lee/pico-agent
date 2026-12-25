@@ -66,6 +66,19 @@ set_err(char* err_buf, size_t err_cap, const char* fmt, ...)
     va_end(ap);
 }
 
+static void
+pico_loopback_only_middleware(csilk_ctx_t* c)
+{
+    const char* ip = csilk_ctx_get_client_ip(c);
+    if (!ip || (strcmp(ip, "127.0.0.1") != 0 && strcmp(ip, "::1") != 0 &&
+                strcmp(ip, "::ffff:127.0.0.1") != 0)) {
+        csilk_json_error(c, CSILK_STATUS_FORBIDDEN, "Loopback access only");
+        csilk_abort(c);
+        return;
+    }
+    csilk_next(c);
+}
+
 void
 pico_healthz_handler(csilk_ctx_t* c)
 {
@@ -188,6 +201,11 @@ pico_server_create(const pico_server_options_t* opts,
             csilk_app_set_server_config(app, scfg);
             free(scfg_wrap);
         }
+    }
+
+    if (opts->loopback_only) {
+        csilk_server_set_trust_proxy_headers(csilk_app_server(app), 0);
+        csilk_app_use(app, pico_loopback_only_middleware);
     }
 
     csilk_app_use(app, csilk_recovery_handler);
