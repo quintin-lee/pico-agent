@@ -21,7 +21,7 @@ vision_cancel_xfer_cb(void*      clientp,
     (void)dlnow;
     (void)ultotal;
     (void)ulnow;
-    return (mf_sse_async_current_is_closed() || mf_sse_async_is_stopping()) ? 1 : 0;
+    return mf_sse_async_current_is_closed() ? 1 : 0;
 }
 
 static void
