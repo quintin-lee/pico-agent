@@ -9,6 +9,7 @@
 #include <limits.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
+#include <openssl/rand.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,11 +48,25 @@ typedef struct {
 
 static nonce_slot_t    g_nonce_cache[MF_NONCE_BUCKETS][MF_NONCE_WAYS];
 static pthread_mutex_t g_nonce_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t  g_nonce_seed_once = PTHREAD_ONCE_INIT;
+static uint32_t        g_nonce_seed = 2166136261u;
+
+static void
+nonce_seed_init(void)
+{
+    uint32_t rnd = 0;
+    if (RAND_bytes((unsigned char*)&rnd, sizeof(rnd)) == 1 && rnd != 0) {
+        g_nonce_seed = rnd;
+    } else {
+        g_nonce_seed ^= (uint32_t)mono_sec() ^ (uint32_t)(uintptr_t)&g_nonce_cache;
+    }
+}
 
 static uint32_t
-fnv1a_32(const char* s)
+fnv1a_32_keyed(const char* s)
 {
-    uint32_t h = 2166136261u;
+    pthread_once(&g_nonce_seed_once, nonce_seed_init);
+    uint32_t h = g_nonce_seed;
     for (; *s; s++) {
         h ^= (uint8_t)*s;
         h *= 16777619u;
@@ -60,23 +75,44 @@ fnv1a_32(const char* s)
 }
 
 bool
-mf_nonce_check_and_insert(const char* kid, const char* nonce)
+mf_nonce_exists(const char* kid, const char* nonce)
 {
     char composite[96];
     int  n = snprintf(composite, sizeof(composite), "%s|%s", kid, nonce);
     if (n <= 0 || (size_t)n >= sizeof(composite)) {
-        return false;
+        return true;
+    }
+    uint32_t      bidx = fnv1a_32_keyed(composite) & (MF_NONCE_BUCKETS - 1u);
+    nonce_slot_t* ways = g_nonce_cache[bidx];
+    int64_t       now = mono_sec();
+    bool          found = false;
+    pthread_mutex_lock(&g_nonce_mutex);
+    for (int i = 0; i < MF_NONCE_WAYS; i++) {
+        if (ways[i].active && (now - ways[i].seen_at) <= MF_NONCE_TTL_SEC &&
+            strcmp(ways[i].key, composite) == 0) {
+            found = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_nonce_mutex);
+    return found;
+}
+
+int
+mf_nonce_check_and_insert_ex(const char* kid, const char* nonce)
+{
+    char composite[96];
+    int  n = snprintf(composite, sizeof(composite), "%s|%s", kid, nonce);
+    if (n <= 0 || (size_t)n >= sizeof(composite)) {
+        return -1;
     }
 
-    uint32_t      bidx = fnv1a_32(composite) & (MF_NONCE_BUCKETS - 1u);
+    uint32_t      bidx = fnv1a_32_keyed(composite) & (MF_NONCE_BUCKETS - 1u);
     nonce_slot_t* ways = g_nonce_cache[bidx];
     int64_t       now = mono_sec();
 
     pthread_mutex_lock(&g_nonce_mutex);
-    int     target_idx = -1;
-    int     oldest_idx = 0;
-    int64_t oldest_ts = INT64_MAX;
-
+    int target_idx = -1;
     for (int i = 0; i < MF_NONCE_WAYS; i++) {
         if (!ways[i].active) {
             if (target_idx < 0) {
@@ -93,20 +129,24 @@ mf_nonce_check_and_insert(const char* kid, const char* nonce)
         }
         if (strcmp(ways[i].key, composite) == 0) {
             pthread_mutex_unlock(&g_nonce_mutex);
-            return false;
-        }
-        if (ways[i].seen_at < oldest_ts) {
-            oldest_ts = ways[i].seen_at;
-            oldest_idx = i;
+            return -1;
         }
     }
-
-    int slot = (target_idx >= 0) ? target_idx : oldest_idx;
-    ways[slot].active = true;
-    ways[slot].seen_at = now;
-    snprintf(ways[slot].key, sizeof(ways[slot].key), "%s", composite);
+    if (target_idx < 0) {
+        pthread_mutex_unlock(&g_nonce_mutex);
+        return -2;
+    }
+    ways[target_idx].active = true;
+    ways[target_idx].seen_at = now;
+    snprintf(ways[target_idx].key, sizeof(ways[target_idx].key), "%s", composite);
     pthread_mutex_unlock(&g_nonce_mutex);
-    return true;
+    return 0;
+}
+
+bool
+mf_nonce_check_and_insert(const char* kid, const char* nonce)
+{
+    return mf_nonce_check_and_insert_ex(kid, nonce) == 0;
 }
 
 /* =========================================================================

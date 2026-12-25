@@ -236,106 +236,66 @@ decrypt_request_body(csilk_ctx_t* c, mf_enc_ctx_t* enc, const char* raw_body, si
 }
 
 static void
+fail_closed_resp(csilk_ctx_t* c)
+{
+    static const char err_body[] = "{\"code\":500,\"message\":\"Response encryption failed\"}";
+    csilk_status(c, CSILK_STATUS_INTERNAL_SERVER_ERROR);
+    csilk_ctx_set_header(c, "Content-Type", "application/json");
+    csilk_ctx_set_response_body_ex(c, err_body, sizeof(err_body) - 1, CSILK_OWN_BORROWED);
+}
+
+static void
 encrypt_response_payload(csilk_ctx_t* c, const mf_enc_ctx_t* enc)
 {
-    if (!c || !enc || enc->sse_active || csilk_ctx_get_file_fd(c) >= 0) {
-        return;
-    }
-
+    if (!c || !enc || enc->sse_active || csilk_ctx_get_file_fd(c) >= 0) return;
     size_t      resp_len = 0;
     const char* resp_body = csilk_ctx_get_response_body(c, &resp_len);
-    if (!resp_body || resp_len == 0) {
-        return;
-    }
-
+    if (!resp_body || resp_len == 0) return;
     uint8_t resp_iv[MF_GCM_IV_LEN];
-    if (RAND_bytes(resp_iv, sizeof(resp_iv)) != 1) {
-        return;
+    char    aad[512];
+    int     aad_len = snprintf(aad, sizeof(aad), "v1|res|%s|%s|%s|%s", enc->method, enc->path, enc->ts_str, enc->nonce);
+    if (RAND_bytes(resp_iv, sizeof(resp_iv)) != 1 || aad_len <= 0 || (size_t)aad_len >= sizeof(aad)) {
+        fail_closed_resp(c); return;
     }
-
-    char aad[512];
-    int  aad_len = snprintf(
-        aad, sizeof(aad), "v1|res|%s|%s|%s|%s", enc->method, enc->path, enc->ts_str, enc->nonce);
-    if (aad_len <= 0 || (size_t)aad_len >= sizeof(aad)) {
-        return;
-    }
-
     const char* resp_ct = csilk_ctx_get_response_header(c, "Content-Type");
     bool        is_json = (!resp_ct || strstr(resp_ct, "application/json") != NULL);
-
     if (is_json) {
         uint8_t* ct_buf = (uint8_t*)malloc(resp_len + MF_GCM_TAG_LEN);
-        if (!ct_buf) {
-            return;
+        size_t   ct_len = 0;
+        if (!ct_buf || mf_aes_gcm_encrypt(enc->dek, resp_iv, (const uint8_t*)aad, (size_t)aad_len,
+                                          (const uint8_t*)resp_body, resp_len, ct_buf, &ct_len) != 0) {
+            free(ct_buf); fail_closed_resp(c); return;
         }
-        size_t ct_len = 0;
-        if (mf_aes_gcm_encrypt(enc->dek,
-                               resp_iv,
-                               (const uint8_t*)aad,
-                               (size_t)aad_len,
-                               (const uint8_t*)resp_body,
-                               resp_len,
-                               ct_buf,
-                               &ct_len) != 0) {
-            free(ct_buf);
-            return;
-        }
-
         char   iv_b64[32];
         size_t ct_b64_cap = b64url_encoded_cap(ct_len);
         char*  ct_b64 = (char*)malloc(ct_b64_cap);
-        if (!ct_b64) {
-            free(ct_buf);
-            return;
-        }
+        if (!ct_b64) { free(ct_buf); fail_closed_resp(c); return; }
         csilk_base64url_encode(resp_iv, sizeof(resp_iv), iv_b64);
         csilk_base64url_encode(ct_buf, ct_len, ct_b64);
         free(ct_buf);
-
-        size_t ct_b64_len = strlen(ct_b64);
-        size_t json_cap = ct_b64_len + 64;
+        size_t json_cap = strlen(ct_b64) + 64;
         char*  json_buf = (char*)malloc(json_cap);
-        if (!json_buf) {
-            free(ct_b64);
-            return;
-        }
+        if (!json_buf) { free(ct_b64); fail_closed_resp(c); return; }
         int jlen = snprintf(json_buf, json_cap, "{\"iv\":\"%s\",\"ct\":\"%s\"}", iv_b64, ct_b64);
         free(ct_b64);
-        if (jlen <= 0 || (size_t)jlen >= json_cap) {
-            free(json_buf);
-            return;
-        }
+        if (jlen <= 0 || (size_t)jlen >= json_cap) { free(json_buf); fail_closed_resp(c); return; }
         csilk_ctx_set_response_body_ex(c, json_buf, (size_t)jlen, CSILK_OWN_HEAP);
         csilk_ctx_set_header(c, "X-Enc-Version", "1");
         csilk_ctx_set_header(c, "Content-Type", "application/vnd.pico-agent.enc+json");
     } else {
-        size_t   bin_cap = MF_MFEC_HDR_LEN + resp_len + MF_GCM_TAG_LEN;
+        size_t   bin_cap = MF_MFEC_HDR_LEN + resp_len + MF_GCM_TAG_LEN, ct_len = 0;
         uint8_t* bin_buf = (uint8_t*)malloc(bin_cap);
-        if (!bin_buf) {
-            return;
-        }
+        if (!bin_buf) { fail_closed_resp(c); return; }
         memcpy(bin_buf, "MFEC", 4);
         bin_buf[4] = 0x01;
         memcpy(bin_buf + 5, resp_iv, MF_GCM_IV_LEN);
-
-        size_t ct_len = 0;
-        if (mf_aes_gcm_encrypt(enc->dek,
-                               resp_iv,
-                               (const uint8_t*)aad,
-                               (size_t)aad_len,
-                               (const uint8_t*)resp_body,
-                               resp_len,
-                               bin_buf + MF_MFEC_HDR_LEN,
-                               &ct_len) != 0) {
-            free(bin_buf);
-            return;
+        if (mf_aes_gcm_encrypt(enc->dek, resp_iv, (const uint8_t*)aad, (size_t)aad_len,
+                               (const uint8_t*)resp_body, resp_len, bin_buf + MF_MFEC_HDR_LEN, &ct_len) != 0) {
+            free(bin_buf); fail_closed_resp(c); return;
         }
-        csilk_ctx_set_response_body_ex(
-            c, (const char*)bin_buf, MF_MFEC_HDR_LEN + ct_len, CSILK_OWN_HEAP);
+        csilk_ctx_set_response_body_ex(c, (const char*)bin_buf, MF_MFEC_HDR_LEN + ct_len, CSILK_OWN_HEAP);
         csilk_ctx_set_header(c, "X-Enc-Version", "1");
-        if (resp_ct && resp_ct[0]) {
-            csilk_ctx_set_header(c, "X-Enc-Orig-Type", resp_ct);
-        }
+        if (resp_ct && resp_ct[0]) csilk_ctx_set_header(c, "X-Enc-Orig-Type", resp_ct);
         csilk_ctx_set_header(c, "Content-Type", "application/vnd.pico-agent.enc-bin");
     }
 }
@@ -407,7 +367,7 @@ payload_crypto_middleware(csilk_ctx_t* c)
         return;
     }
 
-    if (!mf_nonce_check_and_insert(kid, nonce)) {
+    if (mf_nonce_exists(kid, nonce)) {
         respond_error(c, 1011, "REPLAY_OR_CLOCK_SKEW");
         csilk_abort(c);
         return;
@@ -472,6 +432,19 @@ payload_crypto_middleware(csilk_ctx_t* c)
             csilk_abort(c);
             return;
         }
+    }
+
+    int nrc = mf_nonce_check_and_insert_ex(kid, nonce);
+    if (nrc != 0) {
+        mf_enc_ctx_free(enc_ctx);
+        if (nrc == -2) {
+            csilk_ctx_set_header(c, "Retry-After", "5");
+            csilk_respond_fail(c, 429, 429, "RATE_LIMITED");
+        } else {
+            respond_error(c, 1011, "REPLAY_OR_CLOCK_SKEW");
+        }
+        csilk_abort(c);
+        return;
     }
 
     csilk_ctx_set_ex(c, MF_ENC_CTX_KEY, enc_ctx, mf_enc_ctx_free);

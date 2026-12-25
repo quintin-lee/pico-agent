@@ -23,6 +23,8 @@ extern "C" {
  * @param[in] nonce client random Nonce
  * @return true first seen and inserted; false parameter too long or replay detected
  */
+bool mf_nonce_exists(const char* kid, const char* nonce);
+int  mf_nonce_check_and_insert_ex(const char* kid, const char* nonce);
 bool mf_nonce_check_and_insert(const char* kid, const char* nonce);
 
 /**

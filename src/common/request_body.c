@@ -44,7 +44,10 @@ mf_bind_json(csilk_ctx_t* c)
         return NULL;
     }
     mf_enc_ctx_t* enc = mf_enc_ctx_get(c);
-    if (enc && enc->req_plain_body && enc->req_plain_len > 0) {
+    if (enc) {
+        if (!enc->req_plain_body || enc->req_plain_len == 0) {
+            return NULL;
+        }
         return csilk_json_parse(enc->req_plain_body);
     }
     return csilk_bind_json(c);
@@ -120,12 +123,25 @@ static void
 extract_quoted_attr(const char* line, size_t line_len, const char* attr, char* out, size_t out_cap)
 {
     out[0] = '\0';
-    const char* pos = find_ci_substr(line, line_len, attr);
+    size_t      alen = strlen(attr);
+    const char* cur = line;
+    const char* line_end = line + line_len;
+    const char* pos = NULL;
+    while (cur < line_end) {
+        const char* hit = find_ci_substr(cur, (size_t)(line_end - cur), attr);
+        if (!hit) {
+            break;
+        }
+        if (hit == line || hit[-1] == ';' || hit[-1] == ' ' || hit[-1] == '\t') {
+            pos = hit;
+            break;
+        }
+        cur = hit + alen;
+    }
     if (!pos) {
         return;
     }
-    pos += strlen(attr);
-    const char* line_end = line + line_len;
+    pos += alen;
     if (pos >= line_end) {
         return;
     }
@@ -153,9 +169,12 @@ mf_multipart_parse(csilk_ctx_t* c, csilk_multipart_handler_t handler)
         return -1;
     }
     mf_enc_ctx_t* enc = mf_enc_ctx_get(c);
-    if (!enc || !enc->req_plain_body || enc->req_plain_len == 0) {
+    if (!enc) {
         csilk_multipart_parse(c, handler);
         return 0;
+    }
+    if (!enc->req_plain_body || enc->req_plain_len == 0) {
+        return -1;
     }
 
     char boundary[128] = {0};
