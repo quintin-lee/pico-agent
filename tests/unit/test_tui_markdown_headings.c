@@ -20,6 +20,21 @@ strip_ansi_copy(const char* src, char* dst, size_t cap)
             }
             continue;
         }
+        if (src[i] == '\x1b' && src[i + 1] == ']') {
+            i += 2;
+            while (src[i]) {
+                if (src[i] == '\x07') {
+                    i++;
+                    break;
+                }
+                if (src[i] == '\x1b' && src[i + 1] == '\\') {
+                    i += 2;
+                    break;
+                }
+                i++;
+            }
+            continue;
+        }
         dst[o++] = src[i++];
     }
     if (cap > 0) dst[o] = '\0';

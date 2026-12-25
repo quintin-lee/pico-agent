@@ -4,43 +4,6 @@
 #include <string.h>
 
 void
-vl_push_owned_ex(vlines_t* vl, char* s, bool soft_wrapped, uint16_t prefix_cols)
-{
-    if (vl->count >= vl->cap) {
-        size_t   ncap = (vl->cap == 0) ? 128 : vl->cap * 2;
-        vline_t* ni = (vline_t*)realloc(vl->items, ncap * sizeof(vline_t));
-        if (!ni) {
-            free(s);
-            return;
-        }
-        vl->items = ni;
-        vl->cap = ncap;
-    }
-    vl->items[vl->count].text = s;
-    vl->items[vl->count].soft_wrapped = soft_wrapped;
-    vl->items[vl->count].prefix_cols = prefix_cols;
-    vl->count++;
-}
-
-void
-vl_push_owned(vlines_t* vl, char* s)
-{
-    vl_push_owned_ex(vl, s, false, 0);
-}
-
-void
-vl_free(vlines_t* vl)
-{
-    for (size_t i = 0; i < vl->count; i++) {
-        free(vl->items[i].text);
-    }
-    free(vl->items);
-    vl->items = NULL;
-    vl->count = 0;
-    vl->cap = 0;
-}
-
-void
 vl_push_wrapped_cont(vlines_t*   vl,
                      const char* first_prefix,
                      const char* cont_prefix,
@@ -179,8 +142,10 @@ vl_push_wrapped_styled_cont(vlines_t*   vl,
     int    avail = favail;
     bool   first_line = true;
     bool   started = false;
-    char   active_sgr[96] = {0};
+    char   active_sgr[256] = {0};
     size_t active_sgr_len = 0;
+    char   active_osc[1024] = {0};
+    size_t active_osc_len = 0;
 
     while (pos < len) {
         if (!started) {
@@ -189,6 +154,9 @@ vl_push_wrapped_styled_cont(vlines_t*   vl,
             sb_append(&line, psty);
             sb_append(&line, pfx);
             sb_append(&line, ANSI_RESET);
+            if (active_osc_len > 0) {
+                sb_append_n(&line, active_osc, active_osc_len);
+            }
             if (active_sgr_len > 0) {
                 sb_append_n(&line, active_sgr, active_sgr_len);
             }
@@ -197,24 +165,71 @@ vl_push_wrapped_styled_cont(vlines_t*   vl,
         }
         if (src[pos] == '\x1b' && pos + 1 < len && src[pos + 1] == '[') {
             size_t j = pos + 2;
-            while (j < len && src[j] != 'm') {
+            while (j < len && !((unsigned char)src[j] >= 0x40 && (unsigned char)src[j] <= 0x7e)) {
                 j++;
             }
             if (j < len) {
                 size_t slen = j - pos + 1;
                 sb_append_n(&line, src + pos, slen);
-                if ((slen == 4 && memcmp(src + pos, "\x1b[0m", 4) == 0) ||
-                    (slen == 3 && memcmp(src + pos, "\x1b[m", 3) == 0)) {
-                    active_sgr[0] = '\0';
-                    active_sgr_len = 0;
-                } else if (active_sgr_len + slen < sizeof(active_sgr)) {
-                    memcpy(active_sgr + active_sgr_len, src + pos, slen);
-                    active_sgr_len += slen;
-                    active_sgr[active_sgr_len] = '\0';
+                if (src[j] == 'm') {
+                    if ((slen == 4 && memcmp(src + pos, "\x1b[0m", 4) == 0) ||
+                        (slen == 3 && memcmp(src + pos, "\x1b[m", 3) == 0)) {
+                        active_sgr[0] = '\0';
+                        active_sgr_len = 0;
+                    } else if (active_sgr_len + slen < sizeof(active_sgr)) {
+                        memcpy(active_sgr + active_sgr_len, src + pos, slen);
+                        active_sgr_len += slen;
+                        active_sgr[active_sgr_len] = '\0';
+                    }
                 }
                 pos = j + 1;
                 continue;
             }
+        }
+        if (src[pos] == '\x1b' && pos + 1 < len && src[pos + 1] == ']') {
+            size_t j = pos + 2;
+            size_t term = 0;
+            while (j < len) {
+                if (src[j] == '\x07') {
+                    j++;
+                    term = 1;
+                    break;
+                }
+                if (src[j] == '\x1b' && j + 1 < len && src[j + 1] == '\\') {
+                    j += 2;
+                    term = 2;
+                    break;
+                }
+                j++;
+            }
+            if (term) {
+                size_t slen = j - pos;
+                sb_append_n(&line, src + pos, slen);
+                if (slen >= 5 && memcmp(src + pos, "\x1b]8;", 4) == 0) {
+                    const char* semi = memchr(src + pos + 4, ';', slen - 4 - term);
+                    if (semi) {
+                        size_t uri_len = slen - term - (size_t)(semi - (src + pos)) - 1;
+                        if (uri_len == 0) {
+                            active_osc[0] = '\0';
+                            active_osc_len = 0;
+                        } else if (slen < sizeof(active_osc)) {
+                            memcpy(active_osc, src + pos, slen);
+                            active_osc_len = slen;
+                            active_osc[slen] = '\0';
+                        }
+                    }
+                }
+                pos = j;
+                continue;
+            }
+            sb_append_n(&line, src + pos, len - pos);
+            pos = len;
+            continue;
+        }
+        if (src[pos] == '\x1b' && pos + 1 < len) {
+            sb_append_n(&line, src + pos, 2);
+            pos += 2;
+            continue;
         }
         int    cw = 0;
         size_t next = utf8_next_char(src, len, pos, &cw);
@@ -222,6 +237,9 @@ vl_push_wrapped_styled_cont(vlines_t*   vl,
             break;
         }
         if (cur_w > 0 && cur_w + cw > avail) {
+            if (active_osc_len > 0) {
+                sb_append(&line, "\x1b]8;;\x1b\\");
+            }
             sb_append(&line, ANSI_RESET);
             vl_push_owned_ex(vl,
                              line.data ? line.data : strdup(""),
@@ -240,6 +258,9 @@ vl_push_wrapped_styled_cont(vlines_t*   vl,
     if (!started) {
         sb_append(&line, psty);
         sb_append(&line, fpfx);
+    }
+    if (active_osc_len > 0) {
+        sb_append(&line, "\x1b]8;;\x1b\\");
     }
     sb_append(&line, ANSI_RESET);
     vl_push_owned_ex(vl,

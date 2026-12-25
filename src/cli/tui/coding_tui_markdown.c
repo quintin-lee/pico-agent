@@ -95,6 +95,21 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool
                 }
             }
         }
+        if (!in_code) {
+            size_t used = coding_tui_markdown_priv_render_quote(vl, p, max_cols, th);
+            if (used == 0) {
+                used = coding_tui_markdown_priv_render_list(vl, p, max_cols, th);
+            }
+            if (used > 0) {
+                if (pending_blank) {
+                    vl_push_owned(vl, strdup(""));
+                    pending_blank = false;
+                }
+                has_content = true;
+                p += used;
+                continue;
+            }
+        }
         bool had_content = has_content;
         bool had_pending = pending_blank;
         if (pending_blank) {
@@ -165,43 +180,6 @@ tui_render_assistant_markdown(vlines_t* vl, const char* text, int max_cols, bool
             }
             vl_push_wrapped(vl, "  ", th->divider, rule.data ? rule.data : "────", max_cols);
             sb_free(&rule);
-        } else if (line[0] == '>' && (line[1] == ' ' || line[1] == '\0')) {
-            sbuf_t styled = {0};
-            coding_tui_markdown_priv_format_inline(line[1] ? line + 2 : "", &styled, th, NULL);
-            vl_push_wrapped_styled(vl, "  ▎ ", th->border_dim, styled.data ? styled.data : "", max_cols);
-            sb_free(&styled);
-        } else if ((line[0] == '-' || line[0] == '*') && line[1] == ' ') {
-            sbuf_t styled = {0};
-            coding_tui_markdown_priv_format_inline(line + 2, &styled, th, NULL);
-            vl_push_wrapped_styled_cont(vl, "  • ", "    ", th->accent, styled.data ? styled.data : "", max_cols);
-            sb_free(&styled);
-        } else if (isdigit((unsigned char)line[0])) {
-            size_t di = 0;
-            while (isdigit((unsigned char)line[di]) && di < 6) {
-                di++;
-            }
-            if (di > 0 && line[di] == '.' && line[di + 1] == ' ') {
-                char pfx[16];
-                char cpfx[16];
-                int  plen = snprintf(pfx, sizeof(pfx), "  %.*s. ", (int)di, line);
-                if (plen < 0) {
-                    plen = 0;
-                }
-                if ((size_t)plen >= sizeof(cpfx)) {
-                    plen = (int)sizeof(cpfx) - 1;
-                }
-                memset(cpfx, ' ', (size_t)plen);
-                cpfx[plen] = '\0';
-                sbuf_t styled = {0};
-                coding_tui_markdown_priv_format_inline(line + di + 2, &styled, th, NULL);
-                vl_push_wrapped_styled_cont(vl, pfx, cpfx, th->accent, styled.data ? styled.data : "", max_cols);
-                sb_free(&styled);
-            } else {
-                sbuf_t styled = {0};
-                coding_tui_markdown_priv_format_inline(line, &styled, th, NULL);
-                vl_push_wrapped_styled(vl, "  ", "", styled.data ? styled.data : "", max_cols);
-                sb_free(&styled);
-            }
         } else {
             sbuf_t styled = {0};
             coding_tui_markdown_priv_format_inline(line, &styled, th, NULL);
