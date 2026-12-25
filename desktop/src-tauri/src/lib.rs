@@ -1,5 +1,6 @@
 mod auth;
 mod deep_link;
+mod editor;
 mod local_agent;
 mod sidecar;
 mod workspace;
@@ -43,7 +44,9 @@ pub fn run() {
             workspace_host::workspace_host_status,
             workspace_host::workspace_host_start,
             workspace_host::workspace_host_stop,
-            workspace_host::workspace_host_rpc
+            workspace_host::workspace_host_rpc,
+            editor::list_available_editors,
+            editor::open_in_editor
         ])
         .setup(|app| {
             let handle = app.handle().clone();
