@@ -55,15 +55,20 @@ export function useAppBootstrap({
       try {
         await getDesktopInfo();
         const deviceId = await getDeviceId();
-        const result = await api<TokenResponse>('/api/auth/device-ticket/exchange', {
-          method: 'POST',
-          body: JSON.stringify({
-            ticket: clean,
-            device_id: deviceId,
-            device_name: platformName(),
-            platform: isTauri() ? 'desktop' : 'web',
-          }),
-        });
+        const result = await api<TokenResponse>(
+          '/api/auth/device-ticket/exchange',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              ticket: clean,
+              device_id: deviceId,
+              device_name: platformName(),
+              platform: isTauri() ? 'desktop' : 'web',
+            }),
+          },
+          false,
+          false,
+        );
         await setTokens({
           token: result.token,
           refreshToken: result.refresh_token,

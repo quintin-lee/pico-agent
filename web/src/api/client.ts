@@ -190,11 +190,25 @@ function authHeaders(extra?: HeadersInit): Headers {
 }
 
 /** JSON API call with one automatic token refresh on 401 / code 1001. */
-export async function api<T>(path: string, init?: RequestInit, allowRetry = true): Promise<T> {
-  const sentToken = tokens?.token;
+export async function api<T>(
+  path: string,
+  init?: RequestInit,
+  allowRetry = true,
+  withAuth = true,
+): Promise<T> {
+  const sentToken = withAuth ? tokens?.token : undefined;
+  const headers = withAuth
+    ? authHeaders(init?.headers)
+    : (() => {
+        const h = new Headers(init?.headers);
+        if (!h.has('Content-Type')) {
+          h.set('Content-Type', 'application/json');
+        }
+        return h;
+      })();
   const res = await fetch(`${getApiBaseUrl()}${path}`, {
     ...init,
-    headers: authHeaders(init?.headers),
+    headers,
   });
 
   if (res.status === 401 && sentToken) {
@@ -202,10 +216,10 @@ export async function api<T>(path: string, init?: RequestInit, allowRetry = true
       throw new ApiError(401, 'Login expired; please log in again');
     }
     if (allowRetry && tokens.token !== sentToken) {
-      return api<T>(path, init, false);
+      return api<T>(path, init, false, withAuth);
     }
     if (allowRetry && (await refreshTokens())) {
-      return api<T>(path, init, false);
+      return api<T>(path, init, false, withAuth);
     }
     if (tokens?.token === sentToken) {
       await handleExpiredSession();
@@ -224,10 +238,10 @@ export async function api<T>(path: string, init?: RequestInit, allowRetry = true
       throw new ApiError(1001, json.message || 'Login expired; please log in again');
     }
     if (allowRetry && tokens.token !== sentToken) {
-      return api<T>(path, init, false);
+      return api<T>(path, init, false, withAuth);
     }
     if (allowRetry && (await refreshTokens())) {
-      return api<T>(path, init, false);
+      return api<T>(path, init, false, withAuth);
     }
     if (tokens?.token === sentToken) {
       await handleExpiredSession();

@@ -107,35 +107,50 @@ export function Login({ onLogin, onExchangeTicket, notice }: Props) {
       const deviceId = await getDeviceId();
       let result: TokenResponse;
       if (tempToken) {
-        result = await api<TokenResponse>('/api/auth/2fa/verify-login', {
-          method: 'POST',
-          body: JSON.stringify({
-            temp_token: tempToken,
-            code: code.trim(),
-            device_id: deviceId,
-            device_name: platformName(),
-          }),
-        });
+        result = await api<TokenResponse>(
+          '/api/auth/2fa/verify-login',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              temp_token: tempToken,
+              code: code.trim(),
+              device_id: deviceId,
+              device_name: platformName(),
+            }),
+          },
+          false,
+          false,
+        );
       } else if (mode === 'register') {
-        result = await api<TokenResponse>('/api/auth/register', {
-          method: 'POST',
-          body: JSON.stringify({
-            username: username.trim(),
-            password,
-            device_id: deviceId,
-            device_name: platformName(),
-          }),
-        });
+        result = await api<TokenResponse>(
+          '/api/auth/register',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              username: username.trim(),
+              password,
+              device_id: deviceId,
+              device_name: platformName(),
+            }),
+          },
+          false,
+          false,
+        );
       } else {
-        result = await api<TokenResponse>('/api/auth/login', {
-          method: 'POST',
-          body: JSON.stringify({
-            username: username.trim(),
-            password,
-            device_id: deviceId,
-            device_name: platformName(),
-          }),
-        });
+        result = await api<TokenResponse>(
+          '/api/auth/login',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              username: username.trim(),
+              password,
+              device_id: deviceId,
+              device_name: platformName(),
+            }),
+          },
+          false,
+          false,
+        );
       }
 
       if (result.require_2fa && result.temp_token) {
