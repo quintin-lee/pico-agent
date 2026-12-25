@@ -72,3 +72,18 @@ export interface ThreadNameSetParams { threadId?: string | null; name: string; }
 export interface AccountReadResponse { account: { authenticated: boolean; authMode: string; provider: string; model: string }; requiresOpenaiAuth: boolean; }
 export interface TurnSegmentNotification { session_id: string; segment: number; max_segments: number; next_segment: number; segment_iterations: number; iterations: number; total_tokens: number; elapsed_ms: number; }
 export interface TurnDoneNotification { session_id: string; finish_reason: string; iterations: number; tool_calls: number; total_tokens: number; prompt_tokens: number; completion_tokens: number; cached_tokens: number; reasoning_tokens: number; cost_usd: number; response_id?: string; last_prompt_tokens: number; context_tokens: number; context_window: number; context_pct: number; elapsed_ms: number; segments_used: number; max_segments: number; budget_reason: string; }
+
+// Thread Host mode protocol bindings
+export type HostSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access';
+export type HostApprovalPolicy = 'untrusted' | 'on-request' | 'on-failure' | 'never';
+export type HostThreadRuntime = 'idle' | 'running' | 'waiting-approval' | 'waiting-input' | 'error';
+export interface HostProject { id: string; connectionId: string; kind: 'local'; name: string; path: string; addedAt: number; lastOpenedAt: number; sortOrder: number; }
+export interface HostThreadEntry { connectionId: string; threadId: string; pinned: boolean; sectionId?: string | null; archived: boolean; lastViewedAt?: number; sortOrder: number; sandboxMode?: HostSandboxMode; approvalPolicy?: HostApprovalPolicy; }
+export interface HostThreadRef { connectionId: string; threadId: string; }
+export interface HostThread { ref: HostThreadRef; projectId: string; title: string; preview?: string; createdAt: number; updatedAt: number; gitBranch?: string; gitCommit?: string; forkedFrom?: string; model?: string; provider?: string; sandboxMode?: HostSandboxMode; approvalPolicy?: HostApprovalPolicy; pinned: boolean; sectionId?: string | null; archived: boolean; lastViewedAt?: number; runtime: HostThreadRuntime; messageCount?: number; totalTokens?: number; }
+export interface WorkspaceHostInfoResponse { version: string; home: string; catalogWarnings: string[]; capabilities: Record<string, boolean>; }
+export interface HostTurnInputText { type: 'text'; text: string; }
+export interface HostTurnInputLocalImage { type: 'localImage'; path: string; }
+export type HostTurnInputPart = HostTurnInputText | HostTurnInputLocalImage;
+export interface HostTurnStartParams { threadId: string; input: HostTurnInputPart[]; model?: string; provider?: string; reasoningEffort?: string; }
+export interface HostElicitationRespondParams { threadId: string; request_id: string; action: McpServerElicitationAction; content?: unknown; }

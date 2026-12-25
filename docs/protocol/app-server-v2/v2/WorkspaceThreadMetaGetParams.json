@@ -1,0 +1,1 @@
+{"type":"object","required":["connectionId","threadId"],"properties":{"connectionId":{"type":"string"},"threadId":{"type":"string"}}}

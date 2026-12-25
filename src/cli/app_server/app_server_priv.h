@@ -248,6 +248,10 @@ void app_srv_handle_thread_attachment_add(app_server_t* srv, const csilk_json_t*
 void app_srv_handle_thread_attachment_list(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
 void app_srv_handle_thread_attachment_remove(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
 void app_srv_handle_thread_attachment_owner_list(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
+
+/* app_server_schema_host.c */
+void app_srv_schema_append_host_json(const char* v2_dir, csilk_json_t* one_of);
+bool app_srv_schema_append_host_ts(FILE* tfp);
 void app_srv_handle_thread_section_list(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
 void app_srv_handle_thread_section_create(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);
 void app_srv_handle_thread_section_update(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params);

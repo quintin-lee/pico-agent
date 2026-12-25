@@ -1,0 +1,1 @@
+{"type":"object","required":["threadId","input"],"properties":{"threadId":{"type":"string"},"input":{"type":"array"},"model":{"type":["string","null"]},"provider":{"type":["string","null"]},"reasoningEffort":{"type":["string","null"]}}}

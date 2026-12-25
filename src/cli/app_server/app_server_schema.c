@@ -191,6 +191,7 @@ app_srv_run_generate_json_schema(int argc, char** argv)
         csilk_json_add_object(branch, "properties", props);
         csilk_json_array_append(one_of, branch);
     }
+    app_srv_schema_append_host_json(v2_dir, one_of);
     csilk_json_add_array(client_req, "oneOf", one_of);
     char  cr_path[PATH_MAX];
     char* cr_str = csilk_json_serialize(client_req, NULL);
@@ -226,7 +227,10 @@ app_srv_run_generate_json_schema(int argc, char** argv)
         "{\"properties\":{\"method\":{\"enum\":[\"thread/goal/updated\"]}}},"
         "{\"properties\":{\"method\":{\"enum\":[\"thread/goal/cleared\"]}}},"
         "{\"properties\":{\"method\":{\"enum\":[\"mcpServer/oauthLogin/completed\"]}}},"
-        "{\"properties\":{\"method\":{\"enum\":[\"mcpServer/startupStatus/updated\"]}}}"
+        "{\"properties\":{\"method\":{\"enum\":[\"mcpServer/startupStatus/updated\"]}}},"
+        "{\"properties\":{\"method\":{\"enum\":[\"thread/started\"]}}},"
+        "{\"properties\":{\"method\":{\"enum\":[\"thread/updated\"]}}},"
+        "{\"properties\":{\"method\":{\"enum\":[\"thread/archived\"]}}}"
         "]}";
     snprintf(cr_path, sizeof(cr_path), "%s/ServerNotification.json", out_dir);
     (void)write_text_file(cr_path, srv_notif);
@@ -331,6 +335,9 @@ app_srv_run_generate_ts(int argc, char** argv)
             wok = false;
             break;
         }
+    }
+    if (wok && !app_srv_schema_append_host_ts(tfp)) {
+        wok = false;
     }
     if (fclose(tfp) != 0) wok = false;
     if (!wok) {

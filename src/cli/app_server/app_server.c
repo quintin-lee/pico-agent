@@ -1,5 +1,6 @@
 #include "cli/app_server/app_server_priv.h"
 #include "cli/app_server/app_server_rpc.h"
+#include "cli/app_server/host/thread_host_priv.h"
 #include "cli/exec/coding_cli.h"
 #include "cli/config/coding_config.h"
 #include "cli/config/coding_config_priv.h"
@@ -108,6 +109,7 @@ pico_app_server_run(int argc, char** argv)
     bool                 strict_config = false;
     bool                 ignore_user_config = false;
     bool                 ignore_rules = false;
+    bool                 thread_host = false;
 
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
@@ -116,6 +118,7 @@ pico_app_server_run(int argc, char** argv)
                    "  generate-json-schema --out <DIR>   Export JSON Schema v2 bundle\n"
                    "  generate-ts --out <DIR>            Export TypeScript v2 bindings\n"
                    "Options:\n"
+                   "  --thread-host                      Run unified multi-project/thread host mode\n"
                    "  --cwd, -C <dir>                    Workspace directory\n"
                    "  --add-dir <dir>                    Extra writable directory\n"
                    "  --profile, -p <name>               Config profile\n"
@@ -162,9 +165,29 @@ pico_app_server_run(int argc, char** argv)
             listen_url = argv[++i];
         } else if (strcmp(argv[i], "--stdio") == 0) {
             listen_url = "stdio://";
+        } else if (strcmp(argv[i], "--thread-host") == 0) {
+            thread_host = true;
         } else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
             config_path = argv[++i];
         }
+    }
+
+    if (thread_host) {
+        app_host_opts_t hopts = {
+            .argv0 = NULL,
+            .default_cwd = cwd,
+            .profile = profile,
+            .config_path = config_path,
+            .listen_url = listen_url,
+            .has_sandbox = has_sb,
+            .has_approval = has_ap,
+            .default_sandbox = sandbox,
+            .default_approval = approval,
+            .strict_config = strict_config,
+            .ignore_user_config = ignore_user_config,
+            .ignore_rules = ignore_rules,
+        };
+        return pico_app_server_run_thread_host(&hopts);
     }
 
     pico_coding_config_load_opts_t load_opts = {

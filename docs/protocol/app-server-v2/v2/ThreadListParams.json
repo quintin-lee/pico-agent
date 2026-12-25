@@ -1,0 +1,1 @@
+{"type":"object","properties":{"connectionId":{"type":["string","null"]},"projectId":{"type":["string","null"]},"cwd":{"type":["string","null"]},"searchTerm":{"type":["string","null"]},"archived":{"type":"boolean"},"pinned":{"type":["boolean","null"]},"sectionId":{"type":["string","null"]},"cursor":{"type":["string","null"]},"limit":{"type":["integer","null"]}}}

@@ -53,7 +53,7 @@ vibe_expand_verify_targets() {
         expanded+=(compact fast_tools subagent codex_parity)
         ;;
       main)
-        expanded+=(coding_core compact fast_tools codex_parity app_server tui runner)
+        expanded+=(coding_core compact fast_tools codex_parity app_server thread_host tui runner)
         ;;
       all)
         for f in "$ROOT"/tests/e2e/verify_*.sh; do
@@ -216,6 +216,8 @@ vibe_detect_changed_targets() {
         VIBE_AUTO_BUILD=1; vibe_add_auto_test tui ;;
       src/cli/config/*|src/cli/session/*)
         VIBE_AUTO_BUILD=1; vibe_add_auto_test tui; vibe_add_auto_test codex_requirements ;;
+      src/cli/app_server/host/*)
+        VIBE_AUTO_BUILD=1; vibe_add_auto_test thread_host; vibe_add_auto_test app_server ;;
       src/cli/app_server/*)
         VIBE_AUTO_BUILD=1; vibe_add_auto_test app_server; vibe_add_auto_test codex_app_v2 ;;
       src/*|CMakeLists.txt|cmake/*)

@@ -1,0 +1,1 @@
+{"type":"object","properties":{"projectId":{"type":["string","null"]},"cwd":{"type":["string","null"]},"title":{"type":["string","null"]},"model":{"type":["string","null"]},"provider":{"type":["string","null"]},"sandboxMode":{"type":"string"},"approvalPolicy":{"type":"string"}}}
