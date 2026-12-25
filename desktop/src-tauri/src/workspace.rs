@@ -21,7 +21,13 @@ pub(crate) fn validate_workspace_dir(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub(crate) fn pick_workspace_dir() -> Result<Option<String>, String> {
+pub(crate) async fn pick_workspace_dir() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(pick_workspace_dir_sync)
+        .await
+        .map_err(|e| format!("Failed to join directory picker task: {e}"))?
+}
+
+fn pick_workspace_dir_sync() -> Result<Option<String>, String> {
     #[cfg(target_os = "linux")]
     {
         if let Ok(out) = Command::new("zenity")

@@ -41,10 +41,24 @@ impl LocalAgentState {
         if let Some(mut stdin) = inner.stdin.take() {
             let _ = writeln!(stdin, r#"{{"jsonrpc":"2.0","id":0,"method":"shutdown"}}"#);
             let _ = stdin.flush();
+            drop(stdin);
         }
         if let Some(mut child) = inner.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            let mut exited = false;
+            for _ in 0..30 {
+                match child.try_wait() {
+                    Ok(Some(_)) => {
+                        exited = true;
+                        break;
+                    }
+                    Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                    Err(_) => break,
+                }
+            }
+            if !exited {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
         if let Ok(mut pending) = inner.pending.lock() {
             for (_, waiter) in pending.drain() {
@@ -167,13 +181,13 @@ fn handle_app_server_line(
 }
 
 fn send_rpc_inner(
-    state: &LocalAgentState,
+    state_arc: &Arc<Mutex<LocalAgentInner>>,
     method: &str,
     params: serde_json::Value,
     timeout: Duration,
 ) -> Result<serde_json::Value, String> {
     let (id, waiter, pending_arc) = {
-        let mut inner = state.0.lock().map_err(|_| "state lock poisoned".to_string())?;
+        let mut inner = state_arc.lock().map_err(|_| "state lock poisoned".to_string())?;
         if inner.stdin.is_none() {
             return Err("Local coding engine has not started yet".to_string());
         }
@@ -242,9 +256,24 @@ pub(crate) fn local_agent_status(state: tauri::State<'_, LocalAgentState>) -> Lo
 }
 
 #[tauri::command]
-pub(crate) fn local_agent_start(
+pub(crate) async fn local_agent_start(
     app: tauri::AppHandle,
     state: tauri::State<'_, LocalAgentState>,
+    cwd: Option<String>,
+    sandbox: Option<String>,
+    approval: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let state_arc = Arc::clone(&state.0);
+    tauri::async_runtime::spawn_blocking(move || {
+        local_agent_start_sync(app, state_arc, cwd, sandbox, approval)
+    })
+    .await
+    .map_err(|e| format!("Failed to join start task: {e}"))?
+}
+
+fn local_agent_start_sync(
+    app: tauri::AppHandle,
+    state_arc: Arc<Mutex<LocalAgentInner>>,
     cwd: Option<String>,
     sandbox: Option<String>,
     approval: Option<String>,
@@ -265,7 +294,7 @@ pub(crate) fn local_agent_start(
     validate_approval_policy(&approval_policy)?;
 
     {
-        let mut inner = state.0.lock().map_err(|_| "state lock poisoned".to_string())?;
+        let mut inner = state_arc.lock().map_err(|_| "state lock poisoned".to_string())?;
         if inner.child.is_some() {
             let needs_restart = inner.cwd != valid_cwd
                 || inner.sandbox_mode != sandbox_mode
@@ -273,7 +302,7 @@ pub(crate) fn local_agent_start(
             if !needs_restart {
                 drop(inner);
                 return send_rpc_inner(
-                    &state,
+                    &state_arc,
                     "initialize",
                     serde_json::json!({}),
                     Duration::from_secs(10),
@@ -309,8 +338,10 @@ pub(crate) fn local_agent_start(
             .ok_or_else(|| "Failed to open app-server stdout".to_string())?;
 
         let child_pid = child.id();
-        let pending_clone = inner.pending.clone();
-        let state_arc = Arc::clone(&state.0);
+        let child_pending: Arc<Mutex<HashMap<u64, RpcWaiter>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let pending_clone = Arc::clone(&child_pending);
+        let reader_state = Arc::clone(&state_arc);
         let app_clone = app.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
@@ -320,8 +351,10 @@ pub(crate) fn local_agent_start(
                 };
                 handle_app_server_line(&app_clone, &pending_clone, &text);
             }
-            if let Ok(mut inner) = state_arc.lock() {
+            let mut is_current = false;
+            if let Ok(mut inner) = reader_state.lock() {
                 if inner.child.as_ref().map(|c| c.id()) == Some(child_pid) {
+                    is_current = true;
                     inner.stdin = None;
                     if let Some(mut c) = inner.child.take() {
                         let _ = c.wait();
@@ -336,12 +369,15 @@ pub(crate) fn local_agent_start(
                     w.1.notify_all();
                 }
             }
-            let _ = app_clone.emit(
-                "local-agent-event",
-                serde_json::json!({ "method": "agent/exited", "params": {} }),
-            );
+            if is_current {
+                let _ = app_clone.emit(
+                    "local-agent-event",
+                    serde_json::json!({ "method": "agent/exited", "params": {} }),
+                );
+            }
         });
 
+        inner.pending = child_pending;
         inner.binary_path = bin.to_string_lossy().into_owned();
         inner.cwd = valid_cwd;
         inner.sandbox_mode = sandbox_mode;
@@ -351,7 +387,7 @@ pub(crate) fn local_agent_start(
     }
 
     send_rpc_inner(
-        &state,
+        &state_arc,
         "initialize",
         serde_json::json!({}),
         Duration::from_secs(10),
@@ -366,37 +402,42 @@ pub(crate) fn local_agent_stop(state: tauri::State<'_, LocalAgentState>) -> Resu
 }
 
 #[tauri::command]
-pub(crate) fn local_agent_rpc(
+pub(crate) async fn local_agent_rpc(
     state: tauri::State<'_, LocalAgentState>,
     method: String,
     params: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
-    let res = send_rpc_inner(
-        &state,
-        &method,
-        params.unwrap_or_else(|| serde_json::json!({})),
-        Duration::from_secs(30),
-    )?;
-    if method == "workspace/set"
-        || (method == "worktree/create"
-            && res
-                .get("switched")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false))
-    {
-        if let Ok(mut inner) = state.0.lock() {
-            if let Some(ws) = res.get("workspace_root").and_then(|v| v.as_str()) {
-                inner.cwd = ws.to_string();
-            }
-            if let Some(sb) = res.get("sandbox_mode").and_then(|v| v.as_str()) {
-                inner.sandbox_mode = sb.to_string();
-            }
-            if let Some(ap) = res.get("approval_policy").and_then(|v| v.as_str()) {
-                inner.approval_policy = ap.to_string();
+    let state_arc = Arc::clone(&state.0);
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = send_rpc_inner(
+            &state_arc,
+            &method,
+            params.unwrap_or_else(|| serde_json::json!({})),
+            Duration::from_secs(30),
+        )?;
+        if method == "workspace/set"
+            || (method == "worktree/create"
+                && res
+                    .get("switched")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false))
+        {
+            if let Ok(mut inner) = state_arc.lock() {
+                if let Some(ws) = res.get("workspace_root").and_then(|v| v.as_str()) {
+                    inner.cwd = ws.to_string();
+                }
+                if let Some(sb) = res.get("sandbox_mode").and_then(|v| v.as_str()) {
+                    inner.sandbox_mode = sb.to_string();
+                }
+                if let Some(ap) = res.get("approval_policy").and_then(|v| v.as_str()) {
+                    inner.approval_policy = ap.to_string();
+                }
             }
         }
-    }
-    Ok(res)
+        Ok(res)
+    })
+    .await
+    .map_err(|e| format!("Failed to join rpc task: {e}"))?
 }
 
 #[tauri::command]

@@ -72,10 +72,11 @@ pub(crate) fn focus_main_window(app: &tauri::AppHandle) {
 /// Forward `pico-agent://auth?ticket=...` to the web layer and buffer it for cold starts.
 pub(crate) fn handle_deep_link(app: &tauri::AppHandle, url: &str) {
     if let Some(ticket) = parse_ticket_from_url(url) {
-        if let Ok(mut guard) = app.state::<PendingTicket>().0.lock() {
-            *guard = Some(ticket.clone());
+        if app.get_webview_window("main").is_some() {
+            let _ = app.emit("auth-ticket", &ticket);
+        } else if let Ok(mut guard) = app.state::<PendingTicket>().0.lock() {
+            *guard = Some(ticket);
         }
-        let _ = app.emit("auth-ticket", &ticket);
     }
     focus_main_window(app);
 }
