@@ -136,6 +136,27 @@ runner_broker_dispatch_tool(
     return rc;
 }
 
+static char*
+serialize_runner_job_locked(int jidx)
+{
+    csilk_json_t* job_obj = csilk_json_object();
+    csilk_json_add_string(job_obj, "job_id", runner_broker_priv_jobs[jidx].job_id);
+    csilk_json_add_string(job_obj, "call_id", runner_broker_priv_jobs[jidx].call_id);
+    csilk_json_add_string(job_obj, "tool_name", runner_broker_priv_jobs[jidx].tool_name);
+    csilk_json_add_string(
+        job_obj,
+        "requested_sandbox",
+        ai_sandbox_mode_to_string(runner_broker_priv_jobs[jidx].requested_sandbox));
+    csilk_json_add_string(
+        job_obj,
+        "arguments",
+        runner_broker_priv_jobs[jidx].args_json ? runner_broker_priv_jobs[jidx].args_json : "{}");
+    size_t len = 0;
+    char*  s = csilk_json_serialize(job_obj, &len);
+    csilk_json_free(job_obj);
+    return s;
+}
+
 int
 runner_broker_poll_job(int64_t     user_id,
                        const char* runner_id,
@@ -172,21 +193,7 @@ runner_broker_poll_job(int64_t     user_id,
             runner_broker_priv_jobs[i].user_id == user_id &&
             strcmp(runner_broker_priv_jobs[i].runner_id, runner_id) == 0) {
             runner_broker_priv_jobs[i].claimed = true;
-            csilk_json_t* job_obj = csilk_json_object();
-            csilk_json_add_string(job_obj, "job_id", runner_broker_priv_jobs[i].job_id);
-            csilk_json_add_string(job_obj, "call_id", runner_broker_priv_jobs[i].call_id);
-            csilk_json_add_string(job_obj, "tool_name", runner_broker_priv_jobs[i].tool_name);
-            csilk_json_add_string(
-                job_obj,
-                "requested_sandbox",
-                ai_sandbox_mode_to_string(runner_broker_priv_jobs[i].requested_sandbox));
-            csilk_json_add_string(
-                job_obj,
-                "arguments",
-                runner_broker_priv_jobs[i].args_json ? runner_broker_priv_jobs[i].args_json : "{}");
-            size_t len = 0;
-            char*  s = csilk_json_serialize(job_obj, &len);
-            csilk_json_free(job_obj);
+            char* s = serialize_runner_job_locked(i);
             if (out_job_json) {
                 *out_job_json = s;
             } else {
@@ -236,18 +243,7 @@ runner_broker_poll_job(int64_t     user_id,
                 runner_broker_priv_jobs[i].user_id == user_id &&
                 strcmp(runner_broker_priv_jobs[i].runner_id, runner_id) == 0) {
                 runner_broker_priv_jobs[i].claimed = true;
-                csilk_json_t* job_obj = csilk_json_object();
-                csilk_json_add_string(job_obj, "job_id", runner_broker_priv_jobs[i].job_id);
-                csilk_json_add_string(job_obj, "call_id", runner_broker_priv_jobs[i].call_id);
-                csilk_json_add_string(job_obj, "tool_name", runner_broker_priv_jobs[i].tool_name);
-                csilk_json_add_string(
-                    job_obj,
-                    "arguments",
-                    runner_broker_priv_jobs[i].args_json ? runner_broker_priv_jobs[i].args_json
-                                                         : "{}");
-                size_t len = 0;
-                char*  s = csilk_json_serialize(job_obj, &len);
-                csilk_json_free(job_obj);
+                char* s = serialize_runner_job_locked(i);
                 if (out_job_json) {
                     *out_job_json = s;
                 } else {
