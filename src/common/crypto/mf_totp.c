@@ -290,17 +290,18 @@ mf_totp_verify_and_consume_backup_code(const char* backup_codes_json,
     size_t slen = 0;
     char*  serialized = csilk_json_serialize(new_arr, &slen);
     csilk_json_free(new_arr);
-
-    if (serialized) {
-        if (out_updated_json && cap > 0) {
-            if (slen >= cap) {
-                free(serialized);
-                return false;
-            }
-            memcpy(out_updated_json, serialized, slen + 1);
-        }
-        free(serialized);
+    if (!serialized) {
+        return false;
     }
+
+    if (out_updated_json && cap > 0) {
+        if (slen >= cap) {
+            free(serialized);
+            return false;
+        }
+        memcpy(out_updated_json, serialized, slen + 1);
+    }
+    free(serialized);
 
     return true;
 }

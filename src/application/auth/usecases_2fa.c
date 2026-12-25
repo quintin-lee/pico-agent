@@ -157,6 +157,13 @@ auth_usecase_2fa_enable(csilk_db_pool_t*        pool,
         return -1;
     }
 
+    if (user.totp_enabled) {
+        OPENSSL_cleanse(&user, sizeof(user));
+        out_res->code = 1004;
+        snprintf(out_res->message, sizeof(out_res->message), "2FA is already enabled");
+        return -1;
+    }
+
     if (!user.totp_secret[0]) {
         out_res->code = 1002;
         snprintf(out_res->message,
@@ -216,6 +223,8 @@ auth_usecase_2fa_enable(csilk_db_pool_t*        pool,
         return -1;
     }
     mf_auth_totp_replay_clear_user(pool, cmd->user_id);
+    (void)usecases_2fa_priv_replay_consume_db(pool, cmd->user_id, matched_step);
+    OPENSSL_cleanse(backup_codes, sizeof(backup_codes));
     if (codes_json) {
         free(codes_json);
     }
