@@ -15,7 +15,9 @@ app_srv_handle_thread_section_list(app_server_t* srv, const csilk_json_t* id_nod
         app_srv_send_error_with_id(srv, id_node, -32005, "failed to resolve sections path");
         return;
     }
+    int lfd = app_server_thread_ext_priv_lock(path, false);
     csilk_json_t* doc = app_server_thread_ext_priv_read_json_or_empty(path);
+    app_server_thread_ext_priv_unlock(lfd);
     csilk_json_t* arr = csilk_json_get_array(doc, "sections");
     csilk_json_t* data = arr ? csilk_json_copy(arr) : csilk_json_array();
     csilk_json_free(doc);
@@ -51,6 +53,7 @@ app_srv_handle_thread_section_create(app_server_t* srv, const csilk_json_t* id_n
     }
 
     pthread_mutex_lock(&srv->state_lock);
+    int lfd = app_server_thread_ext_priv_lock(path, true);
     csilk_json_t* doc = app_server_thread_ext_priv_read_json_or_empty(path);
     csilk_json_t* arr = csilk_json_get_array(doc, "sections");
     csilk_json_t* next_arr = arr ? csilk_json_copy(arr) : csilk_json_array();
@@ -58,6 +61,7 @@ app_srv_handle_thread_section_create(app_server_t* srv, const csilk_json_t* id_n
     csilk_json_replace_object(doc, "sections", next_arr);
     (void)app_server_thread_ext_priv_write_json_atomic(path, doc);
     csilk_json_free(doc);
+    app_server_thread_ext_priv_unlock(lfd);
     pthread_mutex_unlock(&srv->state_lock);
 
     csilk_json_t* res = csilk_json_object();
@@ -81,6 +85,7 @@ app_srv_handle_thread_section_update(app_server_t* srv, const csilk_json_t* id_n
     }
     csilk_json_t* updated = NULL;
     pthread_mutex_lock(&srv->state_lock);
+    int lfd = app_server_thread_ext_priv_lock(path, true);
     csilk_json_t* doc = app_server_thread_ext_priv_read_json_or_empty(path);
     csilk_json_t* arr = csilk_json_get_array(doc, "sections");
     csilk_json_t* next_arr = csilk_json_array();
@@ -110,6 +115,7 @@ app_srv_handle_thread_section_update(app_server_t* srv, const csilk_json_t* id_n
         csilk_json_free(next_arr);
     }
     csilk_json_free(doc);
+    app_server_thread_ext_priv_unlock(lfd);
     pthread_mutex_unlock(&srv->state_lock);
 
     if (!updated) {
@@ -135,6 +141,7 @@ app_srv_handle_thread_section_delete(app_server_t* srv, const csilk_json_t* id_n
         return;
     }
     pthread_mutex_lock(&srv->state_lock);
+    int lfd = app_server_thread_ext_priv_lock(path, true);
     csilk_json_t* doc = app_server_thread_ext_priv_read_json_or_empty(path);
     csilk_json_t* arr = csilk_json_get_array(doc, "sections");
     csilk_json_t* next_arr = csilk_json_array();
@@ -152,6 +159,7 @@ app_srv_handle_thread_section_delete(app_server_t* srv, const csilk_json_t* id_n
     csilk_json_replace_object(doc, "sections", next_arr);
     (void)app_server_thread_ext_priv_write_json_atomic(path, doc);
     csilk_json_free(doc);
+    app_server_thread_ext_priv_unlock(lfd);
     pthread_mutex_unlock(&srv->state_lock);
     app_srv_send_result_with_id(srv, id_node, csilk_json_object());
 }
@@ -167,6 +175,7 @@ app_srv_handle_thread_section_move(app_server_t* srv, const csilk_json_t* id_nod
         return;
     }
     pthread_mutex_lock(&srv->state_lock);
+    int lfd = app_server_thread_ext_priv_lock(epath, true);
     csilk_json_t* doc = app_server_thread_ext_priv_read_json_or_empty(epath);
     if (sid && sid[0]) {
         csilk_json_replace_object(doc, "sectionId", csilk_json_string_new(sid));
@@ -175,6 +184,7 @@ app_srv_handle_thread_section_move(app_server_t* srv, const csilk_json_t* id_nod
     }
     (void)app_server_thread_ext_priv_write_json_atomic(epath, doc);
     csilk_json_free(doc);
+    app_server_thread_ext_priv_unlock(lfd);
     pthread_mutex_unlock(&srv->state_lock);
 
     csilk_json_t* notif = csilk_json_object();
@@ -197,7 +207,9 @@ app_srv_handle_thread_goal_get(app_server_t* srv, const csilk_json_t* id_node, c
         app_srv_send_error_with_id(srv, id_node, -32602, "invalid threadId");
         return;
     }
+    int lfd = app_server_thread_ext_priv_lock(path, false);
     csilk_json_t*       doc = app_server_thread_ext_priv_read_json_or_empty(path);
+    app_server_thread_ext_priv_unlock(lfd);
     const csilk_json_t* goal = csilk_json_get(doc, "goal");
     csilk_json_t*       res = csilk_json_object();
     if (goal && csilk_json_is_object(goal)) {
@@ -224,6 +236,7 @@ app_srv_handle_thread_goal_set(app_server_t* srv, const csilk_json_t* id_node, c
     int64_t             now = (int64_t)time(NULL);
 
     pthread_mutex_lock(&srv->state_lock);
+    int lfd = app_server_thread_ext_priv_lock(path, true);
     csilk_json_t*       doc = app_server_thread_ext_priv_read_json_or_empty(path);
     const csilk_json_t* prev = csilk_json_get_object(doc, "goal");
     csilk_json_t*       goal = (prev && csilk_json_is_object(prev))
@@ -260,6 +273,7 @@ app_srv_handle_thread_goal_set(app_server_t* srv, const csilk_json_t* id_node, c
     csilk_json_replace_object(doc, "goal", csilk_json_copy(goal));
     (void)app_server_thread_ext_priv_write_json_atomic(path, doc);
     csilk_json_free(doc);
+    app_server_thread_ext_priv_unlock(lfd);
     pthread_mutex_unlock(&srv->state_lock);
 
     csilk_json_t* notif = csilk_json_object();
@@ -283,6 +297,7 @@ app_srv_handle_thread_goal_clear(app_server_t* srv, const csilk_json_t* id_node,
     }
     bool cleared = false;
     pthread_mutex_lock(&srv->state_lock);
+    int lfd = app_server_thread_ext_priv_lock(path, true);
     csilk_json_t* doc = app_server_thread_ext_priv_read_json_or_empty(path);
     const csilk_json_t* prev = csilk_json_get_object(doc, "goal");
     if (prev && csilk_json_is_object(prev)) {
@@ -291,6 +306,7 @@ app_srv_handle_thread_goal_clear(app_server_t* srv, const csilk_json_t* id_node,
         (void)app_server_thread_ext_priv_write_json_atomic(path, doc);
     }
     csilk_json_free(doc);
+    app_server_thread_ext_priv_unlock(lfd);
     pthread_mutex_unlock(&srv->state_lock);
 
     if (cleared) {

@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* -------------------------------------------------------------------------- */
@@ -64,10 +65,14 @@ app_srv_handle_turn_start(app_server_t* srv, const csilk_json_t* id_node, const 
                                 input_prompt_owned[len] = '\0';
                             }
                         }
-                    } else if (ty && strcmp(ty, "localImage") == 0 &&
-                               extra_img_cnt < AI_VISION_MAX_IMAGES) {
+                    } else if (ty && strcmp(ty, "localImage") == 0) {
                         const char* ip = csilk_json_get_string(it, "path");
                         if (ip && ip[0]) {
+                            if (extra_img_cnt >= AI_VISION_MAX_IMAGES) {
+                                free(input_prompt_owned);
+                                app_srv_send_error_with_id(srv, id_node, -32602, "too many images attached");
+                                return;
+                            }
                             snprintf(extra_imgs[extra_img_cnt++], PATH_MAX, "%s", ip);
                         }
                     }
@@ -79,9 +84,53 @@ app_srv_handle_turn_start(app_server_t* srv, const csilk_json_t* id_node, const 
         }
     }
 
-    if (!prompt || !prompt[0]) {
+    const csilk_json_t* imgs = params ? csilk_json_get_array(params, "images") : NULL;
+    size_t              raw_img_total = extra_img_cnt + (imgs && csilk_json_is_array(imgs) ? csilk_json_array_size(imgs) : 0);
+    if (raw_img_total > AI_VISION_MAX_IMAGES) {
         free(input_prompt_owned);
-        app_srv_send_error_with_id(srv, id_node, -32602, "prompt is required");
+        app_srv_send_error_with_id(srv, id_node, -32602, "too many images attached");
+        return;
+    }
+    char   validated_imgs[AI_VISION_MAX_IMAGES][PATH_MAX];
+    size_t validated_img_cnt = 0;
+    if (imgs && csilk_json_is_array(imgs)) {
+        size_t in = csilk_json_array_size(imgs);
+        for (size_t i = 0; i < in; i++) {
+            const char* raw_p = csilk_json_string_value(csilk_json_array_get(imgs, i));
+            if (!raw_p || !raw_p[0]) {
+                free(input_prompt_owned);
+                app_srv_send_error_with_id(srv, id_node, -32602, "invalid image path");
+                return;
+            }
+            char resolved[PATH_MAX];
+            char ierr[256] = {0};
+            struct stat st;
+            if (coding_resolve_path(srv->workspace_root, raw_p, false, true, false,
+                                    resolved, sizeof(resolved), ierr, sizeof(ierr)) != 0 ||
+                stat(resolved, &st) != 0 || !S_ISREG(st.st_mode) || access(resolved, R_OK) != 0) {
+                free(input_prompt_owned);
+                app_srv_send_error_with_id(srv, id_node, -32602, "image path must be a readable regular file");
+                return;
+            }
+            snprintf(validated_imgs[validated_img_cnt++], PATH_MAX, "%s", resolved);
+        }
+    }
+    for (size_t i = 0; i < extra_img_cnt; i++) {
+        char resolved[PATH_MAX];
+        char ierr[256] = {0};
+        struct stat st;
+        if (coding_resolve_path(srv->workspace_root, extra_imgs[i], false, true, false,
+                                resolved, sizeof(resolved), ierr, sizeof(ierr)) != 0 ||
+            stat(resolved, &st) != 0 || !S_ISREG(st.st_mode) || access(resolved, R_OK) != 0) {
+            free(input_prompt_owned);
+            app_srv_send_error_with_id(srv, id_node, -32602, "localImage path must be a readable regular file");
+            return;
+        }
+        snprintf(validated_imgs[validated_img_cnt++], PATH_MAX, "%s", resolved);
+    }
+    if ((!prompt || !prompt[0]) && validated_img_cnt == 0) {
+        free(input_prompt_owned);
+        app_srv_send_error_with_id(srv, id_node, -32602, "prompt or images is required");
         return;
     }
 
@@ -112,7 +161,7 @@ app_srv_handle_turn_start(app_server_t* srv, const csilk_json_t* id_node, const 
         sid = csilk_json_get_string(params, "threadId");
     }
     snprintf(job->session_id, sizeof(job->session_id), "%s", (sid && sid[0]) ? sid : srv->session_id);
-    job->prompt = strdup(prompt);
+    job->prompt = strdup((prompt && prompt[0]) ? prompt : "");
     free(input_prompt_owned);
     if (!job->prompt) {
         pthread_mutex_unlock(&srv->state_lock);
@@ -120,31 +169,8 @@ app_srv_handle_turn_start(app_server_t* srv, const csilk_json_t* id_node, const 
         app_srv_send_error_with_id(srv, id_node, -32000, "out of memory");
         return;
     }
-
-    const csilk_json_t* imgs = params ? csilk_json_get_array(params, "images") : NULL;
-    if (imgs && csilk_json_is_array(imgs)) {
-        size_t in = csilk_json_array_size(imgs);
-        for (size_t i = 0; i < in && job->image_count < AI_VISION_MAX_IMAGES; i++) {
-            const char* raw_p = csilk_json_string_value(csilk_json_array_get(imgs, i));
-            if (raw_p && raw_p[0]) {
-                char resolved[PATH_MAX];
-                char ierr[256] = {0};
-                if (coding_resolve_path(srv->workspace_root, raw_p, false, false, false,
-                                        resolved, sizeof(resolved), ierr, sizeof(ierr)) == 0 &&
-                    access(resolved, R_OK) == 0) {
-                    snprintf(job->image_paths[job->image_count++], PATH_MAX, "%s", resolved);
-                }
-            }
-        }
-    }
-    for (size_t i = 0; i < extra_img_cnt && job->image_count < AI_VISION_MAX_IMAGES; i++) {
-        char resolved[PATH_MAX];
-        char ierr[256] = {0};
-        if (coding_resolve_path(srv->workspace_root, extra_imgs[i], false, false, false,
-                                resolved, sizeof(resolved), ierr, sizeof(ierr)) == 0 &&
-            access(resolved, R_OK) == 0) {
-            snprintf(job->image_paths[job->image_count++], PATH_MAX, "%s", resolved);
-        }
+    for (size_t i = 0; i < validated_img_cnt; i++) {
+        memcpy(job->image_paths[job->image_count++], validated_imgs[i], PATH_MAX);
     }
     const char* prov = csilk_json_get_string(params, "provider");
     const char* model = csilk_json_get_string(params, "model");

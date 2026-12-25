@@ -47,6 +47,8 @@ typedef struct {
 } pico_cli_session_meta_t;
 
 void pico_cli_session_generate_id(char* out, size_t cap);
+bool pico_cli_session_get_dir(char* out, size_t cap);
+bool pico_cli_session_is_safe_id(const char* id);
 int  pico_cli_session_save(const pico_cli_session_meta_t* meta, const csilk_json_t* history);
 int  pico_cli_session_load(const char*              id_or_prefix,
                            pico_cli_session_meta_t* out_meta,

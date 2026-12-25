@@ -337,9 +337,15 @@ app_server_turn_priv_worker_thread(void* arg)
     job->done_payload = NULL;
     pthread_mutex_unlock(&srv->state_lock);
 
-    if (done_payload) {
-        app_srv_send_notification(srv, "turn/done", done_payload);
+    if (!done_payload) {
+        done_payload = csilk_json_object();
+        csilk_json_add_string(done_payload, "session_id", job->session_id);
+        csilk_json_add_string(done_payload,
+                              "finish_reason",
+                              srv->turn_cancel ? "cancelled"
+                                               : (status.code == AI_RUNTIME_ERR_OK ? "stop" : "error"));
     }
+    app_srv_send_notification(srv, "turn/done", done_payload);
 
     ai_runtime_context_free(&rctx);
     free(job->prompt);

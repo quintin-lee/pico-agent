@@ -77,6 +77,9 @@ pico_cli_session_list(const char*              workspace_root_filter,
         if (nlen <= 5 || strcmp(ent->d_name + nlen - 5, ".json") != 0) {
             continue;
         }
+        if (nlen > 9 && strcmp(ent->d_name + nlen - 9, ".ext.json") == 0) {
+            continue;
+        }
         char full[PATH_MAX];
         if (snprintf(full, sizeof(full), "%s/%s", dir, ent->d_name) >= (int)sizeof(full)) {
             continue;

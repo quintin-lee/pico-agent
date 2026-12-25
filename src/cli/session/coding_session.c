@@ -179,15 +179,34 @@ pico_cs_read_file_limited(const char* path, size_t max_bytes, size_t* out_len, b
 bool
 pico_cs_get_session_dir(char* out, size_t cap)
 {
+    if (!out || cap == 0) {
+        return false;
+    }
     const char* env_dir = getenv("PICO_AGENT_SESSION_DIR");
     if (env_dir && env_dir[0]) {
         return snprintf(out, cap, "%s", env_dir) < (int)cap;
+    }
+    const char* pico_home = getenv("PICO_AGENT_HOME");
+    if (pico_home && pico_home[0]) {
+        return snprintf(out, cap, "%s/sessions", pico_home) < (int)cap;
     }
     const char* home = getenv("HOME");
     if (home && home[0]) {
         return snprintf(out, cap, "%s/.pico-agent/sessions", home) < (int)cap;
     }
     return snprintf(out, cap, "/tmp/pico-agent-sessions") < (int)cap;
+}
+
+bool
+pico_cli_session_get_dir(char* out, size_t cap)
+{
+    return pico_cs_get_session_dir(out, cap);
+}
+
+bool
+pico_cli_session_is_safe_id(const char* id)
+{
+    return pico_cs_is_safe_session_id(id);
 }
 
 bool
@@ -303,7 +322,7 @@ pico_cs_clone_json_array_mutable(const csilk_json_t* arr)
 }
 
 int
-pico_cli_session_save(const pico_cli_session_meta_t* meta, const csilk_json_t* history)
+pico_cs_save_unlocked(const pico_cli_session_meta_t* meta, const csilk_json_t* history)
 {
     if (!meta || !pico_cs_is_safe_session_id(meta->id)) {
         return -1;
@@ -420,19 +439,7 @@ pico_cli_session_save(const pico_cli_session_meta_t* meta, const csilk_json_t* h
         return -1;
     }
 
-    char lock_path[PATH_MAX + 8];
-    int  lfd = -1;
-    if (snprintf(lock_path, sizeof(lock_path), "%s.lock", path) < (int)sizeof(lock_path)) {
-        lfd = open(lock_path, O_CREAT | O_RDWR, 0600);
-        if (lfd >= 0) {
-            (void)flock(lfd, LOCK_EX);
-        }
-    }
     int rc = pico_cs_write_file_atomic_mode(path, json, len, 0600);
-    if (lfd >= 0) {
-        (void)flock(lfd, LOCK_UN);
-        close(lfd);
-    }
     free(json);
     if (rc == 0) {
         csilk_json_t* ev = csilk_json_object();
@@ -444,6 +451,29 @@ pico_cli_session_save(const pico_cli_session_meta_t* meta, const csilk_json_t* h
         (void)pico_cli_rollout_append(meta->id, "session_saved", ev);
         csilk_json_free(ev);
     }
+    return rc;
+}
+
+int
+pico_cli_session_save(const pico_cli_session_meta_t* meta, const csilk_json_t* history)
+{
+    if (!meta || !pico_cs_is_safe_session_id(meta->id)) {
+        return -1;
+    }
+    char dir[PATH_MAX];
+    if (!pico_cs_get_session_dir(dir, sizeof(dir))) {
+        return -1;
+    }
+    if (pico_cs_ensure_dir_recursive(dir, 0700) != 0) {
+        return -1;
+    }
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/%s.json", dir, meta->id) >= (int)sizeof(path)) {
+        return -1;
+    }
+    int lfd = pico_cs_lock_path(path, true);
+    int rc = pico_cs_save_unlocked(meta, history);
+    pico_cs_unlock_path(lfd);
     return rc;
 }
 

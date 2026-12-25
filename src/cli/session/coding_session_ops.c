@@ -160,6 +160,9 @@ pico_cs_resolve_session_file(const char* id_or_prefix, char* out_path, size_t ca
         if (nlen <= 5 || strcmp(ent->d_name + nlen - 5, ".json") != 0) {
             continue;
         }
+        if (nlen > 9 && strcmp(ent->d_name + nlen - 9, ".ext.json") == 0) {
+            continue;
+        }
         size_t idlen = nlen - 5;
         if (idlen >= plen && strncmp(ent->d_name, id_or_prefix, plen) == 0) {
             matches++;
@@ -176,14 +179,10 @@ pico_cs_resolve_session_file(const char* id_or_prefix, char* out_path, size_t ca
 }
 
 int
-pico_cli_session_load(const char*              id_or_prefix,
-                      pico_cli_session_meta_t* out_meta,
-                      csilk_json_t**           out_history)
+pico_cs_load_file_unlocked(const char*              path,
+                           pico_cli_session_meta_t* out_meta,
+                           csilk_json_t**           out_history)
 {
-    char path[PATH_MAX];
-    if (pico_cs_resolve_session_file(id_or_prefix, path, sizeof(path)) != 0) {
-        return -1;
-    }
     size_t len = 0;
     char*  raw = pico_cs_read_file_limited(path, 16 * 1024 * 1024, &len, NULL);
     if (!raw) {
@@ -204,6 +203,54 @@ pico_cli_session_load(const char*              id_or_prefix,
     }
     csilk_json_free(root);
     return 0;
+}
+
+int
+pico_cs_lock_path(const char* path, bool exclusive)
+{
+    if (!path || !path[0]) {
+        return -1;
+    }
+    char lock_path[PATH_MAX + 8];
+    if (snprintf(lock_path, sizeof(lock_path), "%s.lock", path) >= (int)sizeof(lock_path)) {
+        return -1;
+    }
+    int fd = open(lock_path, O_CREAT | O_RDWR, 0600);
+    if (fd < 0) {
+        return -1;
+    }
+    int op = exclusive ? LOCK_EX : LOCK_SH;
+    while (flock(fd, op) != 0) {
+        if (errno != EINTR) {
+            close(fd);
+            return -1;
+        }
+    }
+    return fd;
+}
+
+void
+pico_cs_unlock_path(int fd)
+{
+    if (fd >= 0) {
+        (void)flock(fd, LOCK_UN);
+        close(fd);
+    }
+}
+
+int
+pico_cli_session_load(const char*              id_or_prefix,
+                      pico_cli_session_meta_t* out_meta,
+                      csilk_json_t**           out_history)
+{
+    char path[PATH_MAX];
+    if (pico_cs_resolve_session_file(id_or_prefix, path, sizeof(path)) != 0) {
+        return -1;
+    }
+    int lfd = pico_cs_lock_path(path, false);
+    int rc = pico_cs_load_file_unlocked(path, out_meta, out_history);
+    pico_cs_unlock_path(lfd);
+    return rc;
 }
 
 int
@@ -247,7 +294,40 @@ pico_cli_session_delete(const char* id_or_prefix)
     if (pico_cs_resolve_session_file(id_or_prefix, path, sizeof(path)) != 0) {
         return -1;
     }
-    return unlink(path) == 0 ? 0 : -1;
+    char dir[PATH_MAX];
+    if (!pico_cs_get_session_dir(dir, sizeof(dir))) {
+        return -1;
+    }
+    const char* base = strrchr(path, '/');
+    base = base ? (base + 1) : path;
+    size_t blen = strlen(base);
+    char   sid[128] = {0};
+    if (blen > 5 && strcmp(base + blen - 5, ".json") == 0) {
+        size_t slen = blen - 5;
+        if (slen < sizeof(sid)) {
+            memcpy(sid, base, slen);
+            sid[slen] = '\0';
+        }
+    }
+    int lfd = pico_cs_lock_path(path, true);
+    int rc = (unlink(path) == 0) ? 0 : -1;
+    if (sid[0] && pico_cs_is_safe_session_id(sid)) {
+        char aux[PATH_MAX + 64];
+        if (snprintf(aux, sizeof(aux), "%s/%s.ext.json", dir, sid) < (int)sizeof(aux)) {
+            (void)unlink(aux);
+        }
+        if (snprintf(aux, sizeof(aux), "%s/%s.ext.json.lock", dir, sid) < (int)sizeof(aux)) {
+            (void)unlink(aux);
+        }
+        if (snprintf(aux, sizeof(aux), "%s/%s.rollout.jsonl", dir, sid) < (int)sizeof(aux)) {
+            (void)unlink(aux);
+        }
+        if (snprintf(aux, sizeof(aux), "%s/%s.json.lock", dir, sid) < (int)sizeof(aux)) {
+            (void)unlink(aux);
+        }
+    }
+    pico_cs_unlock_path(lfd);
+    return rc;
 }
 
 int
@@ -256,17 +336,24 @@ pico_cli_session_rename(const char* id_or_prefix, const char* new_title)
     if (!new_title || !new_title[0]) {
         return -1;
     }
+    char path[PATH_MAX];
+    if (pico_cs_resolve_session_file(id_or_prefix, path, sizeof(path)) != 0) {
+        return -1;
+    }
+    int lfd = pico_cs_lock_path(path, true);
     pico_cli_session_meta_t meta;
     csilk_json_t*           hist = NULL;
-    if (pico_cli_session_load(id_or_prefix, &meta, &hist) != 0 || !hist) {
+    if (pico_cs_load_file_unlocked(path, &meta, &hist) != 0 || !hist) {
         csilk_json_free(hist);
+        pico_cs_unlock_path(lfd);
         return -1;
     }
     snprintf(meta.title, sizeof(meta.title), "%s", new_title);
     meta.updated_at = (int64_t)time(NULL);
     meta.updated_at_ms = 0;
-    int rc = pico_cli_session_save(&meta, hist);
+    int rc = pico_cs_save_unlocked(&meta, hist);
     csilk_json_free(hist);
+    pico_cs_unlock_path(lfd);
     return rc;
 }
 

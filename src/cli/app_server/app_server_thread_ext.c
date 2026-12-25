@@ -1,14 +1,17 @@
 #include "cli/app_server/app_server_thread_ext_priv.h"
 #include "cli/config/coding_config_priv.h"
+#include "cli/session/coding_session.h"
 
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -30,16 +33,59 @@ is_safe_id(const char* id)
 bool
 app_server_thread_ext_priv_sessions_dir_path(char* out, size_t cap)
 {
-    char home[PATH_MAX];
-    if (!pico_cfg_get_pico_home(home, sizeof(home))) {
+    if (!pico_cli_session_get_dir(out, cap)) {
         return false;
     }
-    (void)mkdir(home, 0700);
-    if (snprintf(out, cap, "%s/sessions", home) >= (int)cap) {
+    char tmp[PATH_MAX];
+    if (snprintf(tmp, sizeof(tmp), "%s", out) >= (int)sizeof(tmp)) {
         return false;
     }
-    (void)mkdir(out, 0700);
+    size_t len = strlen(tmp);
+    while (len > 1 && tmp[len - 1] == '/') {
+        tmp[--len] = '\0';
+    }
+    for (char* p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            (void)mkdir(tmp, 0700);
+            *p = '/';
+        }
+    }
+    (void)mkdir(tmp, 0700);
     return true;
+}
+
+int
+app_server_thread_ext_priv_lock(const char* path, bool exclusive)
+{
+    if (!path || !path[0]) {
+        return -1;
+    }
+    char lpath[PATH_MAX + 8];
+    if (snprintf(lpath, sizeof(lpath), "%s.lock", path) >= (int)sizeof(lpath)) {
+        return -1;
+    }
+    int fd = open(lpath, O_CREAT | O_RDWR, 0600);
+    if (fd < 0) {
+        return -1;
+    }
+    int op = exclusive ? LOCK_EX : LOCK_SH;
+    while (flock(fd, op) != 0) {
+        if (errno != EINTR) {
+            close(fd);
+            return -1;
+        }
+    }
+    return fd;
+}
+
+void
+app_server_thread_ext_priv_unlock(int fd)
+{
+    if (fd >= 0) {
+        (void)flock(fd, LOCK_UN);
+        close(fd);
+    }
 }
 
 bool
@@ -82,8 +128,10 @@ app_server_thread_ext_priv_read_json_or_empty(const char* path)
 int
 app_server_thread_ext_priv_write_json_atomic(const char* path, const csilk_json_t* doc)
 {
-    char tmp[PATH_MAX + 32];
-    if (snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid()) >= (int)sizeof(tmp)) {
+    static _Atomic unsigned s_tmp_seq = 0;
+    unsigned seq = atomic_fetch_add(&s_tmp_seq, 1) + 1;
+    char tmp[PATH_MAX + 48];
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp.%ld.%u", path, (long)getpid(), seq) >= (int)sizeof(tmp)) {
         return -1;
     }
     size_t slen = 0;
@@ -143,6 +191,7 @@ app_srv_handle_thread_attachment_add(app_server_t* srv, const csilk_json_t* id_n
         return;
     }
     pthread_mutex_lock(&srv->state_lock);
+    int lfd = app_server_thread_ext_priv_lock(path, true);
     csilk_json_t* doc = app_server_thread_ext_priv_read_json_or_empty(path);
     csilk_json_t* arr = csilk_json_get_array(doc, "attachments");
     csilk_json_t* next_arr = csilk_json_array();
@@ -180,6 +229,7 @@ app_srv_handle_thread_attachment_add(app_server_t* srv, const csilk_json_t* id_n
         csilk_json_free(next_arr);
     }
     csilk_json_free(doc);
+    app_server_thread_ext_priv_unlock(lfd);
     pthread_mutex_unlock(&srv->state_lock);
 
     const char*   aid_str = csilk_json_get_string(chosen, "id");
@@ -206,7 +256,9 @@ app_srv_handle_thread_attachment_list(app_server_t* srv, const csilk_json_t* id_
         app_srv_send_error_with_id(srv, id_node, -32602, "invalid threadId");
         return;
     }
+    int lfd = app_server_thread_ext_priv_lock(path, false);
     csilk_json_t* doc = app_server_thread_ext_priv_read_json_or_empty(path);
+    app_server_thread_ext_priv_unlock(lfd);
     csilk_json_t* arr = csilk_json_get_array(doc, "attachments");
     csilk_json_t* data = arr ? csilk_json_copy(arr) : csilk_json_array();
     csilk_json_free(doc);
@@ -229,6 +281,7 @@ app_srv_handle_thread_attachment_remove(app_server_t* srv, const csilk_json_t* i
     }
     char removed_id[64] = {0};
     pthread_mutex_lock(&srv->state_lock);
+    int lfd = app_server_thread_ext_priv_lock(path, true);
     csilk_json_t* doc = app_server_thread_ext_priv_read_json_or_empty(path);
     csilk_json_t* arr = csilk_json_get_array(doc, "attachments");
     csilk_json_t* next_arr = csilk_json_array();
@@ -249,6 +302,7 @@ app_srv_handle_thread_attachment_remove(app_server_t* srv, const csilk_json_t* i
     csilk_json_replace_object(doc, "attachments", next_arr);
     (void)app_server_thread_ext_priv_write_json_atomic(path, doc);
     csilk_json_free(doc);
+    app_server_thread_ext_priv_unlock(lfd);
     pthread_mutex_unlock(&srv->state_lock);
 
     if (removed_id[0]) {
@@ -287,7 +341,9 @@ app_srv_handle_thread_attachment_owner_list(app_server_t* srv, const csilk_json_
                 if (snprintf(fp, sizeof(fp), "%s/%s", dir_path, ent->d_name) >= (int)sizeof(fp)) {
                     continue;
                 }
+                int lfd = app_server_thread_ext_priv_lock(fp, false);
                 csilk_json_t* doc = app_server_thread_ext_priv_read_json_or_empty(fp);
+                app_server_thread_ext_priv_unlock(lfd);
                 csilk_json_t* arr = csilk_json_get_array(doc, "attachments");
                 bool          match = false;
                 if (arr && csilk_json_is_array(arr)) {

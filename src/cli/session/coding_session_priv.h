@@ -22,8 +22,12 @@ void  pico_fmt_single_line_ellipsis(const char* src, char* out, size_t cap, size
 /* coding_session.c (main) */
 extern bool    pico_cs_get_session_dir(char* out, size_t cap);
 extern bool    pico_cs_is_safe_session_id(const char* id);
+extern int     pico_cs_lock_path(const char* path, bool exclusive);
+extern void    pico_cs_unlock_path(int fd);
+extern int     pico_cs_save_unlocked(const pico_cli_session_meta_t* meta, const csilk_json_t* history);
 extern csilk_json_t* pico_cs_clone_json_array_mutable(const csilk_json_t* arr);
 
 /* coding_session_ops.c */
 extern void    pico_cs_parse_session_meta(const csilk_json_t* root, pico_cli_session_meta_t* out_meta);
 extern int     pico_cs_resolve_session_file(const char* id_or_prefix, char* out_path, size_t cap);
+extern int     pico_cs_load_file_unlocked(const char* path, pico_cli_session_meta_t* out_meta, csilk_json_t** out_history);
