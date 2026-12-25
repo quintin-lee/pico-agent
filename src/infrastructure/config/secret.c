@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <openssl/crypto.h>
 #include <pthread.h>
 
 #define MAX_TEST_OVERRIDES 32
@@ -326,7 +327,12 @@ config_env_get(const char* key, char* out, size_t out_size, const char* default_
 bool
 config_secret_is_valid(const char* key)
 {
-    char        buf[128];
+    char        buf[128] = {0};
     const char* val = config_secret_get(key, buf, sizeof(buf));
-    return (val != NULL && val[0] != '\0');
+    bool        ok = (val != NULL && val[0] != '\0');
+    if (ok && key && strcmp(key, "JWT_SECRET") == 0 && strlen(val) < 32) {
+        ok = false;
+    }
+    OPENSSL_cleanse(buf, sizeof(buf));
+    return ok;
 }
