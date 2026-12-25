@@ -108,9 +108,9 @@ app_srv_dispatch_request(app_server_t* srv, const csilk_json_t* req)
     } else if (strcmp(method, "mcp/test") == 0) {
         app_srv_spawn_async_rpc(srv, id_node, params, RPC_ASYNC_MCP_TEST);
     } else if (strcmp(method, "mcp/resources") == 0) {
-        app_srv_handle_mcp_resources(srv, id_node, params);
+        app_srv_spawn_async_rpc(srv, id_node, params, RPC_ASYNC_MCP_RESOURCES);
     } else if (strcmp(method, "mcp/read_resource") == 0) {
-        app_srv_handle_mcp_read_resource(srv, id_node, params);
+        app_srv_spawn_async_rpc(srv, id_node, params, RPC_ASYNC_MCP_READ_RESOURCE);
     } else if (strcmp(method, "features/list") == 0) {
         app_srv_handle_features_list(srv, id_node);
     } else if (strcmp(method, "features/update") == 0) {
@@ -146,9 +146,9 @@ app_srv_dispatch_request(app_server_t* srv, const csilk_json_t* req)
     } else if (strcmp(method, "subagent/get") == 0) {
         app_srv_handle_subagent_get(srv, id_node, params);
     } else if (strcmp(method, "subagent/spawn") == 0) {
-        app_srv_handle_subagent_spawn(srv, id_node, params);
+        app_srv_spawn_async_rpc(srv, id_node, params, RPC_ASYNC_SUBAGENT_SPAWN);
     } else if (strcmp(method, "subagent/send") == 0) {
-        app_srv_handle_subagent_send(srv, id_node, params);
+        app_srv_spawn_async_rpc(srv, id_node, params, RPC_ASYNC_SUBAGENT_SEND);
     } else if (strcmp(method, "subagent/cancel") == 0) {
         app_srv_handle_subagent_cancel(srv, id_node, params);
     } else if (strcmp(method, "subagent/close") == 0) {

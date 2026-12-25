@@ -60,6 +60,18 @@ rpc_async_worker(void* arg)
     case RPC_ASYNC_MCP_RESOURCE_READ:
         app_srv_handle_mcp_server_resource_read(srv, job->id_copy, job->params_copy);
         break;
+    case RPC_ASYNC_MCP_RESOURCES:
+        app_srv_handle_mcp_resources(srv, job->id_copy, job->params_copy);
+        break;
+    case RPC_ASYNC_MCP_READ_RESOURCE:
+        app_srv_handle_mcp_read_resource(srv, job->id_copy, job->params_copy);
+        break;
+    case RPC_ASYNC_SUBAGENT_SPAWN:
+        app_srv_handle_subagent_spawn(srv, job->id_copy, job->params_copy);
+        break;
+    case RPC_ASYNC_SUBAGENT_SEND:
+        app_srv_handle_subagent_send(srv, job->id_copy, job->params_copy);
+        break;
     case RPC_ASYNC_GIT_DIFF:
         app_srv_handle_git_diff(srv, job->id_copy);
         break;
