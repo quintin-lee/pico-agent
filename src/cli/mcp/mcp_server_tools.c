@@ -214,9 +214,13 @@ mcp_handle_tools_call(const mcp_srv_opts_t* opts,
         history = csilk_json_array();
         const char* req_cwd = args ? csilk_json_get_string(args, "cwd") : NULL;
         const char* use_cwd = (req_cwd && req_cwd[0]) ? req_cwd : opts->default_cwd;
-        if (!realpath(use_cwd, ws_real)) {
+        char        def_real[PATH_MAX];
+        if (!realpath(use_cwd, ws_real) ||
+            (req_cwd && req_cwd[0] &&
+             (!realpath(opts->default_cwd, def_real) ||
+              !coding_path_is_within(def_real, ws_real)))) {
             csilk_json_free(history);
-            mcp_send_error(id_node, -32602, "workspace directory does not exist");
+            mcp_send_error(id_node, -32602, "workspace directory missing or outside allowed cwd");
             return;
         }
         snprintf(meta.id, sizeof(meta.id), "%s", session_id);
@@ -313,6 +317,20 @@ mcp_handle_tools_call(const mcp_srv_opts_t* opts,
         const csilk_json_t* wn = csilk_json_get(args, "web_search");
         if (wn && csilk_json_is_bool(wn)) {
             eff_ws = csilk_json_bool_value(wn);
+        }
+    }
+    {
+        pico_config_requirements_t reqs;
+        if (pico_coding_requirements_load(&reqs, false, NULL, 0) == 0 && reqs.loaded) {
+            bool cl = false;
+            eff_sb = pico_coding_requirements_clamp_sandbox(&reqs, eff_sb, &cl);
+            eff_ap = pico_coding_requirements_clamp_approval(&reqs, eff_ap, &cl);
+            if (!pico_coding_requirements_allows_web_search(&reqs, eff_ws ? "live" : "disabled")) {
+                eff_ws = false;
+            }
+            if (reqs.has_allow_sandbox_network && !reqs.allow_sandbox_network) {
+                coding_sandbox_set_default_network_access(false);
+            }
         }
     }
 
