@@ -121,6 +121,39 @@ copy_recursive(const char* src, const char* dst, bool recursive)
             errno = EISDIR;
             return -1;
         }
+        char src_real[PATH_MAX] = {0}, dst_real[PATH_MAX] = {0};
+        struct stat dst_st;
+        if (lstat(dst, &dst_st) == 0) {
+            if (S_ISLNK(dst_st.st_mode)) {
+                errno = ELOOP;
+                return -1;
+            }
+            if (!S_ISDIR(dst_st.st_mode)) {
+                errno = ENOTDIR;
+                return -1;
+            }
+        }
+        if (realpath(src, src_real) != NULL) {
+            char dst_parent[PATH_MAX];
+            snprintf(dst_parent, sizeof(dst_parent), "%s", dst);
+            if (realpath(dst, dst_real) == NULL) {
+                char* sl = strrchr(dst_parent, '/');
+                if (sl && sl != dst_parent) {
+                    *sl = '\0';
+                    if (realpath(dst_parent, dst_real) == NULL) {
+                        dst_real[0] = '\0';
+                    }
+                }
+            }
+            if (dst_real[0]) {
+                size_t srl = strlen(src_real);
+                if (strcmp(dst_real, src_real) == 0 ||
+                    (strncmp(dst_real, src_real, srl) == 0 && dst_real[srl] == '/')) {
+                    errno = EINVAL;
+                    return -1;
+                }
+            }
+        }
         if (mkdir(dst, st.st_mode & 0777) != 0 && errno != EEXIST) {
             return -1;
         }

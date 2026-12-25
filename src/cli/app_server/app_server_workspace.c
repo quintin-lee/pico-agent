@@ -1,4 +1,5 @@
 #include "cli/app_server/app_server_priv.h"
+#include "cli/app_server/app_server_fs_priv.h"
 #include "cli/config/coding_config.h"
 #include "cli/session/coding_session.h"
 
@@ -15,6 +16,52 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+
+bool
+app_srv_validate_add_dirs(app_server_t*       srv,
+                          const csilk_json_t* add_dirs,
+                          char                out_dirs[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX],
+                          size_t*             out_count,
+                          char*               err_buf,
+                          size_t              err_cap)
+{
+    if (!add_dirs || !csilk_json_is_array(add_dirs)) {
+        return true;
+    }
+    if (srv->sandbox == AI_SANDBOX_READ_ONLY) {
+        if (err_buf && err_cap) {
+            snprintf(err_buf, err_cap, "add_dirs cannot be modified in read-only sandbox");
+        }
+        return false;
+    }
+    size_t count = 0;
+    size_t adn = csilk_json_array_size(add_dirs);
+    for (size_t i = 0; i < adn && count < AI_MAX_EXTRA_WRITABLE_DIRS; i++) {
+        const char* ds = csilk_json_string_value(csilk_json_array_get(add_dirs, i));
+        if (!ds || !ds[0]) {
+            continue;
+        }
+        char        real[PATH_MAX];
+        struct stat st;
+        if (!realpath(ds, real) || stat(real, &st) != 0 || !S_ISDIR(st.st_mode)) {
+            if (err_buf && err_cap) {
+                snprintf(err_buf, err_cap, "add_dirs entry is not an existing directory");
+            }
+            return false;
+        }
+        if (strcmp(real, "/") == 0 || app_server_fs_priv_is_protected(real)) {
+            if (err_buf && err_cap) {
+                snprintf(err_buf, err_cap, "add_dirs entry is restricted");
+            }
+            return false;
+        }
+        snprintf(out_dirs[count++], PATH_MAX, "%s", real);
+    }
+    if (out_count) {
+        *out_count = count;
+    }
+    return true;
+}
 
 void
 app_srv_handle_workspace_set(app_server_t* srv, const csilk_json_t* id_node, const csilk_json_t* params)
@@ -62,15 +109,27 @@ app_srv_handle_workspace_set(app_server_t* srv, const csilk_json_t* id_node, con
         free(reqs);
     }
 
+    const csilk_json_t* add_dirs = params ? csilk_json_get_array(params, "add_dirs") : NULL;
+    char                valid_dirs[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX];
+    size_t              valid_dir_count = 0;
+    char                dir_err[128] = {0};
+    if (add_dirs && csilk_json_is_array(add_dirs)) {
+        if (!app_srv_validate_add_dirs(srv, add_dirs, valid_dirs, &valid_dir_count, dir_err, sizeof(dir_err))) {
+            app_srv_send_error_with_id(srv, id_node, -32003, dir_err[0] ? dir_err : "invalid add_dirs");
+            return;
+        }
+    }
+
     pthread_mutex_lock(&srv->state_lock);
-    if (reset_session && srv->turn_running) {
+    if ((reset_session || next_real[0]) && srv->turn_running) {
         pthread_mutex_unlock(&srv->state_lock);
-        app_srv_send_error_with_id(srv, id_node, -32001, "cannot reset session while a turn is running");
+        app_srv_send_error_with_id(srv, id_node, -32001, "cannot change workspace or reset session while a turn is running");
         return;
     }
+    bool ws_changed = false;
     if (next_real[0]) {
         snprintf(srv->workspace_root, sizeof(srv->workspace_root), "%s", next_real);
-        pico_coding_config_load(srv->workspace_root, NULL, &srv->coding_cfg);
+        ws_changed = true;
     }
     if (sandbox_s && sandbox_s[0]) {
         srv->sandbox = ai_sandbox_mode_from_string(sandbox_s);
@@ -78,18 +137,11 @@ app_srv_handle_workspace_set(app_server_t* srv, const csilk_json_t* id_node, con
     if (approval_s && approval_s[0]) {
         srv->approval = ai_approval_policy_from_string(approval_s);
     }
-    const csilk_json_t* add_dirs = params ? csilk_json_get_array(params, "add_dirs") : NULL;
     if (add_dirs && csilk_json_is_array(add_dirs)) {
-        srv->extra_writable_dir_count = 0;
-        size_t adn = csilk_json_array_size(add_dirs);
-        for (size_t i = 0; i < adn && srv->extra_writable_dir_count < AI_MAX_EXTRA_WRITABLE_DIRS; i++) {
-            const char* ds = csilk_json_string_value(csilk_json_array_get(add_dirs, i));
-            if (ds && ds[0]) {
-                snprintf(srv->extra_writable_dirs[srv->extra_writable_dir_count++],
-                         PATH_MAX,
-                         "%s",
-                         ds);
-            }
+        srv->extra_writable_dir_count = valid_dir_count;
+        for (size_t i = 0; i < valid_dir_count; i++) {
+            memcpy(srv->extra_writable_dirs[i], valid_dirs[i], PATH_MAX);
+            srv->extra_writable_dirs[i][PATH_MAX - 1] = '\0';
         }
     }
     char old_sid_copy[64] = {0};
@@ -110,6 +162,9 @@ app_srv_handle_workspace_set(app_server_t* srv, const csilk_json_t* id_node, con
     ai_approval_policy_t ap = srv->approval;
     pthread_mutex_unlock(&srv->state_lock);
 
+    if (ws_changed) {
+        pico_asrv_cfg_reload_into_srv(srv);
+    }
     if (reset_session && old_sid_copy[0]) {
         coding_hooks_run_session_end(ws_copy, old_sid_copy, "workspace_reset");
     }
@@ -326,13 +381,15 @@ app_srv_handle_review_start(app_server_t* srv, const csilk_json_t* id_node, cons
     char cmd[PATH_MAX * 2 + 128];
     char esc_ref[PATH_MAX];
     if (mode && strcmp(mode, "commit") == 0 && ref && ref[0]) {
-        if (!app_shell_escape_sq(ref, esc_ref, sizeof(esc_ref))) {
+        if (ref[0] == '-' || strpbrk(ref, " \t\r\n") != NULL ||
+            !app_shell_escape_sq(ref, esc_ref, sizeof(esc_ref))) {
             app_srv_send_error_with_id(srv, id_node, -32602, "invalid commit ref");
             return;
         }
         snprintf(cmd, sizeof(cmd), "git show --stat --patch %s --", esc_ref);
     } else if (mode && strcmp(mode, "base") == 0 && ref && ref[0]) {
-        if (!app_shell_escape_sq(ref, esc_ref, sizeof(esc_ref))) {
+        if (ref[0] == '-' || strpbrk(ref, " \t\r\n") != NULL ||
+            !app_shell_escape_sq(ref, esc_ref, sizeof(esc_ref))) {
             app_srv_send_error_with_id(srv, id_node, -32602, "invalid base ref");
             return;
         }

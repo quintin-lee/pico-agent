@@ -181,7 +181,7 @@ app_server_fs_priv_resolve_for_srv(app_server_t* srv,
                                     raw_path,
                                     for_write,
                                     allow_outside,
-                                    for_write,
+                                    allow_outside,
                                     out_abs,
                                     out_cap,
                                     err_buf,
@@ -296,13 +296,18 @@ app_srv_handle_fs_write_file(app_server_t* srv, const csilk_json_t* id_node, con
         (void)app_server_fs_priv_mkdir_p(parent);
     }
     char tmp[PATH_MAX + 32];
-    snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", abs, (long)getpid());
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp.XXXXXX", abs) >= (int)sizeof(tmp)) {
+        free(data);
+        app_srv_send_error_with_id(srv, id_node, -32005, "path too long");
+        return;
+    }
+    int fd = mkstemp(tmp);
     if (fd < 0) {
         free(data);
         app_srv_send_error_with_id(srv, id_node, -32005, strerror(errno));
         return;
     }
+    (void)fchmod(fd, 0644);
     size_t off = 0;
     int    wrc = 0;
     while (off < dlen) {

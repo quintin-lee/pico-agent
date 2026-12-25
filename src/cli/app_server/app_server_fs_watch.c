@@ -38,33 +38,33 @@ fs_watch_thread_main(void* arg)
             struct inotify_event ev;
             memcpy(&ev, buf + off, sizeof(ev));
             off += sizeof(ev) + ev.len;
-            char wid[128] = {0};
-            char base[PATH_MAX] = {0};
+            char wids[32][128];
+            char bases[32][PATH_MAX];
+            int  mcount = 0;
             pthread_mutex_lock(&srv->state_lock);
             for (int i = 0; i < 32; i++) {
                 if (srv->fs_watches[i].active && srv->fs_watches[i].wd == ev.wd) {
-                    snprintf(wid, sizeof(wid), "%s", srv->fs_watches[i].watch_id);
-                    snprintf(base, sizeof(base), "%s", srv->fs_watches[i].path);
-                    break;
+                    snprintf(wids[mcount], sizeof(wids[0]), "%s", srv->fs_watches[i].watch_id);
+                    snprintf(bases[mcount], sizeof(bases[0]), "%s", srv->fs_watches[i].path);
+                    mcount++;
                 }
             }
             pthread_mutex_unlock(&srv->state_lock);
-            if (!wid[0]) {
-                continue;
+            for (int m = 0; m < mcount; m++) {
+                char changed[PATH_MAX + 256];
+                if (ev.len > 0) {
+                    const char* nm = (const char*)(buf + (off - ev.len));
+                    snprintf(changed, sizeof(changed), "%.4095s/%.255s", bases[m], nm);
+                } else {
+                    snprintf(changed, sizeof(changed), "%.4095s", bases[m]);
+                }
+                csilk_json_t* notif = csilk_json_object();
+                csilk_json_add_string(notif, "watchId", wids[m]);
+                csilk_json_t* arr = csilk_json_array();
+                csilk_json_array_append(arr, csilk_json_string_new(changed));
+                csilk_json_add_array(notif, "changedPaths", arr);
+                app_srv_send_notification(srv, "fs/changed", notif);
             }
-            char changed[PATH_MAX + 256];
-            if (ev.len > 0) {
-                const char* nm = (const char*)(buf + (off - ev.len));
-                snprintf(changed, sizeof(changed), "%s/%s", base, nm);
-            } else {
-                snprintf(changed, sizeof(changed), "%s", base);
-            }
-            csilk_json_t* notif = csilk_json_object();
-            csilk_json_add_string(notif, "watchId", wid);
-            csilk_json_t* arr = csilk_json_array();
-            csilk_json_array_append(arr, csilk_json_string_new(changed));
-            csilk_json_add_array(notif, "changedPaths", arr);
-            app_srv_send_notification(srv, "fs/changed", notif);
         }
     }
     return NULL;
@@ -152,10 +152,18 @@ app_srv_handle_fs_unwatch(app_server_t* srv, const csilk_json_t* id_node, const 
     pthread_mutex_lock(&srv->state_lock);
     for (int i = 0; i < 32; i++) {
         if (srv->fs_watches[i].active && strcmp(srv->fs_watches[i].watch_id, wid) == 0) {
-            if (srv->fs_inotify_fd >= 0) {
-                (void)inotify_rm_watch(srv->fs_inotify_fd, srv->fs_watches[i].wd);
-            }
+            int rm_wd = srv->fs_watches[i].wd;
             srv->fs_watches[i].active = false;
+            bool shared = false;
+            for (int j = 0; j < 32; j++) {
+                if (srv->fs_watches[j].active && srv->fs_watches[j].wd == rm_wd) {
+                    shared = true;
+                    break;
+                }
+            }
+            if (!shared && srv->fs_inotify_fd >= 0) {
+                (void)inotify_rm_watch(srv->fs_inotify_fd, rm_wd);
+            }
             break;
         }
     }

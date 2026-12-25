@@ -273,6 +273,9 @@ app_srv_handle_mcp_server_oauth_login(app_server_t* srv, const csilk_json_t* id_
         size_t sn = csilk_json_array_size(sarr);
         for (size_t i = 0; i < sn && pos + 2 < sizeof(scopes); i++) {
             const char* sp = csilk_json_string_value(csilk_json_array_get(sarr, i));
+            if (!sp || !sp[0]) {
+                continue;
+            }
             int n = snprintf(scopes + pos, sizeof(scopes) - pos, "%s%s", pos ? " " : "", sp);
             if (n < 0 || pos + (size_t)n >= sizeof(scopes)) {
                 pos = sizeof(scopes) - 1;

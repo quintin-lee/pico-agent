@@ -410,13 +410,17 @@ app_srv_handle_config_update(app_server_t* srv, const csilk_json_t* id_node, con
     }
     const csilk_json_t* dirs_n = csilk_json_get_array(params, "add_dirs");
     if (dirs_n && csilk_json_is_array(dirs_n)) {
-        srv->extra_writable_dir_count = 0;
-        size_t n = csilk_json_array_size(dirs_n);
-        for (size_t i = 0; i < n && srv->extra_writable_dir_count < AI_MAX_EXTRA_WRITABLE_DIRS; i++) {
-            const char* d = csilk_json_string_value(csilk_json_array_get(dirs_n, i));
-            if (d && d[0]) {
-                snprintf(srv->extra_writable_dirs[srv->extra_writable_dir_count++], PATH_MAX, "%s", d);
-            }
+        char   valid_dirs[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX];
+        size_t valid_cnt = 0;
+        char   dir_err[128] = {0};
+        if (!app_srv_validate_add_dirs(srv, dirs_n, valid_dirs, &valid_cnt, dir_err, sizeof(dir_err))) {
+            pthread_mutex_unlock(&srv->state_lock);
+            app_srv_send_error_with_id(srv, id_node, -32003, dir_err[0] ? dir_err : "invalid add_dirs");
+            return;
+        }
+        srv->extra_writable_dir_count = valid_cnt;
+        for (size_t i = 0; i < valid_cnt; i++) {
+            snprintf(srv->extra_writable_dirs[i], PATH_MAX, "%s", valid_dirs[i]);
         }
     }
     pthread_mutex_unlock(&srv->state_lock);
