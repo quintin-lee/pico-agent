@@ -4,7 +4,9 @@ import type { Message, ProviderModels, RunnerInfo, Session } from '../api/types'
 import type { ApprovalDecision } from '../coding/components/ApprovalCard';
 import { copyText } from '../platform';
 import { ChatComposer } from './ChatComposer';
+import { ChatHeader } from './ChatHeader';
 import { ChatMessageItem } from './ChatMessageItem';
+import { ChatWelcome } from './ChatWelcome';
 import {
   ALLOWED_IMAGE_TYPES,
   MAX_IMAGE_BYTES,
@@ -254,80 +256,21 @@ export function Chat({
       onDragLeave={() => setDragOver(false)}
       onDrop={handleDrop}
     >
-      <header className="chat-header">
-        <div className="chat-header-left">
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={onToggleSidebar}
-            aria-label="Toggle sidebar"
-            title="Toggle sidebar (Ctrl+B)"
-          >
-            ☰
-          </button>
-          <h2 className="chat-title">{session?.title || 'New chat'}</h2>
-        </div>
-
-        <div className="chat-header-right">
-          {(providers.length > 0 || selectedModel) && (
-            <select
-              className="model-select"
-              value={currentChoice}
-              onChange={(e) => void handleModelChange(e.target.value)}
-              aria-label="Select model"
-            >
-              {!hasCurrentInList && selectedModel && (
-                <option value={currentChoice}>{selectedModel}</option>
-              )}
-              {providers.map((p) => (
-                <optgroup key={p.provider_id} label={p.provider_name || p.provider_id}>
-                  {p.models.map((m) => {
-                    const val = encodeModelChoice(p.provider_id, m);
-                    return (
-                      <option key={val} value={val}>
-                        {m}
-                      </option>
-                    );
-                  })}
-                </optgroup>
-              ))}
-            </select>
-          )}
-          {messages.length > 0 && (
-            <button
-              type="button"
-              className="btn-secondary btn-sm"
-              onClick={() => exportSessionMarkdown(session?.title || 'New chat', messages)}
-              title="Export as Markdown"
-            >
-               Export
-            </button>
-          )}
-        </div>
-      </header>
-
-      <div className="runner-bar">
-        <span className="muted">Local executor:</span>
-        <select
-          aria-label="Select local Runner"
-          value={selectedRunnerId}
-          onChange={(e) => setSelectedRunnerId(e.target.value)}
-        >
-          <option value="">None (cloud chat only)</option>
-          {runners.map((r) => (
-            <option key={r.runner_id} value={r.runner_id}>
-              {r.name} · {r.workspace_root} ({r.sandbox_mode})
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          className="btn-secondary btn-sm"
-          onClick={() => void refreshRunners()}
-        >
-           Refresh
-        </button>
-      </div>
+      <ChatHeader
+        title={session?.title || 'New chat'}
+        providers={providers}
+        selectedModel={selectedModel}
+        currentChoice={currentChoice}
+        hasCurrentInList={hasCurrentInList}
+        canExport={messages.length > 0}
+        runners={runners}
+        selectedRunnerId={selectedRunnerId}
+        onToggleSidebar={onToggleSidebar}
+        onModelChange={(val) => void handleModelChange(val)}
+        onExport={() => exportSessionMarkdown(session?.title || 'New chat', messages)}
+        onRunnerChange={setSelectedRunnerId}
+        onRefreshRunners={() => void refreshRunners()}
+      />
 
       <div
         className="messages-wrap"
@@ -338,45 +281,12 @@ export function Chat({
           {loadingHistory ? (
             <div className="chat-center-hint">Loading conversation history...</div>
           ) : messages.length === 0 ? (
-            <div className="welcome-view">
-              <div className="welcome-icon" aria-hidden="true">
-                <svg viewBox="0 0 64 64" width="44" height="44">
-                  <defs>
-                    <linearGradient id="wel-bg" x1="0" y1="0" x2="1" y2="1">
-                      <stop offset="0%" stopColor="#4f46e5" />
-                      <stop offset="100%" stopColor="#2563eb" />
-                    </linearGradient>
-                  </defs>
-                  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#wel-bg)" />
-                  <path
-                    d="M32 13l4.6 13.4L50 31l-13.4 4.6L32 49l-4.6-13.4L14 31l13.4-4.6L32 13z"
-                    fill="#fff"
-                  />
-                  <circle cx="46" cy="18" r="3" fill="#c7d2fe" />
-                </svg>
-              </div>
-              <h3>How can I help you?</h3>
-              <p className="muted">Supports multi-turn chat, deep thinking, tool calls, image recognition and real-time Web / desktop sync</p>
-              <div className="quick-prompts">
-                {[
-                  'Summarize the key risks of a technical proposal for me',
-                  'Write a Rust async timeout & retry example',
-                  'Check my current task plan for anything missing',
-                ].map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    className="prompt-chip"
-                    onClick={() => {
-                      setInput(prompt);
-                      textareaRef.current?.focus();
-                    }}
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <ChatWelcome
+              onSelectPrompt={(prompt) => {
+                setInput(prompt);
+                textareaRef.current?.focus();
+              }}
+            />
           ) : (
             <>
               {messages.length < total && (

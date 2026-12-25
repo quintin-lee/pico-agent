@@ -1,10 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { listen } from '@tauri-apps/api/event';
+import { useCallback, useRef, useState } from 'react';
 import {
   api,
   currentTokens,
-  initClient,
-  onUnauthorized,
   setTokens,
 } from './api/client';
 import type {
@@ -13,33 +10,26 @@ import type {
   ProviderModels,
   Session,
   SyncStatus,
-  TokenResponse,
   UserProfile,
 } from './api/types';
+import {
+  sortSessions,
+  useAppBootstrap,
+  useAppShortcuts,
+  useAppSync,
+} from './AppHooks';
 import { Login } from './auth/Login';
-import { getDeviceId } from './auth/store';
 import { Chat } from './chat/Chat';
 import { SessionList } from './chat/SessionList';
 import { CodingWorkbench } from './coding/CodingWorkbench';
 import { SettingsModal } from './components/SettingsModal';
 import { ToastStack, type ToastItem, type ToastType } from './components/Toast';
 import {
-  applyTheme,
-  getDesktopInfo,
   isTauri,
   loadTheme,
-  platformName,
-  tauriInvoke,
   type ThemeMode,
 } from './platform';
-import { SyncPoller } from './sync/poller';
-
-function sortSessions(list: Session[]): Session[] {
-  return [...list].sort((a, b) => {
-    const cmp = (b.updated_at || '').localeCompare(a.updated_at || '');
-    return cmp !== 0 ? cmp : b.id - a.id;
-  });
-}
+import type { SyncPoller } from './sync/poller';
 
 let toastSeq = 1;
 
@@ -66,7 +56,6 @@ export default function App() {
 
   const selectedRef = useRef<number | null>(null);
   const pollerRef = useRef<SyncPoller | null>(null);
-  const redeemedTicketsRef = useRef(new Set<string>());
 
   const pushToast = useCallback((type: ToastType, text: string) => {
     const id = toastSeq++;
@@ -102,155 +91,43 @@ export default function App() {
     }
   }, []);
 
-  const exchangeTicket = useCallback(
-    async (ticket: string) => {
-      const clean = ticket.trim();
-      if (!clean || redeemedTicketsRef.current.has(clean)) return;
-      redeemedTicketsRef.current.add(clean);
-      try {
-        await getDesktopInfo();
-        const deviceId = await getDeviceId();
-        const result = await api<TokenResponse>('/api/auth/device-ticket/exchange', {
-          method: 'POST',
-          body: JSON.stringify({
-            ticket: clean,
-            device_id: deviceId,
-            device_name: platformName(),
-            platform: isTauri() ? 'desktop' : 'web',
-          }),
-        });
-        await setTokens({
-          token: result.token,
-          refreshToken: result.refresh_token,
-          deviceSessionId: result.device_session_id,
-          deviceId,
-        });
-        setLoginNotice('');
-        setAuthed(true);
-        pushToast('success', 'Passwordless login completed via login ticket');
-      } catch (err) {
-        redeemedTicketsRef.current.delete(clean);
-        const msg = err instanceof Error ? err.message : String(err);
-        pushToast('error', `Ticket login failed: ${msg}`);
-        throw err;
-      }
-    },
-    [pushToast],
-  );
+  const { exchangeTicket } = useAppBootstrap({
+    theme,
+    clearWorkspaceState,
+    setAuthed,
+    setReady,
+    setLoginNotice,
+    pushToast,
+  });
 
-  // Startup: theme, desktop info, persisted auth, unauthorized hook, deep-link listener.
-  useEffect(() => {
-    applyTheme(theme);
-    let alive = true;
+  useAppSync({
+    authed,
+    selectedId,
+    selectedRef,
+    pollerRef,
+    loadAiMetadata,
+    setUser,
+    setSessions,
+    setSelectedId,
+    setExternal,
+    setSyncStatus,
+    pushToast,
+  });
 
-    const offUnauthorized = onUnauthorized((reason) => {
-      clearWorkspaceState();
-      setLoginNotice(reason);
-    });
+  const handleShortcutNewChat = useCallback(() => {
+    setExternal([]);
+    setSelectedId(null);
+  }, []);
 
-    void (async () => {
-      await getDesktopInfo();
-      const tokens = await initClient();
-      if (!alive) return;
-      setAuthed(Boolean(tokens?.token));
-      setReady(true);
+  const handleShortcutToggleSidebar = useCallback(() => {
+    setSidebarOpen((v) => !v);
+  }, []);
 
-      if (isTauri()) {
-        const pending = await tauriInvoke<string | null>('take_pending_ticket');
-        if (alive && pending) {
-          void exchangeTicket(pending).catch(() => undefined);
-        }
-      }
-    })();
-
-    let unlisten: (() => void) | undefined;
-    if (isTauri()) {
-      void listen<string>('auth-ticket', (event) => {
-        void exchangeTicket(event.payload).catch(() => undefined);
-      }).then((fn) => {
-        unlisten = fn;
-      });
-    }
-
-    return () => {
-      alive = false;
-      offUnauthorized();
-      unlisten?.();
-    };
-  }, [clearWorkspaceState, exchangeTicket]);
-
-  useEffect(() => {
-    selectedRef.current = selectedId;
-    pollerRef.current?.setActiveSession(selectedId);
-  }, [selectedId]);
-
-  // Authenticated lifecycle: fetch profile, AI metadata, and start sync poller.
-  useEffect(() => {
-    if (!authed) return;
-    let alive = true;
-
-    void api<UserProfile>('/api/auth/me')
-      .then((profile) => {
-        if (alive) setUser(profile);
-      })
-      .catch(() => undefined);
-
-    void loadAiMetadata();
-
-    const poller = new SyncPoller({
-      onSessionsDelta: (delta) => {
-        setSessions((prev) => {
-          const map = new Map(prev.map((s) => [s.id, s]));
-          for (const s of delta) map.set(s.id, s);
-          return sortSessions([...map.values()]);
-        });
-      },
-      onSessionsReplaced: (list) => {
-        setSessions(sortSessions(list));
-        const cur = selectedRef.current;
-        if (cur !== null && list.length > 0 && !list.some((s) => s.id === cur)) {
-          setSelectedId(null);
-          setExternal([]);
-          pushToast('info', 'Current session was deleted on another device');
-        }
-      },
-      onMessages: (sessionId, messages) => {
-        if (sessionId === selectedRef.current) {
-          setExternal((prev) => [...prev, ...messages]);
-        }
-      },
-      onStatus: setSyncStatus,
-    });
-    pollerRef.current = poller;
-    poller.setActiveSession(selectedRef.current);
-    poller.start();
-
-    return () => {
-      alive = false;
-      poller.stop();
-      if (pollerRef.current === poller) pollerRef.current = null;
-    };
-  }, [authed, loadAiMetadata, pushToast]);
-
-  // Global keyboard shortcuts: Ctrl/Cmd+N (new chat), Ctrl/Cmd+B (toggle sidebar).
-  useEffect(() => {
-    if (!authed) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
-        const key = e.key.toLowerCase();
-        if (key === 'n') {
-          e.preventDefault();
-          setExternal([]);
-          setSelectedId(null);
-        } else if (key === 'b') {
-          e.preventDefault();
-          setSidebarOpen((v) => !v);
-        }
-      }
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [authed]);
+  useAppShortcuts({
+    authed,
+    onNewChat: handleShortcutNewChat,
+    onToggleSidebar: handleShortcutToggleSidebar,
+  });
 
   async function handleLogoutCurrent() {
     const devSessionId = currentTokens()?.deviceSessionId;
