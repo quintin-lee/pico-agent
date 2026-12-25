@@ -200,6 +200,7 @@ th_worker_process_notification(th_worker_t* w, const char* method, csilk_json_t*
         pthread_mutex_lock(&h->lock);
         th_invalidate_session_cache_locked(h, w->thread_id);
         pthread_mutex_unlock(&h->lock);
+        th_scheduler_on_turn_done(h, w->thread_id, w->last_turn_error);
     }
     if (emit_rt_update && new_rt) {
         csilk_json_t* patch = csilk_json_object();

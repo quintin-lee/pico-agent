@@ -487,6 +487,7 @@ th_dispatch_ext_request(thread_host_t*      h,
     else if (strncmp(method, "workspace/mcp/", 14) == 0) handle_mcp_rpc(h, id_node, method, params);
     else if (strncmp(method, "workspace/memories/", 19) == 0) handle_memories_rpc(h, id_node, method, params);
     else if (strcmp(method, "workspace/suggestions") == 0) handle_suggestions(h, id_node, params);
+    else if (th_dispatch_automation_request(h, id_node, method, params)) return true;
     else return false;
     return true;
 }

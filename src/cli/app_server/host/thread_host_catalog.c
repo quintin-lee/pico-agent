@@ -16,6 +16,19 @@
 #include <time.h>
 #include <unistd.h>
 
+int
+backup_corrupt_file(thread_host_t* h, const char* path, const char* label)
+{
+    char dst[PATH_MAX + 64];
+    snprintf(dst, sizeof(dst), "%s.corrupt-%lld", path, (long long)time(NULL));
+    (void)rename(path, dst);
+    char warn[PATH_MAX + 128];
+    snprintf(warn, sizeof(warn), "corrupt %s backed up to %s", label, dst);
+    th_add_warning(h, warn);
+    return 0;
+}
+
+
 static bool
 is_existing_dir(const char* raw_path, char* out_canon, size_t cap)
 {

@@ -305,6 +305,7 @@ pico_app_server_run_thread_host(const app_host_opts_t* opts)
     pthread_mutex_init(&h->stdout_lock, NULL);
     pthread_cond_init(&h->idle_cond, NULL);
     pthread_cond_init(&h->term_cond, NULL);
+    pthread_cond_init(&h->sched_cond, NULL);
 
 #ifdef __linux__
     ssize_t rl = readlink("/proc/self/exe", h->self_bin, sizeof(h->self_bin) - 1);
@@ -332,6 +333,7 @@ pico_app_server_run_thread_host(const app_host_opts_t* opts)
 
     if (th_catalog_load(h) != 0) {
         th_catalog_free(h);
+        pthread_cond_destroy(&h->sched_cond);
         pthread_cond_destroy(&h->term_cond);
         pthread_cond_destroy(&h->idle_cond);
         pthread_mutex_destroy(&h->stdout_lock);
@@ -361,6 +363,10 @@ pico_app_server_run_thread_host(const app_host_opts_t* opts)
 
     if (pthread_create(&h->idle_thread, NULL, th_idle_eviction_main, h) == 0) {
         h->idle_thread_started = true;
+    }
+    if (th_automation_catalog_load(h) == 0 &&
+        pthread_create(&h->scheduler_thread, NULL, th_scheduler_main, h) == 0) {
+        h->scheduler_started = true;
     }
 
     char* line = NULL;
@@ -394,13 +400,21 @@ cleanup:
     h->shutdown_requested = true;
     pthread_cond_broadcast(&h->idle_cond);
     pthread_cond_broadcast(&h->term_cond);
+    pthread_cond_broadcast(&h->sched_cond);
     pthread_mutex_unlock(&h->lock);
+    if (h->scheduler_started) {
+        (void)pthread_join(h->scheduler_thread, NULL);
+        h->scheduler_started = false;
+    }
     if (h->idle_thread_started) {
         (void)pthread_join(h->idle_thread, NULL);
         h->idle_thread_started = false;
     }
     th_terminal_stop_all(h);
     th_worker_stop_all(h, APP_HOST_WORKER_STOP_TO_MS);
+    if (h->automations_loaded) {
+        th_automation_catalog_shutdown(h);
+    }
     pthread_mutex_lock(&h->lock);
     (void)th_catalog_save_projects(h);
     (void)th_catalog_save_entries(h);
@@ -411,6 +425,8 @@ cleanup:
     if (listen_fd >= 0) close(listen_fd);
     if (unix_sock) (void)unlink(unix_sock);
     th_catalog_free(h);
+    th_automation_catalog_free(h);
+    pthread_cond_destroy(&h->sched_cond);
     pthread_cond_destroy(&h->term_cond);
     pthread_cond_destroy(&h->idle_cond);
     pthread_mutex_destroy(&h->stdout_lock);

@@ -21,6 +21,11 @@
 #define APP_HOST_MAX_WARNINGS         64
 #define APP_HOST_MAX_INTERACTIONS     32
 #define APP_HOST_CATALOG_VERSION      1
+#define AUTOMATION_CATALOG_VERSION    2
+#define APP_HOST_MAX_AUTOMATIONS      128
+#define APP_HOST_MAX_RUNS             500
+#define APP_HOST_MAX_REVIEWS          500
+#define APP_HOST_MAX_TEMPLATES        128
 
 typedef struct {
     const char*          argv0;
@@ -163,6 +168,70 @@ typedef struct th_worker_s {
     struct th_worker_s*   next;
 } th_worker_t;
 
+typedef struct {
+    char    id[64];
+    char    name[128];
+    char    project_path[PATH_MAX];
+    char    schedule_kind[16];   /* cron | interval | once */
+    char    schedule_expr[256];
+    char    schedule_tz[32];
+    char    prompt[2048];
+    char    skills[512];         /* comma-separated */
+    char    thread_template_id[64];
+    char    worktree_mode[16];   /* project | dedicated */
+    char    worktree_name[64];
+    bool    worktree_auto_cleanup;
+    char    model[128];
+    bool    enabled;
+    int64_t next_run_ms;
+    int64_t last_run_ms;
+} th_automation_t;
+
+typedef struct {
+    char    id[64];
+    char    automation_id[64];
+    int64_t started_ms;
+    int64_t finished_ms;
+    char    status[16];          /* pending | running | done | failed | skipped | cancelled */
+    char    thread_id[64];
+    char    worktree_name[64];
+    bool    worktree_removed;
+    char    summary[512];
+    char    error[256];
+} th_run_t;
+
+typedef struct {
+    char    id[64];
+    char    automation_id[64];
+    char    run_id[64];
+    char    thread_id[64];
+    char    title[128];
+    char    content[2048];
+    int64_t created_ms;
+    char    status[16];          /* pending | approved | rejected | skipped */
+    int64_t resolved_ms;
+} th_review_t;
+
+typedef struct {
+    char    id[64];
+    char    name[128];
+    char    project_path[PATH_MAX];
+    char    system_prompt[2048];
+    char    first_prompt[2048];
+    char    worktree_mode[16];
+    char    worktree_name[64];
+    char    model[128];
+    int64_t created_at_ms;
+} th_template_t;
+
+typedef struct {
+    char             run_id[64];
+    char             automation_id[64];
+    char             thread_id[64];
+    char             worktree_name[64];
+    bool             auto_cleanup;
+} th_auto_run_ctx_t;
+
 typedef struct thread_host_s {
     pthread_mutex_t      lock;
     pthread_mutex_t      stdout_lock;
@@ -197,6 +266,22 @@ typedef struct thread_host_s {
     pthread_t            term_thread;
     bool                 term_thread_started;
     pthread_cond_t       term_cond;
+    th_automation_t*     automations;
+    size_t               automation_count;
+    th_run_t*            runs;
+    size_t               run_count;
+    th_review_t*         reviews;
+    size_t               review_count;
+    th_template_t*       templates;
+    size_t               template_count;
+    th_auto_run_ctx_t*   auto_runs;
+    size_t               auto_run_count;
+    pthread_t            scheduler_thread;
+    bool                 scheduler_started;
+    pthread_cond_t       sched_cond;
+    int64_t              heartbeat_interval_ms;
+    int64_t              last_heartbeat_ms;
+    bool                 automations_loaded;
 } thread_host_t;
 
 /* thread_host.c */
@@ -318,6 +403,21 @@ void          th_handle_approval_respond(thread_host_t* h, const csilk_json_t* i
 void          th_handle_input_respond(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
 void          th_handle_elicitation_respond(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
 
+/* thread_host_automations.c */
+int           backup_corrupt_file(thread_host_t* h, const char* path, const char* label);
+int           th_automation_catalog_load(thread_host_t* h);
+int           th_automation_catalog_save_runs(thread_host_t* h);
+void          th_automation_catalog_shutdown(thread_host_t* h);
+void          th_automation_catalog_free(thread_host_t* h);
+void*         th_scheduler_main(void* arg);
+void          th_scheduler_on_turn_done(thread_host_t* h, const char* thread_id, bool had_error);
+void          th_automation_kick_scheduler(thread_host_t* h);
+int64_t       th_cron_next_after(const char* expr, int64_t after_ms, bool* ok);
+int64_t       th_schedule_next_after(const char* kind, const char* expr, const char* tz,
+                                     int64_t after_ms, bool* ok);
+/* thread_host_automations_rpc.c */
+bool          th_dispatch_automation_request(thread_host_t* h, const csilk_json_t* id_node,
+                                             const char* method, const csilk_json_t* params);
 /* thread_host_repo.c / thread_host_terminal.c / thread_host_ext.c */
 bool          th_dispatch_repo_request(thread_host_t* h, const csilk_json_t* id_node, const char* method, const csilk_json_t* params);
 bool          th_dispatch_ext_request(thread_host_t* h, const csilk_json_t* id_node, const char* method, const csilk_json_t* params);
