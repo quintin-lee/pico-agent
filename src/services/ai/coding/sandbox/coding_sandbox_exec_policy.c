@@ -55,7 +55,10 @@ static ai_exec_rule_action_t
 match_raw_segment_locked(const char* seg, char* out_just, size_t just_cap)
 {
     char norm[512];
-    coding_sandbox_exec_normalize_leading_binary(seg, norm, sizeof(norm));
+    coding_sandbox_exec_normalize_segment_tokens(seg, norm, sizeof(norm));
+    if (!norm[0]) {
+        coding_sandbox_exec_normalize_leading_binary(seg, norm, sizeof(norm));
+    }
     const char* p = norm[0] ? norm : coding_exec_policy_skip_leading_env_assignments(seg);
     if (!p || !p[0]) {
         return AI_EXEC_RULE_NONE;
@@ -89,121 +92,105 @@ match_raw_segment_locked(const char* seg, char* out_just, size_t just_cap)
     return best_action;
 }
 
+static ai_exec_rule_action_t scan_cmd_substitutions_locked(const char* cmd, char* out_just, size_t just_cap, int depth);
+static ai_exec_rule_action_t match_single_segment_depth_locked(const char* seg, char* out_just, size_t just_cap, int depth);
+
+static ai_exec_rule_action_t
+match_segments_depth_locked(const char* cmd, char* out_just, size_t just_cap, int depth, bool allow_all_allow)
+{
+    bool        saw = false, all_allow = true, any_prompt = false;
+    char        prompt_just[160] = {0}, allow_just[160] = {0}, quote = 0;
+    const char* q = cmd;
+    const char* start = cmd;
+    for (;;) {
+        bool   at_end = (*q == '\0');
+        bool   is_sep = false;
+        size_t sep_len = 0;
+        if (!at_end) {
+            if (quote) {
+                if (*q == '\\' && quote == '"' && q[1]) { q += 2; continue; }
+                if (*q == quote) quote = 0;
+                q++;
+                continue;
+            }
+            if (*q == '\\' && q[1]) { q += 2; continue; }
+            if (*q == '\'' || *q == '"') { quote = *q++; continue; }
+            if (q[0] == '&' && q[1] == '&') { is_sep = true; sep_len = 2; }
+            else if (q[0] == '|' && q[1] == '|') { is_sep = true; sep_len = 2; }
+            else if (*q == '&' && !(q > cmd && (q[-1] == '>' || q[-1] == '<'))) { is_sep = true; sep_len = 1; }
+            else if (*q == ';' || *q == '|' || *q == '\n') { is_sep = true; sep_len = 1; }
+        }
+        if (at_end || is_sep) {
+            size_t      slen = (size_t)(q - start);
+            const char* ts = start;
+            while (slen > 0 && isspace((unsigned char)*ts)) { ts++; slen--; }
+            while (slen > 0 && isspace((unsigned char)ts[slen - 1])) slen--;
+            if (slen > 0) {
+                char* sbuf = (char*)malloc(slen + 1);
+                if (sbuf) {
+                    memcpy(sbuf, ts, slen);
+                    sbuf[slen] = '\0';
+                    char                  sj[160] = {0};
+                    ai_exec_rule_action_t sa = match_single_segment_depth_locked(sbuf, sj, sizeof(sj), depth);
+                    if (sa != AI_EXEC_RULE_FORBID) {
+                        char                  sub_j[160] = {0};
+                        ai_exec_rule_action_t sub_a = scan_cmd_substitutions_locked(sbuf, sub_j, sizeof(sub_j), depth);
+                        if (sub_a == AI_EXEC_RULE_FORBID) { sa = AI_EXEC_RULE_FORBID; snprintf(sj, sizeof(sj), "%s", sub_j); }
+                        else if (sub_a == AI_EXEC_RULE_PROMPT && sa < AI_EXEC_RULE_PROMPT) { sa = AI_EXEC_RULE_PROMPT; snprintf(sj, sizeof(sj), "%s", sub_j); }
+                    }
+                    free(sbuf);
+                    saw = true;
+                    if (sa == AI_EXEC_RULE_FORBID) {
+                        if (out_just && just_cap > 0) snprintf(out_just, just_cap, "%s", sj);
+                        return AI_EXEC_RULE_FORBID;
+                    }
+                    if (sa == AI_EXEC_RULE_PROMPT) {
+                        any_prompt = true;
+                        if (!prompt_just[0] && sj[0]) snprintf(prompt_just, sizeof(prompt_just), "%s", sj);
+                    }
+                    if (sa == AI_EXEC_RULE_ALLOW && !allow_just[0] && sj[0]) snprintf(allow_just, sizeof(allow_just), "%s", sj);
+                    if (sa != AI_EXEC_RULE_ALLOW) all_allow = false;
+                }
+            }
+            if (at_end) break;
+            q += sep_len;
+            start = q;
+            continue;
+        }
+        q++;
+    }
+    if (any_prompt) {
+        if (out_just && just_cap > 0) snprintf(out_just, just_cap, "%s", prompt_just);
+        return AI_EXEC_RULE_PROMPT;
+    }
+    if (allow_all_allow && saw && all_allow) {
+        if (out_just && just_cap > 0) snprintf(out_just, just_cap, "%s", allow_just);
+        return AI_EXEC_RULE_ALLOW;
+    }
+    return AI_EXEC_RULE_NONE;
+}
+
 static ai_exec_rule_action_t
 match_single_segment_depth_locked(const char* seg, char* out_just, size_t just_cap, int depth)
 {
-    char outer_just[160] = {0};
+    char                  outer_just[160] = {0};
     ai_exec_rule_action_t act = match_raw_segment_locked(seg, outer_just, sizeof(outer_just));
-    char inner[2048];
-    bool was_shell_c = false;
+    char                  inner[2048];
+    bool                  was_shell_c = false;
     if (depth < 2 &&
         coding_exec_policy_unwrap_shell_wrapper(seg, inner, sizeof(inner), &was_shell_c) &&
         inner[0]) {
-        /* Scan inner command segments so `bash -c "env FOO=1 npm publish"` still hits forbid/prompt */
         char                  inner_best_just[160] = {0};
-        ai_exec_rule_action_t inner_act = AI_EXEC_RULE_NONE;
-        bool                  saw = false;
-        bool                  all_allow = true;
-        char                  quote = 0;
-        const char*           q = inner;
-        const char*           start = inner;
-        for (;;) {
-            bool   at_end = (*q == '\0');
-            bool   is_sep = false;
-            size_t sep_len = 0;
-            if (!at_end) {
-                if (quote) {
-                    if (*q == '\\' && quote == '"' && q[1]) {
-                        q += 2;
-                        continue;
-                    }
-                    if (*q == quote) {
-                        quote = 0;
-                    }
-                    q++;
-                    continue;
-                }
-                if (*q == '\\' && q[1]) {
-                    q += 2;
-                    continue;
-                }
-                if (*q == '\'' || *q == '"') {
-                    quote = *q++;
-                    continue;
-                }
-                if (q[0] == '&' && q[1] == '&') {
-                    is_sep = true;
-                    sep_len = 2;
-                } else if (q[0] == '|' && q[1] == '|') {
-                    is_sep = true;
-                    sep_len = 2;
-                } else if (*q == '&' && !(q > inner && (q[-1] == '>' || q[-1] == '<'))) {
-                    is_sep = true;
-                    sep_len = 1;
-                } else if (*q == ';' || *q == '|' || *q == '\n') {
-                    is_sep = true;
-                    sep_len = 1;
-                }
-            }
-            if (at_end || is_sep) {
-                size_t slen = (size_t)(q - start);
-                const char* ts = start;
-                while (slen > 0 && isspace((unsigned char)*ts)) {
-                    ts++;
-                    slen--;
-                }
-                while (slen > 0 && isspace((unsigned char)ts[slen - 1])) {
-                    slen--;
-                }
-                if (slen > 0) {
-                    char* sbuf = (char*)malloc(slen + 1);
-                    if (sbuf) {
-                        memcpy(sbuf, ts, slen);
-                        sbuf[slen] = '\0';
-                        char                  sj[160] = {0};
-                        ai_exec_rule_action_t sa =
-                            match_single_segment_depth_locked(sbuf, sj, sizeof(sj), depth + 1);
-                        free(sbuf);
-                        saw = true;
-                        if (sa == AI_EXEC_RULE_FORBID) {
-                            inner_act = AI_EXEC_RULE_FORBID;
-                            snprintf(inner_best_just, sizeof(inner_best_just), "%s", sj);
-                            break;
-                        }
-                        if (sa == AI_EXEC_RULE_PROMPT && inner_act < AI_EXEC_RULE_PROMPT) {
-                            inner_act = AI_EXEC_RULE_PROMPT;
-                            snprintf(inner_best_just, sizeof(inner_best_just), "%s", sj);
-                        }
-                        if (sa != AI_EXEC_RULE_ALLOW) {
-                            all_allow = false;
-                        }
-                    }
-                }
-                if (at_end) {
-                    break;
-                }
-                q += sep_len;
-                start = q;
-                continue;
-            }
-            q++;
-        }
-        if (inner_act == AI_EXEC_RULE_NONE && saw && all_allow && !was_shell_c) {
-            inner_act = AI_EXEC_RULE_ALLOW;
-        }
-        /* Never downgrade FORBID/PROMPT; never auto-allow shell -c from inner alone */
+        ai_exec_rule_action_t inner_act = match_segments_depth_locked(
+            inner, inner_best_just, sizeof(inner_best_just), depth + 1, !was_shell_c);
         if (inner_act == AI_EXEC_RULE_FORBID ||
             (inner_act == AI_EXEC_RULE_PROMPT && act < AI_EXEC_RULE_PROMPT) ||
             (inner_act == AI_EXEC_RULE_ALLOW && act == AI_EXEC_RULE_NONE && !was_shell_c)) {
             act = inner_act;
-            if (inner_best_just[0]) {
-                snprintf(outer_just, sizeof(outer_just), "%s", inner_best_just);
-            }
+            if (inner_best_just[0]) snprintf(outer_just, sizeof(outer_just), "%s", inner_best_just);
         }
     }
-    if (out_just && just_cap > 0) {
-        snprintf(out_just, just_cap, "%s", outer_just);
-    }
+    if (out_just && just_cap > 0) snprintf(out_just, just_cap, "%s", outer_just);
     return act;
 }
 
@@ -276,12 +263,7 @@ scan_cmd_substitutions_locked(const char* cmd, char* out_just, size_t just_cap, 
                 inner[slen] = '\0';
                 char                  ij[160] = {0};
                 ai_exec_rule_action_t act =
-                    match_single_segment_depth_locked(inner, ij, sizeof(ij), depth + 1);
-                if (act < AI_EXEC_RULE_FORBID) {
-                    ai_exec_rule_action_t nested =
-                        scan_cmd_substitutions_locked(inner, ij, sizeof(ij), depth + 1);
-                    if (nested > act) act = nested;
-                }
+                    match_segments_depth_locked(inner, ij, sizeof(ij), depth + 1, false);
                 free(inner);
                 if (act == AI_EXEC_RULE_FORBID) {
                     if (out_just && just_cap > 0) snprintf(out_just, just_cap, "%s", ij);

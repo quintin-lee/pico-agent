@@ -9,6 +9,7 @@
 
 /* Exported by coding_sandbox_exec_shell.c */
 bool        coding_sandbox_exec_has_unquoted_single_amp(const char* command);
+void        coding_sandbox_exec_normalize_segment_tokens(const char* seg, char* out, size_t cap);
 const char* coding_exec_policy_skip_leading_env_assignments(const char* seg);
 bool        coding_exec_policy_unwrap_shell_wrapper(const char* seg,
                                                     char*       out,

@@ -131,6 +131,51 @@ cmd_references_sensitive_path(const char* cmd)
     return false;
 }
 
+void
+coding_sandbox_exec_normalize_segment_tokens(const char* seg, char* out, size_t cap)
+{
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!seg || !seg[0]) return;
+    const char* p = seg;
+    while (*p && (isspace((unsigned char)*p) || *p == '(' || *p == '{')) p++;
+    size_t slen = strlen(p);
+    while (slen > 0 && (isspace((unsigned char)p[slen - 1]) || p[slen - 1] == ')' || p[slen - 1] == '}')) {
+        slen--;
+    }
+    if (slen == 0) return;
+    char* copy = (char*)malloc(slen + 1);
+    if (!copy) return;
+    memcpy(copy, p, slen);
+    copy[slen] = '\0';
+    const char* env_free = coding_exec_policy_skip_leading_env_assignments(copy);
+    const char* cur = (env_free && env_free[0]) ? env_free : copy;
+    size_t      pos = 0;
+    size_t      idx = 0;
+    char        tok[512];
+    while (coding_sandbox_exec_extract_next_shell_token(&cur, tok, sizeof(tok))) {
+        if (!tok[0]) continue;
+        const char* emit = tok;
+        if (idx == 0) {
+            const char* slash = strrchr(tok, '/');
+            if (slash && slash[1]) emit = slash + 1;
+        }
+        size_t tlen = strlen(emit);
+        if (pos > 0 && pos + 1 < cap) out[pos++] = ' ';
+        if (pos + tlen >= cap) {
+            size_t avail = (cap > pos + 1) ? (cap - pos - 1) : 0;
+            if (avail > 0) memcpy(out + pos, emit, avail);
+            pos += avail;
+            break;
+        }
+        memcpy(out + pos, emit, tlen);
+        pos += tlen;
+        idx++;
+    }
+    out[pos] = '\0';
+    free(copy);
+}
+
 bool
 coding_sandbox_exec_is_safe_readonly_command(const char* command)
 {
@@ -147,7 +192,10 @@ coding_sandbox_exec_is_safe_readonly_command(const char* command)
         return false;
     }
     char norm[2048];
-    coding_sandbox_exec_normalize_leading_binary(command, norm, sizeof(norm));
+    coding_sandbox_exec_normalize_segment_tokens(command, norm, sizeof(norm));
+    if (!norm[0]) {
+        coding_sandbox_exec_normalize_leading_binary(command, norm, sizeof(norm));
+    }
     const char* cmd = norm[0] ? norm : command;
     while (*cmd && isspace((unsigned char)*cmd)) {
         cmd++;

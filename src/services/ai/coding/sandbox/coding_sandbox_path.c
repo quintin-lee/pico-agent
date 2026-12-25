@@ -139,7 +139,7 @@ is_protected_within_gitdir(const char* gitdir, const char* resolved)
     if (rel[0] == '/') {
         rel++;
     }
-    static const char* const k_sub[] = {"hooks", "config", "objects", "HEAD"};
+    static const char* const k_sub[] = {"hooks", "config", "objects", "HEAD", "info", "modules", "worktrees"};
     for (size_t i = 0; i < sizeof(k_sub) / sizeof(k_sub[0]); i++) {
         size_t plen = strlen(k_sub[i]);
         if (strncmp(rel, k_sub[i], plen) == 0 && (rel[plen] == '\0' || rel[plen] == '/')) {
@@ -189,10 +189,8 @@ is_protected_git_path(const char* canonical_root, const char* resolved)
             return true;
         }
         static const char* const k_protected[] = {
-            ".git/hooks",
-            ".git/config",
-            ".git/objects",
-            ".git/HEAD",
+            ".git/hooks", ".git/config", ".git/objects", ".git/HEAD",
+            ".git/info", ".git/modules", ".git/worktrees",
         };
         for (size_t i = 0; i < sizeof(k_protected) / sizeof(k_protected[0]); i++) {
             size_t plen = strlen(k_protected[i]);
