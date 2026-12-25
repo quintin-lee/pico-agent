@@ -54,6 +54,7 @@ export function CodingWorkbench({ onBackToCloud, onToast }: WorkbenchProps) {
         onModelChange={(p, m) => {
           s.setProvider(p);
           s.setModel(m);
+          if (s.engineReady) void s.updateRuntimeConfig({ provider: p, model: m });
         }}
         planSteps={s.planSteps}
         planExplanation={s.planExplanation}
@@ -106,6 +107,7 @@ export function CodingWorkbench({ onBackToCloud, onToast }: WorkbenchProps) {
 
         {drawer === 'sessions' && (
           <SessionsDrawer
+            running={s.running}
             onContextStats={s.setContextStats}
             onMessagesHydrated={s.setMessages}
             onClose={closeDrawer}

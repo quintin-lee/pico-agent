@@ -2,6 +2,7 @@ import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type { ApprovalRequestData } from '../components/ApprovalCard';
 import {
   localAgentRpc,
+  respondElicitation,
   type LocalAgentEvent,
   type PlanStep,
   type SubagentListResult,
@@ -17,6 +18,8 @@ import {
 
 export interface LocalAgentEventContext {
   activeAsstKeyRef: MutableRefObject<string | null>;
+  subagentListTimerRef: MutableRefObject<ReturnType<typeof setTimeout> | null>;
+  lastSubagentListAtRef: MutableRefObject<number>;
   setEngineReady: Dispatch<SetStateAction<boolean>>;
   setRunning: Dispatch<SetStateAction<boolean>>;
   setPendingApproval: Dispatch<SetStateAction<ApprovalRequestData | null>>;
@@ -37,26 +40,25 @@ export interface LocalAgentEventContext {
   setLastFailedPrompt: Dispatch<SetStateAction<string>>;
 }
 
-let subagentListTimer: ReturnType<typeof setTimeout> | null = null;
-let lastSubagentListAt = 0;
-
 function scheduleSubagentListRefresh(
   setRunningSubagentCount: Dispatch<SetStateAction<number>>,
+  timerRef: MutableRefObject<ReturnType<typeof setTimeout> | null>,
+  lastAtRef: MutableRefObject<number>,
 ) {
   const now = Date.now();
   const run = () => {
-    subagentListTimer = null;
-    lastSubagentListAt = Date.now();
+    timerRef.current = null;
+    lastAtRef.current = Date.now();
     void localAgentRpc<SubagentListResult>('subagent/list')
       .then((res) => {
         setRunningSubagentCount((res.agents || []).filter((a) => a.status === 'running').length);
       })
       .catch(() => undefined);
   };
-  if (now - lastSubagentListAt >= 300 && !subagentListTimer) {
+  if (now - lastAtRef.current >= 300 && !timerRef.current) {
     run();
-  } else if (!subagentListTimer) {
-    subagentListTimer = setTimeout(run, Math.max(50, 300 - (now - lastSubagentListAt)));
+  } else if (!timerRef.current) {
+    timerRef.current = setTimeout(run, Math.max(50, 300 - (now - lastAtRef.current)));
   }
 }
 
@@ -66,6 +68,8 @@ export function handleLocalAgentEvent(
 ): void {
   const {
     activeAsstKeyRef,
+    subagentListTimerRef,
+    lastSubagentListAtRef,
     setEngineReady,
     setRunning,
     setPendingApproval,
@@ -89,6 +93,20 @@ export function handleLocalAgentEvent(
     setEngineReady(false);
     setRunning(false);
     setPendingApproval(null);
+    setPendingInput(null);
+    setRetryNotice('');
+    if (key) {
+      setMessages((prev) => prev.map((m) => (m.key === key ? { ...m, streaming: false } : m)));
+    }
+    activeAsstKeyRef.current = null;
+    return;
+  }
+
+  if (ev.method === 'mcpServer/elicitation/request') {
+    const reqId = String(ev.id ?? p.request_id ?? '');
+    if (reqId) {
+      void respondElicitation(reqId, 'decline').catch(() => undefined);
+    }
     return;
   }
 
@@ -134,7 +152,7 @@ export function handleLocalAgentEvent(
   if (ev.method === 'subagent/event') {
     const agentId = String(p.agent_id || '');
     setSubagentEventSignal((prev) => ({ agentId, seq: prev.seq + 1 }));
-    scheduleSubagentListRefresh(setRunningSubagentCount);
+    scheduleSubagentListRefresh(setRunningSubagentCount, subagentListTimerRef, lastSubagentListAtRef);
     return;
   }
 
@@ -244,34 +262,52 @@ export function handleLocalAgentEvent(
     updateAsst((m) => ({ ...m, tools: [...m.tools, item] }));
   } else if (ev.method === 'tool/output') {
     const callId = String(p.tool_call_id || '');
+    const tName = String(p.name || '');
     const chunk = String(p.chunk || '');
     if (chunk) {
-      updateAsst((m) => ({
-        ...m,
-        tools: m.tools.map((t) =>
-          t.id === callId ? { ...t, output: t.output + chunk } : t,
-        ),
-      }));
+      updateAsst((m) => {
+        const hasId = Boolean(callId && m.tools.some((t) => t.id === callId));
+        return {
+          ...m,
+          tools: m.tools.map((t, i) =>
+            hasId ? (t.id === callId ? { ...t, output: t.output + chunk } : t)
+              : (t.status === 'running' && (!tName || t.name === tName) && i === m.tools.findIndex((x) => x.status === 'running' && (!tName || x.name === tName))
+                ? { ...t, output: t.output + chunk } : t),
+          ),
+        };
+      });
     }
   } else if (ev.method === 'tool/diff') {
     const callId = String(p.tool_call_id || '');
+    const tName = String(p.name || '');
     const diff = String(p.diff || '');
     const path = String(p.path || '');
-    updateAsst((m) => ({
-      ...m,
-      tools: m.tools.map((t) =>
-        t.id === callId ? { ...t, diff, diffPath: path } : t,
-      ),
-    }));
+    updateAsst((m) => {
+      const hasId = Boolean(callId && m.tools.some((t) => t.id === callId));
+      return {
+        ...m,
+        tools: m.tools.map((t, i) =>
+          hasId ? (t.id === callId ? { ...t, diff, diffPath: path } : t)
+            : (t.status === 'running' && (!tName || t.name === tName) && i === m.tools.findIndex((x) => x.status === 'running' && (!tName || x.name === tName))
+              ? { ...t, diff, diffPath: path } : t),
+        ),
+      };
+    });
   } else if (ev.method === 'tool/result') {
     const callId = String(p.tool_call_id || '');
+    const tName = String(p.name || '');
     const result = String(p.result || '');
-    updateAsst((m) => ({
-      ...m,
-      tools: m.tools.map((t) =>
-        t.id === callId ? { ...t, result, status: 'done' } : t,
-      ),
-    }));
+    updateAsst((m) => {
+      const hasId = Boolean(callId && m.tools.some((t) => t.id === callId));
+      return {
+        ...m,
+        tools: m.tools.map((t, i) =>
+          hasId ? (t.id === callId ? { ...t, result, status: 'done' } : t)
+            : (t.status === 'running' && (!tName || t.name === tName) && i === m.tools.findIndex((x) => x.status === 'running' && (!tName || x.name === tName))
+              ? { ...t, result, status: 'done' } : t),
+        ),
+      };
+    });
   } else if (ev.method === 'turn/error') {
     setRetryNotice('');
     setError(String(p.message || 'Execution failed'));

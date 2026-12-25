@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { DiffViewer } from '../components/DiffViewer';
 import {
   localAgentRpc,
@@ -60,48 +60,44 @@ export function GitDiffDrawer({
 }
 
 interface SessionsDrawerProps {
-  onContextStats: (stats: {
-    context_tokens?: number;
-    context_window?: number;
-    context_pct?: number;
-  }) => void;
+  running?: boolean;
+  onContextStats: (stats: { context_tokens?: number; context_window?: number; context_pct?: number }) => void;
   onMessagesHydrated: (msgs: WorkbenchMsg[]) => void;
   onClose: () => void;
   onToast: ToastFn;
 }
 
-export function SessionsDrawer({
-  onContextStats,
-  onMessagesHydrated,
-  onClose,
-  onToast,
-}: SessionsDrawerProps) {
+export function SessionsDrawer({ running = false, onContextStats, onMessagesHydrated, onClose, onToast }: SessionsDrawerProps) {
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [sessionQuery, setSessionQuery] = useState('');
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchSeqRef = useRef(0);
+  useEffect(() => () => { if (searchTimerRef.current) clearTimeout(searchTimerRef.current); }, []);
 
   const loadSessions = useCallback(async () => {
+    const seq = ++searchSeqRef.current;
     try {
       const res = await localAgentRpc<{ sessions?: SessionMeta[] }>('session/list');
-      setSessions(res.sessions || []);
+      if (seq === searchSeqRef.current) setSessions(res.sessions || []);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : String(err));
     }
   }, [onToast]);
 
-  useEffect(() => {
-    void loadSessions();
-  }, [loadSessions]);
+  useEffect(() => { void loadSessions(); }, [loadSessions]);
 
-  async function handleSearchSessions(q: string) {
+  function handleSearchSessions(q: string) {
     setSessionQuery(q);
-    try {
-      const res = q.trim()
-        ? await localAgentRpc<{ sessions?: SessionMeta[] }>('session/search', { query: q.trim() })
-        : await localAgentRpc<{ sessions?: SessionMeta[] }>('session/list');
-      setSessions(res.sessions || []);
-    } catch (err) {
-      onToast('error', err instanceof Error ? err.message : String(err));
-    }
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    const seq = ++searchSeqRef.current;
+    searchTimerRef.current = setTimeout(() => {
+      const call = q.trim()
+        ? localAgentRpc<{ sessions?: SessionMeta[] }>('session/search', { query: q.trim() })
+        : localAgentRpc<{ sessions?: SessionMeta[] }>('session/list');
+      void call
+        .then((res) => { if (seq === searchSeqRef.current) setSessions(res.sessions || []); })
+        .catch((err) => onToast('error', err instanceof Error ? err.message : String(err)));
+    }, 150);
   }
 
   async function handleExportSession(sessionId?: string) {
@@ -214,7 +210,7 @@ export function SessionsDrawer({
               {s.message_count} msgs · {s.total_tokens} tok{s.git_branch ? ` · [${s.git_branch}]` : ''}
             </div>
             <div className="wb-drawer-actions">
-              <button type="button" className="btn-secondary btn-sm" onClick={() => void handleResumeSession(s.id)}>
+              <button type="button" className="btn-secondary btn-sm" disabled={running} onClick={() => void handleResumeSession(s.id)}>
                  Restore
               </button>
               <button type="button" className="btn-secondary btn-sm" onClick={() => void handleForkSession(s.id)}>

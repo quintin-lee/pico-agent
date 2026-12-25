@@ -138,6 +138,8 @@ export function useLocalAgentSessionOps(params: LocalAgentSessionOpsParams) {
   }
 
   async function updateRuntimeConfig(patch: {
+    provider?: string;
+    model?: string;
     reasoning_effort?: ReasoningEffort;
     personality?: Personality;
     web_search?: boolean;
@@ -224,6 +226,7 @@ export function useLocalAgentSessionOps(params: LocalAgentSessionOpsParams) {
       setError(err instanceof Error ? err.message : String(err));
       setRunning(false);
       activeAsstKeyRef.current = null;
+      setMessages((prev) => prev.map((m) => (m.key === asstKey ? { ...m, streaming: false } : m)));
     }
   }
 
@@ -257,7 +260,6 @@ export function useLocalAgentSessionOps(params: LocalAgentSessionOpsParams) {
 
     try {
       await localAgentRpc('turn/start', {
-        session_id: 'local',
         prompt,
         provider: provider || undefined,
         model: model || undefined,
@@ -281,6 +283,7 @@ export function useLocalAgentSessionOps(params: LocalAgentSessionOpsParams) {
     try {
       await localAgentRpc('turn/cancel');
       setPendingApproval(null);
+      setPendingInput(null);
     } catch {
       // Ignore cancel errors.
     }
@@ -310,16 +313,29 @@ export function useLocalAgentSessionOps(params: LocalAgentSessionOpsParams) {
   }
 
   async function handleResetSession() {
+    if (running) {
+      onToast('error', 'Cannot clear session while a turn is running');
+      return;
+    }
+    if (engineReady) {
+      try {
+        await localAgentRpc('session/reset');
+      } catch (err) {
+        onToast('error', err instanceof Error ? err.message : String(err));
+        return;
+      }
+    }
     setMessages([]);
     setPlanSteps([]);
     setPlanExplanation('');
     setPendingApproval(null);
+    setPendingInput(null);
+    setRetryNotice('');
+    setLastFailedPrompt('');
+    activeAsstKeyRef.current = null;
     setContextPct(0);
     setContextTokens(0);
     setError('');
-    if (engineReady) {
-      await localAgentRpc('session/reset').catch(() => undefined);
-    }
   }
 
   async function handleRestart() {

@@ -65,6 +65,10 @@ export function useLocalAgentSession(onToast: ToastFn) {
   });
 
   const activeAsstKeyRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const startSeqRef = useRef(0);
+  const subagentListTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSubagentListAtRef = useRef(0);
 
   const setContextStats = useCallback(
     (stats: { context_window?: number; context_tokens?: number; context_pct?: number }) => {
@@ -79,6 +83,7 @@ export function useLocalAgentSession(onToast: ToastFn) {
 
   const startEngine = useCallback(
     async (opts?: { cwd?: string; sandbox?: SandboxMode; approval?: ApprovalPolicy }) => {
+      const seq = ++startSeqRef.current;
       setConnecting(true);
       setError('');
       try {
@@ -87,6 +92,7 @@ export function useLocalAgentSession(onToast: ToastFn) {
           sandbox: opts?.sandbox ?? sandbox,
           approval: opts?.approval ?? approval,
         });
+        if (!mountedRef.current || seq !== startSeqRef.current) return;
         setWorkspaceRoot(init.workspace_root);
         setWorkspaceInput(init.workspace_root);
         setGitBranch(init.git_branch || '');
@@ -105,17 +111,21 @@ export function useLocalAgentSession(onToast: ToastFn) {
         setEngineReady(true);
         onToast('success', 'Local coding engine is ready');
       } catch (err) {
+        if (!mountedRef.current || seq !== startSeqRef.current) return;
         const msg = err instanceof Error ? err.message : String(err);
         setError(msg);
         setEngineReady(false);
       } finally {
-        setConnecting(false);
+        if (mountedRef.current && seq === startSeqRef.current) {
+          setConnecting(false);
+        }
       }
     },
     [approval, onToast, sandbox, setContextStats, workspaceInput],
   );
 
   useEffect(() => {
+    mountedRef.current = true;
     let disposed = false;
     void (async () => {
       const st = await localAgentStatus();
@@ -134,6 +144,8 @@ export function useLocalAgentSession(onToast: ToastFn) {
     void listenLocalAgentEvents((ev) => {
       handleLocalAgentEvent(ev, {
         activeAsstKeyRef,
+        subagentListTimerRef,
+        lastSubagentListAtRef,
         setEngineReady,
         setRunning,
         setPendingApproval,
@@ -159,6 +171,11 @@ export function useLocalAgentSession(onToast: ToastFn) {
 
     return () => {
       disposed = true;
+      mountedRef.current = false;
+      if (subagentListTimerRef.current) {
+        clearTimeout(subagentListTimerRef.current);
+        subagentListTimerRef.current = null;
+      }
       unlisten?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

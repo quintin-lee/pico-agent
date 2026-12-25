@@ -328,6 +328,7 @@ export interface CompactResult {
 }
 
 export interface LocalAgentEvent {
+  id?: string | number;
   method: string;
   params: Record<string, unknown>;
 }

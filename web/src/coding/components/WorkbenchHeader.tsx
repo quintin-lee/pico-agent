@@ -195,6 +195,7 @@ export function WorkbenchHeader(props: WorkbenchHeaderProps) {
           <button
             type="button"
             className="btn-secondary btn-sm"
+            disabled={props.running}
             onClick={() => {
               setCompactPopoverOpen(false);
               props.onResetSession();
