@@ -92,11 +92,12 @@ resolve_read_timeout_ms(void)
 {
     const char* raw = getenv("PICO_AGENT_READ_TIMEOUT_MS");
     if (!raw || !raw[0]) {
-        return 0; /* Disable read timeout by default to prevent long-text SSE streams from being forcibly cut off by the server */
+        return 30000; /* csilk stops read_timer once headers/body are received, before SSE dispatch */
     }
-    long v = strtol(raw, NULL, 10);
-    if (v < 0 || v > 600000) {
-        return 0;
+    char* end = NULL;
+    long  v = strtol(raw, &end, 10);
+    if (end == raw || *end != '\0' || v < 0 || v > 600000) {
+        return 30000;
     }
     return (int)v;
 }
