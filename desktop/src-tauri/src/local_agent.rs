@@ -136,6 +136,28 @@ fn find_backend_next_to(exe: &Path) -> Option<PathBuf> {
     None
 }
 
+fn find_backend_in_paths(path_var: &std::ffi::OsStr, exe: Option<&Path>) -> Option<PathBuf> {
+    let exe_self = exe.and_then(|p| std::fs::canonicalize(p).ok());
+    let bin_name = if cfg!(windows) {
+        "pico-agent.exe"
+    } else {
+        "pico-agent"
+    };
+    for dir in std::env::split_paths(path_var) {
+        let candidate = dir.join(bin_name);
+        if !candidate.is_file() {
+            continue;
+        }
+        let is_exe_itself = exe_self.as_ref().is_some_and(|self_path| {
+            std::fs::canonicalize(&candidate).is_ok_and(|c| c == *self_path)
+        });
+        if !is_exe_itself {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn resolve_pico_agent_binary() -> Result<PathBuf, String> {
     if let Ok(env_bin) = std::env::var("PICO_AGENT_BIN") {
         let pb = PathBuf::from(env_bin.trim());
@@ -143,11 +165,13 @@ fn resolve_pico_agent_binary() -> Result<PathBuf, String> {
             return Ok(pb);
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(found) = find_backend_next_to(&exe) {
+    let current_exe = std::env::current_exe().ok();
+    if let Some(ref exe) = current_exe {
+        if let Some(found) = find_backend_next_to(exe) {
             return Ok(found);
         }
     }
+    #[cfg(debug_assertions)]
     for rel in [
         "build/pico-agent",
         "../build/pico-agent",
@@ -159,12 +183,9 @@ fn resolve_pico_agent_binary() -> Result<PathBuf, String> {
             return std::fs::canonicalize(pb).or(Ok(PathBuf::from(rel)));
         }
     }
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join("pico-agent");
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        if let Some(found) = find_backend_in_paths(&path_var, current_exe.as_deref()) {
+            return Ok(found);
         }
     }
     Err("pico-agent executable not found; please build build/pico-agent or set PICO_AGENT_BIN".to_string())
@@ -574,7 +595,8 @@ pub(crate) fn local_agent_respond(
 #[cfg(test)]
 mod tests {
     use super::{
-        find_backend_next_to, json_rpc_id_as_u64, validate_approval_policy, validate_sandbox_mode,
+        find_backend_in_paths, find_backend_next_to, json_rpc_id_as_u64, validate_approval_policy,
+        validate_sandbox_mode,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -660,5 +682,32 @@ mod tests {
         assert_eq!(json_rpc_id_as_u64(&serde_json::json!(-1.0)), None);
         assert_eq!(json_rpc_id_as_u64(&serde_json::json!("1")), None);
         assert_eq!(json_rpc_id_as_u64(&serde_json::Value::Null), None);
+    }
+
+    #[test]
+    fn path_lookup_skips_current_executable() {
+        let dir1 = temp_test_dir("path-self-1");
+        let dir2 = temp_test_dir("path-self-2");
+        let bin_name = if cfg!(windows) {
+            "pico-agent.exe"
+        } else {
+            "pico-agent"
+        };
+        let self_exe = dir1.join(bin_name);
+        let real_backend = dir2.join(bin_name);
+        std::fs::write(&self_exe, b"gui").unwrap();
+        std::fs::write(&real_backend, b"backend").unwrap();
+
+        let only_self = std::env::join_paths([&dir1]).unwrap();
+        assert_eq!(find_backend_in_paths(&only_self, Some(&self_exe)), None);
+
+        let both = std::env::join_paths([&dir1, &dir2]).unwrap();
+        assert_eq!(
+            find_backend_in_paths(&both, Some(&self_exe)),
+            Some(real_backend)
+        );
+
+        std::fs::remove_dir_all(&dir1).ok();
+        std::fs::remove_dir_all(&dir2).ok();
     }
 }
