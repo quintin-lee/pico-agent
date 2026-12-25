@@ -208,9 +208,14 @@ export function Chat({
     if (!input.trim() && images.length === 0) return;
     const text = input;
     const attached = images;
-    setInput('');
-    setImages([]);
-    await runStream({ content: text, images: attached });
+    await runStream({
+      content: text,
+      images: attached,
+      onStreamStarted: () => {
+        setInput('');
+        setImages([]);
+      },
+    });
   }
 
   async function handleRegenerate() {

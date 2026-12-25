@@ -271,38 +271,37 @@ export async function* chatStream(
     });
 
   const sentToken = tokens?.token;
+  let retryToken: string | undefined;
+  const retryWithRefresh = async (): Promise<Response> => {
+    if (!tokens?.token) throw new ApiError(401, 'Login expired; please log in again');
+    if (tokens.token === sentToken && !(await refreshTokens())) {
+      if (tokens?.token === sentToken) await handleExpiredSession();
+      throw new ApiError(401, 'Login expired; please log in again');
+    }
+    retryToken = tokens?.token;
+    return doFetch();
+  };
   let res = await doFetch();
   if (res.status === 401 && sentToken) {
-    if (!tokens?.token) {
-      throw new ApiError(401, 'Login expired; please log in again');
-    }
-    if (tokens.token !== sentToken) {
-      res = await doFetch();
-    } else if (await refreshTokens()) {
-      res = await doFetch();
-    } else {
-      if (tokens?.token === sentToken) {
-        await handleExpiredSession();
-      }
-      throw new ApiError(401, 'Login expired; please log in again');
-    }
+    res = await retryWithRefresh();
     if (res.status === 401) {
-      if (tokens?.token) {
-        await handleExpiredSession();
-      }
+      if (retryToken && tokens?.token === retryToken) await handleExpiredSession();
       throw new ApiError(401, 'Login expired; please log in again');
     }
   }
-
-  const contentType = res.headers.get('content-type') || '';
-  if (contentType.includes('application/json')) {
-    let json: Envelope<unknown> | null = null;
-    try {
-      json = (await res.json()) as Envelope<unknown>;
-    } catch {
-      throw new ApiError(res.status, `chat failed: HTTP ${res.status}`);
+  if ((res.headers.get('content-type') || '').includes('application/json')) {
+    let json: Envelope<unknown>;
+    try { json = (await res.json()) as Envelope<unknown>; }
+    catch { throw new ApiError(res.status, `chat failed: HTTP ${res.status}`); }
+    if (json.code === 1001 && sentToken && !retryToken) {
+      res = await retryWithRefresh();
+      if (res.status === 401 || (res.headers.get('content-type') || '').includes('application/json')) {
+        if (retryToken && tokens?.token === retryToken) await handleExpiredSession();
+        throw new ApiError(1001, json.message || 'Login expired; please log in again');
+      }
+    } else {
+      throw new ApiError(json.code || res.status || 500, json.message || `HTTP ${res.status}`);
     }
-    throw new ApiError(json.code || res.status || 500, json.message || `HTTP ${res.status}`);
   }
 
   if (!res.ok || !res.body) {

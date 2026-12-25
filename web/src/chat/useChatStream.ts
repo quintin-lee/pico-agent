@@ -50,6 +50,12 @@ export function useChatStream({
   const abortRef = useRef<AbortController | null>(null);
   const activeSessionRef = useRef<number | null>(sessionId);
   const skipHydrateIdRef = useRef<number | null>(null);
+  const streamingRef = useRef(false);
+  const messagesRef = useRef<Message[]>([]);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   useEffect(() => {
     activeSessionRef.current = sessionId;
@@ -65,6 +71,7 @@ export function useChatStream({
 
     abortRef.current?.abort();
     abortRef.current = null;
+    streamingRef.current = false;
     setStreaming(false);
     setError('');
     setPendingApproval(null);
@@ -93,9 +100,7 @@ export function useChatStream({
         setTotal(typeof res?.total === 'number' ? res.total : list.length);
         setPage(1);
         const maxId = list.reduce((acc, m) => (m.id > acc ? m.id : acc), 0);
-        if (maxId > 0) {
-          onMessagesHydrated(sessionId, maxId);
-        }
+        onMessagesHydrated(sessionId, maxId);
       })
       .catch((err) => {
         if (!alive) return;
@@ -120,22 +125,26 @@ export function useChatStream({
   // Merge polled messages from another client, deduping by real DB id, then clear the batch.
   useEffect(() => {
     if (!sessionId || externalMessages.length === 0) return;
-    setMessages((prev) => {
-      const known = new Set(prev.filter((m) => m.id > 0).map((m) => m.id));
-      const additions = externalMessages
-        .filter((m) => m.session_id === sessionId && m.id > 0 && !known.has(m.id))
-        .map(hydrateMessage);
-      if (additions.length === 0) return prev;
-      const merged = [...prev, ...additions];
-      return merged.sort((a, b) => {
-        const aPending = a.id <= 0;
-        const bPending = b.id <= 0;
-        if (aPending && bPending) return 0;
-        if (aPending) return 1;
-        if (bPending) return -1;
-        return a.id - b.id;
+    const known = new Set(messagesRef.current.filter((m) => m.id > 0).map((m) => m.id));
+    const additions = externalMessages
+      .filter((m) => m.session_id === sessionId && m.id > 0 && !known.has(m.id))
+      .map(hydrateMessage);
+    if (additions.length > 0) {
+      setMessages((prev) => {
+        const curKnown = new Set(prev.filter((m) => m.id > 0).map((m) => m.id));
+        const fresh = additions.filter((m) => !curKnown.has(m.id));
+        if (fresh.length === 0) return prev;
+        return [...prev, ...fresh].sort((a, b) => {
+          const aPending = a.id <= 0;
+          const bPending = b.id <= 0;
+          if (aPending && bPending) return 0;
+          if (aPending) return 1;
+          if (bPending) return -1;
+          return a.id - b.id;
+        });
       });
-    });
+      setTotal((t) => t + additions.length);
+    }
     onExternalConsumed?.();
   }, [externalMessages, sessionId, onExternalConsumed]);
 
@@ -184,11 +193,13 @@ export function useChatStream({
     images?: string[];
     regenerate?: boolean;
     truncateFromId?: number;
+    onStreamStarted?: () => void;
   }) {
     const content = opts.content.trim();
     if (!content && !(opts.images && opts.images.length > 0)) return;
-    if (streaming) return;
+    if (streamingRef.current) return;
 
+    streamingRef.current = true;
     setError('');
     setStreaming(true);
     stickToBottomRef.current = true;
@@ -208,6 +219,7 @@ export function useChatStream({
           }),
         });
         if (activeSessionRef.current !== null) {
+          streamingRef.current = false;
           setStreaming(false);
           return;
         }
@@ -225,6 +237,7 @@ export function useChatStream({
         });
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
+        streamingRef.current = false;
         setStreaming(false);
         return;
       }
@@ -238,6 +251,7 @@ export function useChatStream({
     if (opts.regenerate || (opts.truncateFromId && opts.truncateFromId > 0)) {
       onExternalConsumed?.();
     }
+    const addedCount = opts.regenerate ? 1 : 2;
     setMessages((prev) => {
       let base = prev;
       if (opts.regenerate) {
@@ -276,6 +290,10 @@ export function useChatStream({
       });
       return [...base, ...additions];
     });
+    if (!opts.truncateFromId) {
+      setTotal((t) => t + (opts.regenerate ? 0 : addedCount));
+    }
+    opts.onStreamStarted?.();
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -336,6 +354,7 @@ export function useChatStream({
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
+        streamingRef.current = false;
         setPendingApproval(null);
         setStreaming(false);
       }
