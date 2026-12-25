@@ -41,10 +41,16 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
+pub(crate) fn has_pico_scheme(s: &str) -> bool {
+    s.as_bytes()
+        .get(..13)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"pico-agent://"))
+}
+
 fn parse_ticket_from_url(url: &str) -> Option<String> {
     let trimmed = url.trim();
     let scheme_len = "pico-agent://".len();
-    if trimmed.len() < scheme_len || !trimmed[..scheme_len].eq_ignore_ascii_case("pico-agent://") {
+    if !has_pico_scheme(trimmed) {
         return None;
     }
     let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
@@ -123,5 +129,11 @@ mod tests {
         assert_eq!(parse_ticket_from_url("pico-agent://auth?ticket=%20%20"), None);
         assert_eq!(parse_ticket_from_url("pico-agent://other?ticket=abc"), None);
         assert_eq!(parse_ticket_from_url("https://example.com?ticket=abc"), None);
+    }
+
+    #[test]
+    fn handles_non_ascii_urls_without_panicking() {
+        assert_eq!(parse_ticket_from_url("测试路径测试"), None);
+        assert_eq!(parse_ticket_from_url("测试路径测试?ticket=abc"), None);
     }
 }

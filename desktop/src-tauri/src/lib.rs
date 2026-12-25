@@ -14,7 +14,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(url) = args
                 .iter()
-                .find(|arg| arg.len() >= 13 && arg[..13].eq_ignore_ascii_case("pico-agent://"))
+                .find(|arg| deep_link::has_pico_scheme(arg))
             {
                 deep_link::handle_deep_link(app, url);
             } else {
@@ -40,7 +40,7 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             for arg in std::env::args().skip(1) {
-                if arg.len() >= 13 && arg[..13].eq_ignore_ascii_case("pico-agent://") {
+                if deep_link::has_pico_scheme(&arg) {
                     deep_link::handle_deep_link(&handle, &arg);
                     break;
                 }
