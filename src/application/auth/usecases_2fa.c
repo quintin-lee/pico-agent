@@ -66,8 +66,24 @@ auth_usecase_2fa_setup(csilk_db_pool_t*       pool,
         return -1;
     }
 
+    mf_user_t user = {0};
+    if (mf_auth_repo_get_by_id(pool, user_id, &user) != 0) {
+        out_res->code = 1003;
+        snprintf(out_res->message, sizeof(out_res->message), "User not found");
+        return -1;
+    }
+    if (user.totp_enabled) {
+        OPENSSL_cleanse(&user, sizeof(user));
+        out_res->code = 1004;
+        snprintf(out_res->message,
+                 sizeof(out_res->message),
+                 "2FA is already enabled; disable it first");
+        return -1;
+    }
+
     char secret[64];
     if (mf_totp_generate_secret(secret, sizeof(secret)) != 0) {
+        OPENSSL_cleanse(&user, sizeof(user));
         out_res->code = 500;
         snprintf(out_res->message, sizeof(out_res->message), "Failed to generate 2FA secret");
         return -1;
@@ -76,6 +92,7 @@ auth_usecase_2fa_setup(csilk_db_pool_t*       pool,
     char encrypted_secret[256] = {0};
     if (mf_totp_secret_encrypt(user_id, secret, encrypted_secret, sizeof(encrypted_secret)) != 0) {
         OPENSSL_cleanse(secret, sizeof(secret));
+        OPENSSL_cleanse(&user, sizeof(user));
         out_res->code = 500;
         snprintf(out_res->message, sizeof(out_res->message), "Failed to encrypt 2FA secret");
         return -1;
@@ -84,20 +101,18 @@ auth_usecase_2fa_setup(csilk_db_pool_t*       pool,
     if (mf_auth_repo_set_totp_secret(pool, user_id, encrypted_secret) != 0) {
         OPENSSL_cleanse(secret, sizeof(secret));
         OPENSSL_cleanse(encrypted_secret, sizeof(encrypted_secret));
+        OPENSSL_cleanse(&user, sizeof(user));
         out_res->code = 500;
         snprintf(out_res->message, sizeof(out_res->message), "Failed to save 2FA secret");
         return -1;
     }
     OPENSSL_cleanse(encrypted_secret, sizeof(encrypted_secret));
 
-    mf_user_t   user = {0};
-    const char* uname = "user";
-    if (mf_auth_repo_get_by_id(pool, user_id, &user) == 0 && user.username[0]) {
-        uname = user.username;
-    }
+    const char* uname = user.username[0] ? user.username : "user";
 
     char otpauth[512];
     mf_totp_build_uri("pico-agent", uname, secret, otpauth, sizeof(otpauth));
+    OPENSSL_cleanse(&user, sizeof(user));
 
     csilk_json_t* resp = csilk_json_object();
     csilk_json_add_string(resp, "secret", secret);
@@ -174,8 +189,15 @@ auth_usecase_2fa_enable(csilk_db_pool_t*        pool,
         return -1;
     }
 
-    char backup_codes[8][16];
-    mf_totp_generate_backup_codes(backup_codes);
+    char backup_codes[8][16] = {{0}};
+    if (mf_totp_generate_backup_codes(backup_codes) != 0) {
+        OPENSSL_cleanse(backup_codes, sizeof(backup_codes));
+        out_res->code = 500;
+        snprintf(out_res->message,
+                 sizeof(out_res->message),
+                 "Failed to generate 2FA backup codes");
+        return -1;
+    }
 
     csilk_json_t* codes_arr = csilk_json_array();
     for (int i = 0; i < 8; i++) {

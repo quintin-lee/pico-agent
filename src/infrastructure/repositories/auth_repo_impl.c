@@ -146,14 +146,14 @@ mf_auth_repo_update_password(csilk_db_pool_t* pool, int64_t user_id, const char*
     }
     csilk_json_t* res = csilk_db_query_param_json_typed(
         pool,
-        "UPDATE users SET password = ? WHERE id = ?",
+        "UPDATE users SET password = ? WHERE id = ? RETURNING id",
         (const csilk_db_param_t[]){
             db_param_text(password_hash), db_param_i64(user_id), csilk_db_params_end()});
-    int ok = res ? csilk_json_array_size(res) > 0 : 0;
+    int rc = (res && csilk_json_array_size(res) > 0) ? 0 : -1;
     if (res) {
         csilk_json_free(res);
     }
-    return ok;
+    return rc;
 }
 
 int
