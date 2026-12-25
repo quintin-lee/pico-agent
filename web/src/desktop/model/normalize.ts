@@ -18,7 +18,7 @@ export const LOCAL_CAPABILITIES: ConnectionCapabilities = {
   files: false,
   worktrees: true,
   skills: true,
-  automations: false,
+  automations: true,
   steer: true,
   fork: true,
   userInput: true,

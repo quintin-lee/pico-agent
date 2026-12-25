@@ -75,10 +75,8 @@ export function SidebarStubPages({ onOpenLogin, onOpenSettings, onOpenLegacy }: 
 
   return (
     <main className="ds-main ds-stub-page">
-      <h2>{state.activeView === 'skills' ? 'Skills' : 'Automations'}</h2>
-      <p className="ds-muted">
-        Full {state.activeView} management arrives in a follow-up phase. You can access existing tools from Legacy Workspace.
-      </p>
+      <h2>Workspace</h2>
+      <p className="ds-muted">This view is not available here. You can access existing tools from Legacy Workspace.</p>
       <button type="button" className="ds-btn" onClick={onOpenLegacy}>
         Open Legacy Workspace
       </button>

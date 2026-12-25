@@ -4,6 +4,7 @@ import { Login } from '../../auth/Login';
 import { CodingWorkbench } from '../../coding/CodingWorkbench';
 import { SettingsModal } from '../../components/SettingsModal';
 import { ToastStack, type ToastItem, type ToastType } from '../../components/Toast';
+import { AutomationsView } from '../ext/AutomationsView';
 import { SettingsCenterView } from '../ext/SettingsCenterView';
 import { SkillsPluginsView } from '../ext/SkillsPluginsView';
 import { DesktopStoreProvider, useDesktopStore } from '../store/DesktopStoreProvider';
@@ -103,6 +104,8 @@ function DesktopShellInner() {
         <ThreadWorkspace onOpenLogin={() => setLoginOpen(true)} onToast={pushToast} />
       ) : state.activeView === 'skills' ? (
         <SkillsPluginsView onToast={pushToast} />
+      ) : state.activeView === 'automations' ? (
+        <AutomationsView onToast={pushToast} />
       ) : state.activeView === 'settings' ? (
         <SettingsCenterView
           theme={theme}
