@@ -22,6 +22,19 @@ typedef struct {
     size_t cap;
 } curl_mem_buf_t;
 
+static void
+copy_url_part(char* dst, size_t cap, const char* src)
+{
+    if (!dst || cap == 0) {
+        return;
+    }
+    size_t n = src ? strnlen(src, cap - 1) : 0;
+    if (n > 0) {
+        memcpy(dst, src, n);
+    }
+    dst[n] = '\0';
+}
+
 static size_t
 curl_write_mem_cb(void* ptr, size_t size, size_t nmemb, void* userdata)
 {
@@ -324,8 +337,7 @@ mf_web_curl_http_get_ex(const char*          initial_url,
                 } else if (hdr_state.location[0] == '?') {
                     /* Query parameter replacement */
                     char base_without_q[2048];
-                    strncpy(base_without_q, current_url, sizeof(base_without_q) - 1);
-                    base_without_q[sizeof(base_without_q) - 1] = '\0';
+                    copy_url_part(base_without_q, sizeof(base_without_q), current_url);
                     char* qpos = strchr(base_without_q, '?');
                     if (qpos) {
                         *qpos = '\0';
@@ -335,8 +347,7 @@ mf_web_curl_http_get_ex(const char*          initial_url,
                 } else {
                     /* Relative path concatenates the current URL's directory */
                     char dir_path[2048];
-                    strncpy(dir_path, current_url, sizeof(dir_path) - 1);
-                    dir_path[sizeof(dir_path) - 1] = '\0';
+                    copy_url_part(dir_path, sizeof(dir_path), current_url);
                     char* qpos = strchr(dir_path, '?');
                     if (qpos) {
                         *qpos = '\0';

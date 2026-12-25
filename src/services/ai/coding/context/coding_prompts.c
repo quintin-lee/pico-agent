@@ -12,6 +12,14 @@
 #define PROMPT_MAX_READ_BYTES 32768
 #define PROMPT_MAX_ARGS       16
 
+static void
+copy_meta_field(char* dst, size_t cap, const char* src)
+{
+    size_t n = strnlen(src, cap - 1);
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
 typedef struct {
     char*  data;
     size_t len;
@@ -214,9 +222,9 @@ scan_prompts_dir(const char*           dir_path,
         char* content = read_file_capped(full, 4096);
         coding_prompt_meta_t* m = &out[*count];
         memset(m, 0, sizeof(*m));
-        snprintf(m->name, sizeof(m->name), "%s", name);
-        snprintf(m->path, sizeof(m->path), "%s", full);
-        snprintf(m->source, sizeof(m->source), "%s", source);
+        copy_meta_field(m->name, sizeof(m->name), name);
+        copy_meta_field(m->path, sizeof(m->path), full);
+        copy_meta_field(m->source, sizeof(m->source), source);
         if (content) {
             (void)parse_prompt_frontmatter(content, m);
             free(content);

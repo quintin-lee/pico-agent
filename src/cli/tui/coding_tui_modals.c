@@ -109,10 +109,16 @@ tui_modal_open_models(tui_app_t* app)
                 if (!m || !m[0]) {
                     continue;
                 }
-                char lbl[160];
-                snprintf(lbl, sizeof(lbl), "%s/%s", p->id, m);
-                bool active = (cur_p && strcmp(p->id, cur_p) == 0 && cur_m && strcmp(m, cur_m) == 0);
-                tui_modal_push(app, lbl, drv, m, p->id, active);
+                const char* pid = p->id[0] ? p->id : "";
+                char        lbl[160];
+                size_t      pid_len = strnlen(pid, 63);
+                size_t      m_len = strnlen(m, 95);
+                memcpy(lbl, pid, pid_len);
+                lbl[pid_len] = '/';
+                memcpy(lbl + pid_len + 1, m, m_len);
+                lbl[pid_len + 1 + m_len] = '\0';
+                bool active = (cur_p && strcmp(pid, cur_p) == 0 && cur_m && strcmp(m, cur_m) == 0);
+                tui_modal_push(app, lbl, drv, m, pid, active);
                 if (active) {
                     app->modal_sel = (int)app->modal_count - 1;
                 }

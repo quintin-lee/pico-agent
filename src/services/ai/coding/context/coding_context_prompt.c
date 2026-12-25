@@ -263,7 +263,7 @@ coding_build_workspace_prompt(const char*          workspace_root,
         coding_discover_instruction_files(workspace_root, inst_paths, CODING_MAX_INSTRUCTION_FILES);
     size_t budget = coding_context_priv_effective_doc_budget();
     size_t used = 0;
-    for (size_t i = 0; i < inst_count && used < budget; i++) {
+    for (size_t i = 0; i < inst_count && i < CODING_MAX_INSTRUCTION_FILES && used < budget; i++) {
         struct stat st;
         if (stat(inst_paths[i], &st) != 0 || !S_ISREG(st.st_mode)) {
             continue;
@@ -271,9 +271,9 @@ coding_build_workspace_prompt(const char*          workspace_root,
         size_t rem = budget - used;
         char*  content = read_file_capped(inst_paths[i], rem);
         if (content && content[0]) {
-            char hdr[PATH_MAX + 32];
-            snprintf(hdr, sizeof(hdr), "\n[INSTRUCTIONS: %s]\n", inst_paths[i]);
-            sb_append(&sb, hdr);
+            sb_append(&sb, "\n[INSTRUCTIONS: ");
+            sb_append(&sb, inst_paths[i]);
+            sb_append(&sb, "]\n");
             sb_append(&sb, content);
             used += strlen(content);
             if ((size_t)st.st_size > rem) {

@@ -252,8 +252,12 @@ url_host_is_internal(const char* host)
             hostpart = hbuf;
         }
     } else {
-        strncpy(hbuf, hostpart, sizeof(hbuf) - 1);
-        hbuf[sizeof(hbuf) - 1] = '\0';
+        size_t copy_len = strlen(hostpart);
+        if (copy_len >= sizeof(hbuf)) {
+            copy_len = sizeof(hbuf) - 1;
+        }
+        memcpy(hbuf, hostpart, copy_len);
+        hbuf[copy_len] = '\0';
         char* first_colon = strchr(hbuf, ':');
         char* last_colon = strrchr(hbuf, ':');
         /* Strip the port only for a single colon (host:port); multiple colons indicate a bare IPv6 address (e.g. ::1) */
