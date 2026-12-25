@@ -399,13 +399,18 @@ pico_tui_run(const pico_tui_options_t* opts)
     tui_clip_shutdown(&app);
 
     g_wake_write_fd = -1;
+    coding_hooks_run_session_end(app.workspace_root, app.session_id, "exit");
+    coding_subagent_set_event_callback(NULL, NULL);
+    coding_subagent_shutdown_all();
     tui_restore_terminal();
 
     if (app.wake_pipe[0] >= 0) {
         close(app.wake_pipe[0]);
+        app.wake_pipe[0] = -1;
     }
     if (app.wake_pipe[1] >= 0) {
         close(app.wake_pipe[1]);
+        app.wake_pipe[1] = -1;
     }
     for (size_t i = 0; i < app.entry_count; i++) {
         sb_free(&app.entries[i].text);
@@ -435,9 +440,6 @@ pico_tui_run(const pico_tui_options_t* opts)
     sb_free(&app.feedback_input);
     sb_free(&app.modal_filter);
     free(app.modal_items);
-    coding_hooks_run_session_end(app.workspace_root, app.session_id, "exit");
-    coding_subagent_set_event_callback(NULL, NULL);
-    coding_subagent_shutdown_all();
     csilk_json_free(app.history);
     pico_undo_stack_free(&app.undo_stack);
     ai_approval_session_cache_free(&app.approval_cache);

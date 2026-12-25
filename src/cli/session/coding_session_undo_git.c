@@ -81,7 +81,11 @@ git_exec_capture(const char* ws,
         close(pfd[0]);
     }
     int status = 0;
-    if (waitpid(pid, &status, 0) != pid) {
+    pid_t wrc;
+    do {
+        wrc = waitpid(pid, &status, 0);
+    } while (wrc < 0 && errno == EINTR);
+    if (wrc != pid) {
         return -1;
     }
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
@@ -119,14 +123,12 @@ coding_session_undo_priv_git_capture_ghost_tree(
         return false;
     }
 
-    char tmp_idx[] = "/tmp/pico-ghost-idx-XXXXXX";
-    int  tfd = mkstemp(tmp_idx);
-    if (tfd < 0) {
+    char tmp_dir[] = "/tmp/pico-ghost-idx-XXXXXX";
+    if (!mkdtemp(tmp_dir)) {
         return false;
     }
-    close(tfd);
-    /* Remove empty placeholder so git creates a fresh binary index */
-    unlink(tmp_idx);
+    char tmp_idx[PATH_MAX];
+    snprintf(tmp_idx, sizeof(tmp_idx), "%s/index", tmp_dir);
 
     char* const rt_argv[] = {(char*)"git", (char*)"read-tree", (char*)"HEAD", NULL};
     (void)git_exec_capture(workspace_root, tmp_idx, rt_argv, NULL, 0);
@@ -134,6 +136,7 @@ coding_session_undo_priv_git_capture_ghost_tree(
     char* const add_argv[] = {(char*)"git", (char*)"add", (char*)"-A", (char*)"--", (char*)".", NULL};
     if (git_exec_capture(workspace_root, tmp_idx, add_argv, NULL, 0) != 0) {
         unlink(tmp_idx);
+        rmdir(tmp_dir);
         return false;
     }
 
@@ -141,6 +144,7 @@ coding_session_undo_priv_git_capture_ghost_tree(
     char* const wt_argv[] = {(char*)"git", (char*)"write-tree", NULL};
     int         wrc = git_exec_capture(workspace_root, tmp_idx, wt_argv, sha_buf, sizeof(sha_buf));
     unlink(tmp_idx);
+    rmdir(tmp_dir);
     if (wrc != 0) {
         return false;
     }
@@ -179,6 +183,8 @@ coding_session_undo_priv_git_restore_ghost_tree(const char* workspace_root,
         if (added_list) {
             char* const diff_argv[] = {
                 (char*)"git",
+                (char*)"-c",
+                (char*)"core.quotepath=false",
                 (char*)"diff-tree",
                 (char*)"-r",
                 (char*)"--name-only",
@@ -196,6 +202,8 @@ coding_session_undo_priv_git_restore_ghost_tree(const char* workspace_root,
     if (have_cur && changed_list) {
         char* const ch_argv[] = {
             (char*)"git",
+            (char*)"-c",
+            (char*)"core.quotepath=false",
             (char*)"diff-tree",
             (char*)"-r",
             (char*)"--name-only",
@@ -207,15 +215,14 @@ coding_session_undo_priv_git_restore_ghost_tree(const char* workspace_root,
     }
 
     /* 3. Restore all files from ghost_tree using an isolated temp GIT_INDEX_FILE */
-    char tmp_idx[] = "/tmp/pico-ghost-rst-XXXXXX";
-    int  tfd = mkstemp(tmp_idx);
-    if (tfd < 0) {
+    char tmp_dir[] = "/tmp/pico-ghost-rst-XXXXXX";
+    if (!mkdtemp(tmp_dir)) {
         free(added_list);
         free(changed_list);
         return -1;
     }
-    close(tfd);
-    unlink(tmp_idx);
+    char tmp_idx[PATH_MAX];
+    snprintf(tmp_idx, sizeof(tmp_idx), "%s/index", tmp_dir);
 
     char* const rt_argv[] = {(char*)"git", (char*)"read-tree", (char*)ghost_tree, NULL};
     int         rrc = git_exec_capture(workspace_root, tmp_idx, rt_argv, NULL, 0);
@@ -225,6 +232,7 @@ coding_session_undo_priv_git_restore_ghost_tree(const char* workspace_root,
         rrc = git_exec_capture(workspace_root, tmp_idx, co_argv, NULL, 0);
     }
     unlink(tmp_idx);
+    rmdir(tmp_dir);
 
     int restored = 0;
     if (rrc == 0 && added_list && added_list[0]) {

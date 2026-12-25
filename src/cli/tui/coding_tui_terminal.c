@@ -100,7 +100,7 @@ tui_enter_raw_screen(bool enable_mouse_scroll, bool use_alt_screen)
             }
             int devnull = open("/dev/null", O_WRONLY | O_CLOEXEC);
             if (devnull >= 0) {
-                if (dup2(devnull, STDERR_FILENO) == 0) {
+                if (dup2(devnull, STDERR_FILENO) >= 0) {
                     g_orig_stderr_fd = saved_err;
                 } else {
                     close(saved_err);

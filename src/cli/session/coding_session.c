@@ -432,7 +432,6 @@ pico_cli_session_save(const pico_cli_session_meta_t* meta, const csilk_json_t* h
     if (lfd >= 0) {
         (void)flock(lfd, LOCK_UN);
         close(lfd);
-        (void)unlink(lock_path);
     }
     free(json);
     if (rc == 0) {

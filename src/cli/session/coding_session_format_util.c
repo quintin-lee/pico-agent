@@ -214,6 +214,15 @@ pico_cli_fire_notify(const char* notify_cmd,
     pid_t pid = fork();
     if (pid == 0) {
         (void)setsid();
+        if (!wait_bounded) {
+            pid_t gc = fork();
+            if (gc > 0) {
+                _exit(0);
+            }
+            if (gc < 0) {
+                _exit(127);
+            }
+        }
         int devnull = open("/dev/null", O_RDWR);
         if (devnull >= 0) {
             dup2(devnull, STDIN_FILENO);
@@ -228,7 +237,10 @@ pico_cli_fire_notify(const char* notify_cmd,
     }
     free(payload);
 
-    if (pid > 0 && wait_bounded) {
+    if (pid > 0 && !wait_bounded) {
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    } else if (pid > 0 && wait_bounded) {
         int st = 0;
         for (int i = 0; i < 30; i++) {
             pid_t w = waitpid(pid, &st, WNOHANG);
