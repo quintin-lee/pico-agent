@@ -1,7 +1,9 @@
 mod auth;
 mod deep_link;
 mod local_agent;
+mod sidecar;
 mod workspace;
+mod workspace_host;
 
 use tauri::Manager;
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -12,6 +14,7 @@ pub fn run() {
         .manage(deep_link::PendingTicket::new())
         .manage(auth::StorageBackend::new())
         .manage(local_agent::LocalAgentState::new())
+        .manage(workspace_host::WorkspaceHostState::new())
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(url) = args
                 .iter()
@@ -36,7 +39,11 @@ pub fn run() {
             local_agent::local_agent_start,
             local_agent::local_agent_stop,
             local_agent::local_agent_rpc,
-            local_agent::local_agent_respond
+            local_agent::local_agent_respond,
+            workspace_host::workspace_host_status,
+            workspace_host::workspace_host_start,
+            workspace_host::workspace_host_stop,
+            workspace_host::workspace_host_rpc
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -58,6 +65,7 @@ pub fn run() {
         .expect("error while building pico-agent desktop")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<workspace_host::WorkspaceHostState>().stop_sync();
                 app.state::<local_agent::LocalAgentState>().stop_sync();
             }
         });
