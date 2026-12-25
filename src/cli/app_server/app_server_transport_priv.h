@@ -17,7 +17,7 @@ bool app_server_transport_priv_ws_parse_host_port(const char* host_port,
                                                   size_t      hcap,
                                                   int*        out_port);
 
-int app_server_transport_priv_ws_client_connect(const char* host_port);
+int app_server_transport_priv_ws_client_connect(const char* host_port, const char* token_env);
 int app_server_transport_priv_ws_send_json_masked(int fd, const csilk_json_t* obj);
 int app_server_transport_priv_remote_ws_turn(int         ws_fd,
                                              int*        seq,

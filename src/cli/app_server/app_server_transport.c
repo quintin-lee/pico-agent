@@ -354,7 +354,7 @@ ws_find_hdr_val(const char* req, const char* name, char* out, size_t cap)
 static bool
 ws_origin_allowed(const char* origin)
 {
-    if (!origin || !origin[0]) return true;
+    if (!origin || !origin[0]) return false;
     const char* allowed = getenv("PICO_AGENT_WS_ALLOWED_ORIGINS");
     if (!allowed || !allowed[0]) return false;
     size_t olen = strlen(origin);
@@ -380,23 +380,23 @@ app_srv_ws_accept_handshake(int listen_fd)
     (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     char   req[8192];
     size_t rlen = 0;
+    bool   got_eoh = false;
     while (rlen + 1 < sizeof(req)) {
         ssize_t r = read(cfd, req + rlen, sizeof(req) - 1 - rlen);
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            close(cfd);
-            return -1;
-        }
-        if (r == 0) {
-            close(cfd);
-            return -1;
-        }
+        if (r < 0) { if (errno == EINTR) continue; close(cfd); return -1; }
+        if (r == 0) { close(cfd); return -1; }
         rlen += (size_t)r;
         req[rlen] = '\0';
-        if (strstr(req, "\r\n\r\n") != NULL) break;
+        if (strstr(req, "\r\n\r\n") != NULL) { got_eoh = true; break; }
     }
     struct timeval zero_tv = {.tv_sec = 0, .tv_usec = 0};
     (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &zero_tv, sizeof(zero_tv));
+    if (!got_eoh) {
+        const char* big = "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\n\r\n";
+        (void)app_server_transport_priv_ws_write_all(cfd, (const uint8_t*)big, strlen(big));
+        close(cfd);
+        return -1;
+    }
 
     char upgrade[64] = {0}, key[160] = {0}, origin[256] = {0};
     if (!ws_find_hdr_val(req, "Upgrade", upgrade, sizeof(upgrade)) ||

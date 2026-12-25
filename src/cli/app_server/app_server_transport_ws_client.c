@@ -13,7 +13,7 @@
 #include <unistd.h>
 
 int
-app_server_transport_priv_ws_client_connect(const char* host_port)
+app_server_transport_priv_ws_client_connect(const char* host_port, const char* token_env)
 {
     char host[128] = {0};
     int  port = 0;
@@ -43,7 +43,16 @@ app_server_transport_priv_ws_client_connect(const char* host_port)
     unsigned char b64_key[32];
     int           kl = EVP_EncodeBlock(b64_key, raw_key, 16);
     b64_key[kl > 0 ? kl : 0] = '\0';
-    char req[512];
+    char        auth_hdr[560] = {0};
+    const char* tok = (token_env && token_env[0]) ? getenv(token_env) : NULL;
+    if (tok && tok[0]) {
+        if (strpbrk(tok, "\r\n") != NULL) {
+            close(fd);
+            return -1;
+        }
+        snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %s\r\n", tok);
+    }
+    char req[1152];
     int  rn = snprintf(req,
                        sizeof(req),
                        "GET / HTTP/1.1\r\n"
@@ -51,10 +60,12 @@ app_server_transport_priv_ws_client_connect(const char* host_port)
                        "Upgrade: websocket\r\n"
                        "Connection: Upgrade\r\n"
                        "Sec-WebSocket-Key: %s\r\n"
-                       "Sec-WebSocket-Version: 13\r\n\r\n",
+                       "Sec-WebSocket-Version: 13\r\n"
+                       "%s\r\n",
                        host,
                        port,
-                       (const char*)b64_key);
+                       (const char*)b64_key,
+                       auth_hdr);
     if (rn <= 0 || !app_server_transport_priv_ws_write_all(fd, (const uint8_t*)req, (size_t)rn)) {
         close(fd);
         return -1;

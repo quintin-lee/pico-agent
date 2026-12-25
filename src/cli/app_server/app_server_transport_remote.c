@@ -345,7 +345,7 @@ pico_remote_run_exec(const char* remote_url,
         rc = remote_unix_turn(fd, &seq, model, prompt, json_out, &last_msg);
         close(fd);
     } else if (strncmp(remote_url, "ws://", 5) == 0) {
-        int fd = app_server_transport_priv_ws_client_connect(remote_url + 5);
+        int fd = app_server_transport_priv_ws_client_connect(remote_url + 5, token_env);
         if (fd < 0) {
             fprintf(stderr, "Error: failed to connect to remote WebSocket %s\n", remote_url);
             return 1;
