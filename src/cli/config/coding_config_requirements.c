@@ -355,6 +355,28 @@ req_intersect_tighter(pico_config_requirements_t* dst, const pico_config_require
         dst->has_allow_sandbox_network = true;
         dst->allow_sandbox_network = false;
     }
+    if (!dst->enforce_residency[0] && extra->enforce_residency[0]) {
+        snprintf(dst->enforce_residency, sizeof(dst->enforce_residency), "%s", extra->enforce_residency);
+    }
+    for (size_t i = 0; i < extra->rule_count; i++) {
+        bool merged = false;
+        for (size_t j = 0; j < dst->rule_count; j++) {
+            if (strcmp(dst->rules[j].prefix, extra->rules[i].prefix) == 0) {
+                if (extra->rules[i].action > dst->rules[j].action) {
+                    dst->rules[j].action = extra->rules[i].action;
+                    if (extra->rules[i].justification[0]) {
+                        snprintf(dst->rules[j].justification, sizeof(dst->rules[j].justification),
+                                 "%s", extra->rules[i].justification);
+                    }
+                }
+                merged = true;
+                break;
+            }
+        }
+        if (!merged && dst->rule_count < AI_MAX_EXEC_POLICY_RULES) {
+            dst->rules[dst->rule_count++] = extra->rules[i];
+        }
+    }
 }
 
 int

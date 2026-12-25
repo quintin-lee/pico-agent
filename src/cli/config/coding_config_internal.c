@@ -98,9 +98,18 @@ pico_cfg_apply_exec_rule(pico_coding_config_t* cfg,
                         const char*           justification,
                         bool                  restricted)
 {
-    if (restricted && action == AI_EXEC_RULE_ALLOW) {
-        cfg->workspace_trust_restricted = true;
-        return;
+    if (restricted) {
+        if (action == AI_EXEC_RULE_ALLOW) {
+            cfg->workspace_trust_restricted = true;
+            return;
+        }
+        for (size_t i = 0; i < cfg->exec_rule_count; i++) {
+            if (prefix && strcmp(cfg->exec_rules[i].prefix, prefix) == 0 &&
+                action < cfg->exec_rules[i].action) {
+                cfg->workspace_trust_restricted = true;
+                return;
+            }
+        }
     }
     pico_cfg_add_or_replace_rule(cfg, prefix, action, justification);
 }

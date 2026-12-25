@@ -238,20 +238,30 @@ coding_config_layer_priv_apply_sections(const csilk_json_t*   obj,
     if (feats && csilk_json_is_object(feats)) {
         const csilk_json_t* fv = csilk_json_get(feats, "web_search");
         if (fv && csilk_json_is_bool(fv)) {
-            cfg->has_web_search = true;
-            cfg->web_search = csilk_json_bool_value(fv);
-            if (!cfg->web_search) {
-                snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "disabled");
-            } else if (!cfg->web_search_mode[0] ||
-                       strcmp(cfg->web_search_mode, "disabled") == 0) {
-                snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "live");
+            bool want_ws = csilk_json_bool_value(fv);
+            if (restricted && want_ws) {
+                cfg->workspace_trust_restricted = true;
+            } else {
+                cfg->has_web_search = true;
+                cfg->web_search = want_ws;
+                if (!cfg->web_search) {
+                    snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "disabled");
+                } else if (!cfg->web_search_mode[0] ||
+                           strcmp(cfg->web_search_mode, "disabled") == 0) {
+                    snprintf(cfg->web_search_mode, sizeof(cfg->web_search_mode), "live");
+                }
+                cfg->origin_web_search = origin;
             }
-            cfg->origin_web_search = origin;
         }
         fv = csilk_json_get(feats, "hooks");
         if (fv && csilk_json_is_bool(fv)) {
-            cfg->has_hooks_enabled = true;
-            cfg->hooks_enabled = csilk_json_bool_value(fv);
+            bool want_hooks = csilk_json_bool_value(fv);
+            if (restricted && !want_hooks) {
+                cfg->workspace_trust_restricted = true;
+            } else {
+                cfg->has_hooks_enabled = true;
+                cfg->hooks_enabled = want_hooks;
+            }
         }
         fv = csilk_json_get(feats, "mcp_pool");
         if (fv && csilk_json_is_bool(fv)) {

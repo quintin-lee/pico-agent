@@ -82,7 +82,8 @@ coding_config_layer_priv_apply_fields(const csilk_json_t*   obj,
     }
     if (s && s[0]) {
         ai_sandbox_mode_t next_sb = ai_sandbox_mode_from_string(s);
-        if (restricted && next_sb == AI_SANDBOX_DANGER_FULL_ACCESS) {
+        ai_sandbox_mode_t cur_sb = cfg->has_sandbox ? cfg->sandbox : AI_SANDBOX_READ_ONLY;
+        if (restricted && next_sb > cur_sb) {
             cfg->workspace_trust_restricted = true;
         } else {
             cfg->has_sandbox = true;
@@ -96,7 +97,8 @@ coding_config_layer_priv_apply_fields(const csilk_json_t*   obj,
     }
     if (s && s[0]) {
         ai_approval_policy_t next_ap = ai_approval_policy_from_string(s);
-        if (restricted && next_ap == AI_APPROVAL_NEVER) {
+        ai_approval_policy_t cur_ap = cfg->has_approval ? cfg->approval : AI_APPROVAL_ON_REQUEST;
+        if (restricted && (next_ap >= AI_APPROVAL_ON_FAILURE || next_ap > cur_ap)) {
             cfg->workspace_trust_restricted = true;
         } else {
             cfg->has_approval = true;
