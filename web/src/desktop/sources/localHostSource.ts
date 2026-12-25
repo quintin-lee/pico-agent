@@ -11,6 +11,7 @@ import type {
   ThreadMessage,
   ThreadSource,
   TurnInputPart,
+  TurnStartOptions,
 } from '../model/types';
 import {
   hostRpc,
@@ -192,15 +193,18 @@ export class LocalHostSource implements ThreadSource {
   async sendTurn(
     threadId: string,
     input: TurnInputPart[],
-    opts?: { model?: string; provider?: string; reasoningEffort?: string },
+    opts?: TurnStartOptions,
   ): Promise<void> {
-    await hostRpc('turn/start', {
+    const params: Record<string, unknown> = {
       threadId,
       input,
-      model: opts?.model,
-      provider: opts?.provider,
-      reasoningEffort: opts?.reasoningEffort,
-    });
+    };
+    if (opts?.model) params.model = opts.model;
+    if (opts?.provider) params.provider = opts.provider;
+    if (opts?.reasoningEffort) params.reasoningEffort = opts.reasoningEffort;
+    if (opts?.personality) params.personality = opts.personality;
+    if (typeof opts?.webSearch === 'boolean') params.webSearch = opts.webSearch;
+    await hostRpc('turn/start', params);
   }
 
   async steerTurn(threadId: string, message: string): Promise<void> {

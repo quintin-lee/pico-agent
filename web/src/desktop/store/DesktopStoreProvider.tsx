@@ -10,45 +10,17 @@ import {
 } from 'react';
 import { getApiBaseUrl, initClient, onUnauthorized } from '../../api/client';
 import { LOCAL_CONNECTION_ID, REMOTE_CONNECTION_ID, threadKey } from '../model/normalize';
-import type { Thread, ThreadRuntime, TurnInputPart } from '../model/types';
+import type { Thread, ThreadRuntime, TurnInputPart, TurnStartOptions } from '../model/types';
 import { LocalHostSource } from '../sources/localHostSource';
 import { RemoteServeSource } from '../sources/remoteServeSource';
 import type { HostEventPayload } from '../sources/hostBridge';
+import { loadUiPrefs, saveUiPrefs } from './desktopPrefs';
 import {
   createInitialDesktopState,
-  DEFAULT_UI_PREFS,
   desktopReducer,
   type DesktopAction,
   type DesktopState,
-  type DesktopUiPrefs,
 } from './desktopReducer';
-
-const PREFS_KEY = 'pico-desktop-ui-prefs-v1';
-const VALID_RIGHT_TABS = new Set(['diff', 'worktrees', 'checkpoints', 'prs', 'info']);
-
-function loadUiPrefs(): DesktopUiPrefs {
-  try {
-    const raw = window.localStorage.getItem(PREFS_KEY);
-    if (!raw) return DEFAULT_UI_PREFS;
-    const parsed = JSON.parse(raw) as Partial<DesktopUiPrefs>;
-    const tab = parsed.rightPanelTab && VALID_RIGHT_TABS.has(parsed.rightPanelTab)
-      ? parsed.rightPanelTab
-      : DEFAULT_UI_PREFS.rightPanelTab;
-    return {
-      sidebarWidth: typeof parsed.sidebarWidth === 'number' ? parsed.sidebarWidth : DEFAULT_UI_PREFS.sidebarWidth,
-      sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
-      rightPanelOpen: parsed.rightPanelOpen !== undefined ? Boolean(parsed.rightPanelOpen) : true,
-      rightPanelWidth: typeof parsed.rightPanelWidth === 'number' ? parsed.rightPanelWidth : DEFAULT_UI_PREFS.rightPanelWidth,
-      rightPanelTab: tab,
-      terminalOpen: Boolean(parsed.terminalOpen),
-      preferredEditor: typeof parsed.preferredEditor === 'string' ? parsed.preferredEditor : undefined,
-      lastProjectId: typeof parsed.lastProjectId === 'string' ? parsed.lastProjectId : undefined,
-      lastThreadKey: typeof parsed.lastThreadKey === 'string' ? parsed.lastThreadKey : undefined,
-    };
-  } catch {
-    return DEFAULT_UI_PREFS;
-  }
-}
 
 export interface CreateThreadOpts {
   createWorktree?: boolean;
@@ -67,7 +39,7 @@ export interface DesktopContextValue {
   refreshRemote: () => void;
   selectThread: (thread: Thread | null) => Promise<void>;
   createThreadInProject: (projectId: string, opts?: CreateThreadOpts) => Promise<void>;
-  sendTurnToActive: (input: TurnInputPart[]) => Promise<void>;
+  sendTurnToActive: (input: TurnInputPart[], opts?: TurnStartOptions) => Promise<void>;
   cancelActiveTurn: () => Promise<void>;
   bumpRepoRefresh: () => void;
   insertIntoComposer: (text: string) => void;
@@ -274,15 +246,11 @@ export function DesktopStoreProvider({ children }: { children: ReactNode }) {
   }, [localSource, remoteSource, startHost]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(PREFS_KEY, JSON.stringify({
-        ...state.prefs,
-        lastProjectId: state.selectedProjectId ?? undefined,
-        lastThreadKey: state.selectedThreadKey ?? undefined,
-      }));
-    } catch {
-      // ignore storage errors
-    }
+    saveUiPrefs({
+      ...state.prefs,
+      lastProjectId: state.selectedProjectId ?? undefined,
+      lastThreadKey: state.selectedThreadKey ?? undefined,
+    });
   }, [state.prefs, state.selectedProjectId, state.selectedThreadKey]);
 
   const selectThread = useCallback(async (thread: Thread | null) => {
@@ -341,7 +309,7 @@ export function DesktopStoreProvider({ children }: { children: ReactNode }) {
     }
   }, [localSource, remoteSource, selectThread]);
 
-  const sendTurnToActive = useCallback(async (input: TurnInputPart[]) => {
+  const sendTurnToActive = useCallback(async (input: TurnInputPart[], opts?: TurnStartOptions) => {
     const key = stateRef.current.selectedThreadKey;
     const t = key ? stateRef.current.threads[key] : null;
     if (!key || !t) return;
@@ -356,7 +324,7 @@ export function DesktopStoreProvider({ children }: { children: ReactNode }) {
     dispatch({ type: 'threads/patch', key, patch: { runtime: 'running' } });
     try {
       if (t.ref.connectionId === LOCAL_CONNECTION_ID) {
-        await localSource.sendTurn(t.ref.threadId, input);
+        await localSource.sendTurn(t.ref.threadId, input, opts);
       } else {
         await remoteSource.sendTurn(t.ref.threadId, input);
       }

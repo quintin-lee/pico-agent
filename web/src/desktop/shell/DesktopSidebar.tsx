@@ -246,7 +246,7 @@ export function DesktopSidebar({
 
       <footer className="ds-sidebar-footer">
         <button type="button" className={`ds-nav-btn ${state.activeView === 'skills' ? 'is-active' : ''}`} onClick={() => dispatch({ type: 'ui/view', view: 'skills' })}>
-          Skills
+          Skills &amp; Plugins
         </button>
         <button type="button" className={`ds-nav-btn ${state.activeView === 'automations' ? 'is-active' : ''}`} onClick={() => dispatch({ type: 'ui/view', view: 'automations' })}>
           Automations

@@ -1,3 +1,4 @@
+import { MemoriesPanel } from '../ext/MemoriesPanel';
 import { LOCAL_CONNECTION_ID } from '../model/normalize';
 import { CheckpointsPanel } from '../repo/CheckpointsPanel';
 import { DiffReviewPanel } from '../repo/DiffReviewPanel';
@@ -16,6 +17,7 @@ const LOCAL_TABS: Array<{ id: RightPanelTab; label: string }> = [
   { id: 'worktrees', label: 'WT' },
   { id: 'checkpoints', label: 'Undo' },
   { id: 'prs', label: 'PRs' },
+  { id: 'memories', label: 'Mem' },
   { id: 'info', label: 'Info' },
 ];
 
@@ -90,6 +92,13 @@ export function ContextPanel({ onToast }: Props) {
         )}
         {thread && isLocal && activeTab === 'prs' && (
           <PrReviewPanel
+            projectId={thread.projectId}
+            threadId={thread.ref.threadId}
+            onToast={onToast}
+          />
+        )}
+        {thread && isLocal && activeTab === 'memories' && (
+          <MemoriesPanel
             projectId={thread.projectId}
             threadId={thread.ref.threadId}
             onToast={onToast}

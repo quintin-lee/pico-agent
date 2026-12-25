@@ -19,7 +19,7 @@ import type {
 } from '../model/types';
 
 export type DesktopView = 'threads' | 'skills' | 'automations' | 'connections' | 'settings';
-export type RightPanelTab = 'diff' | 'worktrees' | 'checkpoints' | 'prs' | 'info';
+export type RightPanelTab = 'diff' | 'worktrees' | 'checkpoints' | 'prs' | 'memories' | 'info';
 
 export interface DesktopUiPrefs {
   sidebarWidth: number;
@@ -29,6 +29,9 @@ export interface DesktopUiPrefs {
   rightPanelTab: RightPanelTab;
   terminalOpen: boolean;
   preferredEditor?: string;
+  turnPersonality?: 'pragmatic' | 'friendly' | 'terse';
+  turnWebSearch?: boolean;
+  showSuggestions?: boolean;
   lastProjectId?: string;
   lastThreadKey?: string;
 }
@@ -71,6 +74,7 @@ export const DEFAULT_UI_PREFS: DesktopUiPrefs = {
   rightPanelWidth: 380,
   rightPanelTab: 'diff',
   terminalOpen: false,
+  showSuggestions: true,
 };
 
 export function createInitialDesktopState(

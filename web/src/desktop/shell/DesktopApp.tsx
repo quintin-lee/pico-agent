@@ -4,6 +4,8 @@ import { Login } from '../../auth/Login';
 import { CodingWorkbench } from '../../coding/CodingWorkbench';
 import { SettingsModal } from '../../components/SettingsModal';
 import { ToastStack, type ToastItem, type ToastType } from '../../components/Toast';
+import { SettingsCenterView } from '../ext/SettingsCenterView';
+import { SkillsPluginsView } from '../ext/SkillsPluginsView';
 import { DesktopStoreProvider, useDesktopStore } from '../store/DesktopStoreProvider';
 import { ThreadWorkspace } from '../thread/ThreadWorkspace';
 import { ContextPanel } from './ContextPanel';
@@ -99,6 +101,15 @@ function DesktopShellInner() {
       />
       {state.activeView === 'threads' ? (
         <ThreadWorkspace onOpenLogin={() => setLoginOpen(true)} onToast={pushToast} />
+      ) : state.activeView === 'skills' ? (
+        <SkillsPluginsView onToast={pushToast} />
+      ) : state.activeView === 'settings' ? (
+        <SettingsCenterView
+          theme={theme}
+          onThemeChange={setTheme}
+          onOpenCloudSettings={() => setSettingsOpen(true)}
+          onToast={pushToast}
+        />
       ) : (
         <SidebarStubPages
           onOpenLogin={() => setLoginOpen(true)}

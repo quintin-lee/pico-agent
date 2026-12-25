@@ -147,6 +147,16 @@ export interface PendingElicitation {
   requestedSchema?: Record<string, unknown>;
 }
 
+export type PersonalityMode = 'pragmatic' | 'friendly' | 'terse';
+
+export interface TurnStartOptions {
+  model?: string;
+  provider?: string;
+  reasoningEffort?: string;
+  personality?: PersonalityMode;
+  webSearch?: boolean;
+}
+
 export type TurnInputPart =
   | { type: 'text'; text: string }
   | { type: 'localImage'; path: string };
@@ -163,7 +173,7 @@ export interface ThreadSource {
   sendTurn(
     threadId: string,
     input: TurnInputPart[],
-    opts?: { model?: string; provider?: string; reasoningEffort?: string },
+    opts?: TurnStartOptions,
   ): Promise<void>;
   cancelTurn(threadId: string): Promise<void>;
   respondApproval?(

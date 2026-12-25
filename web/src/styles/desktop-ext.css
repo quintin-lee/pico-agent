@@ -1,0 +1,495 @@
+/* Phase 3: Skills, Plugins, Settings Center, Memories & Proactive Suggestions */
+
+.desktop-shell .ds-ext-page {
+  display: flex;
+  flex-direction: column;
+  padding: 18px 22px;
+  gap: 12px;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.desktop-shell .ds-ext-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.desktop-shell .ds-ext-head h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.desktop-shell .ds-ext-head p {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+.desktop-shell .ds-ext-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.desktop-shell .ds-ext-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.desktop-shell .ds-seg-tabs {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.desktop-shell .ds-seg-tab {
+  background: var(--bg-panel, transparent);
+  color: var(--text-muted);
+  border: none;
+  padding: 5px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.desktop-shell .ds-seg-tab.is-active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.desktop-shell .ds-settings-tabbar {
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.desktop-shell .ds-pill-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.desktop-shell .ds-pill-btn {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.desktop-shell .ds-pill-btn.is-active {
+  border-color: var(--accent);
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.desktop-shell .ds-ext-toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.desktop-shell .ds-ext-input,
+.desktop-shell .ds-ext-select,
+.desktop-shell .ds-ext-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-input, var(--bg));
+  color: var(--text);
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.desktop-shell .ds-ext-select {
+  width: auto;
+  min-width: 120px;
+}
+
+.desktop-shell .ds-ext-textarea {
+  min-height: 220px;
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.desktop-shell .ds-mem-textarea {
+  min-height: 52px;
+}
+
+.desktop-shell .ds-ext-form-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+
+.desktop-shell .ds-ext-form-row label,
+.desktop-shell .ds-ext-grow {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.desktop-shell .ds-ext-grow {
+  flex: 1;
+  min-height: 0;
+}
+
+.desktop-shell .ds-checkbox-row {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+/* Skills grid */
+.desktop-shell .ds-skills-grid {
+  display: grid;
+  grid-template-columns: 260px 1fr;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+}
+
+.desktop-shell .ds-skills-list-col,
+.desktop-shell .ds-skills-editor-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.desktop-shell .ds-skills-scroll {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.desktop-shell .ds-skill-item {
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  padding: 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.desktop-shell .ds-skill-item.is-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.desktop-shell .ds-skill-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.desktop-shell .ds-skill-item-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desktop-shell .ds-ext-actions-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Plugins */
+.desktop-shell .ds-plugins-wrap,
+.desktop-shell .ds-ext-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.desktop-shell .ds-plugin-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.desktop-shell .ds-plugin-card,
+.desktop-shell .ds-ext-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg-panel, transparent);
+}
+
+.desktop-shell .ds-ext-card h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.desktop-shell .ds-card-head,
+.desktop-shell .ds-plugin-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.desktop-shell .ds-plugin-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.desktop-shell .ds-plugin-actions,
+.desktop-shell .ds-badge-row,
+.desktop-shell .ds-chip-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.desktop-shell .ds-badge,
+.desktop-shell .ds-chip {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.desktop-shell .ds-badge.is-ok,
+.desktop-shell .ds-badge.ds-act-allow {
+  border-color: #2ea043;
+  color: #3fb950;
+}
+
+.desktop-shell .ds-badge.ds-act-forbid {
+  border-color: #d73a49;
+  color: #f85149;
+}
+
+.desktop-shell .ds-badge.ds-act-prompt {
+  border-color: #d29922;
+  color: #e3b341;
+}
+
+.desktop-shell .ds-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 12px;
+}
+
+.desktop-shell .ds-feature-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 6px;
+}
+
+.desktop-shell .ds-feature-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.desktop-shell .ds-list-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.desktop-shell .ds-list-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+}
+
+.desktop-shell .ds-list-row-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.desktop-shell .ds-ext-pre {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  font-size: 11px;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+}
+
+.desktop-shell .ds-check-box,
+.desktop-shell .ds-hook-group {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.desktop-shell .ds-plain-list {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.desktop-shell .ds-small {
+  font-size: 11px;
+}
+
+.desktop-shell .ds-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Memories */
+.desktop-shell .ds-mem-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.desktop-shell .ds-mem-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+}
+
+.desktop-shell .ds-mem-form-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.desktop-shell .ds-mem-item {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.desktop-shell .ds-mem-content {
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Proactive suggestions bar & composer extras */
+.desktop-shell .ds-suggest-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 14px 0;
+}
+
+.desktop-shell .ds-suggest-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.desktop-shell .ds-suggest-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  padding: 3px 9px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.desktop-shell .ds-suggest-chip:hover {
+  border-color: var(--accent);
+}
+
+.desktop-shell .ds-suggest-kind {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.desktop-shell .ds-skill-picker-wrap {
+  position: relative;
+}
+
+.desktop-shell .ds-skill-popover {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  width: 240px;
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  z-index: 20;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.desktop-shell .ds-skill-pop-item {
+  border: none;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 5px;
+  font-size: 12px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.desktop-shell .ds-skill-pop-item:hover {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}

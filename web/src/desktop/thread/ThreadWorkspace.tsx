@@ -1,3 +1,4 @@
+import { ProactiveSuggestionsBar } from '../ext/ProactiveSuggestionsBar';
 import { LOCAL_CONNECTION_ID, REMOTE_CONNECTION_ID, threadKey } from '../model/normalize';
 import { repoSource } from '../repo/repoSource';
 import { TerminalDock } from '../repo/TerminalDock';
@@ -24,6 +25,7 @@ export function ThreadWorkspace({ onOpenLogin, onToast }: Props) {
     cancelActiveTurn,
     refreshLocal,
     bumpRepoRefresh,
+    insertIntoComposer,
   } = useDesktopStore();
 
   const thread = selectActiveThread(state);
@@ -187,14 +189,47 @@ export function ThreadWorkspace({ onOpenLogin, onToast }: Props) {
           void localSource.respondElicitation(thread.ref.threadId, req.request_id, action, content);
         }}
       />
+      {isLocal && state.prefs.showSuggestions !== false && (
+        <ProactiveSuggestionsBar
+          projectId={thread.projectId}
+          threadId={thread.ref.threadId}
+          refreshTick={state.repoRefreshTick}
+          onInsertPrompt={insertIntoComposer}
+          onAction={(act) => {
+            if (act === 'open-diff') dispatch({ type: 'ui/prefs', patch: { rightPanelOpen: true, rightPanelTab: 'diff' } });
+            else if (act === 'open-memories') dispatch({ type: 'ui/prefs', patch: { rightPanelOpen: true, rightPanelTab: 'memories' } });
+            else if (act === 'open-skills') dispatch({ type: 'ui/view', view: 'skills' });
+            else if (act === 'open-settings-trust') dispatch({ type: 'ui/view', view: 'settings' });
+          }}
+          onDismiss={() => dispatch({ type: 'ui/prefs', patch: { showSuggestions: false } })}
+        />
+      )}
       <ThreadComposer
         threadKey={key}
+        projectId={thread.projectId}
+        isLocal={isLocal}
         runtime={thread.runtime}
         capabilities={conn?.capabilities ?? localSource.capabilities}
         disabled={isLocal && localConn?.status !== 'ready'}
+        personality={state.prefs.turnPersonality ?? 'pragmatic'}
+        webSearch={Boolean(state.prefs.turnWebSearch)}
+        showSuggestions={state.prefs.showSuggestions !== false}
         insertReq={state.composerInsert}
         onInsertConsumed={() => dispatch({ type: 'composer/insert', req: null })}
-        onSend={(inp) => void sendTurnToActive(inp)}
+        onPersonalityChange={(p) => dispatch({ type: 'ui/prefs', patch: { turnPersonality: p } })}
+        onWebSearchToggle={() => dispatch({ type: 'ui/prefs', patch: { turnWebSearch: !state.prefs.turnWebSearch } })}
+        onSuggestionsToggle={() => dispatch({ type: 'ui/prefs', patch: { showSuggestions: state.prefs.showSuggestions === false } })}
+        onSend={(inp) =>
+          void sendTurnToActive(
+            inp,
+            isLocal
+              ? {
+                  personality: state.prefs.turnPersonality,
+                  webSearch: typeof state.prefs.turnWebSearch === 'boolean' ? state.prefs.turnWebSearch : undefined,
+                }
+              : undefined,
+          )
+        }
         onSteer={(msg) => void localSource.steerTurn(thread.ref.threadId, msg)}
         onCancel={() => void cancelActiveTurn()}
       />
