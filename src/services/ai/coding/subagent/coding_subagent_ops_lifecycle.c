@@ -293,6 +293,13 @@ coding_subagent_resume(const char*             agent_id,
                 coding_sa_set_err(err_buf, err_cap, "archived agent no longer available");
                 return -1;
             }
+            if (g_coding_sa_slots[slot_idx].used &&
+                (g_coding_sa_slots[slot_idx].generation != ev_gen ||
+                 g_coding_sa_slots[slot_idx].status == CODING_SUBAGENT_RUNNING)) {
+                pthread_mutex_unlock(&g_coding_sa_lock);
+                coding_sa_set_err(err_buf, err_cap, "subagent slot became busy; retry");
+                return -1;
+            }
         }
         if (g_coding_sa_slots[slot_idx].used) {
             coding_sa_slot_free_contents_locked(&g_coding_sa_slots[slot_idx]);

@@ -108,6 +108,7 @@ merge_servers_object(const csilk_json_t* map, coding_lmcp_cfg_t* cfg)
         mf_mcp_server_t* s = &cfg->servers[slot];
         memset(s, 0, sizeof(*s));
         memset(&cfg->filters[slot], 0, sizeof(cfg->filters[slot]));
+        memset(&cfg->extras[slot], 0, sizeof(cfg->extras[slot]));
         s->id = (int64_t)(slot + 1);
         s->user_id = 1;
         snprintf(s->name, sizeof(s->name), "%s", name);

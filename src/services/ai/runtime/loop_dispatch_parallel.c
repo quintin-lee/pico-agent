@@ -169,10 +169,12 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
         memset(tasks, 0, sizeof(tasks));
 
         /* 1. Main-thread order-preserving pre-evaluation (Pre-evaluation & Policy Check) */
+        size_t prepared = 0;
         for (size_t t = 0; t < chunk_calls; t++) {
             if (ctx->cancel_token && *ctx->cancel_token) {
                 break;
             }
+            prepared = t + 1;
             csilk_ai_tool_call_t* tc = &tool_calls[offset + t];
             tasks[t].call_idx = offset + t;
             tasks[t].user_id = ctx->user_id;
@@ -320,23 +322,26 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
             }
         }
 
+        if (prepared == 0) {
+            break;
+        }
         /* 2. Parallel Worker execution (heap-allocated thread handles to avoid 8x8MB virtual stack frames) */
-        pthread_t* threads = (pthread_t*)malloc(sizeof(pthread_t) * chunk_calls);
-        bool*      spawned = (bool*)calloc(chunk_calls, sizeof(bool));
+        pthread_t* threads = (pthread_t*)malloc(sizeof(pthread_t) * prepared);
+        bool*      spawned = (bool*)calloc(prepared, sizeof(bool));
         if (!threads || !spawned) {
             /* Fall back to serial execution on allocation failure */
             free(threads);
             free(spawned);
             threads = NULL;
             spawned = NULL;
-            for (size_t t = 0; t < chunk_calls; t++) {
+            for (size_t t = 0; t < prepared; t++) {
                 if (!tasks[t].result_str) {
                     ai_parallel_tool_worker(&tasks[t]);
                 }
             }
             goto parallel_done;
         }
-        for (size_t t = 0; t < chunk_calls; t++) {
+        for (size_t t = 0; t < prepared; t++) {
             if (!tasks[t].result_str) {
                 if (pthread_create(&threads[t], NULL, ai_parallel_tool_worker, &tasks[t]) == 0) {
                     spawned[t] = true;
@@ -345,7 +350,7 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
                 }
             }
         }
-        for (size_t t = 0; t < chunk_calls; t++) {
+        for (size_t t = 0; t < prepared; t++) {
             if (spawned[t]) {
                 pthread_join(threads[t], NULL);
             }
@@ -356,7 +361,7 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
 
         /* 3. Main-thread order-preserving convergence barrier */
         bool batch_mutated = false;
-        for (size_t t = 0; t < chunk_calls; t++) {
+        for (size_t t = 0; t < prepared; t++) {
             if (tasks[t].executed) {
                 if (loop_dispatch_is_mutating_cache_invalidator(tasks[t].tool_name)) {
                     batch_mutated = true;

@@ -167,12 +167,54 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
     }
 
     if (strncmp(tool_name, "mcp_local__", 11) == 0 || strncmp(tool_name, "mcp_local:", 10) == 0) {
+        if (privacy_mode == AI_PRIVACY_RATIO_ONLY) {
+            ai_audit_record_t audit = {
+                .stage = AI_AUDIT_STAGE_REJECTION,
+                .actor_id = ctx->user_id,
+                .session_id = ctx->session_id,
+                .risk = AI_RISK_MEDIUM,
+                .timestamp = (int64_t)time(NULL),
+                .success = false,
+            };
+            snprintf(audit.tool, sizeof(audit.tool), "%s", tool_name);
+            snprintf(audit.arguments_hash, sizeof(audit.arguments_hash), "%s", args_hash);
+            snprintf(audit.error_message,
+                     sizeof(audit.error_message),
+                     "%s",
+                     "Local MCP tool blocked in AI ratio_only privacy mode");
+            snprintf(audit.result_summary,
+                     sizeof(audit.result_summary),
+                     "%s",
+                     "Blocked local MCP call under ratio_only privacy mode");
+            ai_audit_log(&audit);
+            return strdup("{\"error\":\"AI "
+                          "ratio-only privacy mode (ratio_only) is enabled; external MCP tool calls are forbidden.\"}");
+        }
         if (!ctx->workspace_root[0]) {
             return strdup("{\"error\":\"local_mcp_disabled: no workspace configured\"}");
         }
         char* mcp_res = coding_local_mcp_dispatch_cancel(
             ctx->workspace_root, tool_name, args, ctx->cancel_token);
-        return mcp_res ? mcp_res : strdup("{\"error\":\"empty local MCP tool result\"}");
+        char* masked = ai_mask_tool_result_ex(tool_name, mcp_res, privacy_mode);
+        free(mcp_res);
+        {
+            ai_audit_record_t audit = {
+                .stage = AI_AUDIT_STAGE_EXECUTION,
+                .actor_id = ctx->user_id,
+                .session_id = ctx->session_id,
+                .risk = AI_RISK_MEDIUM,
+                .timestamp = (int64_t)time(NULL),
+                .success = (masked != NULL),
+            };
+            snprintf(audit.tool, sizeof(audit.tool), "%s", tool_name);
+            snprintf(audit.arguments_hash, sizeof(audit.arguments_hash), "%s", args_hash);
+            snprintf(audit.result_summary,
+                     sizeof(audit.result_summary),
+                     "%s",
+                     "Dispatched local MCP tool");
+            ai_audit_log(&audit);
+        }
+        return masked ? masked : strdup("{\"error\":\"empty local MCP tool result\"}");
     }
 
     /* 2. Tool Resolver */
