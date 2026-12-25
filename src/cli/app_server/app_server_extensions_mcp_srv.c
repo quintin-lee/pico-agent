@@ -227,7 +227,8 @@ oauth_login_worker(void* arg)
 {
     oauth_login_job_t* j = (oauth_login_job_t*)arg;
     char               err[256] = {0};
-    int                rc = coding_local_mcp_oauth_await_login(j->pending, j->timeout_sec, err, sizeof(err));
+    int                rc = coding_local_mcp_oauth_await_login_cancel(
+        j->pending, j->timeout_sec, &j->srv->shutdown_requested, err, sizeof(err));
     coding_local_mcp_oauth_pending_free(j->pending);
 
     csilk_json_t* notif = csilk_json_object();

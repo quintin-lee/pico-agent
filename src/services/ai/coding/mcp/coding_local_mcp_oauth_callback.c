@@ -1,11 +1,13 @@
 #include "services/ai/coding/mcp/coding_local_mcp_oauth_priv.h"
 
+#include <errno.h>
 #include <openssl/crypto.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -64,10 +66,11 @@ extract_query_param(const char* query, const char* key, char* out, size_t cap)
 }
 
 int
-coding_local_mcp_oauth_await_login(coding_mcp_oauth_pending_t* pending,
-                                   int                         timeout_sec,
-                                   char*                       err_buf,
-                                   size_t                      err_cap)
+coding_local_mcp_oauth_await_login_cancel(coding_mcp_oauth_pending_t* pending,
+                                          int                         timeout_sec,
+                                          const volatile bool*        cancel_token,
+                                          char*                       err_buf,
+                                          size_t                      err_cap)
 {
     if (!pending || pending->listen_fd < 0) {
         return -1;
@@ -81,6 +84,12 @@ coding_local_mcp_oauth_await_login(coding_mcp_oauth_pending_t* pending,
         (int64_t)start_ts.tv_sec * 1000LL + start_ts.tv_nsec / 1000000LL + (int64_t)timeout_sec * 1000LL;
     char code[512] = {0}, state[128] = {0}, oauth_err[128] = {0};
     for (;;) {
+        if (cancel_token && *cancel_token) {
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, err_cap, "OAuth login cancelled");
+            }
+            return -1;
+        }
         struct timespec now_ts;
         clock_gettime(CLOCK_MONOTONIC, &now_ts);
         int64_t now_ms = (int64_t)now_ts.tv_sec * 1000LL + now_ts.tv_nsec / 1000000LL;
@@ -90,21 +99,25 @@ coding_local_mcp_oauth_await_login(coding_mcp_oauth_pending_t* pending,
             }
             return -1;
         }
+        int           rem = (int)(deadline_ms - now_ms);
+        int           slice = rem > 200 ? 200 : rem;
         struct pollfd pfd = {.fd = pending->listen_fd, .events = POLLIN, .revents = 0};
-        int           prc = poll(&pfd, 1, (int)(deadline_ms - now_ms));
+        int           prc = poll(&pfd, 1, slice);
         if (prc == 0) {
-            if (err_buf && err_cap > 0) {
-                snprintf(err_buf, err_cap, "OAuth callback timed out");
-            }
-            return -1;
+            continue;
         }
         if (prc < 0) {
-            continue;
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
         }
         int cfd = accept(pending->listen_fd, NULL, NULL);
         if (cfd < 0) {
             continue;
         }
+        struct timeval rtv = {.tv_sec = 5, .tv_usec = 0};
+        (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
         char    req[4096];
         ssize_t n = read(cfd, req, sizeof(req) - 1);
         if (n <= 0) {
@@ -242,6 +255,15 @@ coding_local_mcp_oauth_await_login(coding_mcp_oauth_pending_t* pending,
     csilk_json_free(entry);
     csilk_json_free(tok_obj);
     return rc;
+}
+
+int
+coding_local_mcp_oauth_await_login(coding_mcp_oauth_pending_t* pending,
+                                   int                         timeout_sec,
+                                   char*                       err_buf,
+                                   size_t                      err_cap)
+{
+    return coding_local_mcp_oauth_await_login_cancel(pending, timeout_sec, NULL, err_buf, err_cap);
 }
 
 void

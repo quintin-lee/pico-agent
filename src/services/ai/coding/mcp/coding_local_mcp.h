@@ -163,6 +163,11 @@ int  coding_local_mcp_oauth_start_login(const char*                  workspace_r
                                         coding_mcp_oauth_pending_t** out_pending,
                                         char*                        err_buf,
                                         size_t                       err_cap);
+int  coding_local_mcp_oauth_await_login_cancel(coding_mcp_oauth_pending_t* pending,
+                                               int                         timeout_sec,
+                                               const volatile bool*        cancel_token,
+                                               char*                       err_buf,
+                                               size_t                      err_cap);
 int  coding_local_mcp_oauth_await_login(coding_mcp_oauth_pending_t* pending,
                                         int                         timeout_sec,
                                         char*                       err_buf,
