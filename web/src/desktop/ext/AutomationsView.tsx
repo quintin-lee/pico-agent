@@ -11,14 +11,14 @@ interface Props {
 }
 
 interface FormState {
-  id: string; name: string; projectPath: string; kind: Schedule['kind']; expr: string;
+  id: string; name: string; projectPath: string; kind: Schedule['kind']; expr: string; tz: string;
   prompt: string; skills: string; templateId: string;
   wtMode: 'project' | 'dedicated'; wtName: string; autoCleanup: boolean;
   model: string; enabled: boolean;
 }
 
 const EMPTY_FORM: FormState = {
-  id: '', name: '', projectPath: '', kind: 'interval', expr: '3600000', prompt: '',
+  id: '', name: '', projectPath: '', kind: 'interval', expr: '3600000', tz: 'system', prompt: '',
   skills: '', templateId: '', wtMode: 'project', wtName: '', autoCleanup: true,
   model: '', enabled: true,
 };
@@ -26,7 +26,7 @@ const EMPTY_FORM: FormState = {
 function formFrom(a: AutomationDef): FormState {
   return {
     id: a.id, name: a.name, projectPath: a.projectPath, kind: a.schedule.kind,
-    expr: a.schedule.expr, prompt: a.prompt ?? '', skills: (a.skills ?? []).join(', '),
+    expr: a.schedule.expr, tz: a.schedule.tz || 'system', prompt: a.prompt ?? '', skills: (a.skills ?? []).join(', '),
     templateId: a.threadTemplateId ?? '', wtMode: a.worktree?.mode ?? 'project',
     wtName: a.worktree?.name ?? '', autoCleanup: a.worktree?.autoCleanup !== false,
     model: a.model ?? '', enabled: a.enabled,
@@ -116,13 +116,16 @@ export function AutomationsView({ onToast }: Props) {
 
   const buildParams = (f: FormState): Parameters<typeof extSource.saveAutomation>[0] => {
     const skills = f.skills.split(',').map((s) => s.trim()).filter(Boolean);
+    // The host accepts exactly one source (threadTemplateId > skills > prompt).
+    const templateId = f.templateId.trim();
+    const prompt = !templateId && !skills.length ? f.prompt.trim() : '';
     return {
       ...(f.id ? { id: f.id } : {}),
       name: f.name.trim(), projectPath: f.projectPath,
-      schedule: { kind: f.kind, expr: f.expr.trim(), tz: 'system' },
-      ...(f.prompt.trim() ? { prompt: f.prompt.trim() } : {}),
-      ...(skills.length ? { skills } : {}),
-      ...(f.templateId ? { threadTemplateId: f.templateId } : {}),
+      schedule: { kind: f.kind, expr: f.expr.trim(), tz: f.tz.trim() || 'system' },
+      ...(prompt ? { prompt } : {}),
+      ...(!templateId && skills.length ? { skills } : {}),
+      ...(templateId ? { threadTemplateId: templateId } : {}),
       worktree: {
         mode: f.wtMode,
         ...(f.wtName.trim() ? { name: f.wtName.trim() } : {}),
@@ -136,6 +139,10 @@ export function AutomationsView({ onToast }: Props) {
   const handleSave = async () => {
     if (!form.name.trim() || !form.projectPath) {
       onToast('error', 'Name and project are required');
+      return;
+    }
+    if (!form.expr.trim()) {
+      onToast('error', 'Schedule expression is required');
       return;
     }
     setBusy(true);
@@ -177,7 +184,9 @@ export function AutomationsView({ onToast }: Props) {
           <h2>Automations</h2>
           <p className="ds-muted">
             Scheduled background runs, review queue and reusable threads.
-            {hb && <span className="ds-badge"> heartbeat {hb.dueCount} due · {hb.runningCount} running</span>}
+            <span className="ds-badge">
+              {hb ? `heartbeat ${hb.dueCount} due · ${hb.runningCount} running` : 'heartbeat waiting'}
+            </span>
           </p>
         </div>
         <div className="ds-ext-head-actions">
@@ -228,10 +237,10 @@ export function AutomationsView({ onToast }: Props) {
           <input className="ds-ext-input" placeholder="schedule expr" value={form.expr} onChange={(e) => patch({ expr: e.target.value })} />
         </div>
         <textarea className="ds-ext-textarea ds-mem-textarea" rows={2} placeholder="prompt (or use skills / thread template)"
-          value={form.prompt} onChange={(e) => patch({ prompt: e.target.value })} />
+          value={form.prompt} onChange={(e) => patch({ prompt: e.target.value, ...(e.target.value ? { skills: '', templateId: '' } : {}) })} />
         <div className="ds-ext-form-row">
-          <input className="ds-ext-input" placeholder="skills (comma separated)" value={form.skills} onChange={(e) => patch({ skills: e.target.value })} />
-          <select className="ds-ext-select" value={form.templateId} onChange={(e) => patch({ templateId: e.target.value })}>
+          <input className="ds-ext-input" placeholder="skills (comma separated)" value={form.skills} onChange={(e) => patch({ skills: e.target.value, ...(e.target.value ? { prompt: '', templateId: '' } : {}) })} />
+          <select className="ds-ext-select" value={form.templateId} onChange={(e) => patch({ templateId: e.target.value, ...(e.target.value ? { prompt: '', skills: '' } : {}) })}>
             <option value="">no template</option>
             {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>

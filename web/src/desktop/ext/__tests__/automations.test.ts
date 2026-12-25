@@ -117,4 +117,20 @@ describe('Phase 4 automations frontend', () => {
       projectPath: '/tmp/other',
     });
   });
+
+  it('propagates host errors so the view can toast them', async () => {
+    hostRpcMock.mockRejectedValue(new Error('at most one of prompt, skills or threadTemplateId may be set'));
+    await expect(
+      extSource.saveAutomation({
+        name: 'A',
+        projectPath: '/tmp/proj',
+        schedule: { kind: 'interval', expr: '600000', tz: 'system' },
+        prompt: 'hi',
+        skills: ['demo-skill'],
+      }),
+    ).rejects.toThrow(/at most one of prompt/);
+
+    hostRpcMock.mockRejectedValue(new Error('review item already resolved'));
+    await expect(extSource.resolveReview('review_1', 'approve')).rejects.toThrow(/already resolved/);
+  });
 });

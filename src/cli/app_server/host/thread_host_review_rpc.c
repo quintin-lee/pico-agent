@@ -61,6 +61,37 @@ th_auto_handle_review_resolve(thread_host_t* h, const csilk_json_t* id_node, con
         th_send_error(h, id_node, -32602, "review item already resolved");
         return;
     }
+    bool approving = strcmp(new_status, "approved") == 0;
+    char cwd[PATH_MAX] = {0};
+    char prompt[2200] = {0};
+    if (approving) {
+        /* Validate everything the approve path needs before mutating status so
+         * a failed approve leaves the item pending (re-resolvable). */
+        if (!v->thread_id[0]) {
+            pthread_mutex_unlock(&h->lock);
+            th_send_error(h, id_node, -32000, "review item has no thread");
+            return;
+        }
+        bool found = false;
+        for (size_t i = 0; i < h->cache_count; i++) {
+            if (strcmp(h->cache[i].thread_id, v->thread_id) == 0) {
+                snprintf(cwd, sizeof(cwd), "%s", h->cache[i].workspace_root);
+                found = true;
+                break;
+            }
+        }
+        if (!found || !cwd[0]) {
+            pthread_mutex_unlock(&h->lock);
+            th_send_error(h, id_node, -32000, "review thread not found");
+            return;
+        }
+        snprintf(prompt, sizeof(prompt), "%.2000s", v->content);
+        if (!prompt[0]) {
+            pthread_mutex_unlock(&h->lock);
+            th_send_error(h, id_node, -32000, "review item has no content");
+            return;
+        }
+    }
     th_auto_str_copy(v->status, sizeof(v->status), new_status);
     v->resolved_ms = th_automation_now_ms();
     th_review_t snap = *v;
@@ -68,36 +99,21 @@ th_auto_handle_review_resolve(thread_host_t* h, const csilk_json_t* id_node, con
     pthread_mutex_unlock(&h->lock);
 
     char err[256] = {0};
-    if (strcmp(new_status, "approved") == 0) {
-        if (!snap.thread_id[0]) {
-            th_send_error(h, id_node, -32000, "review item has no thread");
-            return;
-        }
-        char cwd[PATH_MAX] = {0};
-        bool found = false;
+    if (approving &&
+        th_auto_start_turn(h, snap.thread_id, cwd, cwd, prompt, err, sizeof(err)) != 0) {
+        /* Roll back the transition so the item stays actionable. */
         pthread_mutex_lock(&h->lock);
-        for (size_t i = 0; i < h->cache_count; i++) {
-            if (strcmp(h->cache[i].thread_id, snap.thread_id) == 0) {
-                snprintf(cwd, sizeof(cwd), "%s", h->cache[i].workspace_root);
-                found = true;
+        for (size_t i = 0; i < h->review_count; i++) {
+            if (strcmp(h->reviews[i].id, id) == 0) {
+                th_auto_str_copy(h->reviews[i].status, sizeof(h->reviews[i].status), "pending");
+                h->reviews[i].resolved_ms = 0;
+                (void)th_auto_save_reviews_locked(h);
                 break;
             }
         }
         pthread_mutex_unlock(&h->lock);
-        if (!found || !cwd[0]) {
-            th_send_error(h, id_node, -32000, "review thread not found");
-            return;
-        }
-        char prompt[2200];
-        snprintf(prompt, sizeof(prompt), "%.2000s", snap.content);
-        if (!prompt[0]) {
-            th_send_error(h, id_node, -32000, "review item has no content");
-            return;
-        }
-        if (th_auto_start_turn(h, snap.thread_id, cwd, cwd, prompt, err, sizeof(err)) != 0) {
-            th_send_error(h, id_node, -32000, err[0] ? err : "thread start failed");
-            return;
-        }
+        th_send_error(h, id_node, -32000, err[0] ? err : "thread start failed");
+        return;
     }
     csilk_json_t* p = csilk_json_object();
     csilk_json_add_object(p, "item", th_auto_review_to_json(&snap));
