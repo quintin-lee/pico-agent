@@ -415,19 +415,26 @@ fn local_agent_start_sync(
 
     let spawned_gen = {
         let bin = resolve_pico_agent_binary()?;
-        let mut child = Command::new(&bin)
-            .args([
-                "app-server",
-                "--cwd",
-                &valid_cwd,
-                "--sandbox",
-                &sandbox_mode,
-                "--approval",
-                &approval_policy,
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+        let mut cmd = Command::new(&bin);
+        cmd.args([
+            "app-server",
+            "--cwd",
+            &valid_cwd,
+            "--sandbox",
+            &sandbox_mode,
+            "--approval",
+            &approval_policy,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed to start pico-agent app-server ({}): {e}", bin.display()))?;
 
