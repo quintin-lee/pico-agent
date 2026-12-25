@@ -1,6 +1,7 @@
 #include "cli/app_server/app_server_transport_priv.h"
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <netinet/in.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -62,7 +63,12 @@ app_server_transport_priv_ws_client_connect(const char* host_port)
     size_t rlen = 0;
     while (rlen + 1 < sizeof(resp)) {
         ssize_t r = read(fd, resp + rlen, sizeof(resp) - 1 - rlen);
-        if (r <= 0) {
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        if (r == 0) {
             close(fd);
             return -1;
         }
@@ -73,6 +79,19 @@ app_server_transport_priv_ws_client_connect(const char* host_port)
     if (!strstr(resp, " 101 ")) {
         close(fd);
         return -1;
+    }
+    {
+        char combined[256];
+        snprintf(combined, sizeof(combined), "%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", (const char*)b64_key);
+        unsigned char digest[EVP_MAX_MD_SIZE];
+        unsigned int  dlen = 0;
+        unsigned char exp_b64[64] = {0};
+        if (EVP_Digest(combined, strlen(combined), digest, &dlen, EVP_sha1(), NULL) != 1 || dlen != 20 ||
+            EVP_EncodeBlock(exp_b64, digest, (int)dlen) <= 0 ||
+            strcasestr(resp, (const char*)exp_b64) == NULL) {
+            close(fd);
+            return -1;
+        }
     }
     return fd;
 }
@@ -115,7 +134,7 @@ app_server_transport_priv_remote_ws_turn(int         ws_fd,
     for (;;) {
         char*  line = NULL;
         size_t llen = 0;
-        int    rr = app_srv_ws_read_text(ws_fd, &line, &llen);
+        int    rr = app_srv_ws_read_text(ws_fd, NULL, &line, &llen);
         if (rr <= 0) break;
         csilk_json_t* msg = csilk_json_parse(line);
         if (!msg) {

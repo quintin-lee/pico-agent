@@ -1,5 +1,6 @@
 #include "cli/app_server/app_server_priv.h"
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,12 +15,17 @@ write_raw_line_locked(app_server_t* srv, const char* s, size_t len)
         size_t off = 0;
         while (off < len) {
             ssize_t w = write(srv->transport_write_fd, s + off, len - off);
-            if (w <= 0) {
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (w == 0) {
                 break;
             }
             off += (size_t)w;
         }
-        ssize_t nl_w = write(srv->transport_write_fd, "\n", 1);
+        ssize_t nl_w;
+        do { nl_w = write(srv->transport_write_fd, "\n", 1); } while (nl_w < 0 && errno == EINTR);
         (void)nl_w;
     } else {
         fwrite(s, 1, len, stdout);

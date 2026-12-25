@@ -373,7 +373,7 @@ pico_app_server_run(int argc, char** argv)
         if (srv.transport_is_ws) {
             free(line);
             line = NULL;
-            int wr = app_srv_ws_read_text(client_fd, &line, &len);
+            int wr = app_srv_ws_read_text(client_fd, &srv.stdout_lock, &line, &len);
             if (wr <= 0) {
                 break;
             }

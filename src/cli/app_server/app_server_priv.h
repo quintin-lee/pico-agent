@@ -266,7 +266,7 @@ int  app_srv_listen_unix(const char* sock_path);
 int  app_srv_listen_ws(const char* host_port, int* out_port);
 int  app_srv_ws_accept_handshake(int listen_fd);
 int  app_srv_ws_send_text(int fd, const char* data, size_t len);
-int  app_srv_ws_read_text(int fd, char** out_buf, size_t* out_len);
+int  app_srv_ws_read_text(int fd, pthread_mutex_t* write_lock, char** out_buf, size_t* out_len);
 int  pico_remote_run_exec(const char* remote_url, const char* token_env, const char* model, const char* prompt, bool json_out, const char* output_last_msg);
 int  pico_remote_run_repl(const char* remote_url, const char* token_env, const char* model, const char* initial_prompt);
 

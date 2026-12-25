@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <pthread.h>
@@ -106,46 +107,66 @@ app_srv_ws_send_text(int fd, const char* data, size_t len)
     return app_server_transport_priv_ws_send_frame(fd, 0x01U, (const uint8_t*)(data ? data : ""), len, false);
 }
 
+static bool
+ws_write_all_locked(int fd, pthread_mutex_t* lock, uint8_t opcode, const uint8_t* payload, size_t len)
+{
+    if (lock) pthread_mutex_lock(lock);
+    int rc = app_server_transport_priv_ws_send_frame(fd, opcode, payload, len, false);
+    if (lock) pthread_mutex_unlock(lock);
+    return rc == 0;
+}
+
 int
-app_srv_ws_read_text(int fd, char** out_buf, size_t* out_len)
+app_srv_ws_read_text(int fd, pthread_mutex_t* write_lock, char** out_buf, size_t* out_len)
 {
     if (out_buf) *out_buf = NULL;
     if (out_len) *out_len = 0;
     if (fd < 0) return -1;
 
+    static const uint64_t MAX_WS_MSG = 4ULL * 1024ULL * 1024ULL;
+    uint8_t*              frag_buf = NULL;
+    size_t                frag_len = 0;
+    bool                  in_frag = false;
+
     for (;;) {
         uint8_t hdr2[2];
         if (!ws_read_exact(fd, hdr2, 2)) {
+            free(frag_buf);
             return 0;
         }
+        bool     fin = (hdr2[0] & 0x80U) != 0;
         uint8_t  opcode = hdr2[0] & 0x0FU;
         bool     masked = (hdr2[1] & 0x80U) != 0;
         uint64_t plen = (uint64_t)(hdr2[1] & 0x7FU);
         if (plen == 126) {
             uint8_t ext[2];
-            if (!ws_read_exact(fd, ext, 2)) return -1;
+            if (!ws_read_exact(fd, ext, 2)) { free(frag_buf); return -1; }
             plen = ((uint64_t)ext[0] << 8) | (uint64_t)ext[1];
         } else if (plen == 127) {
             uint8_t ext[8];
-            if (!ws_read_exact(fd, ext, 8)) return -1;
+            if (!ws_read_exact(fd, ext, 8)) { free(frag_buf); return -1; }
             plen = 0;
             for (int i = 0; i < 8; i++) {
                 plen = (plen << 8) | (uint64_t)ext[i];
             }
         }
-        if (plen > 4ULL * 1024ULL * 1024ULL) {
+        if (plen > MAX_WS_MSG || frag_len + plen > MAX_WS_MSG) {
+            free(frag_buf);
             return -1;
         }
         uint8_t mask[4] = {0, 0, 0, 0};
         if (masked && !ws_read_exact(fd, mask, 4)) {
+            free(frag_buf);
             return -1;
         }
         uint8_t* payload = (uint8_t*)malloc((size_t)plen + 1);
         if (!payload) {
+            free(frag_buf);
             return -1;
         }
         if (plen > 0 && !ws_read_exact(fd, payload, (size_t)plen)) {
             free(payload);
+            free(frag_buf);
             return -1;
         }
         if (masked) {
@@ -156,29 +177,42 @@ app_srv_ws_read_text(int fd, char** out_buf, size_t* out_len)
         payload[plen] = '\0';
 
         if (opcode == 0x08U) {
-            (void)app_server_transport_priv_ws_send_frame(fd, 0x08U, NULL, 0, false);
-            free(payload);
+            (void)ws_write_all_locked(fd, write_lock, 0x08U, NULL, 0);
+            free(payload); free(frag_buf);
             return 0;
         }
         if (opcode == 0x09U) {
-            (void)app_server_transport_priv_ws_send_frame(fd, 0x0AU, payload, (size_t)plen, false);
+            (void)ws_write_all_locked(fd, write_lock, 0x0AU, payload, (size_t)plen);
             free(payload);
             continue;
         }
-        if (opcode == 0x0AU) {
-            free(payload);
-            continue;
-        }
+        if (opcode == 0x0AU) { free(payload); continue; }
         if (opcode == 0x01U || opcode == 0x02U) {
-            if (out_buf) {
-                *out_buf = (char*)payload;
-            } else {
-                free(payload);
+            free(frag_buf);
+            frag_buf = payload;
+            frag_len = (size_t)plen;
+            in_frag = !fin;
+            if (fin) {
+                if (out_buf) *out_buf = (char*)frag_buf; else free(frag_buf);
+                if (out_len) *out_len = frag_len;
+                return 1;
             }
-            if (out_len) {
-                *out_len = (size_t)plen;
+            continue;
+        }
+        if (opcode == 0x00U && in_frag) {
+            uint8_t* nb = (uint8_t*)realloc(frag_buf, frag_len + (size_t)plen + 1);
+            if (!nb) { free(payload); free(frag_buf); return -1; }
+            frag_buf = nb;
+            if (plen > 0) memcpy(frag_buf + frag_len, payload, (size_t)plen);
+            frag_len += (size_t)plen;
+            frag_buf[frag_len] = '\0';
+            free(payload);
+            if (fin) {
+                if (out_buf) *out_buf = (char*)frag_buf; else free(frag_buf);
+                if (out_len) *out_len = frag_len;
+                return 1;
             }
-            return 1;
+            continue;
         }
         free(payload);
     }
@@ -227,10 +261,16 @@ app_srv_listen_ws(const char* host_port, int* out_port)
     bool is_loopback = (strcmp(host, "127.0.0.1") == 0 || strcasecmp(host, "localhost") == 0);
     if (!is_loopback) {
         const char* allow = getenv("PICO_AGENT_ALLOW_REMOTE_WS");
+        const char* tok = getenv("PICO_AGENT_WS_TOKEN");
         if (!(allow && strcmp(allow, "1") == 0)) {
             fprintf(stderr,
                     "app-server: refusing non-loopback ws:// bind (%s); set PICO_AGENT_ALLOW_REMOTE_WS=1 to override\n",
                     host);
+            return -1;
+        }
+        if (!tok || !tok[0]) {
+            fprintf(stderr,
+                    "app-server: refusing non-loopback ws:// bind without PICO_AGENT_WS_TOKEN\n");
             return -1;
         }
     }
@@ -290,16 +330,64 @@ ws_compute_accept(const char* client_key, char* out_b64, size_t cap)
     return true;
 }
 
+static bool
+ws_find_hdr_val(const char* req, const char* name, char* out, size_t cap)
+{
+    size_t nlen = strlen(name);
+    for (const char* p = req; *p; ) {
+        if (strncasecmp(p, name, nlen) == 0 && p[nlen] == ':') {
+            const char* v = p + nlen + 1;
+            while (*v == ' ' || *v == '\t') v++;
+            size_t len = 0;
+            while (*v && *v != '\r' && *v != '\n' && len + 1 < cap) out[len++] = *v++;
+            while (len > 0 && (out[len - 1] == ' ' || out[len - 1] == '\t')) len--;
+            out[len] = '\0';
+            return true;
+        }
+        const char* nl = strstr(p, "\r\n");
+        if (!nl) break;
+        p = nl + 2;
+    }
+    return false;
+}
+
+static bool
+ws_origin_allowed(const char* origin)
+{
+    if (!origin || !origin[0]) return true;
+    const char* allowed = getenv("PICO_AGENT_WS_ALLOWED_ORIGINS");
+    if (!allowed || !allowed[0]) return false;
+    size_t olen = strlen(origin);
+    const char* p = allowed;
+    while (*p) {
+        while (*p == ' ' || *p == ',') p++;
+        const char* end = p;
+        while (*end && *end != ',') end++;
+        size_t tlen = (size_t)(end - p);
+        while (tlen > 0 && p[tlen - 1] == ' ') tlen--;
+        if (tlen == olen && strncasecmp(p, origin, olen) == 0) return true;
+        p = end;
+    }
+    return false;
+}
+
 int
 app_srv_ws_accept_handshake(int listen_fd)
 {
     int cfd = accept(listen_fd, NULL, NULL);
     if (cfd < 0) return -1;
+    struct timeval tv = {.tv_sec = 10, .tv_usec = 0};
+    (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     char   req[8192];
     size_t rlen = 0;
     while (rlen + 1 < sizeof(req)) {
         ssize_t r = read(cfd, req + rlen, sizeof(req) - 1 - rlen);
-        if (r <= 0) {
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            close(cfd);
+            return -1;
+        }
+        if (r == 0) {
             close(cfd);
             return -1;
         }
@@ -307,30 +395,42 @@ app_srv_ws_accept_handshake(int listen_fd)
         req[rlen] = '\0';
         if (strstr(req, "\r\n\r\n") != NULL) break;
     }
-    const char* key_hdr = NULL;
-    for (const char* p = req; *p; ) {
-        if (strncasecmp(p, "Sec-WebSocket-Key:", 18) == 0) {
-            key_hdr = p + 18;
-            break;
-        }
-        const char* nl = strstr(p, "\r\n");
-        if (!nl) break;
-        p = nl + 2;
-    }
-    if (!key_hdr) {
+    struct timeval zero_tv = {.tv_sec = 0, .tv_usec = 0};
+    (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &zero_tv, sizeof(zero_tv));
+
+    char upgrade[64] = {0}, key[160] = {0}, origin[256] = {0};
+    if (!ws_find_hdr_val(req, "Upgrade", upgrade, sizeof(upgrade)) ||
+        strcasecmp(upgrade, "websocket") != 0 ||
+        !ws_find_hdr_val(req, "Sec-WebSocket-Key", key, sizeof(key)) || !key[0]) {
         const char* bad = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
         (void)app_server_transport_priv_ws_write_all(cfd, (const uint8_t*)bad, strlen(bad));
         close(cfd);
         return -1;
     }
-    while (*key_hdr == ' ' || *key_hdr == '\t') key_hdr++;
-    char   key[160];
-    size_t klen = 0;
-    while (*key_hdr && *key_hdr != '\r' && *key_hdr != '\n' && klen + 1 < sizeof(key)) {
-        key[klen++] = *key_hdr++;
+    if (ws_find_hdr_val(req, "Origin", origin, sizeof(origin)) && !ws_origin_allowed(origin)) {
+        const char* forb = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+        (void)app_server_transport_priv_ws_write_all(cfd, (const uint8_t*)forb, strlen(forb));
+        close(cfd);
+        return -1;
     }
-    while (klen > 0 && (key[klen - 1] == ' ' || key[klen - 1] == '\t')) klen--;
-    key[klen] = '\0';
+    const char* req_tok = getenv("PICO_AGENT_WS_TOKEN");
+    if (req_tok && req_tok[0]) {
+        char auth[512] = {0}, xtok[512] = {0};
+        const char* cand = NULL;
+        if (ws_find_hdr_val(req, "Authorization", auth, sizeof(auth)) &&
+            strncasecmp(auth, "Bearer ", 7) == 0) {
+            cand = auth + 7;
+        } else if (ws_find_hdr_val(req, "X-Pico-Token", xtok, sizeof(xtok))) {
+            cand = xtok;
+        }
+        size_t tlen = strlen(req_tok);
+        if (!cand || strlen(cand) != tlen || CRYPTO_memcmp(cand, req_tok, tlen) != 0) {
+            const char* unauth = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n";
+            (void)app_server_transport_priv_ws_write_all(cfd, (const uint8_t*)unauth, strlen(unauth));
+            close(cfd);
+            return -1;
+        }
+    }
 
     char accept_b64[64];
     if (!ws_compute_accept(key, accept_b64, sizeof(accept_b64))) {
@@ -377,10 +477,12 @@ app_srv_send_server_request(app_server_t* srv,
         size_t off = 0;
         while (off < len) {
             ssize_t w = write(fd, s + off, len - off);
-            if (w <= 0) break;
+            if (w < 0) { if (errno == EINTR) continue; break; }
+            if (w == 0) break;
             off += (size_t)w;
         }
-        ssize_t nl_w = write(fd, "\n", 1);
+        ssize_t nl_w;
+        do { nl_w = write(fd, "\n", 1); } while (nl_w < 0 && errno == EINTR);
         (void)nl_w;
     }
     pthread_mutex_unlock(&srv->stdout_lock);

@@ -183,56 +183,72 @@ typedef struct {
     bool   json_out;
     char*  acc;
     size_t acc_len;
+    char*  line_buf;
+    size_t line_len;
 } sse_cli_ctx_t;
+
+static void
+sse_cli_process_line(sse_cli_ctx_t* ctx, const char* line, size_t llen)
+{
+    while (llen > 0 && line[llen - 1] == '\r') llen--;
+    if (llen > 5 && strncmp(line, "data:", 5) == 0) {
+        const char* d = line + 5;
+        while (*d == ' ' && (size_t)(d - line) < llen) d++;
+        size_t dlen = (size_t)((line + llen) - d);
+        char*  tmp = (char*)malloc(dlen + 1);
+        if (tmp) {
+            memcpy(tmp, d, dlen);
+            tmp[dlen] = '\0';
+            csilk_json_t* j = csilk_json_parse(tmp);
+            free(tmp);
+            const char* content = j ? csilk_json_get_string(j, "content") : NULL;
+            if (content && content[0]) {
+                fputs(content, stdout);
+                fflush(stdout);
+                size_t cl = strlen(content);
+                char*  nb = (char*)realloc(ctx->acc, ctx->acc_len + cl + 1);
+                if (nb) {
+                    ctx->acc = nb;
+                    memcpy(ctx->acc + ctx->acc_len, content, cl);
+                    ctx->acc_len += cl;
+                    ctx->acc[ctx->acc_len] = '\0';
+                }
+            }
+            csilk_json_free(j);
+        }
+    }
+}
 
 static size_t
 sse_cli_write_cb(void* ptr, size_t size, size_t nmemb, void* udata)
 {
     size_t         total = size * nmemb;
     sse_cli_ctx_t* ctx = (sse_cli_ctx_t*)udata;
-    char*          buf = (char*)malloc(total + 1);
-    if (!buf) return 0;
-    memcpy(buf, ptr, total);
-    buf[total] = '\0';
     if (ctx->json_out) {
-        fputs(buf, stdout);
+        fwrite(ptr, 1, total, stdout);
         fflush(stdout);
-    } else {
-        const char* p = buf;
-        while (*p) {
-            const char* nl = strchr(p, '\n');
-            size_t llen = nl ? (size_t)(nl - p) : strlen(p);
-            if (llen > 5 && strncmp(p, "data:", 5) == 0) {
-                const char* d = p + 5;
-                while (*d == ' ') d++;
-                size_t dlen = (size_t)((p + llen) - d);
-                char* tmp = (char*)malloc(dlen + 1);
-                if (tmp) {
-                    memcpy(tmp, d, dlen);
-                    tmp[dlen] = '\0';
-                    csilk_json_t* j = csilk_json_parse(tmp);
-                    free(tmp);
-                    const char* content = j ? csilk_json_get_string(j, "content") : NULL;
-                    if (content && content[0]) {
-                        fputs(content, stdout);
-                        fflush(stdout);
-                        size_t cl = strlen(content);
-                        char* nb = (char*)realloc(ctx->acc, ctx->acc_len + cl + 1);
-                        if (nb) {
-                            ctx->acc = nb;
-                            memcpy(ctx->acc + ctx->acc_len, content, cl);
-                            ctx->acc_len += cl;
-                            ctx->acc[ctx->acc_len] = '\0';
-                        }
-                    }
-                    csilk_json_free(j);
-                }
-            }
-            if (!nl) break;
-            p = nl + 1;
-        }
+        return total;
     }
-    free(buf);
+    char* nb = (char*)realloc(ctx->line_buf, ctx->line_len + total + 1);
+    if (!nb) return 0;
+    ctx->line_buf = nb;
+    memcpy(ctx->line_buf + ctx->line_len, ptr, total);
+    ctx->line_len += total;
+    ctx->line_buf[ctx->line_len] = '\0';
+
+    char* p = ctx->line_buf;
+    for (;;) {
+        char* nl = strchr(p, '\n');
+        if (!nl) break;
+        sse_cli_process_line(ctx, p, (size_t)(nl - p));
+        p = nl + 1;
+    }
+    size_t rem = ctx->line_len - (size_t)(p - ctx->line_buf);
+    if (rem > 0 && p != ctx->line_buf) {
+        memmove(ctx->line_buf, p, rem);
+    }
+    ctx->line_len = rem;
+    ctx->line_buf[rem] = '\0';
     return total;
 }
 
@@ -282,6 +298,10 @@ remote_http_turn(const char* base_url,
     curl_slist_free_all(hdrs);
     curl_easy_cleanup(curl);
     free(bstr);
+    if (!json_out && ctx.line_buf && ctx.line_len > 0) {
+        sse_cli_process_line(&ctx, ctx.line_buf, ctx.line_len);
+    }
+    free(ctx.line_buf);
     if (!json_out && rc == CURLE_OK) {
         fputs("\n", stdout);
         fflush(stdout);
