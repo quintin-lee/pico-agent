@@ -1,26 +1,13 @@
-#include "common/sql_builder.h"
+#include "common/sql_builder_priv.h"
 
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
-typedef struct {
-    char*             buf;
-    size_t            cap;
-    size_t*           len;
-    const char**      params;
-    csilk_db_param_t* typed_params;
-    int*              param_count;
-    char*             arena;
-    size_t            arena_cap;
-    size_t*           arena_used;
-    bool*             overflow;
-} sql_core_t;
-
-static sql_core_t
-builder_core(mf_sql_builder_t* b)
+sql_builder_priv_core_t
+sql_builder_priv_builder_core(mf_sql_builder_t* b)
 {
-    sql_core_t c = {
+    sql_builder_priv_core_t c = {
         .buf = b->buf,
         .cap = b->cap,
         .len = &b->len,
@@ -35,26 +22,8 @@ builder_core(mf_sql_builder_t* b)
     return c;
 }
 
-static sql_core_t
-clause_core(mf_sql_clause_t* cl)
-{
-    sql_core_t c = {
-        .buf = cl->buf,
-        .cap = sizeof(cl->buf),
-        .len = &cl->len,
-        .params = cl->params,
-        .typed_params = cl->typed_params,
-        .param_count = &cl->param_count,
-        .arena = cl->arena,
-        .arena_cap = sizeof(cl->arena),
-        .arena_used = &cl->arena_used,
-        .overflow = &cl->overflow,
-    };
-    return c;
-}
-
-static void
-core_append_n(sql_core_t* c, const char* s, size_t n)
+void
+sql_builder_priv_append_n(sql_builder_priv_core_t* c, const char* s, size_t n)
 {
     if (*c->overflow || !s) {
         return;
@@ -71,8 +40,8 @@ core_append_n(sql_core_t* c, const char* s, size_t n)
     c->buf[*c->len] = '\0';
 }
 
-static void
-core_vappendf(sql_core_t* c, const char* fmt, va_list ap)
+void
+sql_builder_priv_vappendf(sql_builder_priv_core_t* c, const char* fmt, va_list ap)
 {
     if (*c->overflow || !fmt) {
         return;
@@ -87,8 +56,10 @@ core_vappendf(sql_core_t* c, const char* fmt, va_list ap)
     *c->len += (size_t)n;
 }
 
-static void
-core_bind_typed(sql_core_t* c, const char* str_val, csilk_db_param_t typed_val)
+void
+sql_builder_priv_bind_typed(sql_builder_priv_core_t* c,
+                            const char*              str_val,
+                            csilk_db_param_t         typed_val)
 {
     if (*c->overflow) {
         return;
@@ -104,15 +75,16 @@ core_bind_typed(sql_core_t* c, const char* str_val, csilk_db_param_t typed_val)
     c->typed_params[*c->param_count] = csilk_db_params_end();
 }
 
-static void
-core_bind_str(sql_core_t* c, const char* val)
+void
+sql_builder_priv_bind_str(sql_builder_priv_core_t* c, const char* val)
 {
     const char* s = val ? val : "";
-    core_bind_typed(c, s, (csilk_db_param_t){.kind = CSILK_DB_PARAM_TEXT, .text_val = s});
+    sql_builder_priv_bind_typed(
+        c, s, (csilk_db_param_t){.kind = CSILK_DB_PARAM_TEXT, .text_val = s});
 }
 
-static const char*
-core_arena_copy_n(sql_core_t* c, const char* src, size_t need)
+const char*
+sql_builder_priv_arena_copy_n(sql_builder_priv_core_t* c, const char* src, size_t need)
 {
     if (*c->overflow) {
         return NULL;
@@ -127,18 +99,18 @@ core_arena_copy_n(sql_core_t* c, const char* src, size_t need)
     return dst;
 }
 
-static void
-core_bind_str_copy(sql_core_t* c, const char* val)
+void
+sql_builder_priv_bind_str_copy(sql_builder_priv_core_t* c, const char* val)
 {
     const char* src = val ? val : "";
-    const char* dst = core_arena_copy_n(c, src, strlen(src) + 1);
+    const char* dst = sql_builder_priv_arena_copy_n(c, src, strlen(src) + 1);
     if (dst) {
-        core_bind_str(c, dst);
+        sql_builder_priv_bind_str(c, dst);
     }
 }
 
-static void
-core_bind_i64(sql_core_t* c, const char* fmt, int64_t val)
+void
+sql_builder_priv_bind_i64(sql_builder_priv_core_t* c, const char* fmt, int64_t val)
 {
     if (*c->overflow) {
         return;
@@ -149,14 +121,15 @@ core_bind_i64(sql_core_t* c, const char* fmt, int64_t val)
         *c->overflow = true;
         return;
     }
-    const char* dst = core_arena_copy_n(c, tmp, (size_t)n + 1);
+    const char* dst = sql_builder_priv_arena_copy_n(c, tmp, (size_t)n + 1);
     if (dst) {
-        core_bind_typed(c, dst, (csilk_db_param_t){.kind = CSILK_DB_PARAM_INT64, .int64_val = val});
+        sql_builder_priv_bind_typed(
+            c, dst, (csilk_db_param_t){.kind = CSILK_DB_PARAM_INT64, .int64_val = val});
     }
 }
 
-static void
-core_bind_f64(sql_core_t* c, const char* fmt, double val)
+void
+sql_builder_priv_bind_f64(sql_builder_priv_core_t* c, const char* fmt, double val)
 {
     if (*c->overflow) {
         return;
@@ -167,15 +140,15 @@ core_bind_f64(sql_core_t* c, const char* fmt, double val)
         *c->overflow = true;
         return;
     }
-    const char* dst = core_arena_copy_n(c, tmp, (size_t)n + 1);
+    const char* dst = sql_builder_priv_arena_copy_n(c, tmp, (size_t)n + 1);
     if (dst) {
-        core_bind_typed(
+        sql_builder_priv_bind_typed(
             c, dst, (csilk_db_param_t){.kind = CSILK_DB_PARAM_DOUBLE, .double_val = val});
     }
 }
 
-static void
-core_append_in_i64(sql_core_t* c, const int64_t* ids, int count)
+void
+sql_builder_priv_append_in_i64(sql_builder_priv_core_t* c, const int64_t* ids, int count)
 {
     if (*c->overflow) {
         return;
@@ -184,16 +157,16 @@ core_append_in_i64(sql_core_t* c, const int64_t* ids, int count)
         *c->overflow = true;
         return;
     }
-    core_append_n(c, "(", 1);
+    sql_builder_priv_append_n(c, "(", 1);
     for (int i = 0; i < count; i++) {
-        core_append_n(c, i == 0 ? "?" : ",?", i == 0 ? 1 : 2);
-        core_bind_i64(c, "%lld", ids[i]);
+        sql_builder_priv_append_n(c, i == 0 ? "?" : ",?", i == 0 ? 1 : 2);
+        sql_builder_priv_bind_i64(c, "%lld", ids[i]);
     }
-    core_append_n(c, ")", 1);
+    sql_builder_priv_append_n(c, ")", 1);
 }
 
-static void
-core_append_in_str(sql_core_t* c, const char* const* vals, int count)
+void
+sql_builder_priv_append_in_str(sql_builder_priv_core_t* c, const char* const* vals, int count)
 {
     if (*c->overflow) {
         return;
@@ -202,12 +175,12 @@ core_append_in_str(sql_core_t* c, const char* const* vals, int count)
         *c->overflow = true;
         return;
     }
-    core_append_n(c, "(", 1);
+    sql_builder_priv_append_n(c, "(", 1);
     for (int i = 0; i < count; i++) {
-        core_append_n(c, i == 0 ? "?" : ",?", i == 0 ? 1 : 2);
-        core_bind_str_copy(c, vals[i]);
+        sql_builder_priv_append_n(c, i == 0 ? "?" : ",?", i == 0 ? 1 : 2);
+        sql_builder_priv_bind_str_copy(c, vals[i]);
     }
-    core_append_n(c, ")", 1);
+    sql_builder_priv_append_n(c, ")", 1);
 }
 
 void
@@ -273,8 +246,8 @@ mf_sql_append(mf_sql_builder_t* b, const char* literal)
     if (!b || !literal) {
         return;
     }
-    sql_core_t c = builder_core(b);
-    core_append_n(&c, literal, strlen(literal));
+    sql_builder_priv_core_t c = sql_builder_priv_builder_core(b);
+    sql_builder_priv_append_n(&c, literal, strlen(literal));
 }
 
 void
@@ -283,10 +256,10 @@ mf_sql_appendf(mf_sql_builder_t* b, const char* fmt, ...)
     if (!b || !fmt) {
         return;
     }
-    sql_core_t c = builder_core(b);
-    va_list    ap;
+    sql_builder_priv_core_t c = sql_builder_priv_builder_core(b);
+    va_list                 ap;
     va_start(ap, fmt);
-    core_vappendf(&c, fmt, ap);
+    sql_builder_priv_vappendf(&c, fmt, ap);
     va_end(ap);
 }
 
@@ -296,8 +269,8 @@ mf_sql_bind_str(mf_sql_builder_t* b, const char* val)
     if (!b) {
         return;
     }
-    sql_core_t c = builder_core(b);
-    core_bind_str(&c, val);
+    sql_builder_priv_core_t c = sql_builder_priv_builder_core(b);
+    sql_builder_priv_bind_str(&c, val);
 }
 
 void
@@ -306,8 +279,8 @@ mf_sql_bind_str_copy(mf_sql_builder_t* b, const char* val)
     if (!b) {
         return;
     }
-    sql_core_t c = builder_core(b);
-    core_bind_str_copy(&c, val);
+    sql_builder_priv_core_t c = sql_builder_priv_builder_core(b);
+    sql_builder_priv_bind_str_copy(&c, val);
 }
 
 void
@@ -316,9 +289,9 @@ mf_sql_bind_end_of_day(mf_sql_builder_t* b, const char* date)
     if (!b) {
         return;
     }
-    char       out[20];
-    sql_core_t c = builder_core(b);
-    core_bind_str_copy(&c, mf_sql_end_of_day(date, out));
+    char                    out[20];
+    sql_builder_priv_core_t c = sql_builder_priv_builder_core(b);
+    sql_builder_priv_bind_str_copy(&c, mf_sql_end_of_day(date, out));
 }
 
 void
@@ -327,8 +300,8 @@ mf_sql_bind_i64(mf_sql_builder_t* b, int64_t val)
     if (!b) {
         return;
     }
-    sql_core_t c = builder_core(b);
-    core_bind_i64(&c, "%lld", val);
+    sql_builder_priv_core_t c = sql_builder_priv_builder_core(b);
+    sql_builder_priv_bind_i64(&c, "%lld", val);
 }
 
 void
@@ -337,8 +310,8 @@ mf_sql_bind_int(mf_sql_builder_t* b, int val)
     if (!b) {
         return;
     }
-    sql_core_t c = builder_core(b);
-    core_bind_i64(&c, "%d", (int64_t)val);
+    sql_builder_priv_core_t c = sql_builder_priv_builder_core(b);
+    sql_builder_priv_bind_i64(&c, "%d", (int64_t)val);
 }
 
 void
@@ -350,8 +323,8 @@ mf_sql_bind_f64(mf_sql_builder_t* b, const char* fmt, double val)
         }
         return;
     }
-    sql_core_t c = builder_core(b);
-    core_bind_f64(&c, fmt, val);
+    sql_builder_priv_core_t c = sql_builder_priv_builder_core(b);
+    sql_builder_priv_bind_f64(&c, fmt, val);
 }
 
 void
@@ -360,8 +333,8 @@ mf_sql_append_in_i64(mf_sql_builder_t* b, const int64_t* ids, int count)
     if (!b) {
         return;
     }
-    sql_core_t c = builder_core(b);
-    core_append_in_i64(&c, ids, count);
+    sql_builder_priv_core_t c = sql_builder_priv_builder_core(b);
+    sql_builder_priv_append_in_i64(&c, ids, count);
 }
 
 void
@@ -370,8 +343,8 @@ mf_sql_append_in_str(mf_sql_builder_t* b, const char* const* vals, int count)
     if (!b) {
         return;
     }
-    sql_core_t c = builder_core(b);
-    core_append_in_str(&c, vals, count);
+    sql_builder_priv_core_t c = sql_builder_priv_builder_core(b);
+    sql_builder_priv_append_in_str(&c, vals, count);
 }
 
 static void
@@ -426,161 +399,6 @@ mf_sql_set_raw(mf_sql_builder_t* b, bool* has_set, const char* assignment)
     }
     append_set_prefix(b, has_set);
     mf_sql_append(b, assignment);
-}
-
-void
-mf_sql_clause_init(mf_sql_clause_t* cl)
-{
-    memset(cl, 0, sizeof(*cl));
-}
-
-bool
-mf_sql_clause_ok(const mf_sql_clause_t* cl)
-{
-    return cl && !cl->overflow;
-}
-
-void
-mf_sql_clause_append(mf_sql_clause_t* cl, const char* literal)
-{
-    if (!cl || !literal) {
-        return;
-    }
-    sql_core_t c = clause_core(cl);
-    core_append_n(&c, literal, strlen(literal));
-}
-
-void
-mf_sql_clause_appendf(mf_sql_clause_t* cl, const char* fmt, ...)
-{
-    if (!cl || !fmt) {
-        return;
-    }
-    sql_core_t c = clause_core(cl);
-    va_list    ap;
-    va_start(ap, fmt);
-    core_vappendf(&c, fmt, ap);
-    va_end(ap);
-}
-
-void
-mf_sql_clause_bind_str(mf_sql_clause_t* cl, const char* val)
-{
-    if (!cl) {
-        return;
-    }
-    sql_core_t c = clause_core(cl);
-    core_bind_str(&c, val);
-}
-
-void
-mf_sql_clause_bind_str_copy(mf_sql_clause_t* cl, const char* val)
-{
-    if (!cl) {
-        return;
-    }
-    sql_core_t c = clause_core(cl);
-    core_bind_str_copy(&c, val);
-}
-
-void
-mf_sql_clause_bind_end_of_day(mf_sql_clause_t* cl, const char* date)
-{
-    if (!cl) {
-        return;
-    }
-    char       out[20];
-    sql_core_t c = clause_core(cl);
-    core_bind_str_copy(&c, mf_sql_end_of_day(date, out));
-}
-
-void
-mf_sql_clause_bind_i64(mf_sql_clause_t* cl, int64_t val)
-{
-    if (!cl) {
-        return;
-    }
-    sql_core_t c = clause_core(cl);
-    core_bind_i64(&c, "%lld", val);
-}
-
-void
-mf_sql_clause_bind_int(mf_sql_clause_t* cl, int val)
-{
-    if (!cl) {
-        return;
-    }
-    sql_core_t c = clause_core(cl);
-    core_bind_i64(&c, "%d", (int64_t)val);
-}
-
-void
-mf_sql_clause_bind_f64(mf_sql_clause_t* cl, const char* fmt, double val)
-{
-    if (!cl || !fmt) {
-        if (cl) {
-            cl->overflow = true;
-        }
-        return;
-    }
-    sql_core_t c = clause_core(cl);
-    core_bind_f64(&c, fmt, val);
-}
-
-void
-mf_sql_clause_append_in_i64(mf_sql_clause_t* cl, const int64_t* ids, int count)
-{
-    if (!cl) {
-        return;
-    }
-    sql_core_t c = clause_core(cl);
-    core_append_in_i64(&c, ids, count);
-}
-
-void
-mf_sql_clause_append_in_str(mf_sql_clause_t* cl, const char* const* vals, int count)
-{
-    if (!cl) {
-        return;
-    }
-    sql_core_t c = clause_core(cl);
-    core_append_in_str(&c, vals, count);
-}
-
-void
-mf_sql_append_clause(mf_sql_builder_t* b, const mf_sql_clause_t* cl)
-{
-    if (!b || !cl) {
-        if (b) {
-            b->overflow = true;
-        }
-        return;
-    }
-    if (b->overflow || cl->overflow) {
-        b->overflow = true;
-        return;
-    }
-    sql_core_t bc = builder_core(b);
-    core_append_n(&bc, cl->buf, cl->len);
-    for (int i = 0; i < cl->param_count && !b->overflow; i++) {
-        const char*      p = cl->params[i];
-        csilk_db_param_t tp = cl->typed_params[i];
-        if (tp.kind == CSILK_DB_PARAM_TEXT) {
-            if (p >= cl->arena && p < cl->arena + cl->arena_used) {
-                core_bind_str_copy(&bc, p);
-            } else {
-                core_bind_str(&bc, p);
-            }
-        } else {
-            const char* copied =
-                (p && p >= cl->arena && p < cl->arena + cl->arena_used)
-                    ? core_arena_copy_n(&bc, p, strlen(p) + 1)
-                    : p;
-            if (!*bc.overflow) {
-                core_bind_typed(&bc, copied, tp);
-            }
-        }
-    }
 }
 
 const char*
