@@ -147,6 +147,9 @@ app_server_turn_priv_worker_thread(void* arg)
     if (job->reasoning_effort[0] && strcmp(job->reasoning_effort, "auto") != 0) {
         snprintf(rctx.reasoning_effort, sizeof(rctx.reasoning_effort), "%s", job->reasoning_effort);
     }
+    if (job->personality[0]) {
+        coding_context_set_overrides(job->personality, NULL, NULL);
+    }
     coding_context_get_verbosity(rctx.model_verbosity, sizeof(rctx.model_verbosity));
     coding_context_get_model_wire_opts(rctx.service_tier,
                                        sizeof(rctx.service_tier),

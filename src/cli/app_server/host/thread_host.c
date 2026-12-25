@@ -192,6 +192,15 @@ handle_initialize(thread_host_t* h, const csilk_json_t* id_node)
     csilk_json_add_bool(caps, "checkpoints", true);
     csilk_json_add_bool(caps, "terminal", true);
     csilk_json_add_bool(caps, "githubPr", true);
+    csilk_json_add_bool(caps, "skills", true);
+    csilk_json_add_bool(caps, "plugins", true);
+    csilk_json_add_bool(caps, "mcp", true);
+    csilk_json_add_bool(caps, "execPolicy", true);
+    csilk_json_add_bool(caps, "memories", true);
+    csilk_json_add_bool(caps, "settings", true);
+    csilk_json_add_bool(caps, "suggestions", true);
+    csilk_json_add_bool(caps, "personality", true);
+    csilk_json_add_bool(caps, "webSearch", true);
     csilk_json_add_object(res, "capabilities", caps);
     th_send_result(h, id_node, res);
 }
@@ -266,6 +275,8 @@ dispatch_host_request(thread_host_t* h, const csilk_json_t* req)
     } else if (strcmp(method, "elicitation/respond") == 0) {
         th_handle_elicitation_respond(h, id_node, params);
     } else if (th_dispatch_repo_request(h, id_node, method, params)) {
+        return false;
+    } else if (th_dispatch_ext_request(h, id_node, method, params)) {
         return false;
     } else {
         th_send_error(h, id_node, -32601, "method not found");

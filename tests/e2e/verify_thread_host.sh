@@ -279,18 +279,20 @@ try:
         assert "contextWindow" in res1 and "contextTokens" in res1
         host.rpc_ok("thread/name/set", {"threadId": tid1, "name": "Renamed Live"})
 
-        host.rpc_err("turn/start", {"threadId": tid1, "input": [{"type": "text", "text": "hi"}], "personality": "terse"}, -32602)
-        host.rpc_err("turn/start", {"threadId": tid1, "input": [{"type": "text", "text": "hi"}], "webSearch": True}, -32602)
+        host.rpc_err("turn/start", {"threadId": tid1, "input": [{"type": "text", "text": "hi"}], "personality": "bogus"}, -32602)
+        host.rpc_err("turn/start", {"threadId": tid1, "input": [{"type": "text", "text": "hi"}], "webSearch": "yes"}, -32602)
         host.rpc_err("turn/start", {"threadId": tid1, "input": []}, -32602)
         host.rpc_err("turn/start", {"threadId": tid1, "input": [{"type": "localImage", "path": "/nonexistent/x.png"}]}, -32602)
         too_many = [{"type": "localImage", "path": ext_img} for _ in range(10)]
         host.rpc_err("turn/start", {"threadId": tid1, "input": too_many}, -32602)
 
-        # Turn with reasoningEffort translation and renamed title preservation
+        # Turn with reasoningEffort translation, personality, webSearch, and renamed title preservation
         ts1 = host.rpc_ok("turn/start", {
             "threadId": tid1,
             "input": [{"type": "text", "text": "hello"}],
             "reasoningEffort": "high",
+            "personality": "terse",
+            "webSearch": False,
         })
         assert ts1["threadId"] == tid1 and ts1["turnId"].startswith("turn_")
         host.wait_notif(lambda n: n["method"] == "turn/done" and n["params"].get("threadId") == tid1, timeout=15.0)

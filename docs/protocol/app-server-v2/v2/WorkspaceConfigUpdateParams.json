@@ -1,0 +1,1 @@
+{"type":"object","required":["updates"],"properties":{"projectId":{"type":"string"},"scope":{"type":"string","enum":["user","workspace"]},"updates":{"type":"object"}}}

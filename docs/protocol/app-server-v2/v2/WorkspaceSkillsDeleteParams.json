@@ -1,0 +1,1 @@
+{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"scope":{"type":"string","enum":["user","workspace"]},"projectId":{"type":"string"}}}

@@ -1,0 +1,1 @@
+{"type":"object","required":["command"],"properties":{"projectId":{"type":"string"},"command":{"type":"string"},"allowNetwork":{"type":"boolean"}}}

@@ -1,0 +1,1 @@
+{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"transport":{"type":"string","enum":["stdio","http"]},"command":{"type":"string"},"url":{"type":"string"},"target":{"type":"string"},"args":{"type":"array"},"timeoutMs":{"type":"integer"}}}

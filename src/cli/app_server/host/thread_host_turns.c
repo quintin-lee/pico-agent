@@ -1,4 +1,5 @@
 #include "cli/app_server/host/thread_host_priv.h"
+#include "cli/config/coding_config.h"
 #include "cli/session/coding_session.h"
 #include "services/ai/model/vision.h"
 
@@ -8,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -17,18 +19,32 @@ parse_turn_input(const csilk_json_t* params,
                  char**              out_prompt,
                  char                out_imgs[AI_VISION_MAX_IMAGES][PATH_MAX],
                  size_t*             out_img_cnt,
+                 char                out_personality[24],
+                 bool*               out_has_ws,
+                 bool*               out_ws,
+                 int*                out_err_code,
                  char*               err_buf,
                  size_t              err_cap)
 {
     *out_prompt = NULL;
     *out_img_cnt = 0;
-    if (csilk_json_get(params, "personality") != NULL) {
-        snprintf(err_buf, err_cap, "personality is not supported in Phase 1");
-        return false;
+    out_personality[0] = '\0';
+    *out_has_ws = false;
+    *out_ws = false;
+    *out_err_code = -32602;
+    const csilk_json_t* pn = csilk_json_get(params, "personality");
+    if (pn && !csilk_json_is_null(pn)) {
+        const char* ps = csilk_json_is_string(pn) ? csilk_json_string_value(pn) : NULL;
+        if (ps && strcasecmp(ps, "pragmatic") == 0) snprintf(out_personality, 24, "pragmatic");
+        else if (ps && strcasecmp(ps, "friendly") == 0) snprintf(out_personality, 24, "friendly");
+        else if (ps && strcasecmp(ps, "terse") == 0) snprintf(out_personality, 24, "terse");
+        else { snprintf(err_buf, err_cap, "personality must be pragmatic, friendly, or terse"); return false; }
     }
-    if (csilk_json_get(params, "webSearch") != NULL) {
-        snprintf(err_buf, err_cap, "webSearch is not supported in Phase 1");
-        return false;
+    const csilk_json_t* wn = csilk_json_get(params, "webSearch");
+    if (wn && !csilk_json_is_null(wn)) {
+        if (!csilk_json_is_bool(wn)) { snprintf(err_buf, err_cap, "webSearch must be a boolean"); return false; }
+        *out_has_ws = true;
+        *out_ws = csilk_json_bool_value(wn);
     }
     const csilk_json_t* inp = csilk_json_get_array(params, "input");
     if (!inp || !csilk_json_is_array(inp)) {
@@ -115,10 +131,22 @@ th_handle_turn_start(thread_host_t* h, const csilk_json_t* id_node, const csilk_
     char* prompt = NULL;
     char imgs[AI_VISION_MAX_IMAGES][PATH_MAX];
     size_t img_cnt = 0;
+    char personality[24] = {0};
+    bool has_ws = false, req_ws = false;
+    int perr_code = -32602;
     char perr[256] = {0};
-    if (!parse_turn_input(params, &prompt, imgs, &img_cnt, perr, sizeof(perr))) {
-        th_send_error(h, id_node, -32602, perr);
+    if (!parse_turn_input(params, &prompt, imgs, &img_cnt, personality, &has_ws, &req_ws, &perr_code, perr, sizeof(perr))) {
+        th_send_error(h, id_node, perr_code, perr);
         return;
+    }
+    if (has_ws && req_ws) {
+        pico_config_requirements_t reqs;
+        if (pico_coding_requirements_load(&reqs, h->opts.strict_config, perr, sizeof(perr)) != 0 ||
+            (reqs.loaded && !pico_coding_requirements_allows_web_search(&reqs, "live"))) {
+            free(prompt);
+            th_send_error(h, id_node, -32003, perr[0] ? perr : "webSearch disallowed by requirements");
+            return;
+        }
     }
 
     char cwd[PATH_MAX] = {0};
@@ -185,6 +213,8 @@ th_handle_turn_start(thread_host_t* h, const csilk_json_t* id_node, const csilk_
     if (model && model[0]) csilk_json_add_string(wp, "model", model);
     if (provider && provider[0]) csilk_json_add_string(wp, "provider", provider);
     if (effort && effort[0]) csilk_json_add_string(wp, "reasoning_effort", effort);
+    if (personality[0]) csilk_json_add_string(wp, "personality", personality);
+    if (has_ws) csilk_json_add_bool(wp, "web_search", req_ws);
 
     csilk_json_t* wres = NULL;
     int werr_code = -32000;

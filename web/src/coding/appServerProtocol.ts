@@ -85,10 +85,14 @@ export interface WorkspaceHostInfoResponse { version: string; home: string; cata
 export interface HostTurnInputText { type: 'text'; text: string; }
 export interface HostTurnInputLocalImage { type: 'localImage'; path: string; }
 export type HostTurnInputPart = HostTurnInputText | HostTurnInputLocalImage;
-export interface HostTurnStartParams { threadId: string; input: HostTurnInputPart[]; model?: string; provider?: string; reasoningEffort?: string; }
+export interface HostTurnStartParams { threadId: string; input: HostTurnInputPart[]; model?: string; provider?: string; reasoningEffort?: string; personality?: 'pragmatic' | 'friendly' | 'terse'; webSearch?: boolean; }
 export interface HostElicitationRespondParams { threadId: string; request_id: string; action: McpServerElicitationAction; content?: unknown; }
 export interface HostWorktreeInfo { name: string; branch: string; path: string; headCommit: string; baseRepo: string; isMain: boolean; isManaged: boolean; isDetached: boolean; isDirty: boolean; dirtyCount: number; aheadCount: number; behindCount: number; }
 export interface HostGitDiffResponse { cwd: string; branch: string; status: string; diff: string; mode: 'working' | 'staged' | 'unstaged' | 'worktree'; isWorktree: boolean; truncated: boolean; }
 export interface HostTerminalInfo { terminalId: string; projectId: string; cwd: string; title: string; running: boolean; exitCode: number; createdAt: number; }
 export interface HostCheckpointInfo { index: number; label: string; file_count: number; history_len_before: number; }
 export type HostPrReviewEvent = 'approve' | 'comment' | 'request-changes';
+export interface HostSkillMeta { name: string; description: string; displayName: string; shortDescription: string; defaultPrompt: string; allowImplicitInvocation: boolean; path: string; source: string; editable: boolean; }
+export interface HostPluginInfo { id: string; name: string; version: string; category: string; description: string; author: string; source: 'builtin' | 'local'; installed: boolean; enabled: boolean; installedAt?: number; skills: string[]; sourcePath?: string; }
+export interface HostMemoryEntry { id: string; scope: 'workspace' | 'global'; workspaceRoot: string; category: string; content: string; pinned: boolean; createdAt: number; updatedAt: number; }
+export interface HostSuggestionItem { id: string; kind: 'action' | 'prompt' | 'skill'; title: string; subtitle: string; action?: string; prompt?: string; skillName?: string; }

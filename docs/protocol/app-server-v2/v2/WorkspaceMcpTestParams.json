@@ -1,0 +1,1 @@
+{"type":"object","required":["name"],"properties":{"projectId":{"type":"string"},"name":{"type":"string"}}}

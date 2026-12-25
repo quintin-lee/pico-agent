@@ -39,8 +39,14 @@ th_handle_host_info(thread_host_t* h, const csilk_json_t* id_node)
     csilk_json_t* caps = csilk_json_object();
     csilk_json_add_bool(caps, "threads", true);
     csilk_json_add_bool(caps, "files", false);
-    csilk_json_add_bool(caps, "worktrees", false);
-    csilk_json_add_bool(caps, "skills", false);
+    csilk_json_add_bool(caps, "worktrees", true);
+    csilk_json_add_bool(caps, "skills", true);
+    csilk_json_add_bool(caps, "plugins", true);
+    csilk_json_add_bool(caps, "mcp", true);
+    csilk_json_add_bool(caps, "execPolicy", true);
+    csilk_json_add_bool(caps, "memories", true);
+    csilk_json_add_bool(caps, "settings", true);
+    csilk_json_add_bool(caps, "suggestions", true);
     csilk_json_add_bool(caps, "automations", false);
     csilk_json_add_bool(caps, "steer", true);
     csilk_json_add_bool(caps, "fork", true);

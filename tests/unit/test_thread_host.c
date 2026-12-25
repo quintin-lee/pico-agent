@@ -1,6 +1,7 @@
 #include "cli/app_server/app_server_thread_ext_priv.h"
 #include "cli/app_server/host/thread_host_priv.h"
 #include "cli/app_server/host/thread_host_repo_priv.h"
+#include "cli/app_server/host/thread_host_ext_priv.h"
 #include "cli/session/coding_session.h"
 #include "cli/session/coding_session_priv.h"
 
@@ -261,6 +262,44 @@ main(void)
                         &cout, &cerr, &cec, NULL, NULL, 0) == 0);
     assert(cec == 0 && cout && strcmp(cout, "hello-argv") == 0);
     free(cout); free(cerr);
+
+    /* 8. Phase 3 ext helpers: skill name safety, atomic write, symlink refusal, safe delete */
+    assert(th_is_safe_skill_name("code-review"));
+    assert(th_is_safe_skill_name("my_skill.v1"));
+    assert(!th_is_safe_skill_name(""));
+    assert(!th_is_safe_skill_name("../escape"));
+    assert(!th_is_safe_skill_name("a/b"));
+    assert(!th_is_safe_skill_name("-leading"));
+    assert(!th_is_safe_skill_name("bad..name"));
+    char long_name[80];
+    memset(long_name, 'a', sizeof(long_name) - 1);
+    long_name[sizeof(long_name) - 1] = '\0';
+    assert(!th_is_safe_skill_name(long_name));
+
+    char sk_root[PATH_MAX];
+    char sk_err[256] = {0};
+    snprintf(sk_root, sizeof(sk_root), "%s/unit-skills", root);
+    assert(th_skill_write_atomic(sk_root, "demo-skill", "---\nname: demo-skill\n---\n\nbody\n",
+                                 "interface:\n  display_name: \"Demo\"\n", sk_err, sizeof(sk_err)) == 0);
+    char sk_md[PATH_MAX], sk_dir[PATH_MAX];
+    snprintf(sk_md, sizeof(sk_md), "%s/demo-skill/SKILL.md", sk_root);
+    assert(access(sk_md, F_OK) == 0);
+
+    /* Symlink overwrite must be rejected */
+    char sym_target[PATH_MAX];
+    snprintf(sym_target, sizeof(sym_target), "%s/sym-target.md", root);
+    write_text(sym_target, "keep");
+    snprintf(sk_dir, sizeof(sk_dir), "%s/sym-skill", sk_root);
+    assert(mkdir(sk_dir, 0700) == 0);
+    char sym_md[PATH_MAX];
+    snprintf(sym_md, sizeof(sym_md), "%s/SKILL.md", sk_dir);
+    assert(symlink(sym_target, sym_md) == 0);
+    assert(th_skill_write_atomic(sk_root, "sym-skill", "evil", NULL, sk_err, sizeof(sk_err)) != 0);
+    assert(th_skill_remove_safe(sk_root, "sym-skill", sk_err, sizeof(sk_err)) != 0);
+
+    assert(th_skill_remove_safe(sk_root, "demo-skill", sk_err, sizeof(sk_err)) == 0);
+    assert(access(sk_md, F_OK) != 0);
+    assert(th_skill_remove_safe(sk_root, "demo-skill", sk_err, sizeof(sk_err)) == -2);
 
     char cmd[PATH_MAX + 32];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", root);

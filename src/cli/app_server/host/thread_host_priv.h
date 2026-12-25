@@ -309,6 +309,7 @@ void          th_handle_approval_respond(thread_host_t* h, const csilk_json_t* i
 void          th_handle_input_respond(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
 void          th_handle_elicitation_respond(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
 
-/* thread_host_repo.c / thread_host_terminal.c */
+/* thread_host_repo.c / thread_host_terminal.c / thread_host_ext.c */
 bool          th_dispatch_repo_request(thread_host_t* h, const csilk_json_t* id_node, const char* method, const csilk_json_t* params);
+bool          th_dispatch_ext_request(thread_host_t* h, const csilk_json_t* id_node, const char* method, const csilk_json_t* params);
 void          th_terminal_stop_all(thread_host_t* h);

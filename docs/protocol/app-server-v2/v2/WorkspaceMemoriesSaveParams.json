@@ -1,0 +1,1 @@
+{"type":"object","required":["content"],"properties":{"projectId":{"type":"string"},"threadId":{"type":"string"},"scope":{"type":"string","enum":["workspace","global"]},"category":{"type":"string"},"content":{"type":"string"},"pinned":{"type":"boolean"}}}

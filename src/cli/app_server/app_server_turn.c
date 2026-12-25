@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -134,6 +135,50 @@ app_srv_handle_turn_start(app_server_t* srv, const csilk_json_t* id_node, const 
         return;
     }
 
+    char req_personality[24] = {0};
+    const csilk_json_t* pnode = params ? csilk_json_get(params, "personality") : NULL;
+    if (pnode && !csilk_json_is_null(pnode)) {
+        const char* ps = csilk_json_is_string(pnode) ? csilk_json_string_value(pnode) : NULL;
+        if (!ps || !ps[0]) {
+            free(input_prompt_owned);
+            app_srv_send_error_with_id(srv, id_node, -32602, "personality must be pragmatic, friendly, or terse");
+            return;
+        }
+        if (strcasecmp(ps, "pragmatic") == 0) snprintf(req_personality, sizeof(req_personality), "pragmatic");
+        else if (strcasecmp(ps, "friendly") == 0) snprintf(req_personality, sizeof(req_personality), "friendly");
+        else if (strcasecmp(ps, "terse") == 0) snprintf(req_personality, sizeof(req_personality), "terse");
+        else {
+            free(input_prompt_owned);
+            app_srv_send_error_with_id(srv, id_node, -32602, "personality must be pragmatic, friendly, or terse");
+            return;
+        }
+    }
+
+    bool has_req_ws = false;
+    bool req_ws_val = false;
+    const csilk_json_t* wsnode = params ? csilk_json_get(params, "web_search") : NULL;
+    if (!wsnode && params) wsnode = csilk_json_get(params, "webSearch");
+    if (wsnode && !csilk_json_is_null(wsnode)) {
+        if (!csilk_json_is_bool(wsnode)) {
+            free(input_prompt_owned);
+            app_srv_send_error_with_id(srv, id_node, -32602, "web_search must be a boolean");
+            return;
+        }
+        has_req_ws = true;
+        req_ws_val = csilk_json_bool_value(wsnode);
+        if (req_ws_val) {
+            pico_config_requirements_t reqs;
+            char rerr[256] = {0};
+            if (pico_coding_requirements_load(&reqs, srv->strict_config, rerr, sizeof(rerr)) != 0 ||
+                (reqs.loaded && !pico_coding_requirements_allows_web_search(&reqs, "live"))) {
+                free(input_prompt_owned);
+                app_srv_send_error_with_id(srv, id_node, -32003,
+                                           rerr[0] ? rerr : "web_search disallowed by requirements");
+                return;
+            }
+        }
+    }
+
     pthread_mutex_lock(&srv->state_lock);
     if (srv->shutdown_requested) {
         pthread_mutex_unlock(&srv->state_lock);
@@ -186,8 +231,13 @@ app_srv_handle_turn_start(app_server_t* srv, const csilk_json_t* id_node, const 
     } else if (srv->coding_cfg.reasoning_effort[0]) {
         snprintf(job->reasoning_effort, sizeof(job->reasoning_effort), "%s", srv->coding_cfg.reasoning_effort);
     }
+    if (req_personality[0]) {
+        snprintf(job->personality, sizeof(job->personality), "%s", req_personality);
+    } else if (srv->coding_cfg.personality[0]) {
+        snprintf(job->personality, sizeof(job->personality), "%s", srv->coding_cfg.personality);
+    }
     job->enable_thinking = (csilk_json_get_bool(params, "enable_thinking") != 0);
-    job->enable_web_search = srv->enable_web_search;
+    job->enable_web_search = has_req_ws ? req_ws_val : srv->enable_web_search;
     snprintf(job->workspace_root, sizeof(job->workspace_root), "%s", srv->workspace_root);
     for (size_t ei = 0;
          ei < srv->extra_writable_dir_count && ei < AI_MAX_EXTRA_WRITABLE_DIRS;

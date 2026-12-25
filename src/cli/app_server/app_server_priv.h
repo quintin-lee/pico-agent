@@ -104,6 +104,7 @@ typedef struct {
     char          provider[64];
     char          model[128];
     char          reasoning_effort[16];
+    char          personality[24];
     bool          enable_thinking;
     bool          enable_web_search;
     bool          had_patch_success;
