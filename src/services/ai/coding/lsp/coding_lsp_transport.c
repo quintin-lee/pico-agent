@@ -258,6 +258,7 @@ coding_lsp_read_json_status(coding_lsp_client_t* c, int64_t deadline_ms,
     if (out_status) *out_status = -1;
     if (!c || c->read_fd < 0) return NULL;
     size_t content_len = 0;
+    size_t hdr_total = 0;
     for (;;) {
         size_t avail = c->rtail - c->rhead;
         const char* base = c->rbuf + c->rhead;
@@ -274,7 +275,7 @@ coding_lsp_read_json_status(coding_lsp_client_t* c, int64_t deadline_ms,
                 if (err && err_cap) snprintf(err, err_cap, "invalid lsp Content-Length header");
                 return NULL;
             }
-            c->rhead += hlen + 4;
+            hdr_total = hlen + 4;
             break;
         }
         if (avail > 8192) {
@@ -284,10 +285,11 @@ coding_lsp_read_json_status(coding_lsp_client_t* c, int64_t deadline_ms,
         int frc = rbuf_fill(c, deadline_ms, cancel, err, err_cap);
         if (frc != 0) { if (out_status) *out_status = frc; return NULL; }
     }
-    while (c->rtail - c->rhead < content_len) {
+    while (c->rtail - c->rhead < hdr_total + content_len) {
         int frc = rbuf_fill(c, deadline_ms, cancel, err, err_cap);
         if (frc != 0) { if (out_status) *out_status = frc; return NULL; }
     }
+    c->rhead += hdr_total;
     char* tmp = (char*)malloc(content_len + 1);
     if (!tmp) return NULL;
     memcpy(tmp, c->rbuf + c->rhead, content_len);
