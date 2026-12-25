@@ -6,6 +6,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -186,6 +187,11 @@ handle_initialize(thread_host_t* h, const csilk_json_t* id_node)
     csilk_json_add_bool(caps, "approval", true);
     csilk_json_add_bool(caps, "elicitation", true);
     csilk_json_add_bool(caps, "localImage", true);
+    csilk_json_add_bool(caps, "worktrees", true);
+    csilk_json_add_bool(caps, "gitDiff", true);
+    csilk_json_add_bool(caps, "checkpoints", true);
+    csilk_json_add_bool(caps, "terminal", true);
+    csilk_json_add_bool(caps, "githubPr", true);
     csilk_json_add_object(res, "capabilities", caps);
     th_send_result(h, id_node, res);
 }
@@ -259,6 +265,8 @@ dispatch_host_request(thread_host_t* h, const csilk_json_t* req)
         th_handle_input_respond(h, id_node, params);
     } else if (strcmp(method, "elicitation/respond") == 0) {
         th_handle_elicitation_respond(h, id_node, params);
+    } else if (th_dispatch_repo_request(h, id_node, method, params)) {
+        return false;
     } else {
         th_send_error(h, id_node, -32601, "method not found");
     }
@@ -268,6 +276,7 @@ dispatch_host_request(thread_host_t* h, const csilk_json_t* req)
 int
 pico_app_server_run_thread_host(const app_host_opts_t* opts)
 {
+    (void)signal(SIGPIPE, SIG_IGN);
     int64_t idle_ms = 0;
     if (!parse_idle_timeout_ms(&idle_ms)) {
         return 1;
@@ -284,6 +293,7 @@ pico_app_server_run_thread_host(const app_host_opts_t* opts)
     pthread_mutex_init(&h->lock, NULL);
     pthread_mutex_init(&h->stdout_lock, NULL);
     pthread_cond_init(&h->idle_cond, NULL);
+    pthread_cond_init(&h->term_cond, NULL);
 
 #ifdef __linux__
     ssize_t rl = readlink("/proc/self/exe", h->self_bin, sizeof(h->self_bin) - 1);
@@ -301,6 +311,7 @@ pico_app_server_run_thread_host(const app_host_opts_t* opts)
         snprintf(h->desktop_dir, sizeof(h->desktop_dir), "%s/desktop", h->pico_home) >= (int)sizeof(h->desktop_dir) ||
         !pico_cli_session_get_dir(h->sessions_dir, sizeof(h->sessions_dir))) {
         fprintf(stderr, "app-server --thread-host: failed to resolve host directories\n");
+        pthread_cond_destroy(&h->term_cond);
         pthread_cond_destroy(&h->idle_cond);
         pthread_mutex_destroy(&h->stdout_lock);
         pthread_mutex_destroy(&h->lock);
@@ -310,6 +321,7 @@ pico_app_server_run_thread_host(const app_host_opts_t* opts)
 
     if (th_catalog_load(h) != 0) {
         th_catalog_free(h);
+        pthread_cond_destroy(&h->term_cond);
         pthread_cond_destroy(&h->idle_cond);
         pthread_mutex_destroy(&h->stdout_lock);
         pthread_mutex_destroy(&h->lock);
@@ -370,11 +382,13 @@ cleanup:
     pthread_mutex_lock(&h->lock);
     h->shutdown_requested = true;
     pthread_cond_broadcast(&h->idle_cond);
+    pthread_cond_broadcast(&h->term_cond);
     pthread_mutex_unlock(&h->lock);
     if (h->idle_thread_started) {
         (void)pthread_join(h->idle_thread, NULL);
         h->idle_thread_started = false;
     }
+    th_terminal_stop_all(h);
     th_worker_stop_all(h, APP_HOST_WORKER_STOP_TO_MS);
     pthread_mutex_lock(&h->lock);
     (void)th_catalog_save_projects(h);
@@ -386,6 +400,7 @@ cleanup:
     if (listen_fd >= 0) close(listen_fd);
     if (unix_sock) (void)unlink(unix_sock);
     th_catalog_free(h);
+    pthread_cond_destroy(&h->term_cond);
     pthread_cond_destroy(&h->idle_cond);
     pthread_mutex_destroy(&h->stdout_lock);
     pthread_mutex_destroy(&h->lock);

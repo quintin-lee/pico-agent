@@ -1,0 +1,1 @@
+{"type":"object","required":["terminalId","data"],"properties":{"terminalId":{"type":"string"},"data":{"type":"string"}}}

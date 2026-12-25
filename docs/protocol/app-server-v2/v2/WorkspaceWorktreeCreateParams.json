@@ -1,0 +1,1 @@
+{"type":"object","properties":{"projectId":{"type":"string"},"threadId":{"type":"string"},"name":{"type":"string"},"baseRef":{"type":"string"}}}

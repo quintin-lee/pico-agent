@@ -1,0 +1,1 @@
+{"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"},"mode":{"type":"string","enum":["to-worktree","apply-to-main","merge-to-main"]},"name":{"type":"string"},"baseRef":{"type":"string"},"carryChanges":{"type":"boolean"},"dryRun":{"type":"boolean"},"squash":{"type":"boolean"},"message":{"type":"string"},"deleteAfter":{"type":"boolean"}}}

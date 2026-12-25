@@ -2,6 +2,7 @@
 #include "cli/app_server/app_server_thread_ext_priv.h"
 #include "cli/config/coding_config_priv.h"
 #include "cli/session/coding_session_priv.h"
+#include "services/ai/coding/worktree/coding_worktree.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -424,6 +425,23 @@ th_catalog_load(thread_host_t* h)
         }
     }
     return 0;
+}
+
+th_project_t*
+th_find_project_for_cwd_locked(thread_host_t* h, const char* cwd)
+{
+    if (!cwd || !cwd[0]) {
+        return NULL;
+    }
+    th_project_t* p = th_find_project_by_path_locked(h, cwd);
+    if (p) {
+        return p;
+    }
+    char main_repo[PATH_MAX];
+    if (coding_worktree_resolve_verified_main_repo(cwd, main_repo, sizeof(main_repo))) {
+        return th_find_project_by_path_locked(h, main_repo);
+    }
+    return NULL;
 }
 
 void

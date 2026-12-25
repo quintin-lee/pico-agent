@@ -1,5 +1,6 @@
 #include "cli/app_server/app_server_thread_ext_priv.h"
 #include "cli/app_server/host/thread_host_priv.h"
+#include "cli/app_server/host/thread_host_repo_priv.h"
 #include "cli/session/coding_session.h"
 #include "cli/session/coding_session_priv.h"
 
@@ -234,6 +235,32 @@ main(void)
     assert(access(resolved_path, F_OK) != 0);
     assert(access(ext_path, F_OK) != 0);
     assert(access(lock_path, F_OK) != 0);
+
+    /* 7. Phase 2 repo helpers: path validation, UTF-8 sanitize/cap, argv exec */
+    assert(th_is_safe_rel_repo_path("src/main.c"));
+    assert(th_is_safe_rel_repo_path("a/b/c.txt"));
+    assert(!th_is_safe_rel_repo_path(""));
+    assert(!th_is_safe_rel_repo_path("/etc/passwd"));
+    assert(!th_is_safe_rel_repo_path("-rf"));
+    assert(!th_is_safe_rel_repo_path("../secret"));
+    assert(!th_is_safe_rel_repo_path("a/../b"));
+    assert(!th_is_safe_rel_repo_path("bad\npath"));
+
+    char* ubuf = strdup("hi\xffok-1234567890");
+    bool trunc = false;
+    th_sanitize_utf8_cap(&ubuf, 8, &trunc);
+    assert(trunc);
+    assert(strstr(ubuf, "truncated") != NULL);
+    assert(strchr(ubuf, '\xff') == NULL);
+    free(ubuf);
+
+    char* cat_argv[] = {"cat", NULL};
+    char *cout = NULL, *cerr = NULL;
+    int cec = -1;
+    assert(th_exec_argv(root, cat_argv, "hello-argv", 10, 5000, 1024,
+                        &cout, &cerr, &cec, NULL, NULL, 0) == 0);
+    assert(cec == 0 && cout && strcmp(cout, "hello-argv") == 0);
+    free(cout); free(cerr);
 
     char cmd[PATH_MAX + 32];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", root);

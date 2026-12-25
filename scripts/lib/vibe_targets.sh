@@ -53,7 +53,7 @@ vibe_expand_verify_targets() {
         expanded+=(compact fast_tools subagent codex_parity)
         ;;
       main)
-        expanded+=(coding_core compact fast_tools codex_parity app_server thread_host tui runner)
+        expanded+=(coding_core compact fast_tools codex_parity app_server thread_host thread_host_repo tui runner)
         ;;
       all)
         for f in "$ROOT"/tests/e2e/verify_*.sh; do

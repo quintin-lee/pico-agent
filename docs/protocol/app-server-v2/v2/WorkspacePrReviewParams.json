@@ -1,0 +1,1 @@
+{"type":"object","required":["number","event"],"properties":{"projectId":{"type":"string"},"threadId":{"type":"string"},"number":{"type":"integer"},"event":{"type":"string","enum":["approve","comment","request-changes"]},"body":{"type":"string"}}}

@@ -70,7 +70,7 @@ th_handle_thread_fork(thread_host_t* h, const csilk_json_t* id_node, const csilk
         (void)th_catalog_save_entries(h);
     }
     th_refresh_session_cache_locked(h, false);
-    th_project_t* p = th_find_project_by_path_locked(h, meta.workspace_root);
+    th_project_t* p = th_find_project_for_cwd_locked(h, meta.workspace_root);
     th_session_cache_t sc_copy;
     memset(&sc_copy, 0, sizeof(sc_copy));
     snprintf(sc_copy.thread_id, sizeof(sc_copy.thread_id), "%s", meta.id);
@@ -149,7 +149,7 @@ th_handle_thread_name_set(thread_host_t* h, const csilk_json_t* id_node, const c
     for (size_t i = 0; i < h->cache_count; i++) {
         if (strcmp(h->cache[i].thread_id, tid) == 0) {
             sc_copy = h->cache[i];
-            th_project_t* p = th_find_project_by_path_locked(h, sc_copy.workspace_root);
+            th_project_t* p = th_find_project_for_cwd_locked(h, sc_copy.workspace_root);
             if (p) snprintf(proj_id, sizeof(proj_id), "%s", p->id);
             break;
         }
@@ -197,7 +197,7 @@ th_handle_thread_archive(thread_host_t* h, const csilk_json_t* id_node, const cs
     for (size_t i = 0; i < h->cache_count; i++) {
         if (strcmp(h->cache[i].thread_id, tid) == 0) {
             sc_copy = h->cache[i];
-            th_project_t* p = th_find_project_by_path_locked(h, sc_copy.workspace_root);
+            th_project_t* p = th_find_project_for_cwd_locked(h, sc_copy.workspace_root);
             if (p) snprintf(proj_id, sizeof(proj_id), "%s", p->id);
             found = true;
             break;

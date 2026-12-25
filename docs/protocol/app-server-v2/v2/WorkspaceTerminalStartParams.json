@@ -1,0 +1,1 @@
+{"type":"object","properties":{"projectId":{"type":"string"},"threadId":{"type":"string"},"cwd":{"type":"string"},"title":{"type":"string"},"command":{"type":"string"},"cols":{"type":"integer"},"rows":{"type":"integer"},"allowNetwork":{"type":"boolean"}}}

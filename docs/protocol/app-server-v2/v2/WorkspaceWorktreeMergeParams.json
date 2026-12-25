@@ -1,0 +1,1 @@
+{"type":"object","properties":{"projectId":{"type":"string"},"threadId":{"type":"string"},"name":{"type":"string"},"path":{"type":"string"},"squash":{"type":"boolean"},"message":{"type":"string"},"deleteAfter":{"type":"boolean"}}}

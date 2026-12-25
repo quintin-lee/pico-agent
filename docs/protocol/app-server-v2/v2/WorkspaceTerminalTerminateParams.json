@@ -1,0 +1,1 @@
+{"type":"object","required":["terminalId"],"properties":{"terminalId":{"type":"string"},"signal":{"type":"string","enum":["TERM","INT","KILL"]}}}

@@ -192,6 +192,11 @@ typedef struct thread_host_s {
     th_worker_t*         workers;
     pthread_t            idle_thread;
     bool                 idle_thread_started;
+    void*                terminals;
+    size_t               terminal_count;
+    pthread_t            term_thread;
+    bool                 term_thread_started;
+    pthread_cond_t       term_cond;
 } thread_host_t;
 
 /* thread_host.c */
@@ -233,6 +238,7 @@ int           th_catalog_save_entries(thread_host_t* h);
 void          th_catalog_free(thread_host_t* h);
 th_project_t* th_find_project_by_id_locked(thread_host_t* h, const char* project_id);
 th_project_t* th_find_project_by_path_locked(thread_host_t* h, const char* canon_path);
+th_project_t* th_find_project_for_cwd_locked(thread_host_t* h, const char* cwd);
 th_project_t* th_ensure_project_locked(thread_host_t* h, const char* canon_path, const char* opt_name, bool* out_created);
 th_entry_t*   th_find_entry_locked(thread_host_t* h, const char* thread_id);
 th_entry_t*   th_upsert_entry_locked(thread_host_t* h, const char* thread_id);
@@ -302,3 +308,7 @@ void          th_handle_turn_cancel(thread_host_t* h, const csilk_json_t* id_nod
 void          th_handle_approval_respond(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
 void          th_handle_input_respond(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
 void          th_handle_elicitation_respond(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
+
+/* thread_host_repo.c / thread_host_terminal.c */
+bool          th_dispatch_repo_request(thread_host_t* h, const csilk_json_t* id_node, const char* method, const csilk_json_t* params);
+void          th_terminal_stop_all(thread_host_t* h);

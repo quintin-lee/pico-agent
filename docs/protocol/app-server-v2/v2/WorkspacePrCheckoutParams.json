@@ -1,0 +1,1 @@
+{"type":"object","required":["number"],"properties":{"projectId":{"type":"string"},"threadId":{"type":"string"},"number":{"type":"integer"},"inWorktree":{"type":"boolean"},"createThread":{"type":"boolean"}}}

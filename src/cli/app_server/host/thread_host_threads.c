@@ -1,6 +1,7 @@
 #include "cli/app_server/host/thread_host_priv.h"
 #include "cli/app_server/app_server_thread_ext_priv.h"
 #include "cli/session/coding_session.h"
+#include "services/ai/coding/worktree/coding_worktree.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -13,6 +14,8 @@
 typedef struct {
     char    thread_id[64];
     char    project_id[64];
+    char    cwd[PATH_MAX];
+    char    worktree_path[PATH_MAX];
     char    title[128];
     char    preview[256];
     char    git_branch[128];
@@ -79,6 +82,13 @@ th_build_thread_json(thread_host_t*            h,
     csilk_json_add_string(ref, "threadId", sc->thread_id);
     csilk_json_add_object(o, "ref", ref);
     csilk_json_add_string(o, "projectId", proj_id ? proj_id : "");
+    if (sc->workspace_root[0]) {
+        csilk_json_add_string(o, "cwd", sc->workspace_root);
+        th_project_t* p = proj_id && proj_id[0] ? th_find_project_by_id_locked(h, proj_id) : NULL;
+        if (p && strcmp(p->path, sc->workspace_root) != 0) {
+            csilk_json_add_string(o, "worktreePath", sc->workspace_root);
+        }
+    }
     csilk_json_add_string(o, "title", sc->title[0] ? sc->title : "New thread");
     if (sc->preview[0]) csilk_json_add_string(o, "preview", sc->preview);
     csilk_json_add_int(o, "createdAt", sc->created_at > 0 ? sc->created_at : sc->updated_at);
@@ -155,12 +165,12 @@ th_handle_thread_list(thread_host_t* h, const csilk_json_t* id_node, const csilk
 
     for (size_t i = 0; i < h->cache_count && rows; i++) {
         const th_session_cache_t* sc = &h->cache[i];
-        th_project_t* p = th_find_project_by_path_locked(h, sc->workspace_root);
+        th_project_t* p = th_find_project_for_cwd_locked(h, sc->workspace_root);
         if (!p) {
             continue; /* unregistered projects are hidden (also from search) */
         }
         if (proj_filter && proj_filter[0] && strcmp(p->id, proj_filter) != 0) continue;
-        if (canon_cwd[0] && strcmp(p->path, canon_cwd) != 0) continue;
+        if (canon_cwd[0] && strcmp(sc->workspace_root, canon_cwd) != 0 && strcmp(p->path, canon_cwd) != 0) continue;
 
         const th_entry_t* e = th_find_entry_locked(h, sc->thread_id);
         bool arch = e ? e->archived : false;
@@ -181,6 +191,10 @@ th_handle_thread_list(thread_host_t* h, const csilk_json_t* id_node, const csilk
         thread_row_t* r = &rows[rcnt++];
         snprintf(r->thread_id, sizeof(r->thread_id), "%s", sc->thread_id);
         snprintf(r->project_id, sizeof(r->project_id), "%s", p->id);
+        snprintf(r->cwd, sizeof(r->cwd), "%s", sc->workspace_root);
+        if (strcmp(p->path, sc->workspace_root) != 0) {
+            snprintf(r->worktree_path, sizeof(r->worktree_path), "%s", sc->workspace_root);
+        }
         snprintf(r->title, sizeof(r->title), "%s", sc->title[0] ? sc->title : "New thread");
         snprintf(r->preview, sizeof(r->preview), "%s", sc->preview);
         snprintf(r->git_branch, sizeof(r->git_branch), "%s", sc->git_branch);
@@ -238,6 +252,8 @@ th_handle_thread_list(thread_host_t* h, const csilk_json_t* id_node, const csilk
         csilk_json_add_string(ref, "threadId", r->thread_id);
         csilk_json_add_object(o, "ref", ref);
         csilk_json_add_string(o, "projectId", r->project_id);
+        if (r->cwd[0]) csilk_json_add_string(o, "cwd", r->cwd);
+        if (r->worktree_path[0]) csilk_json_add_string(o, "worktreePath", r->worktree_path);
         csilk_json_add_string(o, "title", r->title);
         if (r->preview[0]) csilk_json_add_string(o, "preview", r->preview);
         csilk_json_add_int(o, "createdAt", r->created_at);
@@ -286,6 +302,7 @@ th_handle_thread_start(thread_host_t* h, const csilk_json_t* id_node, const csil
 
     char proj_id[64] = {0};
     char proj_path[PATH_MAX] = {0};
+    char session_cwd[PATH_MAX] = {0};
     bool proj_created = false;
 
     pthread_mutex_lock(&h->lock);
@@ -298,7 +315,26 @@ th_handle_thread_start(thread_host_t* h, const csilk_json_t* id_node, const csil
         }
         snprintf(proj_id, sizeof(proj_id), "%s", p->id);
         snprintf(proj_path, sizeof(proj_path), "%s", p->path);
+        snprintf(session_cwd, sizeof(session_cwd), "%s", p->path);
         p->last_opened_at = (int64_t)time(NULL);
+        if (req_cwd && req_cwd[0]) {
+            char canon_req[PATH_MAX];
+            struct stat st;
+            if (!realpath(req_cwd, canon_req) || stat(canon_req, &st) != 0 || !S_ISDIR(st.st_mode)) {
+                pthread_mutex_unlock(&h->lock);
+                th_send_error(h, id_node, -32602, "cwd must be an existing directory");
+                return;
+            }
+            if (strcmp(canon_req, proj_path) != 0) {
+                th_project_t* owner = th_find_project_for_cwd_locked(h, canon_req);
+                if (!owner || strcmp(owner->id, proj_id) != 0) {
+                    pthread_mutex_unlock(&h->lock);
+                    th_send_error(h, id_node, -32003, "cwd does not belong to project or verified worktree");
+                    return;
+                }
+                snprintf(session_cwd, sizeof(session_cwd), "%s", canon_req);
+            }
+        }
     } else {
         struct stat st;
         if (!realpath(req_cwd, proj_path) || stat(proj_path, &st) != 0 || !S_ISDIR(st.st_mode)) {
@@ -306,7 +342,13 @@ th_handle_thread_start(thread_host_t* h, const csilk_json_t* id_node, const csil
             th_send_error(h, id_node, -32602, "cwd must be an existing directory");
             return;
         }
-        th_project_t* p = th_ensure_project_locked(h, proj_path, NULL, &proj_created);
+        snprintf(session_cwd, sizeof(session_cwd), "%s", proj_path);
+        th_project_t* p = th_find_project_for_cwd_locked(h, proj_path);
+        if (!p) {
+            p = th_ensure_project_locked(h, proj_path, NULL, &proj_created);
+        } else {
+            snprintf(proj_path, sizeof(proj_path), "%s", p->path);
+        }
         if (!p) {
             pthread_mutex_unlock(&h->lock);
             th_send_error(h, id_node, -32000, "out of memory");
@@ -342,12 +384,39 @@ th_handle_thread_start(thread_host_t* h, const csilk_json_t* id_node, const csil
         return;
     }
 
+    bool create_wt = params ? csilk_json_as_bool(csilk_json_get(params, "createWorktree"), false) : false;
+    const char* wt_name = params ? csilk_json_get_string(params, "worktreeName") : NULL;
+    const char* base_ref = params ? csilk_json_get_string(params, "baseRef") : NULL;
+    coding_worktree_info_t wt_info;
+    memset(&wt_info, 0, sizeof(wt_info));
+    bool used_wt = false;
+    if (create_wt || (wt_name && wt_name[0])) {
+        if (eff_sb == AI_SANDBOX_READ_ONLY) {
+            th_send_error(h, id_node, -32003, "worktree creation disallowed in read-only sandbox");
+            return;
+        }
+        char wt_err[256] = {0};
+        if (coding_worktree_create(proj_path,
+                                   (wt_name && wt_name[0]) ? wt_name : NULL,
+                                   (base_ref && base_ref[0]) ? base_ref : NULL,
+                                   &wt_info, wt_err, sizeof(wt_err)) != 0) {
+            th_send_error(h, id_node, -32000, wt_err[0] ? wt_err : "worktree create failed");
+            return;
+        }
+        snprintf(session_cwd, sizeof(session_cwd), "%s", wt_info.path);
+        used_wt = true;
+    }
+
     pico_cli_session_meta_t meta;
     memset(&meta, 0, sizeof(meta));
     pico_cli_session_generate_id(meta.id, sizeof(meta.id));
     const char* title = params ? csilk_json_get_string(params, "title") : NULL;
     if (title && title[0]) snprintf(meta.title, sizeof(meta.title), "%s", title);
-    snprintf(meta.workspace_root, sizeof(meta.workspace_root), "%s", proj_path);
+    snprintf(meta.workspace_root, sizeof(meta.workspace_root), "%s", session_cwd);
+    if (used_wt) {
+        snprintf(meta.git_branch, sizeof(meta.git_branch), "%.*s", (int)(sizeof(meta.git_branch) - 1), wt_info.branch);
+        snprintf(meta.git_commit, sizeof(meta.git_commit), "%s", wt_info.head_commit);
+    }
     const char* model = params ? csilk_json_get_string(params, "model") : NULL;
     const char* provider = params ? csilk_json_get_string(params, "provider") : NULL;
     if (model && model[0]) snprintf(meta.model, sizeof(meta.model), "%s", model);

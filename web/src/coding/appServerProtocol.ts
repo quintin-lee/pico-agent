@@ -87,3 +87,8 @@ export interface HostTurnInputLocalImage { type: 'localImage'; path: string; }
 export type HostTurnInputPart = HostTurnInputText | HostTurnInputLocalImage;
 export interface HostTurnStartParams { threadId: string; input: HostTurnInputPart[]; model?: string; provider?: string; reasoningEffort?: string; }
 export interface HostElicitationRespondParams { threadId: string; request_id: string; action: McpServerElicitationAction; content?: unknown; }
+export interface HostWorktreeInfo { name: string; branch: string; path: string; headCommit: string; baseRepo: string; isMain: boolean; isManaged: boolean; isDetached: boolean; isDirty: boolean; dirtyCount: number; aheadCount: number; behindCount: number; }
+export interface HostGitDiffResponse { cwd: string; branch: string; status: string; diff: string; mode: 'working' | 'staged' | 'unstaged' | 'worktree'; isWorktree: boolean; truncated: boolean; }
+export interface HostTerminalInfo { terminalId: string; projectId: string; cwd: string; title: string; running: boolean; exitCode: number; createdAt: number; }
+export interface HostCheckpointInfo { index: number; label: string; file_count: number; history_len_before: number; }
+export type HostPrReviewEvent = 'approve' | 'comment' | 'request-changes';

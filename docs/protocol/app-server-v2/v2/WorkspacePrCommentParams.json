@@ -1,0 +1,1 @@
+{"type":"object","required":["number","body"],"properties":{"projectId":{"type":"string"},"threadId":{"type":"string"},"number":{"type":"integer"},"body":{"type":"string"}}}

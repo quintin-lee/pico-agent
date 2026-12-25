@@ -14,7 +14,7 @@ lookup_project_for_tid(thread_host_t* h, const char* tid, char* out_path, size_t
     for (size_t i = 0; i < h->cache_count; i++) {
         if (strcmp(h->cache[i].thread_id, tid) == 0) {
             if (out_path) snprintf(out_path, pcap, "%s", h->cache[i].workspace_root);
-            th_project_t* p = th_find_project_by_path_locked(h, h->cache[i].workspace_root);
+            th_project_t* p = th_find_project_for_cwd_locked(h, h->cache[i].workspace_root);
             if (out_pid) snprintf(out_pid, pidcap, "%s", p ? p->id : "");
             found = true;
             break;
