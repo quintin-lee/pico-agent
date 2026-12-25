@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -102,6 +102,40 @@ fn validate_approval_policy(s: &str) -> Result<&str, String> {
     }
 }
 
+/// Backend binary names probed next to the desktop executable, most specific first.
+/// `pico-agent-sidecar` is the copy bundled via `bundle.externalBin`
+/// (see `sidecar-bundle.conf.json`); the plain names cover dev/manual installs.
+const BACKEND_BINARY_NAMES: [&str; 4] = [
+    "pico-agent-sidecar",
+    "pico-agent-sidecar.exe",
+    "pico-agent",
+    "pico-agent.exe",
+];
+
+/// Finds the backend binary bundled next to the desktop executable.
+///
+/// Skips any candidate that resolves to the executable itself, so a packaged
+/// GUI binary can never be mistaken for (and re-spawned as) the backend.
+fn find_backend_next_to(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    let exe_self = std::fs::canonicalize(exe).ok();
+    for name in BACKEND_BINARY_NAMES {
+        let candidate = dir.join(name);
+        if !candidate.is_file() {
+            continue;
+        }
+        let is_exe_itself = exe_self
+            .as_ref()
+            .is_some_and(|self_path| {
+                std::fs::canonicalize(&candidate).is_ok_and(|c| c == *self_path)
+            });
+        if !is_exe_itself {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn resolve_pico_agent_binary() -> Result<PathBuf, String> {
     if let Ok(env_bin) = std::env::var("PICO_AGENT_BIN") {
         let pb = PathBuf::from(env_bin.trim());
@@ -110,13 +144,8 @@ fn resolve_pico_agent_binary() -> Result<PathBuf, String> {
         }
     }
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            for name in ["pico-agent", "pico-agent-sidecar", "pico-agent.exe"] {
-                let candidate = dir.join(name);
-                if candidate.is_file() {
-                    return Ok(candidate);
-                }
-            }
+        if let Some(found) = find_backend_next_to(&exe) {
+            return Ok(found);
         }
     }
     for rel in [
@@ -344,21 +373,51 @@ fn local_agent_start_sync(
         let reader_state = Arc::clone(&state_arc);
         let app_clone = app.clone();
         std::thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines() {
-                let Ok(text) = line else {
-                    break;
-                };
-                handle_app_server_line(&app_clone, &pending_clone, &text);
+            let mut reader = BufReader::new(stdout);
+            let mut buf = Vec::new();
+            const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+            loop {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if buf.len() > MAX_LINE_BYTES {
+                            break;
+                        }
+                        while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                            buf.pop();
+                        }
+                        let text = String::from_utf8_lossy(&buf);
+                        handle_app_server_line(&app_clone, &pending_clone, &text);
+                    }
+                    Err(_) => break,
+                }
             }
             let mut is_current = false;
+            let mut child_to_reap: Option<Child> = None;
             if let Ok(mut inner) = reader_state.lock() {
                 if inner.child.as_ref().map(|c| c.id()) == Some(child_pid) {
                     is_current = true;
                     inner.stdin = None;
-                    if let Some(mut c) = inner.child.take() {
-                        let _ = c.wait();
+                    child_to_reap = inner.child.take();
+                }
+            }
+            if let Some(mut c) = child_to_reap {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                let mut exited = false;
+                while Instant::now() < deadline {
+                    match c.try_wait() {
+                        Ok(Some(_)) => {
+                            exited = true;
+                            break;
+                        }
+                        Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+                        Err(_) => break,
                     }
+                }
+                if !exited {
+                    let _ = c.kill();
+                    let _ = c.wait();
                 }
             }
             if let Ok(mut map) = pending_clone.lock() {
@@ -386,19 +445,37 @@ fn local_agent_start_sync(
         inner.child = Some(child);
     }
 
-    send_rpc_inner(
+    let init_res = send_rpc_inner(
         &state_arc,
         "initialize",
         serde_json::json!({}),
         Duration::from_secs(10),
-    )
+    )?;
+    if let Ok(mut inner) = state_arc.lock() {
+        if let Some(sb) = init_res.get("sandbox_mode").and_then(|v| v.as_str()) {
+            inner.sandbox_mode = sb.to_string();
+        }
+        if let Some(ap) = init_res.get("approval_policy").and_then(|v| v.as_str()) {
+            inner.approval_policy = ap.to_string();
+        }
+    }
+    Ok(init_res)
 }
 
 #[tauri::command]
-pub(crate) fn local_agent_stop(state: tauri::State<'_, LocalAgentState>) -> Result<(), String> {
-    let mut inner = state.0.lock().map_err(|_| "state lock poisoned".to_string())?;
-    LocalAgentState::stop_locked(&mut inner);
-    Ok(())
+pub(crate) async fn local_agent_stop(
+    state: tauri::State<'_, LocalAgentState>,
+) -> Result<(), String> {
+    let state_arc = Arc::clone(&state.0);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut inner = state_arc
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        LocalAgentState::stop_locked(&mut inner);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Failed to join stop task: {e}"))?
 }
 
 #[tauri::command]
@@ -416,6 +493,7 @@ pub(crate) async fn local_agent_rpc(
             Duration::from_secs(30),
         )?;
         if method == "workspace/set"
+            || method == "config/update"
             || (method == "worktree/create"
                 && res
                     .get("switched")
@@ -472,7 +550,53 @@ pub(crate) fn local_agent_respond(
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_approval_policy, validate_sandbox_mode};
+    use super::{find_backend_next_to, validate_approval_policy, validate_sandbox_mode};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    fn temp_test_dir(name: &str) -> PathBuf {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "pico-agent-local-agent-{}-{}-{}",
+            name,
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+        dir
+    }
+
+    #[test]
+    fn prefers_bundled_sidecar_next_to_executable() {
+        let dir = temp_test_dir("sidecar-prefer");
+        let exe = dir.join("pico-agent-desktop");
+        std::fs::write(&exe, b"gui").unwrap();
+        std::fs::write(dir.join("pico-agent"), b"plain").unwrap();
+        let sidecar = dir.join("pico-agent-sidecar");
+        std::fs::write(&sidecar, b"backend").unwrap();
+        assert_eq!(find_backend_next_to(&exe), Some(sidecar.clone()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn finds_plain_backend_name_next_to_executable() {
+        let dir = temp_test_dir("plain-name");
+        let exe = dir.join("pico-agent-desktop");
+        std::fs::write(&exe, b"gui").unwrap();
+        let plain = dir.join("pico-agent");
+        std::fs::write(&plain, b"backend").unwrap();
+        assert_eq!(find_backend_next_to(&exe), Some(plain));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn never_resolves_to_the_executable_itself() {
+        let dir = temp_test_dir("self-skip");
+        let exe = dir.join("pico-agent");
+        std::fs::write(&exe, b"gui-named-like-backend").unwrap();
+        assert_eq!(find_backend_next_to(&exe), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn validates_allowed_sandbox_modes() {

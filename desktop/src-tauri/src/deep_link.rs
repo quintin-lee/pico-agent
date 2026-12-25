@@ -48,12 +48,20 @@ fn parse_ticket_from_url(url: &str) -> Option<String> {
         return None;
     }
     let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
-    let query = without_fragment.split('?').nth(1)?;
+    let rest = &without_fragment[scheme_len..];
+    let (authority_and_path, query) = rest.split_once('?')?;
+    let host = authority_and_path.split('/').next().unwrap_or("");
+    if !host.eq_ignore_ascii_case("auth") {
+        return None;
+    }
     for pair in query.split('&') {
         if let Some(("ticket", raw_value)) = pair.split_once('=') {
             let decoded = percent_decode(raw_value);
             let value = decoded.trim();
-            if !value.is_empty() {
+            if !value.is_empty()
+                && value.len() <= 512
+                && value.bytes().all(|b| b > 0x20 && b < 0x7f)
+            {
                 return Some(value.to_string());
             }
         }
@@ -72,11 +80,10 @@ pub(crate) fn focus_main_window(app: &tauri::AppHandle) {
 /// Forward `pico-agent://auth?ticket=...` to the web layer and buffer it for cold starts.
 pub(crate) fn handle_deep_link(app: &tauri::AppHandle, url: &str) {
     if let Some(ticket) = parse_ticket_from_url(url) {
-        if app.get_webview_window("main").is_some() {
-            let _ = app.emit("auth-ticket", &ticket);
-        } else if let Ok(mut guard) = app.state::<PendingTicket>().0.lock() {
-            *guard = Some(ticket);
+        if let Ok(mut guard) = app.state::<PendingTicket>().0.lock() {
+            *guard = Some(ticket.clone());
         }
+        let _ = app.emit("auth-ticket", &ticket);
     }
     focus_main_window(app);
 }
@@ -114,6 +121,7 @@ mod tests {
         assert_eq!(parse_ticket_from_url("pico-agent://auth?foo=bar"), None);
         assert_eq!(parse_ticket_from_url("pico-agent://auth?ticket="), None);
         assert_eq!(parse_ticket_from_url("pico-agent://auth?ticket=%20%20"), None);
+        assert_eq!(parse_ticket_from_url("pico-agent://other?ticket=abc"), None);
         assert_eq!(parse_ticket_from_url("https://example.com?ticket=abc"), None);
     }
 }
