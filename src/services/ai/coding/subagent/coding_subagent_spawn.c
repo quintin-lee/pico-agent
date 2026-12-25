@@ -216,9 +216,15 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
         break;
     }
 
+    char evict_rm_base[PATH_MAX] = {0};
+    char evict_rm_wt[PATH_MAX] = {0};
     subagent_slot_t* s = &g_coding_sa_slots[slot_idx];
     if (s->used) {
-        coding_sa_slot_free_contents_locked(s);
+        coding_sa_slot_free_contents_locked(s,
+                                            evict_rm_base,
+                                            sizeof(evict_rm_base),
+                                            evict_rm_wt,
+                                            sizeof(evict_rm_wt));
     }
     s->used = true;
     s->generation = g_coding_sa_next_gen++;
@@ -338,6 +344,9 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
 
     coding_sa_slot_snapshot_info_locked(s, &spawned_info);
     pthread_mutex_unlock(&g_coding_sa_lock);
+    if (evict_rm_wt[0]) {
+        coding_sa_remove_worktree(evict_rm_base, evict_rm_wt);
+    }
 
     coding_sa_emit_event("spawned", &spawned_info, spawned_info.task_preview);
 
@@ -411,11 +420,20 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
 
     subagent_thread_arg_t* targ = (subagent_thread_arg_t*)calloc(1, sizeof(*targ));
     if (!targ) {
+        char err_rm_base[PATH_MAX] = {0};
+        char err_rm_wt[PATH_MAX] = {0};
         pthread_mutex_lock(&g_coding_sa_lock);
         if (g_coding_sa_slots[slot_idx].used && g_coding_sa_slots[slot_idx].generation == gen) {
-            coding_sa_slot_free_contents_locked(&g_coding_sa_slots[slot_idx]);
+            coding_sa_slot_free_contents_locked(&g_coding_sa_slots[slot_idx],
+                                                err_rm_base,
+                                                sizeof(err_rm_base),
+                                                err_rm_wt,
+                                                sizeof(err_rm_wt));
         }
         pthread_mutex_unlock(&g_coding_sa_lock);
+        if (err_rm_wt[0]) {
+            coding_sa_remove_worktree(err_rm_base, err_rm_wt);
+        }
         coding_sa_set_err(err_buf, err_cap, "out of memory");
         return -1;
     }
@@ -432,8 +450,17 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
         return -1;
     }
     if (pthread_create(&th, NULL, coding_sa_worker_thread, targ) != 0) {
-        coding_sa_slot_free_contents_locked(&g_coding_sa_slots[slot_idx]);
+        char err_rm_base[PATH_MAX] = {0};
+        char err_rm_wt[PATH_MAX] = {0};
+        coding_sa_slot_free_contents_locked(&g_coding_sa_slots[slot_idx],
+                                            err_rm_base,
+                                            sizeof(err_rm_base),
+                                            err_rm_wt,
+                                            sizeof(err_rm_wt));
         pthread_mutex_unlock(&g_coding_sa_lock);
+        if (err_rm_wt[0]) {
+            coding_sa_remove_worktree(err_rm_base, err_rm_wt);
+        }
         free(targ);
         coding_sa_set_err(err_buf, err_cap, "failed to create subagent worker thread");
         return -1;

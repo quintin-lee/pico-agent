@@ -353,10 +353,25 @@ coding_sa_slot_append_log_locked(subagent_slot_t* s, const char* line)
 }
 
 void
-coding_sa_slot_free_contents_locked(subagent_slot_t* s)
+coding_sa_slot_free_contents_locked(subagent_slot_t* s,
+                                    char*            out_rm_base,
+                                    size_t           base_cap,
+                                    char*            out_rm_wt,
+                                    size_t           wt_cap)
 {
+    if (out_rm_base && base_cap > 0) {
+        out_rm_base[0] = '\0';
+    }
+    if (out_rm_wt && wt_cap > 0) {
+        out_rm_wt[0] = '\0';
+    }
     if (s->is_worktree && s->worktree_path[0] && s->base_workspace_root[0]) {
-        coding_sa_remove_worktree(s->base_workspace_root, s->worktree_path);
+        if (out_rm_base && base_cap > 0) {
+            snprintf(out_rm_base, base_cap, "%s", s->base_workspace_root);
+        }
+        if (out_rm_wt && wt_cap > 0) {
+            snprintf(out_rm_wt, wt_cap, "%s", s->worktree_path);
+        }
     }
     for (size_t i = 0; i < AI_MAX_EXTRA_WRITABLE_DIRS; i++) {
         free(s->extra_writable_dirs[i]);

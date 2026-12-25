@@ -126,7 +126,11 @@ void    coding_sa_emit_event(const char* event_type, const coding_subagent_info_
 void    coding_sa_make_task_preview(const char* task, char* out, size_t cap);
 void    coding_sa_slot_snapshot_info_locked(const subagent_slot_t* s, coding_subagent_info_t* out);
 void    coding_sa_slot_append_log_locked(subagent_slot_t* s, const char* line);
-void    coding_sa_slot_free_contents_locked(subagent_slot_t* s);
+void    coding_sa_slot_free_contents_locked(subagent_slot_t* s,
+                                            char*            out_rm_base,
+                                            size_t           base_cap,
+                                            char*            out_rm_wt,
+                                            size_t           wt_cap);
 int     coding_sa_find_slot_by_id_locked(const char* agent_id);
 void    coding_sa_join_slot_thread_unlocked(int idx, unsigned expected_gen);
 void    coding_sa_make_abs_deadline(struct timespec* ts, int timeout_ms);

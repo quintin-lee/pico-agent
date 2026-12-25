@@ -213,14 +213,11 @@ coding_subagent_close(const char* agent_id_or_all, char* err_buf, size_t err_cap
             if (!all) {
                 archive_snapshot_slot_locked(&g_coding_sa_slots[idxs[k]]);
             }
-            if (g_coding_sa_slots[idxs[k]].is_worktree &&
-                g_coding_sa_slots[idxs[k]].worktree_path[0] &&
-                g_coding_sa_slots[idxs[k]].base_workspace_root[0]) {
-                snprintf(rm_base, sizeof(rm_base), "%s", g_coding_sa_slots[idxs[k]].base_workspace_root);
-                snprintf(rm_wt, sizeof(rm_wt), "%s", g_coding_sa_slots[idxs[k]].worktree_path);
-                g_coding_sa_slots[idxs[k]].is_worktree = false;
-            }
-            coding_sa_slot_free_contents_locked(&g_coding_sa_slots[idxs[k]]);
+            coding_sa_slot_free_contents_locked(&g_coding_sa_slots[idxs[k]],
+                                                rm_base,
+                                                sizeof(rm_base),
+                                                rm_wt,
+                                                sizeof(rm_wt));
         }
         pthread_cond_broadcast(&g_coding_sa_cond);
         pthread_mutex_unlock(&g_coding_sa_lock);
@@ -269,6 +266,8 @@ coding_subagent_resume(const char*             agent_id,
     int     slot_idx = -1;
     int     evict_idx = -1;
     int64_t oldest_fin = INT64_MAX;
+    char    evict_rm_base[PATH_MAX] = {0};
+    char    evict_rm_wt[PATH_MAX] = {0};
     for (int i = 0; i < CODING_SUBAGENT_MAX_SLOTS; i++) {
         if (!g_coding_sa_slots[i].used) {
             slot_idx = i;
@@ -314,7 +313,11 @@ coding_subagent_resume(const char*             agent_id,
             }
         }
         if (g_coding_sa_slots[slot_idx].used) {
-            coding_sa_slot_free_contents_locked(&g_coding_sa_slots[slot_idx]);
+            coding_sa_slot_free_contents_locked(&g_coding_sa_slots[slot_idx],
+                                                evict_rm_base,
+                                                sizeof(evict_rm_base),
+                                                evict_rm_wt,
+                                                sizeof(evict_rm_wt));
         }
     }
 
@@ -369,6 +372,9 @@ coding_subagent_resume(const char*             agent_id,
         *out_info = ev_info;
     }
     pthread_mutex_unlock(&g_coding_sa_lock);
+    if (evict_rm_wt[0]) {
+        coding_sa_remove_worktree(evict_rm_base, evict_rm_wt);
+    }
     coding_sa_emit_event("resumed", &ev_info, "resumed");
     return 0;
 }
