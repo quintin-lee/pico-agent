@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
@@ -408,10 +408,13 @@ fn local_agent_start_sync(
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut buf = Vec::new();
-            const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+            const MAX_LINE_BYTES: usize = 32 * 1024 * 1024;
             loop {
                 buf.clear();
-                match reader.read_until(b'\n', &mut buf) {
+                match (&mut reader)
+                    .take((MAX_LINE_BYTES + 1) as u64)
+                    .read_until(b'\n', &mut buf)
+                {
                     Ok(0) => break,
                     Ok(_) => {
                         if buf.len() > MAX_LINE_BYTES {
