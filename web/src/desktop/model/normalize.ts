@@ -16,7 +16,7 @@ export const REMOTE_SYNTHETIC_PROJECT_ID = `conn:${REMOTE_CONNECTION_ID}`;
 export const LOCAL_CAPABILITIES: ConnectionCapabilities = {
   threads: true,
   files: false,
-  worktrees: false,
+  worktrees: true,
   skills: false,
   automations: false,
   steer: true,
@@ -97,6 +97,8 @@ export function normalizeHostThread(raw: Record<string, unknown>): Thread {
   return {
     ref: { connectionId, threadId: tid },
     projectId: String(raw.projectId || ''),
+    cwd: typeof raw.cwd === 'string' && raw.cwd ? raw.cwd : undefined,
+    worktreePath: typeof raw.worktreePath === 'string' && raw.worktreePath ? raw.worktreePath : undefined,
     title: titleStr,
     preview: typeof raw.preview === 'string' ? raw.preview : undefined,
     createdAt,

@@ -1,19 +1,26 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ConnectionCapabilities, ThreadRuntime, TurnInputPart } from '../model/types';
+import type { ComposerInsertReq } from '../store/desktopState';
 
 interface Props {
+  threadKey: string;
   runtime: ThreadRuntime;
   capabilities: ConnectionCapabilities;
   disabled?: boolean;
+  insertReq?: ComposerInsertReq | null;
+  onInsertConsumed?: () => void;
   onSend: (input: TurnInputPart[]) => void;
   onSteer: (message: string) => void;
   onCancel: () => void;
 }
 
 export function ThreadComposer({
+  threadKey,
   runtime,
   capabilities,
   disabled,
+  insertReq,
+  onInsertConsumed,
   onSend,
   onSteer,
   onCancel,
@@ -21,6 +28,14 @@ export function ThreadComposer({
   const [text, setText] = useState('');
   const [imagePath, setImagePath] = useState('');
   const [showImageInput, setShowImageInput] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (!insertReq || insertReq.threadKey !== threadKey) return;
+    setText((prev) => (prev.trim() ? `${prev.trim()}\n\n${insertReq.text}` : insertReq.text));
+    onInsertConsumed?.();
+    inputRef.current?.focus();
+  }, [insertReq, onInsertConsumed, threadKey]);
 
   const isRunning =
     runtime === 'running' || runtime === 'waiting-approval' || runtime === 'waiting-input';
@@ -57,6 +72,7 @@ export function ThreadComposer({
         </div>
       )}
       <textarea
+        ref={inputRef}
         className="ds-composer-input"
         rows={3}
         disabled={disabled}

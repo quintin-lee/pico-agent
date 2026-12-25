@@ -28,6 +28,14 @@ export class LocalHostSource implements ThreadSource {
 
   private unlisten: UnlistenFn | null = null;
   private generation = 0;
+  private eventSubs = new Set<(ev: HostEventPayload) => void>();
+
+  subscribeHostEvents(fn: (ev: HostEventPayload) => void): () => void {
+    this.eventSubs.add(fn);
+    return () => {
+      this.eventSubs.delete(fn);
+    };
+  }
 
   async start(onEvent: (ev: HostEventPayload) => void): Promise<{
     home: string;
@@ -42,6 +50,7 @@ export class LocalHostSource implements ThreadSource {
     const unlisten = await listenHostEvents((ev) => {
       if (this.generation !== gen) return;
       onEvent(ev);
+      for (const sub of this.eventSubs) sub(ev);
     });
     if (this.generation !== gen) {
       unlisten();
@@ -141,6 +150,9 @@ export class LocalHostSource implements ThreadSource {
     projectId?: string;
     cwd?: string;
     title?: string;
+    createWorktree?: boolean;
+    worktreeName?: string;
+    baseRef?: string;
   }): Promise<Thread> {
     const res = await hostRpc<{ thread: Record<string, unknown> }>('thread/start', params);
     return normalizeHostThread(res.thread);

@@ -43,6 +43,9 @@ function DesktopShellInner() {
           e.preventDefault();
           void createThreadInProject(state.selectedProjectId);
         }
+      } else if (mod && e.key === '`') {
+        e.preventDefault();
+        dispatch({ type: 'ui/prefs', patch: { terminalOpen: !state.prefs.terminalOpen } });
       } else if (e.key === 'Escape') {
         setLoginOpen(false);
         setSettingsOpen(false);
@@ -50,7 +53,7 @@ function DesktopShellInner() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [createThreadInProject, dispatch, state.prefs.sidebarCollapsed, state.selectedProjectId]);
+  }, [createThreadInProject, dispatch, state.prefs.sidebarCollapsed, state.prefs.terminalOpen, state.selectedProjectId]);
 
   const handleOpenLegacy = useCallback(async () => {
     const anyRunning = Object.values(state.threads).some(
@@ -103,7 +106,7 @@ function DesktopShellInner() {
           onOpenLegacy={() => void handleOpenLegacy()}
         />
       )}
-      <ContextPanel />
+      <ContextPanel onToast={pushToast} />
 
       {loginOpen && (
         <div className="ds-modal-backdrop" onClick={() => setLoginOpen(false)}>

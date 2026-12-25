@@ -1,128 +1,24 @@
+import { LOCAL_CONNECTION_ID, threadKey } from '../model/normalize';
+import type { Project, Thread, ThreadMessage } from '../model/types';
 import {
-  createLocalConnection,
-  createRemoteConnection,
-  createRemoteProject,
-  LOCAL_CONNECTION_ID,
-  REMOTE_CONNECTION_ID,
-  threadKey,
-} from '../model/normalize';
-import type {
-  Connection,
-  PendingApproval,
-  PendingElicitation,
-  PendingUserInput,
-  Project,
-  Section,
-  Thread,
-  ThreadEntry,
-  ThreadMessage,
-  ThreadRuntime,
-} from '../model/types';
+  createInitialDesktopState,
+  DEFAULT_UI_PREFS,
+  type DesktopAction,
+  type DesktopState,
+  type DesktopUiPrefs,
+  type DesktopView,
+  type RightPanelTab,
+} from './desktopState';
 
-export type DesktopView = 'threads' | 'skills' | 'automations' | 'connections' | 'settings';
-
-export interface DesktopUiPrefs {
-  sidebarWidth: number;
-  sidebarCollapsed: boolean;
-  rightPanelOpen: boolean;
-  rightPanelWidth: number;
-  lastProjectId?: string;
-  lastThreadKey?: string;
-}
-
-export interface DesktopState {
-  connections: Record<string, Connection>;
-  projects: Record<string, Project>;
-  threads: Record<string, Thread>;
-  /** Strictly in-memory UI metadata for remote connections; never persisted. */
-  remoteEntries: Record<string, Partial<ThreadEntry>>;
-  sections: Section[];
-  messagesByThread: Record<string, ThreadMessage[]>;
-  loadingThreadKey: string | null;
-  pendingApprovals: Record<string, PendingApproval>;
-  pendingInputs: Record<string, PendingUserInput>;
-  pendingElicitations: Record<string, PendingElicitation>;
-  errorsByThread: Record<string, string>;
-  hostWarnings: string[];
-  hostError: string | null;
-  selectedThreadKey: string | null;
-  selectedProjectId: string | null;
-  activeView: DesktopView;
-  searchQuery: string;
-  showArchived: boolean;
-  prefs: DesktopUiPrefs;
-}
-
-export const DEFAULT_UI_PREFS: DesktopUiPrefs = {
-  sidebarWidth: 272,
-  sidebarCollapsed: false,
-  rightPanelOpen: true,
-  rightPanelWidth: 280,
+export {
+  createInitialDesktopState,
+  DEFAULT_UI_PREFS,
+  type DesktopAction,
+  type DesktopState,
+  type DesktopUiPrefs,
+  type DesktopView,
+  type RightPanelTab,
 };
-
-export function createInitialDesktopState(
-  remoteEndpoint = '',
-  prefs: DesktopUiPrefs = DEFAULT_UI_PREFS,
-): DesktopState {
-  const remoteProj = createRemoteProject(REMOTE_CONNECTION_ID);
-  return {
-    connections: {
-      [LOCAL_CONNECTION_ID]: createLocalConnection('connecting'),
-      [REMOTE_CONNECTION_ID]: createRemoteConnection(remoteEndpoint, 'offline'),
-    },
-    projects: {
-      [remoteProj.id]: remoteProj,
-    },
-    threads: {},
-    remoteEntries: {},
-    sections: [],
-    messagesByThread: {},
-    loadingThreadKey: null,
-    pendingApprovals: {},
-    pendingInputs: {},
-    pendingElicitations: {},
-    errorsByThread: {},
-    hostWarnings: [],
-    hostError: null,
-    selectedThreadKey: prefs.lastThreadKey ?? null,
-    selectedProjectId: prefs.lastProjectId ?? null,
-    activeView: 'threads',
-    searchQuery: '',
-    showArchived: false,
-    prefs,
-  };
-}
-
-export type DesktopAction =
-  | { type: 'conn/status'; connectionId: string; status: Connection['status']; endpoint?: string }
-  | { type: 'host/warnings'; warnings: string[]; error?: string | null }
-  | { type: 'projects/replaceLocal'; projects: Project[] }
-  | { type: 'projects/upsert'; project: Project }
-  | { type: 'projects/remove'; projectId: string }
-  | { type: 'sections/replace'; sections: Section[] }
-  | { type: 'threads/replaceForConn'; connectionId: string; threads: Thread[] }
-  | { type: 'threads/upsert'; thread: Thread }
-  | { type: 'threads/patch'; key: string; patch: Partial<Thread> }
-  | { type: 'threads/remove'; key: string }
-  | { type: 'remoteEntry/set'; key: string; patch: Partial<ThreadEntry> }
-  | { type: 'remoteEntries/reset' }
-  | { type: 'messages/loading'; key: string | null }
-  | { type: 'messages/set'; key: string; messages: ThreadMessage[] }
-  | { type: 'messages/appendUser'; key: string; message: ThreadMessage }
-  | { type: 'messages/appendDelta'; key: string; kind: 'delta' | 'thinking'; text: string }
-  | { type: 'messages/toolCall'; key: string; id: string; name: string; args: string }
-  | { type: 'messages/toolResult'; key: string; id: string; name: string; result: string }
-  | { type: 'messages/finishTurn'; key: string; runtime?: ThreadRuntime }
-  | { type: 'messages/mergeDelta'; key: string; messages: ThreadMessage[] }
-  | { type: 'approval/set'; key: string; req: PendingApproval | null }
-  | { type: 'input/set'; key: string; req: PendingUserInput | null }
-  | { type: 'elicit/set'; key: string; req: PendingElicitation | null }
-  | { type: 'thread/error'; key: string; error: string | null }
-  | { type: 'ui/selectThread'; key: string | null; projectId?: string | null }
-  | { type: 'ui/view'; view: DesktopView }
-  | { type: 'ui/search'; query: string }
-  | { type: 'ui/showArchived'; show: boolean }
-  | { type: 'ui/prefs'; patch: Partial<DesktopUiPrefs> };
 
 function ensureStreamingAssistant(list: ThreadMessage[]): ThreadMessage[] {
   const last = list[list.length - 1];
@@ -173,10 +69,7 @@ export function desktopReducer(state: DesktopState, action: DesktopAction): Desk
       return { ...state, projects: next };
     }
     case 'projects/upsert':
-      return {
-        ...state,
-        projects: { ...state.projects, [action.project.id]: action.project },
-      };
+      return { ...state, projects: { ...state.projects, [action.project.id]: action.project } };
     case 'projects/remove': {
       const next = { ...state.projects };
       delete next[action.projectId];
@@ -223,10 +116,7 @@ export function desktopReducer(state: DesktopState, action: DesktopAction): Desk
     case 'threads/patch': {
       const prev = state.threads[action.key];
       if (!prev) return state;
-      return {
-        ...state,
-        threads: { ...state.threads, [action.key]: { ...prev, ...action.patch } },
-      };
+      return { ...state, threads: { ...state.threads, [action.key]: { ...prev, ...action.patch } } };
     }
     case 'threads/remove': {
       const next = { ...state.threads };
@@ -272,10 +162,7 @@ export function desktopReducer(state: DesktopState, action: DesktopAction): Desk
       };
     case 'messages/appendUser': {
       const prev = state.messagesByThread[action.key] ?? [];
-      return {
-        ...state,
-        messagesByThread: { ...state.messagesByThread, [action.key]: [...prev, action.message] },
-      };
+      return { ...state, messagesByThread: { ...state.messagesByThread, [action.key]: [...prev, action.message] } };
     }
     case 'messages/appendDelta': {
       const base = ensureStreamingAssistant(state.messagesByThread[action.key] ?? []);
@@ -284,13 +171,7 @@ export function desktopReducer(state: DesktopState, action: DesktopAction): Desk
         action.kind === 'thinking'
           ? { ...last, thinkingContent: (last.thinkingContent ?? '') + action.text }
           : { ...last, content: last.content + action.text };
-      return {
-        ...state,
-        messagesByThread: {
-          ...state.messagesByThread,
-          [action.key]: [...base.slice(0, -1), updated],
-        },
-      };
+      return { ...state, messagesByThread: { ...state.messagesByThread, [action.key]: [...base.slice(0, -1), updated] } };
     }
     case 'messages/toolCall': {
       const base = ensureStreamingAssistant(state.messagesByThread[action.key] ?? []);
@@ -298,10 +179,7 @@ export function desktopReducer(state: DesktopState, action: DesktopAction): Desk
       const tc = { id: action.id, name: action.name, arguments: action.args, status: 'running' as const };
       return {
         ...state,
-        messagesByThread: {
-          ...state.messagesByThread,
-          [action.key]: [...base.slice(0, -1), { ...last, toolCalls: [...(last.toolCalls ?? []), tc] }],
-        },
+        messagesByThread: { ...state.messagesByThread, [action.key]: [...base.slice(0, -1), { ...last, toolCalls: [...(last.toolCalls ?? []), tc] }] },
       };
     }
     case 'messages/toolResult': {
@@ -311,13 +189,7 @@ export function desktopReducer(state: DesktopState, action: DesktopAction): Desk
       const idx = calls.findIndex((c) => c.id === action.id);
       if (idx >= 0) calls[idx] = { ...calls[idx], result: action.result, status: 'done' };
       else calls.push({ id: action.id || `tr_${calls.length}`, name: action.name, arguments: '', result: action.result, status: 'done' });
-      return {
-        ...state,
-        messagesByThread: {
-          ...state.messagesByThread,
-          [action.key]: [...base.slice(0, -1), { ...last, toolCalls: calls }],
-        },
-      };
+      return { ...state, messagesByThread: { ...state.messagesByThread, [action.key]: [...base.slice(0, -1), { ...last, toolCalls: calls }] } };
     }
     case 'messages/finishTurn': {
       const prev = state.messagesByThread[action.key] ?? [];
@@ -335,9 +207,8 @@ export function desktopReducer(state: DesktopState, action: DesktopAction): Desk
         pendingApprovals: nextApps,
         pendingInputs: nextInps,
         pendingElicitations: nextElics,
-        threads: prevT
-          ? { ...state.threads, [action.key]: { ...prevT, runtime: action.runtime ?? 'idle' } }
-          : state.threads,
+        repoRefreshTick: state.repoRefreshTick + 1,
+        threads: prevT ? { ...state.threads, [action.key]: { ...prevT, runtime: action.runtime ?? 'idle' } } : state.threads,
       };
     }
     case 'messages/mergeDelta': {
@@ -345,33 +216,26 @@ export function desktopReducer(state: DesktopState, action: DesktopAction): Desk
       const known = new Set(prev.map((m) => m.id));
       const fresh = action.messages.filter((m) => !known.has(m.id));
       if (fresh.length === 0) return state;
-      return {
-        ...state,
-        messagesByThread: { ...state.messagesByThread, [action.key]: [...prev, ...fresh] },
-      };
+      return { ...state, messagesByThread: { ...state.messagesByThread, [action.key]: [...prev, ...fresh] } };
     }
     case 'approval/set': {
       const next = { ...state.pendingApprovals };
-      if (action.req) next[action.key] = action.req;
-      else delete next[action.key];
+      if (action.req) next[action.key] = action.req; else delete next[action.key];
       return { ...state, pendingApprovals: next };
     }
     case 'input/set': {
       const next = { ...state.pendingInputs };
-      if (action.req) next[action.key] = action.req;
-      else delete next[action.key];
+      if (action.req) next[action.key] = action.req; else delete next[action.key];
       return { ...state, pendingInputs: next };
     }
     case 'elicit/set': {
       const next = { ...state.pendingElicitations };
-      if (action.req) next[action.key] = action.req;
-      else delete next[action.key];
+      if (action.req) next[action.key] = action.req; else delete next[action.key];
       return { ...state, pendingElicitations: next };
     }
     case 'thread/error': {
       const next = { ...state.errorsByThread };
-      if (action.error) next[action.key] = action.error;
-      else delete next[action.key];
+      if (action.error) next[action.key] = action.error; else delete next[action.key];
       return { ...state, errorsByThread: next };
     }
     case 'ui/selectThread':
@@ -381,15 +245,12 @@ export function desktopReducer(state: DesktopState, action: DesktopAction): Desk
         selectedProjectId: action.projectId !== undefined ? action.projectId : state.selectedProjectId,
         activeView: 'threads',
       };
-    case 'ui/view':
-      return { ...state, activeView: action.view };
-    case 'ui/search':
-      return { ...state, searchQuery: action.query };
-    case 'ui/showArchived':
-      return { ...state, showArchived: action.show };
-    case 'ui/prefs':
-      return { ...state, prefs: { ...state.prefs, ...action.patch } };
-    default:
-      return state;
+    case 'ui/view': return { ...state, activeView: action.view };
+    case 'ui/search': return { ...state, searchQuery: action.query };
+    case 'ui/showArchived': return { ...state, showArchived: action.show };
+    case 'ui/prefs': return { ...state, prefs: { ...state.prefs, ...action.patch } };
+    case 'repo/bumpRefresh': return { ...state, repoRefreshTick: state.repoRefreshTick + 1 };
+    case 'composer/insert': return { ...state, composerInsert: action.req };
+    default: return state;
   }
 }

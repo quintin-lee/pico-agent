@@ -175,6 +175,21 @@ export function DesktopSidebar({
                   <button
                     type="button"
                     className="ds-mini-btn"
+                    title="New thread in new worktree"
+                    disabled={localConn?.status !== 'ready'}
+                    onClick={() =>
+                      void createThreadInProject(project.id, { createWorktree: true }).catch((err) =>
+                        onToast('error', err instanceof Error ? err.message : 'Worktree thread failed'),
+                      )
+                    }
+                  >
+                    wt
+                  </button>
+                )}
+                {project.kind === 'local' && (
+                  <button
+                    type="button"
+                    className="ds-mini-btn"
                     title="Unregister project"
                     onClick={() => void handleRemoveProject(project.id)}
                   >
@@ -202,7 +217,7 @@ export function DesktopSidebar({
                     <span className={`ds-rt-dot ds-rt-${t.runtime}`} aria-label={t.runtime} />
                     <div className="ds-thread-row-text">
                       <div className="ds-thread-row-title">
-                        {t.pinned ? '★ ' : ''}{t.title}
+                        {t.pinned ? '★ ' : ''}{t.worktreePath ? '[wt] ' : ''}{t.title}
                       </div>
                       {(t.gitBranch || t.model) && (
                         <div className="ds-thread-row-sub">

@@ -1,12 +1,34 @@
+import { LOCAL_CONNECTION_ID } from '../model/normalize';
+import { CheckpointsPanel } from '../repo/CheckpointsPanel';
+import { DiffReviewPanel } from '../repo/DiffReviewPanel';
+import { PrReviewPanel } from '../repo/PrReviewPanel';
+import { WorktreesPanel } from '../repo/WorktreesPanel';
+import type { RightPanelTab } from '../store/desktopState';
 import { useDesktopStore } from '../store/DesktopStoreProvider';
 import { selectActiveThread } from '../store/selectors';
 
-export function ContextPanel() {
+interface Props {
+  onToast: (type: 'info' | 'success' | 'error', text: string) => void;
+}
+
+const LOCAL_TABS: Array<{ id: RightPanelTab; label: string }> = [
+  { id: 'diff', label: 'Diff' },
+  { id: 'worktrees', label: 'WT' },
+  { id: 'checkpoints', label: 'Undo' },
+  { id: 'prs', label: 'PRs' },
+  { id: 'info', label: 'Info' },
+];
+
+export function ContextPanel({ onToast }: Props) {
   const { state, dispatch } = useDesktopStore();
   if (!state.prefs.rightPanelOpen) return null;
 
   const thread = selectActiveThread(state);
   const project = thread ? state.projects[thread.projectId] : undefined;
+  const isLocal = thread?.ref.connectionId === LOCAL_CONNECTION_ID;
+  const cwd = thread?.cwd || project?.path || '';
+  const isWorktree = Boolean(thread?.worktreePath || (project?.path && cwd && cwd !== project.path));
+  const activeTab: RightPanelTab = isLocal ? state.prefs.rightPanelTab : 'info';
 
   return (
     <aside
@@ -15,7 +37,22 @@ export function ContextPanel() {
       aria-label="Context panel"
     >
       <div className="ds-right-head">
-        <span>Context</span>
+        {isLocal ? (
+          <div className="ds-right-tabs">
+            {LOCAL_TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className={`ds-right-tab ${activeTab === t.id ? 'is-active' : ''}`}
+                onClick={() => dispatch({ type: 'ui/prefs', patch: { rightPanelTab: t.id } })}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <span>Context</span>
+        )}
         <button
           type="button"
           className="ds-icon-btn"
@@ -24,13 +61,48 @@ export function ContextPanel() {
           &times;
         </button>
       </div>
+
       <div className="ds-right-body">
-        {thread ? (
+        {!thread && (
+          <p className="ds-muted">Select a local thread to review diffs, manage worktrees, rewind checkpoints, or review PRs.</p>
+        )}
+
+        {thread && isLocal && activeTab === 'diff' && (
+          <DiffReviewPanel
+            threadId={thread.ref.threadId}
+            projectId={thread.projectId}
+            cwd={cwd}
+            isWorktree={isWorktree}
+            onToast={onToast}
+          />
+        )}
+        {thread && isLocal && activeTab === 'worktrees' && (
+          <WorktreesPanel
+            threadId={thread.ref.threadId}
+            projectId={thread.projectId}
+            cwd={cwd}
+            isWorktree={isWorktree}
+            onToast={onToast}
+          />
+        )}
+        {thread && isLocal && activeTab === 'checkpoints' && (
+          <CheckpointsPanel threadId={thread.ref.threadId} onToast={onToast} />
+        )}
+        {thread && isLocal && activeTab === 'prs' && (
+          <PrReviewPanel
+            projectId={thread.projectId}
+            threadId={thread.ref.threadId}
+            onToast={onToast}
+          />
+        )}
+
+        {thread && activeTab === 'info' && (
           <dl className="ds-kv-list">
             <dt>Connection</dt><dd>{thread.ref.connectionId}</dd>
             <dt>Thread ID</dt><dd className="ds-mono">{thread.ref.threadId}</dd>
             <dt>Project</dt><dd>{project?.name ?? '-'}</dd>
-            {project?.path && (<><dt>Path</dt><dd className="ds-mono">{project.path}</dd></>)}
+            {cwd && (<><dt>CWD</dt><dd className="ds-mono">{cwd}</dd></>)}
+            {thread.worktreePath && (<><dt>Worktree</dt><dd className="ds-mono">{thread.worktreePath}</dd></>)}
             {thread.gitBranch && (<><dt>Branch</dt><dd>{thread.gitBranch}</dd></>)}
             {thread.gitCommit && (<><dt>Commit</dt><dd className="ds-mono">{thread.gitCommit}</dd></>)}
             <dt>Runtime</dt><dd>{thread.runtime}</dd>
@@ -40,8 +112,6 @@ export function ContextPanel() {
             {thread.messageCount !== undefined && (<><dt>Messages</dt><dd>{thread.messageCount}</dd></>)}
             {thread.totalTokens !== undefined && (<><dt>Tokens</dt><dd>{thread.totalTokens}</dd></>)}
           </dl>
-        ) : (
-          <p className="ds-muted">Select a thread to view details. Diff, Files, and Terminal panels arrive in Phase 2+.</p>
         )}
 
         {state.hostWarnings.length > 0 && (

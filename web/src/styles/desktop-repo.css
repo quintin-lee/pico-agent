@@ -1,0 +1,490 @@
+.desktop-shell .ds-right-tabs {
+  display: flex;
+  gap: 2px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+
+.desktop-shell .ds-right-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.desktop-shell .ds-right-tab:hover,
+.desktop-shell .ds-right-tab.is-active {
+  background: var(--accent-soft, rgba(79, 70, 229, 0.16));
+  color: var(--text);
+}
+
+.desktop-shell .ds-repo-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.desktop-shell .ds-repo-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.desktop-shell .ds-seg-group {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.desktop-shell .ds-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.desktop-shell .ds-seg-btn.is-active {
+  background: var(--accent-soft, rgba(79, 70, 229, 0.2));
+  color: var(--text);
+  font-weight: 600;
+}
+
+.desktop-shell .ds-repo-meta-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.desktop-shell .ds-repo-section {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--bg);
+}
+
+.desktop-shell .ds-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.desktop-shell .ds-input,
+.desktop-shell .ds-textarea {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.desktop-shell .ds-btn-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.desktop-shell .ds-btn-xs {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+.desktop-shell .ds-check-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.desktop-shell .ds-chip-accent {
+  background: var(--accent-soft, rgba(79, 70, 229, 0.18));
+  color: var(--text);
+}
+
+.desktop-shell .ds-warn-chip {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(234, 179, 8, 0.2);
+  color: #facc15;
+}
+
+.desktop-shell .ds-text-danger {
+  color: #f87171;
+}
+
+.desktop-shell .ds-review-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--accent-soft, rgba(79, 70, 229, 0.16));
+  font-size: 11px;
+}
+
+.desktop-shell .ds-review-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.desktop-shell .ds-diff-file-list,
+.desktop-shell .ds-wt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.desktop-shell .ds-diff-card,
+.desktop-shell .ds-wt-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.desktop-shell .ds-wt-card {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.desktop-shell .ds-wt-card.is-active {
+  border-color: var(--accent, #6366f1);
+}
+
+.desktop-shell .ds-pr-card {
+  text-align: left;
+  cursor: pointer;
+  color: var(--text);
+}
+
+.desktop-shell .ds-pr-card:hover {
+  border-color: var(--accent, #6366f1);
+}
+
+.desktop-shell .ds-wt-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.desktop-shell .ds-wt-name {
+  font-weight: 600;
+  font-size: 12px;
+  word-break: break-word;
+}
+
+.desktop-shell .ds-wt-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.desktop-shell .ds-diff-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.desktop-shell .ds-diff-file-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.desktop-shell .ds-diff-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desktop-shell .ds-diff-card-actions {
+  display: flex;
+  gap: 6px;
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.desktop-shell .ds-diff-stats {
+  display: flex;
+  gap: 4px;
+  font-size: 11px;
+  font-family: monospace;
+}
+
+.desktop-shell .ds-stat-add { color: #4ade80; }
+.desktop-shell .ds-stat-del { color: #f87171; }
+
+.desktop-shell .ds-diff-lines {
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.desktop-shell .ds-dline {
+  display: flex;
+  align-items: flex-start;
+  padding: 0 4px;
+  white-space: pre;
+}
+
+.desktop-shell .ds-dline-add { background: rgba(34, 197, 94, 0.14); }
+.desktop-shell .ds-dline-del { background: rgba(239, 68, 68, 0.14); }
+.desktop-shell .ds-dline-hunk { background: rgba(99, 102, 241, 0.14); color: var(--text-muted); }
+.desktop-shell .ds-dline-meta { color: var(--text-muted); }
+
+.desktop-shell .ds-dline-num {
+  width: 28px;
+  text-align: right;
+  padding-right: 4px;
+  color: var(--text-muted);
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.desktop-shell .ds-dline-add-comment,
+.desktop-shell .ds-dline-add-spacer {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0;
+  line-height: 16px;
+  opacity: 0;
+}
+
+.desktop-shell .ds-dline:hover .ds-dline-add-comment {
+  opacity: 1;
+}
+
+.desktop-shell .ds-dline-code {
+  font-family: inherit;
+  white-space: pre;
+}
+
+.desktop-shell .ds-inline-comment {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 4px 8px;
+  background: rgba(99, 102, 241, 0.12);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  font-family: sans-serif;
+  font-size: 11px;
+}
+
+.desktop-shell .ds-inline-comment-loc {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.desktop-shell .ds-inline-comment-body {
+  flex: 1;
+  white-space: pre-wrap;
+}
+
+.desktop-shell .ds-inline-draft {
+  padding: 6px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.desktop-shell .ds-inline-draft textarea {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  padding: 4px 6px;
+  font-size: 11px;
+}
+
+.desktop-shell .ds-inline-draft-btns {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.desktop-shell .ds-mini-pre {
+  font-size: 11px;
+  white-space: pre-wrap;
+  max-height: 160px;
+  overflow: auto;
+  padding: 6px;
+  border-radius: 5px;
+  background: var(--surface);
+  margin: 0;
+}
+
+.desktop-shell .ds-pr-note {
+  font-size: 11px;
+  padding: 4px 0;
+  border-top: 1px solid var(--border);
+}
+
+.desktop-shell .ds-editor-split {
+  position: relative;
+  display: inline-flex;
+}
+
+.desktop-shell .ds-editor-caret {
+  padding-left: 3px;
+  padding-right: 3px;
+}
+
+.desktop-shell .ds-editor-menu {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  min-width: 180px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  z-index: 40;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.desktop-shell .ds-editor-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  padding: 5px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.desktop-shell .ds-editor-item:hover:not(:disabled) {
+  background: var(--accent-soft, rgba(79, 70, 229, 0.16));
+}
+
+.desktop-shell .ds-editor-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.desktop-shell .ds-terminal-dock {
+  border-top: 1px solid var(--border);
+  background: #0d1117;
+  color: #e6edf3;
+  height: 220px;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+.desktop-shell .ds-term-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  background: #161b22;
+}
+
+.desktop-shell .ds-term-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+}
+
+.desktop-shell .ds-term-tab {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  cursor: pointer;
+  color: #9ca3af;
+}
+
+.desktop-shell .ds-term-tab.is-active {
+  background: rgba(255, 255, 255, 0.1);
+  color: #f3f4f6;
+}
+
+.desktop-shell .ds-term-output {
+  flex: 1;
+  margin: 0;
+  padding: 6px 10px;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.desktop-shell .ds-term-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  background: #161b22;
+}
+
+.desktop-shell .ds-term-prompt {
+  color: #4ade80;
+  font-family: monospace;
+  font-weight: 700;
+}
+
+.desktop-shell .ds-term-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #f3f4f6;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}

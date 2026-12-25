@@ -24,23 +24,37 @@ import {
 } from './desktopReducer';
 
 const PREFS_KEY = 'pico-desktop-ui-prefs-v1';
+const VALID_RIGHT_TABS = new Set(['diff', 'worktrees', 'checkpoints', 'prs', 'info']);
 
 function loadUiPrefs(): DesktopUiPrefs {
   try {
     const raw = window.localStorage.getItem(PREFS_KEY);
     if (!raw) return DEFAULT_UI_PREFS;
     const parsed = JSON.parse(raw) as Partial<DesktopUiPrefs>;
+    const tab = parsed.rightPanelTab && VALID_RIGHT_TABS.has(parsed.rightPanelTab)
+      ? parsed.rightPanelTab
+      : DEFAULT_UI_PREFS.rightPanelTab;
     return {
       sidebarWidth: typeof parsed.sidebarWidth === 'number' ? parsed.sidebarWidth : DEFAULT_UI_PREFS.sidebarWidth,
       sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
       rightPanelOpen: parsed.rightPanelOpen !== undefined ? Boolean(parsed.rightPanelOpen) : true,
       rightPanelWidth: typeof parsed.rightPanelWidth === 'number' ? parsed.rightPanelWidth : DEFAULT_UI_PREFS.rightPanelWidth,
+      rightPanelTab: tab,
+      terminalOpen: Boolean(parsed.terminalOpen),
+      preferredEditor: typeof parsed.preferredEditor === 'string' ? parsed.preferredEditor : undefined,
       lastProjectId: typeof parsed.lastProjectId === 'string' ? parsed.lastProjectId : undefined,
       lastThreadKey: typeof parsed.lastThreadKey === 'string' ? parsed.lastThreadKey : undefined,
     };
   } catch {
     return DEFAULT_UI_PREFS;
   }
+}
+
+export interface CreateThreadOpts {
+  createWorktree?: boolean;
+  worktreeName?: string;
+  baseRef?: string;
+  cwd?: string;
 }
 
 export interface DesktopContextValue {
@@ -52,9 +66,11 @@ export interface DesktopContextValue {
   refreshLocal: () => Promise<void>;
   refreshRemote: () => void;
   selectThread: (thread: Thread | null) => Promise<void>;
-  createThreadInProject: (projectId: string) => Promise<void>;
+  createThreadInProject: (projectId: string, opts?: CreateThreadOpts) => Promise<void>;
   sendTurnToActive: (input: TurnInputPart[]) => Promise<void>;
   cancelActiveTurn: () => Promise<void>;
+  bumpRepoRefresh: () => void;
+  insertIntoComposer: (text: string) => void;
 }
 
 const DesktopContext = createContext<DesktopContextValue | null>(null);
@@ -297,11 +313,25 @@ export function DesktopStoreProvider({ children }: { children: ReactNode }) {
     }
   }, [localSource, remoteSource]);
 
-  const createThreadInProject = useCallback(async (projectId: string) => {
+  const insertSeqRef = useRef(1);
+  const bumpRepoRefresh = useCallback(() => dispatch({ type: 'repo/bumpRefresh' }), []);
+  const insertIntoComposer = useCallback((text: string) => {
+    const key = stateRef.current.selectedThreadKey;
+    if (!key || !text.trim()) return;
+    dispatch({ type: 'composer/insert', req: { threadKey: key, seq: insertSeqRef.current++, text } });
+  }, []);
+
+  const createThreadInProject = useCallback(async (projectId: string, opts?: CreateThreadOpts) => {
     const proj = stateRef.current.projects[projectId];
     if (!proj) return;
     if (proj.kind === 'local') {
-      const t = await localSource.startThread({ projectId });
+      const t = await localSource.startThread({
+        projectId,
+        cwd: opts?.cwd,
+        createWorktree: opts?.createWorktree,
+        worktreeName: opts?.worktreeName,
+        baseRef: opts?.baseRef,
+      });
       dispatch({ type: 'threads/upsert', thread: t });
       await selectThread(t);
     } else {
@@ -347,8 +377,10 @@ export function DesktopStoreProvider({ children }: { children: ReactNode }) {
   const value = useMemo<DesktopContextValue>(() => ({
     state, dispatch, localSource, remoteSource, startHost, refreshLocal, refreshRemote,
     selectThread, createThreadInProject, sendTurnToActive, cancelActiveTurn,
+    bumpRepoRefresh, insertIntoComposer,
   }), [state, localSource, remoteSource, startHost, refreshLocal, refreshRemote,
-    selectThread, createThreadInProject, sendTurnToActive, cancelActiveTurn]);
+    selectThread, createThreadInProject, sendTurnToActive, cancelActiveTurn,
+    bumpRepoRefresh, insertIntoComposer]);
 
   return <DesktopContext.Provider value={value}>{children}</DesktopContext.Provider>;
 }

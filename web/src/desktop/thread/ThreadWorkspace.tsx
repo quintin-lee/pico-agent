@@ -1,4 +1,6 @@
 import { LOCAL_CONNECTION_ID, REMOTE_CONNECTION_ID, threadKey } from '../model/normalize';
+import { repoSource } from '../repo/repoSource';
+import { TerminalDock } from '../repo/TerminalDock';
 import { useDesktopStore } from '../store/DesktopStoreProvider';
 import { selectActiveThread } from '../store/selectors';
 import { ThreadComposer } from './ThreadComposer';
@@ -21,6 +23,7 @@ export function ThreadWorkspace({ onOpenLogin, onToast }: Props) {
     sendTurnToActive,
     cancelActiveTurn,
     refreshLocal,
+    bumpRepoRefresh,
   } = useDesktopStore();
 
   const thread = selectActiveThread(state);
@@ -116,13 +119,30 @@ export function ThreadWorkspace({ onOpenLogin, onToast }: Props) {
     }
   };
 
+  const handleUndo = async () => {
+    if (!isLocal) return;
+    try {
+      const res = await repoSource.undoThread(thread.ref.threadId);
+      onToast('success', res.summary || `Restored ${res.restored} file(s)`);
+      await selectThread(thread);
+      bumpRepoRefresh();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Undo failed');
+    }
+  };
+
+  const activeCwd = thread.cwd || proj?.path || '';
+
   return (
     <main className="ds-main">
       <ThreadHeader
         thread={thread}
         project={proj}
         connection={conn}
+        isLocal={isLocal}
+        cwd={activeCwd}
         rightPanelOpen={state.prefs.rightPanelOpen}
+        terminalOpen={state.prefs.terminalOpen}
         onRename={(name) => void handleRename(name)}
         onTogglePin={() => void handleTogglePin()}
         onFork={() => void handleFork()}
@@ -130,6 +150,14 @@ export function ThreadWorkspace({ onOpenLogin, onToast }: Props) {
         onToggleRightPanel={() =>
           dispatch({ type: 'ui/prefs', patch: { rightPanelOpen: !state.prefs.rightPanelOpen } })
         }
+        onOpenDiff={() =>
+          dispatch({ type: 'ui/prefs', patch: { rightPanelOpen: true, rightPanelTab: 'diff' } })
+        }
+        onToggleTerminal={() =>
+          dispatch({ type: 'ui/prefs', patch: { terminalOpen: !state.prefs.terminalOpen } })
+        }
+        onUndo={() => void handleUndo()}
+        onToast={onToast}
       />
       <ThreadTimeline
         messages={messages}
@@ -160,13 +188,25 @@ export function ThreadWorkspace({ onOpenLogin, onToast }: Props) {
         }}
       />
       <ThreadComposer
+        threadKey={key}
         runtime={thread.runtime}
         capabilities={conn?.capabilities ?? localSource.capabilities}
         disabled={isLocal && localConn?.status !== 'ready'}
+        insertReq={state.composerInsert}
+        onInsertConsumed={() => dispatch({ type: 'composer/insert', req: null })}
         onSend={(inp) => void sendTurnToActive(inp)}
         onSteer={(msg) => void localSource.steerTurn(thread.ref.threadId, msg)}
         onCancel={() => void cancelActiveTurn()}
       />
+      {isLocal && state.prefs.terminalOpen && activeCwd && (
+        <TerminalDock
+          projectId={thread.projectId}
+          threadId={thread.ref.threadId}
+          cwd={activeCwd}
+          onClose={() => dispatch({ type: 'ui/prefs', patch: { terminalOpen: false } })}
+          onToast={onToast}
+        />
+      )}
     </main>
   );
 }

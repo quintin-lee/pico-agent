@@ -49,6 +49,8 @@ export interface ThreadRef {
 export interface Thread {
   ref: ThreadRef;
   projectId: string;
+  cwd?: string;
+  worktreePath?: string;
   title: string;
   preview?: string;
   createdAt: number;
