@@ -59,7 +59,7 @@ init_builtin_defs(coding_subagent_def_t* builtins, size_t* out_count)
              "read_file,list_dir,find_files,search_files,file_outline,lsp_query,view_image,list_mcp_resources,list_mcp_resource_templates,read_mcp_resource");
     snprintf(builtins[n].system_prompt,
              sizeof(builtins[n].system_prompt),
-             "Explorer subagent (read-only): map files, symbols, call paths, and line numbers. Do not edit.");
+             "Explorer subagent (read-only): map files, symbols, call paths, and line numbers; proactively use `lsp_query` for symbols/definition/references/call_hierarchy before grep. Do not edit.");
     snprintf(builtins[n].source, sizeof(builtins[n].source), "builtin");
     n++;
 
@@ -83,7 +83,7 @@ init_builtin_defs(coding_subagent_def_t* builtins, size_t* out_count)
              "read_file,list_dir,find_files,search_files,file_outline,lsp_query,shell_exec,shell_command,exec_command,write_stdin,run_checks,list_mcp_resources,list_mcp_resource_templates,read_mcp_resource");
     snprintf(builtins[n].system_prompt,
              sizeof(builtins[n].system_prompt),
-             "Reviewer (read-only): find bugs, security risks, edge cases, regressions; order by severity with file:line.");
+             "Reviewer (read-only): find bugs, security risks, edge cases, regressions; use `lsp_query` (references/call_hierarchy/diagnostics) before grep; order by severity with file:line.");
     snprintf(builtins[n].source, sizeof(builtins[n].source), "builtin");
     n++;
 

@@ -185,6 +185,7 @@ static const char* k_coding_instructions =
     "You are a local software engineering agent in the user's workspace.\n"
     "- Check `<environment_context>` before calling `list_dir` or `git status`.\n"
     "- Explore with parallel read-only tools, never shell: use `search_files` (with `paths` for multiple targets, `output_mode` to narrow, `context_lines`), `file_outline`, `lsp_query`, `read_file` (`ranges`), `find_files`. No `grep`/`rg`/`sed`/`cat`/`awk` via `shell_exec`.\n"
+    "- Proactively use `lsp_query` for code analysis/navigation (C/C++, JS/TS, Go, Rust, Python): `symbols`, `definition`/`declaration`/`implementation`, `references`, `hover`, `call_hierarchy`, `diagnostics`. Prefer LSP over grep for symbol resolution/call chains; pass `path` + 1-based `line` (optional `symbol`) or `language`+`query` for workspace symbols. On `available:false`, fall back to `file_outline`/`search_files`.\n"
     "- Inspect before editing: use `file_outline` and `search_files` (`output_mode: \"files_with_matches\"` or `\"count\"`) before content, then batch parallel read-only calls (`read_file` with `ranges` for multiple slices).\n"
     "- On truncated output with `log_path` or `spill_path`, read/search that file instead of re-running commands.\n"
     "- Track multi-step work with `update_plan`, but never spend a turn calling `update_plan` alone — pair it with real tool calls.\n"

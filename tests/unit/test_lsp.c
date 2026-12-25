@@ -90,6 +90,9 @@ test_policy_and_security(const char* ws)
     assert(ai_risk_assess("lsp_query", NULL) == AI_RISK_READ_ONLY);
     const ai_tool_t* t = ai_tool_find("lsp_query");
     assert(t != NULL && t->is_coding_tool && !t->is_mutation && t->parallel_safe);
+    assert(t->description != NULL && strstr(t->description, "Proactive semantic code intelligence") != NULL);
+    assert(strstr(t->description, "call_hierarchy") != NULL);
+    assert(strstr(t->description, "available:false") != NULL);
 
     coding_exec_policy_eval_t ev;
     coding_exec_policy_evaluate(
@@ -334,12 +337,17 @@ test_phase2_patch_diags_subagent_prompt(const char* ws)
     coding_subagent_def_t def;
     assert(coding_subagent_find_def(ws, "explorer", &def));
     assert(strstr(def.tools, "lsp_query") != NULL);
+    assert(strstr(def.system_prompt, "proactively use `lsp_query`") != NULL);
     assert(coding_subagent_find_def(ws, "reviewer", &def));
     assert(strstr(def.tools, "lsp_query") != NULL);
+    assert(strstr(def.system_prompt, "`lsp_query`") != NULL);
 
-    /* Workspace prompt mentions lsp_query */
+    /* Workspace prompt actively directs semantic LSP use before text search */
     char* prompt = coding_build_workspace_prompt(ws, AI_SANDBOX_READ_ONLY, AI_APPROVAL_NEVER);
-    assert(prompt && strstr(prompt, "lsp_query") != NULL);
+    assert(prompt && strstr(prompt, "Proactively use `lsp_query`") != NULL);
+    assert(strstr(prompt, "Prefer LSP over grep") != NULL);
+    assert(strstr(prompt, "call_hierarchy") != NULL && strstr(prompt, "diagnostics") != NULL);
+    assert(strstr(prompt, "available:false") != NULL);
     free(prompt);
 
     /* Closed-loop apply_patch post-edit diagnostics */

@@ -230,7 +230,7 @@ ai_tool_coding_register_all(void)
         ai_schema_add_prop(s, "language", "string", "Lang id");
         ai_schema_add_prop(s, "line", "integer", "1-based line");
         ai_schema_add_prop(s, "column", "integer", "1-based col");
-        ai_schema_add_prop(s, "symbol", "string", "Symbol on line");
+        ai_schema_add_prop(s, "symbol", "string", "Symbol on line (preferred)");
         ai_schema_add_prop(s, "query", "string", "WS query");
         static const char* const k_lsp_dirs[] = {"incoming", "outgoing"};
         ai_schema_add_prop_enum(s, "direction", "Call dir", k_lsp_dirs, 2);
@@ -239,7 +239,7 @@ ai_tool_coding_register_all(void)
         ai_schema_add_required(s, "action");
         ai_tool_t t = {
             .name = "lsp_query",
-            .description = "Semantic LSP query (1-based line; prefer `symbol` over `column`).",
+            .description = "Proactive semantic code intelligence via LSP; prefer over grep for symbols/call chains. Actions: definition, declaration, implementation, references, hover, symbols, diagnostics, call_hierarchy. Position actions need path + 1-based line (optional symbol); symbols/diagnostics need path or language. Fall back on available:false.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
