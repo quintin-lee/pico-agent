@@ -170,6 +170,18 @@ fn resolve_pico_agent_binary() -> Result<PathBuf, String> {
     Err("pico-agent executable not found; please build build/pico-agent or set PICO_AGENT_BIN".to_string())
 }
 
+fn json_rpc_id_as_u64(val: &serde_json::Value) -> Option<u64> {
+    if let Some(u) = val.as_u64() {
+        return Some(u);
+    }
+    if let Some(f) = val.as_f64() {
+        if f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f <= (1u64 << 53) as f64 {
+            return Some(f as u64);
+        }
+    }
+    None
+}
+
 fn handle_app_server_line(
     app: &tauri::AppHandle,
     pending: &Arc<Mutex<HashMap<u64, RpcWaiter>>>,
@@ -182,7 +194,7 @@ fn handle_app_server_line(
     let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
         return;
     };
-    if let Some(id_num) = val.get("id").and_then(|v| v.as_u64()) {
+    if let Some(id_num) = val.get("id").and_then(json_rpc_id_as_u64) {
         if val.get("result").is_some() || val.get("error").is_some() {
             let waiter = pending.lock().ok().and_then(|mut map| map.remove(&id_num));
             if let Some(w) = waiter {
@@ -322,7 +334,7 @@ fn local_agent_start_sync(
         .unwrap_or_else(|| "on-request".to_string());
     validate_approval_policy(&approval_policy)?;
 
-    {
+    let spawned_pid = {
         let mut inner = state_arc.lock().map_err(|_| "state lock poisoned".to_string())?;
         if inner.child.is_some() {
             let needs_restart = inner.cwd != valid_cwd
@@ -443,14 +455,25 @@ fn local_agent_start_sync(
         inner.approval_policy = approval_policy;
         inner.stdin = Some(stdin);
         inner.child = Some(child);
-    }
+        child_pid
+    };
 
-    let init_res = send_rpc_inner(
+    let init_res = match send_rpc_inner(
         &state_arc,
         "initialize",
         serde_json::json!({}),
         Duration::from_secs(10),
-    )?;
+    ) {
+        Ok(res) => res,
+        Err(err) => {
+            if let Ok(mut inner) = state_arc.lock() {
+                if inner.child.as_ref().map(|c| c.id()) == Some(spawned_pid) {
+                    LocalAgentState::stop_locked(&mut inner);
+                }
+            }
+            return Err(err);
+        }
+    };
     if let Ok(mut inner) = state_arc.lock() {
         if let Some(sb) = init_res.get("sandbox_mode").and_then(|v| v.as_str()) {
             inner.sandbox_mode = sb.to_string();
@@ -550,7 +573,9 @@ pub(crate) fn local_agent_respond(
 
 #[cfg(test)]
 mod tests {
-    use super::{find_backend_next_to, validate_approval_policy, validate_sandbox_mode};
+    use super::{
+        find_backend_next_to, json_rpc_id_as_u64, validate_approval_policy, validate_sandbox_mode,
+    };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -623,5 +648,17 @@ mod tests {
         assert!(validate_approval_policy("").is_err());
         assert!(validate_approval_policy("auto").is_err());
         assert!(validate_approval_policy("never;rm -rf /").is_err());
+    }
+
+    #[test]
+    fn parses_json_rpc_numeric_ids() {
+        assert_eq!(json_rpc_id_as_u64(&serde_json::json!(1)), Some(1));
+        assert_eq!(json_rpc_id_as_u64(&serde_json::json!(1.0)), Some(1));
+        assert_eq!(json_rpc_id_as_u64(&serde_json::json!(0.0)), Some(0));
+        assert_eq!(json_rpc_id_as_u64(&serde_json::json!(1.5)), None);
+        assert_eq!(json_rpc_id_as_u64(&serde_json::json!(-1)), None);
+        assert_eq!(json_rpc_id_as_u64(&serde_json::json!(-1.0)), None);
+        assert_eq!(json_rpc_id_as_u64(&serde_json::json!("1")), None);
+        assert_eq!(json_rpc_id_as_u64(&serde_json::Value::Null), None);
     }
 }
