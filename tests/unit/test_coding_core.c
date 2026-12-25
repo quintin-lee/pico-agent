@@ -2048,7 +2048,7 @@ main(void)
             lp, true, "/bin/sh", "-c", "echo hi", bargv, CODING_SANDBOX_BWRAP_ARGV_CAP);
         size_t      argc_bg = coding_sandbox_build_bwrap_argv(
             lp, false, "/bin/sh", "-c", "echo hi", bargv, CODING_SANDBOX_BWRAP_ARGV_CAP);
-        assert(argc_d == argc_bg + 1);
+        assert(argc_d == argc_bg + (lp->use_unshare_pid ? 1 : 2));
         /* Rebuild with die_with_parent=true to inspect flags */
         argc_d = coding_sandbox_build_bwrap_argv(
             lp, true, "/bin/sh", "-c", "echo hi", bargv, CODING_SANDBOX_BWRAP_ARGV_CAP);

@@ -17,6 +17,7 @@
 typedef struct {
     bool    used;
     bool    running;
+    bool    stopping;
     bool    is_pty;
     char    proc_id[32];
     int     session_id;

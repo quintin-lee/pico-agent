@@ -382,7 +382,9 @@ append_bwrap_common_prefix(const coding_sandbox_launch_plan_t* plan,
     size_t idx = 0;
     (void)argv_push(argv, argv_cap, &idx, "bwrap");
     if (die_with_parent) (void)argv_push(argv, argv_cap, &idx, "--die-with-parent");
-    (void)argv_push(argv, argv_cap, &idx, "--new-session");
+    if (plan->use_unshare_pid || die_with_parent) {
+        (void)argv_push(argv, argv_cap, &idx, "--new-session");
+    }
     (void)argv_push3(argv, argv_cap, &idx, "--ro-bind", "/", "/");
     (void)argv_push2(argv, argv_cap, &idx, "--dev", "/dev");
     (void)argv_push2(argv, argv_cap, &idx, "--proc", "/proc");

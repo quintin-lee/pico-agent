@@ -115,7 +115,7 @@ coding_bg_proc_priv_slot_drain_locked(coding_bg_slot_t* s)
 void
 coding_bg_proc_priv_slot_reap_locked(coding_bg_slot_t* s)
 {
-    if (!s || !s->running || s->pid <= 0) {
+    if (!s || !s->running || s->stopping || s->pid <= 0) {
         return;
     }
     int   st = 0;

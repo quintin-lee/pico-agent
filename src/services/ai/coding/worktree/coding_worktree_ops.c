@@ -317,6 +317,11 @@ coding_worktree_create(const char*             base_repo,
         return -1;
     }
 
+    if (!base_ref || !base_ref[0] || base_ref[0] == '-' ||
+        strpbrk(base_ref, " \t\r\n") != NULL) {
+        wt_set_err(err_buf, err_cap, "invalid base_ref");
+        return -1;
+    }
     char* add_argv[] = {(char*)"git",
                         (char*)"worktree",
                         (char*)"add",

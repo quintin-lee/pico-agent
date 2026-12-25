@@ -246,6 +246,7 @@ coding_bg_proc_stop_signal(const char* proc_id,
     }
     pid_t pid = s->pid;
     bool  was_running = s->running;
+    s->stopping = true;
     if (s->in_fd >= 0) {
         if (s->in_fd != s->out_fd) {
             close(s->in_fd);
@@ -253,13 +254,16 @@ coding_bg_proc_stop_signal(const char* proc_id,
         s->in_fd = -1;
     }
     if (was_running && pid > 0) {
-        (void)kill(-pid, sig);
+        if (kill(-pid, sig) < 0 && errno == ESRCH) {
+            (void)kill(pid, sig);
+        }
     }
     coding_bg_proc_priv_unlock();
 
     int exit_code = -1;
     if (was_running && pid > 0) {
         bool reaped = false;
+        bool gone = false;
         int  st = 0;
         for (int i = 0; i < 12; i++) {
             pid_t w = waitpid(pid, &st, WNOHANG);
@@ -267,11 +271,17 @@ coding_bg_proc_stop_signal(const char* proc_id,
                 reaped = true;
                 break;
             }
+            if (w < 0 && errno == ECHILD) {
+                gone = true;
+                break;
+            }
             struct timespec ts = {.tv_sec = 0, .tv_nsec = 25000000L};
             nanosleep(&ts, NULL);
         }
-        if (!reaped) {
-            (void)kill(-pid, SIGKILL);
+        if (!reaped && !gone) {
+            if (kill(-pid, SIGKILL) < 0 && errno == ESRCH) {
+                (void)kill(pid, SIGKILL);
+            }
             for (int i = 0; i < 20; i++) {
                 pid_t w = waitpid(pid, &st, WNOHANG);
                 if (w == pid || w < 0) {
@@ -294,6 +304,7 @@ coding_bg_proc_stop_signal(const char* proc_id,
     coding_bg_proc_priv_lock();
     s = coding_bg_proc_priv_find_slot_locked(proc_id);
     if (s) {
+        s->stopping = false;
         if (was_running) {
             s->running = false;
             s->exit_code = exit_code;
