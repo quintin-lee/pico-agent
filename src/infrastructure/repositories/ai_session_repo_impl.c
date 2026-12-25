@@ -57,18 +57,22 @@ mf_ai_session_list(
 csilk_json_t*
 mf_ai_session_list_since(csilk_db_pool_t* pool, int64_t user_id, int64_t since_ts, int limit)
 {
-    char uid[32];
-    uid_str(user_id, uid);
     if (limit < 1 || limit > 500) {
         limit = 100;
     }
+    const char* sql = db_is_postgres()
+        ? "SELECT id, user_id, title, model, provider, created_at, updated_at "
+          "FROM ai_sessions "
+          "WHERE user_id=? AND updated_at >= to_timestamp(?) "
+          "ORDER BY updated_at ASC, id ASC LIMIT ?"
+        : "SELECT id, user_id, title, model, provider, created_at, updated_at "
+          "FROM ai_sessions "
+          "WHERE user_id=? AND updated_at >= datetime(?, 'unixepoch') "
+          "ORDER BY updated_at ASC, id ASC LIMIT ?";
     return csilk_db_query_param_json_typed(
         pool,
-        "SELECT id, user_id, title, model, provider, created_at, updated_at "
-        "FROM ai_sessions "
-        "WHERE user_id=? AND updated_at >= datetime(?, 'unixepoch') "
-        "ORDER BY updated_at ASC, id ASC LIMIT ?",
-        (const csilk_db_param_t[]){db_param_text(uid),
+        sql,
+        (const csilk_db_param_t[]){db_param_i64(user_id),
                                    db_param_i64(since_ts),
                                    db_param_i64(limit),
                                    csilk_db_params_end()});

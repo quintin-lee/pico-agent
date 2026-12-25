@@ -285,12 +285,11 @@ mf_auth_repo_set_disabled(csilk_db_pool_t* pool, int64_t user_id, bool disabled)
     if (!pool || user_id <= 0) {
         return -1;
     }
-    const char*   val = disabled ? "1" : "0";
     csilk_json_t* res = csilk_db_query_param_json_typed(
         pool,
         "UPDATE users SET disabled = ? WHERE id = ? RETURNING id",
         (const csilk_db_param_t[]){
-            db_param_text(val), db_param_i64(user_id), csilk_db_params_end()});
+            db_param_i64(disabled ? 1 : 0), db_param_i64(user_id), csilk_db_params_end()});
     int ok = (res && csilk_json_array_size(res) > 0);
     if (res) {
         csilk_json_free(res);
