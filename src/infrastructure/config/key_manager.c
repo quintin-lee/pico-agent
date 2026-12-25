@@ -296,6 +296,25 @@ auth_key_get_private_pem(void)
     return g_active_slot.priv_pem;
 }
 
+int
+auth_key_copy_private_pem(char* out_buf, size_t out_cap)
+{
+    if (!out_buf || out_cap == 0) {
+        return -1;
+    }
+    int rc = -1;
+    pthread_rwlock_rdlock(&g_key_rwlock);
+    if (g_active_slot.valid) {
+        size_t len = strlen(g_active_slot.priv_pem);
+        if (len + 1 <= out_cap) {
+            memcpy(out_buf, g_active_slot.priv_pem, len + 1);
+            rc = 0;
+        }
+    }
+    pthread_rwlock_unlock(&g_key_rwlock);
+    return rc;
+}
+
 bool
 key_manager_priv_copy_active_pub(char out_pub[KEY_MANAGER_PRIV_PEM_BUF_CAP],
                                  char out_kid[AUTH_KEY_KID_HEX_LEN + 1])

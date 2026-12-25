@@ -159,7 +159,7 @@ mf_ai_memory_repo_upsert_ex(csilk_db_pool_t* pool,
         "ON CONFLICT(user_id, memory_key) DO UPDATE SET "
         "kind = EXCLUDED.kind, title = EXCLUDED.title, content = EXCLUDED.content, "
         "source = EXCLUDED.source, "
-        "pinned = CASE WHEN ? = '1' THEN EXCLUDED.pinned ELSE ai_user_memories.pinned END, "
+        "pinned = CASE WHEN ? = 1 THEN EXCLUDED.pinned ELSE ai_user_memories.pinned END, "
         "enabled = EXCLUDED.enabled, "
         "status = EXCLUDED.status, "
         "locked = CASE WHEN EXCLUDED.locked = 1 THEN 1 ELSE ai_user_memories.locked END, "

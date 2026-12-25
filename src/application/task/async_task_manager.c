@@ -106,9 +106,10 @@ mf_async_task_manager_init(csilk_db_pool_t* pool, int num_threads)
         int threads = num_threads > 0 ? num_threads : 4;
         s_async_pool = scheduler_worker_pool_create(threads);
     }
+    bool pool_ok = (s_async_pool != NULL);
     pthread_mutex_unlock(&s_mgr_mutex);
 
-    if (!s_async_pool) {
+    if (!pool_ok) {
         return -1;
     }
     if (pool) {
@@ -174,12 +175,12 @@ mf_async_task_submit(csilk_db_pool_t*                      pool,
         }
         return -1;
     }
+    pthread_mutex_unlock(&s_mgr_mutex);
 
     if (dedupe_key && dedupe_key[0]) {
         int64_t existing_id = 0;
         if (mf_async_task_repo_find_active_dedupe(db_pool, user_id, dedupe_key, &existing_id) > 0 &&
             existing_id > 0) {
-            pthread_mutex_unlock(&s_mgr_mutex);
             if (cleanup) {
                 cleanup(arg);
             }
@@ -193,7 +194,6 @@ mf_async_task_submit(csilk_db_pool_t*                      pool,
     int64_t task_id = mf_async_task_repo_insert(
         db_pool, user_id, task_type, dedupe_key, initial_message);
     if (task_id <= 0) {
-        pthread_mutex_unlock(&s_mgr_mutex);
         if (cleanup) {
             cleanup(arg);
         }
@@ -202,7 +202,6 @@ mf_async_task_submit(csilk_db_pool_t*                      pool,
 
     async_task_work_item_t* item = calloc(1, sizeof(*item));
     if (!item) {
-        pthread_mutex_unlock(&s_mgr_mutex);
         mf_async_task_repo_mark_failed(db_pool, task_id, "Out of memory");
         if (cleanup) {
             cleanup(arg);
@@ -217,9 +216,19 @@ mf_async_task_submit(csilk_db_pool_t*                      pool,
     item->arg = arg;
     item->cleanup = cleanup;
 
-    int sub_rc = scheduler_worker_pool_submit(worker_pool, execute_task_worker, item);
-    if (sub_rc != 0) {
+    pthread_mutex_lock(&s_mgr_mutex);
+    if (s_mgr_shutdown || s_async_pool != worker_pool) {
         pthread_mutex_unlock(&s_mgr_mutex);
+        free(item);
+        mf_async_task_repo_mark_failed(db_pool, task_id, "Background task queue is shut down");
+        if (cleanup) {
+            cleanup(arg);
+        }
+        return -1;
+    }
+    int sub_rc = scheduler_worker_pool_submit(worker_pool, execute_task_worker, item);
+    pthread_mutex_unlock(&s_mgr_mutex);
+    if (sub_rc != 0) {
         CSILK_LOG_W("async_task_submit failed to enqueue task_id=%lld type=%s rc=%d",
                     (long long)task_id,
                     task_type,
@@ -235,7 +244,6 @@ mf_async_task_submit(csilk_db_pool_t*                      pool,
         }
         return -1;
     }
-    pthread_mutex_unlock(&s_mgr_mutex);
 
     return task_id;
 }

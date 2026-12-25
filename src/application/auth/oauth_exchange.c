@@ -11,7 +11,7 @@ oauth_curl_write_cb(void* ptr, size_t size, size_t nmemb, void* userdata)
 {
     static const size_t MAX_OAUTH_RESP = 1024U * 1024U;
     oauth_curl_buf_t*   b = (oauth_curl_buf_t*)userdata;
-    if (!b || !ptr) {
+    if (!b || !ptr || !b->data) {
         return 0;
     }
     if (size != 0 && nmemb > SIZE_MAX / size) {
@@ -101,9 +101,12 @@ mf_auth_oauth_exchange_github(const char* code,
     headers = curl_slist_append(headers, "User-Agent: pico-agent");
 
     oauth_curl_buf_t buf = {.data = malloc(4096), .size = 0, .cap = 4096};
-    if (buf.data) {
-        buf.data[0] = '\0';
+    if (!buf.data) {
+        curl_slist_free_all(headers);
+        curl_easy_cleanup(curl);
+        return -1;
     }
+    buf.data[0] = '\0';
 
     curl_easy_setopt(curl, CURLOPT_URL, "https://github.com/login/oauth/access_token");
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
@@ -158,9 +161,12 @@ mf_auth_oauth_exchange_github(const char* code,
     csilk_json_free(tok_resp);
 
     oauth_curl_buf_t user_buf = {.data = malloc(8192), .size = 0, .cap = 8192};
-    if (user_buf.data) {
-        user_buf.data[0] = '\0';
+    if (!user_buf.data) {
+        curl_slist_free_all(headers);
+        curl_easy_cleanup(curl);
+        return -1;
     }
+    user_buf.data[0] = '\0';
 
     curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
     curl_easy_setopt(curl, CURLOPT_URL, "https://api.github.com/user");

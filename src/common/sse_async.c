@@ -302,6 +302,7 @@ mf_sse_async_submit(csilk_ctx_t*              c,
     int sub_rc = scheduler_worker_pool_submit(pool, sse_async_worker_entry, job);
     if (sub_rc != 0) {
         csilk_async_token_t tok = ch->token;
+        csilk_ctx_set_async(c, 0);
         pthread_mutex_unlock(&s_dispatch_lock);
         CSILK_LOG_W("mf_sse_async_submit: worker pool submit failed rc=%d", sub_rc);
         csilk_ctx_release_async(&tok);

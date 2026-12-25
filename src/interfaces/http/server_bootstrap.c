@@ -102,8 +102,10 @@ pico_server_create(const pico_server_options_t* opts,
 
     bool             curl_ready = false;
     bool             ai_ready = false;
+    bool             otel_ready = false;
     bool             sse_ready = false;
     bool             task_ready = false;
+    bool             runner_ready = false;
     csilk_db_pool_t* pool = NULL;
     csilk_app_t*     app = NULL;
     pico_server_t*   srv = NULL;
@@ -153,6 +155,7 @@ pico_server_create(const pico_server_options_t* opts,
     }
     ai_init(pool);
     ai_otel_init_from_env();
+    otel_ready = true;
     ai_ready = true;
     if (mf_sse_async_pool_init(0) != 0) {
         set_err(err_buf, err_cap, "Failed to initialize AI SSE worker pool");
@@ -166,6 +169,7 @@ pico_server_create(const pico_server_options_t* opts,
     task_ready = true;
     runner_broker_init();
     runner_broker_set_max_concurrent_polls(workers >= 2 ? workers / 2 : 1);
+    runner_ready = true;
     printf("pico-agent: RSA-2048 key pair initialized.\n");
 
     app = csilk_app_new(NULL);
@@ -232,6 +236,9 @@ pico_server_create(const pico_server_options_t* opts,
     return 0;
 
 fail:
+    if (runner_ready) {
+        runner_broker_shutdown();
+    }
     if (task_ready) {
         task_controller_shutdown();
     }
@@ -243,6 +250,9 @@ fail:
     }
     if (ai_ready) {
         ai_shutdown();
+    }
+    if (otel_ready) {
+        ai_otel_flush_and_shutdown(2000);
     }
     if (pool) {
         csilk_db_pool_free(pool);

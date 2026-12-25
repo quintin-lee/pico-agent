@@ -129,6 +129,12 @@ mf_mcp_server_repo_list_paged(csilk_db_pool_t*  db_pool,
 
     size_t           n = csilk_json_array_size(rows);
     mf_mcp_server_t* list = n > 0 ? (mf_mcp_server_t*)calloc(n, sizeof(mf_mcp_server_t)) : NULL;
+    if (n > 0 && !list) {
+        csilk_json_free(rows);
+        *out_list = NULL;
+        *out_count = 0;
+        return -1;
+    }
     for (size_t i = 0; i < n; i++) {
         csilk_json_t* r = csilk_json_array_get(rows, i);
         fill_server_from_row(r, &list[i]);

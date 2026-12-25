@@ -73,6 +73,12 @@ const char* auth_key_get_public_pem(void);
 const char* auth_key_get_private_pem(void);
 
 /**
+ * @brief Thread-safe copy of the active RSA private key PEM into caller buffer.
+ * @return 0 on success, -1 if uninitialized or buffer too small
+ */
+int auth_key_copy_private_pem(char* out_buf, size_t out_cap);
+
+/**
  * @brief Decrypt RSA-OAEP-SHA256 Base64URL ciphertext with the private key for a given kid into raw bytes (no NUL appended)
  *
  * @param[in]  kid               public key fingerprint

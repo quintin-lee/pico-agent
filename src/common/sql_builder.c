@@ -225,8 +225,11 @@ mf_sql_params(mf_sql_builder_t* b)
 const csilk_db_param_t*
 mf_sql_typed_params(mf_sql_builder_t* b)
 {
-    static csilk_db_param_t empty[1];
-    empty[0] = csilk_db_params_end();
+    static const csilk_db_param_t empty[1] = {
+        {.kind = (csilk_db_param_kind_t)(CSILK_DB_PARAM_NULL + 1),
+         .int64_val = 0,
+         .double_val = 0.0,
+         .text_val = NULL}};
     if (!b || b->overflow) {
         return empty;
     }

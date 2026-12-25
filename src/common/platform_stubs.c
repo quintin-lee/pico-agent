@@ -7,6 +7,7 @@
  */
 
 #include "common/db.h"
+#include "csilk/drivers/ai/skill.h"
 #include "domain/notification/repository.h"
 #include "domain/notification/entity.h"
 #include <stdbool.h>
@@ -104,53 +105,47 @@ mf_notification_repo_purge_expired(csilk_db_pool_t* /*pool*/,
     return 0;
 }
 
-/* ── authentication repository stubs ── */
-int
-mf_auth_repo_delete_user_cascade_ex(csilk_db_pool_t* /*pool*/,
-                                    int64_t /*user_id*/,
-                                    char* /*err_buf*/,
-                                    size_t /*err_buf_size*/)
+/* ── csilk-ai skill weak stubs (only used if library omits them) ── */
+__attribute__((weak)) csilk_ai_skill_t*
+csilk_ai_skill_new(const csilk_skill_meta_t* meta,
+                   csilk_skill_backend_t     backend,
+                   csilk_skill_load_fn       load,
+                   void*                     user_data)
 {
-    return 0;
-}
-
-/* ── csilk-ai skill stubs (if not provided by the library) ── */
-void*
-csilk_ai_skill_new(const char* name,
-                   const char* script,
-                   const char* exec_cfg_json)
-{
-    (void)name;
-    (void)script;
-    (void)exec_cfg_json;
+    (void)meta;
+    (void)backend;
+    (void)load;
+    (void)user_data;
     return NULL;
 }
 
-void
-csilk_ai_skill_set_exec_cfg(void* sk,
-                            const char* cfg_json)
+__attribute__((weak)) int
+csilk_ai_skill_set_exec_cfg(csilk_ai_skill_t* sk, const csilk_skill_exec_cfg_t* cfg)
 {
     (void)sk;
-    (void)cfg_json;
-}
-
-int
-csilk_skill_exec_local(void* csk,
-                       const char* script,
-                       const char* args_json,
-                       int flags,
-                       void** out)
-{
-    (void)csk;
-    (void)script;
-    (void)args_json;
-    (void)flags;
-    (void)out;
+    (void)cfg;
     return -1;
 }
 
-void
-csilk_ai_skill_free(void* sk)
+__attribute__((weak)) int
+csilk_skill_exec_local(csilk_ai_skill_t* sk,
+                       const char*       path,
+                       const char*       args,
+                       int               timeout_ms,
+                       char**            out_result)
+{
+    (void)sk;
+    (void)path;
+    (void)args;
+    (void)timeout_ms;
+    if (out_result) {
+        *out_result = NULL;
+    }
+    return -1;
+}
+
+__attribute__((weak)) void
+csilk_ai_skill_free(csilk_ai_skill_t* sk)
 {
     (void)sk;
 }

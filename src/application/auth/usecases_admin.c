@@ -69,13 +69,21 @@ auth_usecase_setup_first_admin(csilk_db_pool_t*       pool,
         snprintf(out_res->message, sizeof(out_res->message), "Invalid password format");
         return -1;
     }
-    if (csilk_rsa_decrypt(auth_key_get_private_pem(),
-                          strlen(auth_key_get_private_pem()),
-                          ct_buf,
-                          CSILK_RSA_KEY_SIZE,
-                          pt_buf,
-                          &pt_len) != 0 ||
-        pt_len == 0) {
+    char priv_pem[4096] = {0};
+    if (auth_key_copy_private_pem(priv_pem, sizeof(priv_pem)) != 0) {
+        OPENSSL_cleanse(priv_pem, sizeof(priv_pem));
+        out_res->code = 500;
+        snprintf(out_res->message, sizeof(out_res->message), "Server key unavailable");
+        return -1;
+    }
+    int dec_rc = csilk_rsa_decrypt(priv_pem,
+                                   strlen(priv_pem),
+                                   ct_buf,
+                                   CSILK_RSA_KEY_SIZE,
+                                   pt_buf,
+                                   &pt_len);
+    OPENSSL_cleanse(priv_pem, sizeof(priv_pem));
+    if (dec_rc != 0 || pt_len == 0) {
         out_res->code = 1002;
         snprintf(out_res->message, sizeof(out_res->message), "Failed to decrypt password");
         return -1;

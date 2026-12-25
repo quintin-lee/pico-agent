@@ -404,3 +404,58 @@ mf_auth_repo_is_instance_admin(csilk_db_pool_t* pool, int64_t user_id)
     int64_t fallback_id = mf_auth_repo_get_instance_admin_id(db_pool);
     return (fallback_id > 0 && user_id == fallback_id) ? 1 : 0;
 }
+
+int
+mf_auth_repo_delete_user_cascade_ex(csilk_db_pool_t* pool,
+                                    int64_t          user_id,
+                                    char*            out_err,
+                                    size_t           out_err_sz)
+{
+    if (!pool || user_id <= 0) {
+        if (out_err && out_err_sz > 0) snprintf(out_err, out_err_sz, "Invalid user id");
+        return -1;
+    }
+    const csilk_db_param_t uid_params[] = {db_param_i64(user_id), csilk_db_params_end()};
+    static const char* const k_cleanup_sqls[] = {
+        "DELETE FROM ai_traces WHERE user_id = ? OR session_id IN (SELECT id FROM ai_sessions WHERE user_id = ?)",
+        "DELETE FROM ai_session_summaries WHERE user_id = ? OR session_id IN (SELECT id FROM ai_sessions WHERE user_id = ?)",
+        "DELETE FROM ai_messages WHERE session_id IN (SELECT id FROM ai_sessions WHERE user_id = ?)",
+        "DELETE FROM ai_sessions WHERE user_id = ?",
+        "DELETE FROM ai_user_memories WHERE user_id = ?",
+        "DELETE FROM ai_memory_sync_outbox WHERE user_id = ?",
+        "DELETE FROM mcp_server_tool WHERE user_id = ?",
+        "DELETE FROM mcp_server WHERE user_id = ?",
+        "DELETE FROM ai_skills WHERE user_id = ?",
+        "DELETE FROM async_tasks WHERE user_id = ?",
+        "DELETE FROM ai_consumed_nonces WHERE user_id = ?",
+        "DELETE FROM user_refresh_tokens WHERE user_id = ?",
+        "DELETE FROM totp_used_steps WHERE user_id = ?",
+        "DELETE FROM auth_device_tickets WHERE user_id = ?",
+    };
+    for (size_t i = 0; i < sizeof(k_cleanup_sqls) / sizeof(k_cleanup_sqls[0]); i++) {
+        const csilk_db_param_t* p =
+            (i < 2) ? (const csilk_db_param_t[]){db_param_i64(user_id),
+                                                 db_param_i64(user_id),
+                                                 csilk_db_params_end()}
+                    : uid_params;
+        if (csilk_db_exec_param_typed(pool, k_cleanup_sqls[i], p) != 0) {
+            if (out_err && out_err_sz > 0) {
+                snprintf(out_err, out_err_sz, "Failed to delete user dependent records");
+            }
+            return -1;
+        }
+    }
+    csilk_json_t* del = csilk_db_query_param_json_typed(
+        pool, "DELETE FROM users WHERE id = ? RETURNING id", uid_params);
+    if (!del) {
+        if (out_err && out_err_sz > 0) snprintf(out_err, out_err_sz, "Failed to delete user");
+        return -1;
+    }
+    size_t deleted = csilk_json_array_size(del);
+    csilk_json_free(del);
+    if (deleted == 0) {
+        if (out_err && out_err_sz > 0) snprintf(out_err, out_err_sz, "User not found");
+        return -3;
+    }
+    return 0;
+}
