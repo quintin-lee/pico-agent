@@ -9,3 +9,5 @@
 @import './responsive.css';
 @import './workbench-core.css';
 @import './workbench-panels.css';
+@import './desktop-shell.css';
+@import './desktop-thread.css';

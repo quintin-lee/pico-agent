@@ -358,7 +358,10 @@ cmd_web() {
     echo "SKIP web (web/node_modules not found)"
     return 0
   fi
-  vibe_run_quiet "web" web -- npm --prefix "$ROOT/web" run build
+  local rc=0
+  vibe_run_quiet "web-test" test -- npm --prefix "$ROOT/web" run test || rc=$?
+  vibe_run_quiet "web" web -- npm --prefix "$ROOT/web" run build || rc=$?
+  return "$rc"
 }
 
 cmd_desktop() {
