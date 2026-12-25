@@ -204,7 +204,7 @@ export function Markdown({ content }: { content: string }) {
     const line = lines[i];
 
     // Fenced code block
-    const fenceMatch = /^```(\S*)\s*$/.exec(line);
+    const fenceMatch = /^```([^\s`]*)(?:\s+.*)?$/.exec(line);
     if (fenceMatch) {
       const startLine = i;
       const lang = fenceMatch[1];
@@ -354,6 +354,10 @@ export function Markdown({ content }: { content: string }) {
       !/^\d+\.\s+/.test(lines[i]) &&
       !(lines[i].includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
     ) {
+      paraLines.push(lines[i]);
+      i += 1;
+    }
+    if (paraLines.length === 0 && i < lines.length) {
       paraLines.push(lines[i]);
       i += 1;
     }
