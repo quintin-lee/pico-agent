@@ -134,6 +134,9 @@ loop_dispatch_seq_priv_check_coding_approval(ai_runtime_context_t*         ctx,
                  tc->name,
                  reason[0] ? reason : "Approval required");
         const char* cmd = csilk_json_get_string(args, "command");
+        if (!cmd || !cmd[0]) {
+            cmd = csilk_json_get_string(args, "cmd");
+        }
         const char* path = csilk_json_get_string(args, "path");
         const char* patch = csilk_json_get_string(args, "patch");
         if (cmd) {

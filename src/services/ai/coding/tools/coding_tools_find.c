@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -266,10 +267,15 @@ coding_tool_exec_find_files(const ai_tool_t* tool, const ai_tool_context_t* ctx,
             } else {
                 close(out_pipe[0]);
             }
+            if (truncated) {
+                (void)kill(pid, SIGTERM);
+            }
             int status = 0;
             while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
             }
-            if (WIFEXITED(status) && (WEXITSTATUS(status) == 0 || WEXITSTATUS(status) == 1)) {
+            if (truncated ||
+                (WIFEXITED(status) && (WEXITSTATUS(status) == 0 || WEXITSTATUS(status) == 1)) ||
+                (WIFSIGNALED(status) && WTERMSIG(status) == SIGPIPE)) {
                 used_rg = true;
             }
         } else {

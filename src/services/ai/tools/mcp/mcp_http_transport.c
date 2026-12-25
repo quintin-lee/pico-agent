@@ -32,6 +32,14 @@ set_http_err(char* out_err, size_t err_sz, const char* fmt, ...)
     va_end(ap);
 }
 
+static size_t
+mcp_http_discard_write_cb(void* contents, size_t size, size_t nmemb, void* userp)
+{
+    (void)contents;
+    (void)userp;
+    return size * nmemb;
+}
+
 static int
 mcp_http_cancel_xfer_cb(void*      clientp,
                         curl_off_t dltotal,
@@ -135,7 +143,12 @@ http_reply_elicitation(mf_mcp_client_t* c, const csilk_json_t* req_msg, long tim
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, rstr);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, mcp_http_discard_write_cb);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 4000L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms > 0 ? timeout_ms : 15000L);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, mcp_http_cancel_xfer_cb);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, c);
     (void)curl_easy_perform(curl);
     if (resolve_list) {
         curl_slist_free_all(resolve_list);

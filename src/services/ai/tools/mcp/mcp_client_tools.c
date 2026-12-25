@@ -188,7 +188,21 @@ mf_mcp_client_list_tools(mf_mcp_client_t*       c,
             }
 
             const csilk_json_t* input_j = csilk_json_get(t, "inputSchema");
-            bool                heuristic_mut = false;
+            char                name_low[128];
+            size_t              nlen = strlen(e->tool_name);
+            if (nlen >= sizeof(name_low)) {
+                nlen = sizeof(name_low) - 1;
+            }
+            for (size_t k = 0; k < nlen; k++) {
+                name_low[k] = (char)tolower((unsigned char)e->tool_name[k]);
+            }
+            name_low[nlen] = '\0';
+            bool heuristic_mut =
+                (strstr(name_low, "delete") || strstr(name_low, "update") ||
+                 strstr(name_low, "create") || strstr(name_low, "insert") ||
+                 strstr(name_low, "send") || strstr(name_low, "submit") ||
+                 strstr(name_low, "publish") || strstr(name_low, "pay") ||
+                 strstr(name_low, "transfer") || strstr(name_low, "write"));
             if (input_j) {
                 size_t slen = 0;
                 char*  sstr = csilk_json_serialize(input_j, &slen);
@@ -206,14 +220,11 @@ mf_mcp_client_list_tools(mf_mcp_client_t*       c,
                         lower[k] = (char)tolower((unsigned char)sstr[k]);
                     }
                     lower[len] = '\0';
-                    heuristic_mut =
-                        (strstr(lower, "write") || strstr(lower, "delete") ||
-                         strstr(lower, "update") || strstr(lower, "mutation") ||
-                         strstr(lower, "submit") || strstr(e->tool_name, "delete") ||
-                         strstr(e->tool_name, "update") || strstr(e->tool_name, "create") ||
-                         strstr(e->tool_name, "insert") || strstr(e->tool_name, "send") ||
-                         strstr(e->tool_name, "submit") || strstr(e->tool_name, "publish") ||
-                         strstr(e->tool_name, "pay") || strstr(e->tool_name, "transfer"));
+                    if (strstr(lower, "write") || strstr(lower, "delete") ||
+                        strstr(lower, "update") || strstr(lower, "mutation") ||
+                        strstr(lower, "submit")) {
+                        heuristic_mut = true;
+                    }
                     free(sstr);
                 }
             }

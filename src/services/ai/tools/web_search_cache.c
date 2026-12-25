@@ -1,12 +1,13 @@
 #include "services/ai/tools/web_search_internal.h"
 #include <ctype.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 
-pthread_mutex_t pico_ws_cache_lock = PTHREAD_MUTEX_INITIALIZER;
-char            pico_ws_mode[16] = "live";
+pthread_mutex_t    pico_ws_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int s_ws_mode = 0; /* 0=live, 1=cached, 2=disabled */
 
 #define WS_CACHE_MAX_ENTRIES 32
 #define WS_CACHE_TTL_SEC     900 /* 15 minutes */
@@ -23,24 +24,28 @@ static ws_cache_entry_t s_ws_cache[WS_CACHE_MAX_ENTRIES];
 void
 ai_web_search_set_mode(const char* mode)
 {
-    pthread_mutex_lock(&pico_ws_cache_lock);
+    int next = atomic_load_explicit(&s_ws_mode, memory_order_acquire);
     if (!mode || !mode[0] || strcasecmp(mode, "live") == 0) {
-        snprintf(pico_ws_mode, sizeof(pico_ws_mode), "live");
+        next = 0;
     } else if (strcasecmp(mode, "cached") == 0) {
-        snprintf(pico_ws_mode, sizeof(pico_ws_mode), "cached");
+        next = 1;
     } else if (strcasecmp(mode, "disabled") == 0) {
-        snprintf(pico_ws_mode, sizeof(pico_ws_mode), "disabled");
+        next = 2;
     }
-    pthread_mutex_unlock(&pico_ws_cache_lock);
+    atomic_store_explicit(&s_ws_mode, next, memory_order_release);
 }
 
 const char*
 ai_web_search_get_mode(void)
 {
-    pthread_mutex_lock(&pico_ws_cache_lock);
-    const char* m = pico_ws_mode;
-    pthread_mutex_unlock(&pico_ws_cache_lock);
-    return m;
+    switch (atomic_load_explicit(&s_ws_mode, memory_order_acquire)) {
+    case 1:
+        return "cached";
+    case 2:
+        return "disabled";
+    default:
+        return "live";
+    }
 }
 
 void

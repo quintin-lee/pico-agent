@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <openssl/crypto.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,8 @@
 #include <unistd.h>
 
 extern bool mf_mcp_config_allow_local(void);
+
+static pthread_mutex_t s_oauth_store_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static bool
 oauth_store_path(char* out, size_t cap)
@@ -31,7 +34,7 @@ static int
 write_json_atomic_0600(const char* path, const csilk_json_t* doc)
 {
     char tmp[PATH_MAX + 32];
-    if (snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid()) >= (int)sizeof(tmp)) {
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp.XXXXXX", path) >= (int)sizeof(tmp)) {
         return -1;
     }
     size_t slen = 0;
@@ -39,7 +42,7 @@ write_json_atomic_0600(const char* path, const csilk_json_t* doc)
     if (!data) {
         return -1;
     }
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    int fd = mkstemp(tmp);
     if (fd < 0) {
         OPENSSL_cleanse(data, slen);
         free(data);
@@ -187,6 +190,7 @@ coding_lmcp_oauth_priv_save_token_entry(const char* server_name, const csilk_jso
     if (!oauth_store_path(path, sizeof(path))) {
         return -1;
     }
+    pthread_mutex_lock(&s_oauth_store_lock);
     csilk_json_t* raw = coding_lmcp_read_json_file(path);
     csilk_json_t* doc = (raw && csilk_json_is_object(raw)) ? csilk_json_copy(raw) : csilk_json_object();
     csilk_json_free(raw);
@@ -195,11 +199,13 @@ coding_lmcp_oauth_priv_save_token_entry(const char* server_name, const csilk_jso
     }
     csilk_json_t* entry_copy = csilk_json_copy((csilk_json_t*)entry);
     if (!entry_copy || !csilk_json_replace_object(doc, server_name, entry_copy)) {
+        pthread_mutex_unlock(&s_oauth_store_lock);
         csilk_json_free(entry_copy);
         csilk_json_free(doc);
         return -1;
     }
     int rc = write_json_atomic_0600(path, doc);
+    pthread_mutex_unlock(&s_oauth_store_lock);
     csilk_json_free(doc);
     return rc;
 }

@@ -28,10 +28,7 @@ exec_web_search(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk
         num_results = (size_t)nr;
     }
 
-    char cur_mode[16];
-    pthread_mutex_lock(&pico_ws_cache_lock);
-    snprintf(cur_mode, sizeof(cur_mode), "%s", pico_ws_mode);
-    pthread_mutex_unlock(&pico_ws_cache_lock);
+    const char* cur_mode = ai_web_search_get_mode();
     if (strcmp(cur_mode, "disabled") == 0) {
         return strdup("{\"error\":\"web_search_disabled\",\"message\":\"web_search is disabled by configuration\"}");
     }

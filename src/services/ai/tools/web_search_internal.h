@@ -49,4 +49,4 @@ csilk_json_t* pico_ws_search_via_searxng(const char* base_url, const char* encod
 csilk_json_t* pico_ws_search_via_brave(const char* api_key, const char* encoded_query,
                                        size_t num_results, const volatile bool* cancel_token);
 extern pthread_mutex_t pico_ws_cache_lock;
-extern char            pico_ws_mode[16];
+const char*            ai_web_search_get_mode(void);
