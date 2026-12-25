@@ -16,13 +16,15 @@
 #define MF_SSE_BP_LOW_WATER        128
 #define MF_SSE_BP_WAIT_TIMEOUT_SEC 5
 
-typedef struct {
+struct mf_sse_async_channel_s {
     csilk_async_token_t token;
     _Atomic int         in_flight_frames;
     _Atomic bool        closed;
     _Atomic bool        ended;
+    _Atomic bool        token_released;
     _Atomic int         ref_count;
-} mf_sse_async_channel_t;
+};
+typedef struct mf_sse_async_channel_s mf_sse_async_channel_t;
 
 typedef struct {
     mf_sse_async_channel_t* ch;
@@ -62,8 +64,19 @@ ch_release(mf_sse_async_channel_t* ch)
         return;
     }
     if (atomic_fetch_sub_explicit(&ch->ref_count, 1, memory_order_acq_rel) == 1) {
+        if (!atomic_exchange_explicit(&ch->token_released, true, memory_order_acq_rel)) {
+            csilk_ctx_release_async(&ch->token);
+        }
         free(ch);
     }
+}
+
+static void
+bp_wake_all(void)
+{
+    pthread_mutex_lock(&s_bp_lock);
+    pthread_cond_broadcast(&s_bp_cond);
+    pthread_mutex_unlock(&s_bp_lock);
 }
 
 static void
@@ -74,10 +87,7 @@ on_server_stop_sse_gate(csilk_server_t* server)
     atomic_store_explicit(&s_loop_alive, false, memory_order_release);
     atomic_store_explicit(&s_stopping, true, memory_order_release);
     pthread_mutex_unlock(&s_dispatch_lock);
-
-    pthread_mutex_lock(&s_bp_lock);
-    pthread_cond_broadcast(&s_bp_cond);
-    pthread_mutex_unlock(&s_bp_lock);
+    bp_wake_all();
 }
 
 static int
@@ -145,9 +155,7 @@ void
 mf_sse_async_request_stop(void)
 {
     atomic_store_explicit(&s_stopping, true, memory_order_release);
-    pthread_mutex_lock(&s_bp_lock);
-    pthread_cond_broadcast(&s_bp_cond);
-    pthread_mutex_unlock(&s_bp_lock);
+    bp_wake_all();
 }
 
 void
@@ -159,11 +167,7 @@ mf_sse_async_pool_shutdown(void)
     scheduler_worker_pool_t* pool = s_sse_pool;
     s_sse_pool = NULL;
     pthread_mutex_unlock(&s_dispatch_lock);
-
-    pthread_mutex_lock(&s_bp_lock);
-    pthread_cond_broadcast(&s_bp_cond);
-    pthread_mutex_unlock(&s_bp_lock);
-
+    bp_wake_all();
     if (pool) {
         scheduler_worker_pool_destroy(pool);
     }
@@ -212,7 +216,6 @@ on_sse_dispatch_frame(void* raw)
             csilk_response_end(ch->token.ctx);
         }
         closed_now = true;
-        csilk_ctx_release_async(&ch->token);
     }
 
     int prev = atomic_fetch_sub_explicit(&ch->in_flight_frames, 1, memory_order_acq_rel);
@@ -220,9 +223,7 @@ on_sse_dispatch_frame(void* raw)
         atomic_store_explicit(&ch->closed, true, memory_order_release);
     }
     if (closed_now || prev <= MF_SSE_BP_LOW_WATER + 1) {
-        pthread_mutex_lock(&s_bp_lock);
-        pthread_cond_broadcast(&s_bp_cond);
-        pthread_mutex_unlock(&s_bp_lock);
+        bp_wake_all();
     }
 
     free(frame->event);
@@ -288,6 +289,7 @@ mf_sse_async_submit(csilk_ctx_t*              c,
     atomic_init(&ch->in_flight_frames, 0);
     atomic_init(&ch->closed, false);
     atomic_init(&ch->ended, false);
+    atomic_init(&ch->token_released, false);
     atomic_init(&ch->ref_count, 1);
 
     /* Lock async response mode and connection lease on the event loop thread to prevent reclamation after handler returns */
@@ -319,6 +321,33 @@ bool
 mf_sse_async_is_bound(csilk_ctx_t* c)
 {
     return c && tl_sse_channel && tl_sse_channel->token.ctx == c;
+}
+
+mf_sse_async_handle_t*
+mf_sse_async_capture_current(void)
+{
+    if (!tl_sse_channel) {
+        return NULL;
+    }
+    ch_retain(tl_sse_channel);
+    return tl_sse_channel;
+}
+
+mf_sse_async_handle_t*
+mf_sse_async_bind_current(mf_sse_async_handle_t* h)
+{
+    mf_sse_async_channel_t* prev = tl_sse_channel;
+    tl_sse_channel = h;
+    return prev;
+}
+
+void
+mf_sse_async_unbind_current(mf_sse_async_handle_t* h, mf_sse_async_handle_t* prev)
+{
+    tl_sse_channel = prev;
+    if (h) {
+        ch_release(h);
+    }
 }
 
 static bool
@@ -409,7 +438,17 @@ mf_sse_async_send(csilk_ctx_t* c, const char* event, const char* data)
     frame->is_end = false;
     ch_retain(ch);
     atomic_fetch_add_explicit(&ch->in_flight_frames, 1, memory_order_acq_rel);
-    csilk_dispatch(ch->token.ctx, on_sse_dispatch_frame, frame);
+    if (csilk_dispatch_try(ch->token.ctx, on_sse_dispatch_frame, frame) != 0) {
+        atomic_fetch_sub_explicit(&ch->in_flight_frames, 1, memory_order_acq_rel);
+        atomic_store_explicit(&ch->closed, true, memory_order_release);
+        pthread_mutex_unlock(&s_dispatch_lock);
+        bp_wake_all();
+        free(frame->event);
+        free(frame->data);
+        free(frame);
+        ch_release(ch);
+        return -1;
+    }
     pthread_mutex_unlock(&s_dispatch_lock);
     return 1;
 }
@@ -418,10 +457,7 @@ static void
 release_channel_on_end_abort(mf_sse_async_channel_t* ch)
 {
     atomic_store_explicit(&ch->closed, true, memory_order_release);
-    pthread_mutex_lock(&s_bp_lock);
-    pthread_cond_broadcast(&s_bp_cond);
-    pthread_mutex_unlock(&s_bp_lock);
-    csilk_ctx_release_async(&ch->token);
+    bp_wake_all();
 }
 
 void
@@ -452,6 +488,13 @@ mf_sse_async_end(csilk_ctx_t* c)
     frame->is_end = true;
     ch_retain(ch);
     atomic_fetch_add_explicit(&ch->in_flight_frames, 1, memory_order_acq_rel);
-    csilk_dispatch(ch->token.ctx, on_sse_dispatch_frame, frame);
+    if (csilk_dispatch_try(ch->token.ctx, on_sse_dispatch_frame, frame) != 0) {
+        atomic_fetch_sub_explicit(&ch->in_flight_frames, 1, memory_order_acq_rel);
+        pthread_mutex_unlock(&s_dispatch_lock);
+        free(frame);
+        release_channel_on_end_abort(ch);
+        ch_release(ch);
+        return;
+    }
     pthread_mutex_unlock(&s_dispatch_lock);
 }

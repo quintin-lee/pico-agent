@@ -71,8 +71,20 @@ int mf_sse_async_submit(csilk_ctx_t*               c,
 
 /* ---- Thread-local transparent bridge interfaces for common/sse.c ---- */
 
+/** Opaque handle used to propagate the active async SSE channel to child worker threads */
+typedef struct mf_sse_async_channel_s mf_sse_async_handle_t;
+
 /** Check whether the current calling thread is bound to the async SSE channel pointing to c */
 bool mf_sse_async_is_bound(csilk_ctx_t* c);
+
+/** Retain and return the current thread's async SSE channel handle (NULL when unbound) */
+mf_sse_async_handle_t* mf_sse_async_capture_current(void);
+
+/** Bind a retained handle to the current thread, returning the previously bound handle */
+mf_sse_async_handle_t* mf_sse_async_bind_current(mf_sse_async_handle_t* h);
+
+/** Restore the previous handle and release the retained handle acquired by capture_current */
+void mf_sse_async_unbind_current(mf_sse_async_handle_t* h, mf_sse_async_handle_t* prev);
 
 /** Query whether the current thread's bound async SSE channel is disconnected or shutting down (false when unbound) */
 bool mf_sse_async_current_is_closed(void);

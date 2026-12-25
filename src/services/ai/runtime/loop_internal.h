@@ -21,6 +21,7 @@
 #include "services/ai/tools/mcp/mcp_bridge.h"
 #include "services/ai/ai_service.h"
 #include "common/db.h"
+#include "common/sse_async.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <pthread.h>
@@ -119,8 +120,9 @@ typedef struct {
     char                 subagent_id[32];
     const csilk_json_t*  parent_messages;
     const ai_runtime_callbacks_t* cbs;
-    void*                cb_udata;
-    char*                result_str;
+    void*                         cb_udata;
+    mf_sse_async_handle_t*        sse_handle;
+    char*                         result_str;
     long                 span_ms;
     bool                 executed;
     bool                 success;

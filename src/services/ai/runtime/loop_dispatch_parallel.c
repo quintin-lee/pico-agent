@@ -22,8 +22,12 @@
 static void*
 ai_parallel_tool_worker(void* arg)
 {
-    ai_parallel_task_t* task = (ai_parallel_task_t*)arg;
-    struct timespec     t0, t1;
+    ai_parallel_task_t*    task = (ai_parallel_task_t*)arg;
+    mf_sse_async_handle_t* prev_sse = NULL;
+    if (task->sse_handle) {
+        prev_sse = mf_sse_async_bind_current(task->sse_handle);
+    }
+    struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
 
     ai_tool_coding_exec_opts_t coding_opts = {
@@ -63,6 +67,10 @@ ai_parallel_tool_worker(void* arg)
     task->success = (task->result_str != NULL);
     if (!task->result_str) {
         task->result_str = strdup("{\"error\":\"tool execution failed\"}");
+    }
+    if (task->sse_handle) {
+        mf_sse_async_unbind_current(task->sse_handle, prev_sse);
+        task->sse_handle = NULL;
     }
     return NULL;
 }
@@ -343,6 +351,7 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
         }
         for (size_t t = 0; t < prepared; t++) {
             if (!tasks[t].result_str) {
+                tasks[t].sse_handle = mf_sse_async_capture_current();
                 if (pthread_create(&threads[t], NULL, ai_parallel_tool_worker, &tasks[t]) == 0) {
                     spawned[t] = true;
                 } else {

@@ -166,7 +166,15 @@ mf_sse_send(csilk_ctx_t* c, const char* event, const char* data)
 
     size_t ev_len = event ? strlen(event) : 0;
     size_t data_len = data ? strlen(data) : 0;
-    size_t need = ev_len + data_len + 32;
+    size_t nl_count = 0;
+    if (data) {
+        for (const char* p = data; *p; p++) {
+            if (*p == '\n') {
+                nl_count++;
+            }
+        }
+    }
+    size_t need = ev_len + data_len + (nl_count * 6) + 32;
 
     char  stack_buf[4096];
     char* buf = stack_buf;
@@ -182,7 +190,19 @@ mf_sse_send(csilk_ctx_t* c, const char* event, const char* data)
         pos += snprintf(buf + pos, need - (size_t)pos, "event: %s\n", event);
     }
     if (data) {
-        pos += snprintf(buf + pos, need - (size_t)pos, "data: %s\n", data);
+        const char* p = data;
+        while (true) {
+            const char* nl = strchr(p, '\n');
+            size_t      llen = nl ? (size_t)(nl - p) : strlen(p);
+            if (llen > 0 && p[llen - 1] == '\r') {
+                llen--;
+            }
+            pos += snprintf(buf + pos, need - (size_t)pos, "data: %.*s\n", (int)llen, p);
+            if (!nl) {
+                break;
+            }
+            p = nl + 1;
+        }
     }
     pos += snprintf(buf + pos, need - (size_t)pos, "\n");
 
