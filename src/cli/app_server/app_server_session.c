@@ -17,6 +17,11 @@ void
 app_srv_handle_session_reset(app_server_t* srv, const csilk_json_t* id_node)
 {
     pthread_mutex_lock(&srv->state_lock);
+    if (srv->turn_running) {
+        pthread_mutex_unlock(&srv->state_lock);
+        app_srv_send_error_with_id(srv, id_node, -32001, "cannot reset session while a turn is running");
+        return;
+    }
     char old_sid[64];
     char ws_copy[PATH_MAX];
     snprintf(old_sid, sizeof(old_sid), "%s", srv->session_id);
@@ -24,6 +29,7 @@ app_srv_handle_session_reset(app_server_t* srv, const csilk_json_t* id_node)
     csilk_json_free(srv->history);
     srv->history = csilk_json_array();
     pico_cli_session_generate_id(srv->session_id, sizeof(srv->session_id));
+    srv->session_gen++;
     srv->session_title[0] = '\0';
     srv->last_prompt_tokens = 0;
     srv->compact_count = 0;

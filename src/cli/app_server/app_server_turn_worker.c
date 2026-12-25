@@ -327,5 +327,6 @@ app_server_turn_priv_worker_thread(void* arg)
     free(job->prompt);
     free(job->accumulated);
     free(job);
+    app_srv_release(srv);
     return NULL;
 }

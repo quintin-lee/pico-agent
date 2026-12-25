@@ -88,6 +88,7 @@ app_srv_handle_session_compact(app_server_t* srv, const csilk_json_t* id_node, c
         return;
     }
     csilk_json_t* hcopy = csilk_json_copy(srv->history);
+    uint64_t      gen_snap = srv->session_gen;
     char          prov[64];
     char          mod[128];
     char          ws[PATH_MAX];
@@ -134,7 +135,7 @@ app_srv_handle_session_compact(app_server_t* srv, const csilk_json_t* id_node, c
     size_t est_tok = 0;
     int    last_pt = 0;
     pthread_mutex_lock(&srv->state_lock);
-    if (cres.compacted && hcopy) {
+    if (cres.compacted && hcopy && !srv->turn_running && srv->session_gen == gen_snap) {
         csilk_json_free(srv->history);
         srv->history = hcopy;
         hcopy = NULL;

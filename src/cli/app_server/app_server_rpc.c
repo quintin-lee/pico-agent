@@ -3,7 +3,34 @@
 #include "csilk/core/json/json.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
+
+void
+app_srv_retain(app_server_t* srv)
+{
+    if (srv) {
+        atomic_fetch_add_explicit(&srv->ref_count, 1, memory_order_relaxed);
+    }
+}
+
+void
+app_srv_release(app_server_t* srv)
+{
+    if (!srv) {
+        return;
+    }
+    if (atomic_fetch_sub_explicit(&srv->ref_count, 1, memory_order_acq_rel) == 1) {
+        csilk_json_free(srv->history);
+        pico_undo_stack_free(&srv->undo_stack);
+        ai_approval_session_cache_free(&srv->approval_cache);
+        pthread_cond_destroy(&srv->rpc_workers_cond);
+        pthread_cond_destroy(&srv->approval_cond);
+        pthread_mutex_destroy(&srv->state_lock);
+        pthread_mutex_destroy(&srv->stdout_lock);
+        free(srv);
+    }
+}
 
 typedef struct {
     app_server_t*    srv;
@@ -52,6 +79,7 @@ rpc_async_worker(void* arg)
         pthread_cond_broadcast(&srv->rpc_workers_cond);
     }
     pthread_mutex_unlock(&srv->state_lock);
+    app_srv_release(srv);
     return NULL;
 }
 
@@ -88,8 +116,10 @@ app_srv_spawn_async_rpc(app_server_t*       srv,
         return;
     }
     srv->active_rpc_workers++;
+    app_srv_retain(srv);
     pthread_t th;
     if (pthread_create(&th, NULL, rpc_async_worker, job) != 0) {
+        app_srv_release(srv);
         srv->active_rpc_workers--;
         if (srv->active_rpc_workers == 0) {
             pthread_cond_broadcast(&srv->rpc_workers_cond);

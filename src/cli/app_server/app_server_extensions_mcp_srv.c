@@ -243,9 +243,14 @@ oauth_login_worker(void* arg)
     app_srv_send_notification(j->srv, "mcpServer/oauthLogin/completed", notif);
 
     pthread_mutex_lock(&j->srv->state_lock);
-    j->srv->active_rpc_workers--;
-    pthread_cond_broadcast(&j->srv->rpc_workers_cond);
+    if (j->srv->active_rpc_workers > 0) {
+        j->srv->active_rpc_workers--;
+    }
+    if (j->srv->active_rpc_workers == 0) {
+        pthread_cond_broadcast(&j->srv->rpc_workers_cond);
+    }
     pthread_mutex_unlock(&j->srv->state_lock);
+    app_srv_release(j->srv);
     free(j);
     return NULL;
 }
@@ -268,9 +273,12 @@ app_srv_handle_mcp_server_oauth_login(app_server_t* srv, const csilk_json_t* id_
         size_t sn = csilk_json_array_size(sarr);
         for (size_t i = 0; i < sn && pos + 2 < sizeof(scopes); i++) {
             const char* sp = csilk_json_string_value(csilk_json_array_get(sarr, i));
-            if (sp && sp[0]) {
-                pos += (size_t)snprintf(scopes + pos, sizeof(scopes) - pos, "%s%s", pos ? " " : "", sp);
+            int n = snprintf(scopes + pos, sizeof(scopes) - pos, "%s%s", pos ? " " : "", sp);
+            if (n < 0 || pos + (size_t)n >= sizeof(scopes)) {
+                pos = sizeof(scopes) - 1;
+                break;
             }
+            pos += (size_t)n;
         }
     }
 
@@ -312,10 +320,20 @@ app_srv_handle_mcp_server_oauth_login(app_server_t* srv, const csilk_json_t* id_
     job->timeout_sec = (tsec > 0 && tsec <= 600) ? tsec : 120;
 
     pthread_mutex_lock(&srv->state_lock);
+    if (srv->shutdown_requested) {
+        pthread_mutex_unlock(&srv->state_lock);
+        coding_local_mcp_oauth_pending_free(pending);
+        free(job);
+        app_srv_send_error_with_id(srv, id_node, -32000, "server is shutting down");
+        return;
+    }
     srv->active_rpc_workers++;
+    app_srv_retain(srv);
     pthread_t th;
     if (pthread_create(&th, NULL, oauth_login_worker, job) != 0) {
-        srv->active_rpc_workers--;
+        app_srv_release(srv);
+        if (srv->active_rpc_workers > 0) srv->active_rpc_workers--;
+        if (srv->active_rpc_workers == 0) pthread_cond_broadcast(&srv->rpc_workers_cond);
         pthread_mutex_unlock(&srv->state_lock);
         coding_local_mcp_oauth_pending_free(pending);
         free(job);

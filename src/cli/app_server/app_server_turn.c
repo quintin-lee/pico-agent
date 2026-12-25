@@ -86,6 +86,12 @@ app_srv_handle_turn_start(app_server_t* srv, const csilk_json_t* id_node, const 
     }
 
     pthread_mutex_lock(&srv->state_lock);
+    if (srv->shutdown_requested) {
+        pthread_mutex_unlock(&srv->state_lock);
+        free(input_prompt_owned);
+        app_srv_send_error_with_id(srv, id_node, -32000, "server is shutting down");
+        return;
+    }
     if (srv->turn_running) {
         pthread_mutex_unlock(&srv->state_lock);
         free(input_prompt_owned);
@@ -190,7 +196,9 @@ app_srv_handle_turn_start(app_server_t* srv, const csilk_json_t* id_node, const 
 
     srv->turn_cancel = false;
     srv->turn_running = true;
+    app_srv_retain(srv);
     if (pthread_create(&srv->turn_thread, NULL, app_server_turn_priv_worker_thread, job) != 0) {
+        app_srv_release(srv);
         srv->turn_running = false;
         pthread_mutex_unlock(&srv->state_lock);
         free(job->prompt);

@@ -186,8 +186,14 @@ pico_app_server_run(int argc, char** argv)
         return 1;
     }
 
-    app_server_t srv;
-    memset(&srv, 0, sizeof(srv));
+    app_server_t* srv_ptr = (app_server_t*)calloc(1, sizeof(*srv_ptr));
+    if (!srv_ptr) {
+        fprintf(stderr, "app-server: out of memory\n");
+        pico_local_runtime_shutdown();
+        return 1;
+    }
+    atomic_init(&srv_ptr->ref_count, 1);
+    #define srv (*srv_ptr)
     srv.fs_inotify_fd = -1;
     srv.strict_config = strict_config;
     srv.ignore_user_config = ignore_user_config;
@@ -200,6 +206,7 @@ pico_app_server_run(int argc, char** argv)
     snprintf(srv.workspace_root, sizeof(srv.workspace_root), "%s", ws_real);
     if (pico_coding_config_load_ex(ws_real, profile, &load_opts, &srv.coding_cfg, err_buf, sizeof(err_buf)) != 0) {
         fprintf(stderr, "app-server: config error: %s\n", err_buf[0] ? err_buf : "invalid config");
+        app_srv_release(srv_ptr);
         pico_local_runtime_shutdown();
         return 1;
     }
@@ -431,13 +438,6 @@ pico_app_server_run(int argc, char** argv)
     app_srv_fs_watches_shutdown(&srv);
     coding_subagent_set_event_callback(NULL, NULL);
     coding_subagent_shutdown_all();
-    csilk_json_free(srv.history);
-    pico_undo_stack_free(&srv.undo_stack);
-    ai_approval_session_cache_free(&srv.approval_cache);
-    pthread_cond_destroy(&srv.rpc_workers_cond);
-    pthread_cond_destroy(&srv.approval_cond);
-    pthread_mutex_destroy(&srv.state_lock);
-    pthread_mutex_destroy(&srv.stdout_lock);
     if (in_fp && in_fp != stdin) {
         fclose(in_fp);
     }
@@ -450,6 +450,8 @@ pico_app_server_run(int argc, char** argv)
     if (unix_sock_path) {
         (void)unlink(unix_sock_path);
     }
+    #undef srv
+    app_srv_release(srv_ptr);
     pico_local_runtime_shutdown();
     return 0;
 }

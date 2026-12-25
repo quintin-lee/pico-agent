@@ -88,7 +88,7 @@ app_srv_handle_fs_watch(app_server_t* srv, const csilk_json_t* id_node, const cs
     }
 #ifdef __linux__
     pthread_mutex_lock(&srv->state_lock);
-    if (srv->fs_inotify_fd <= 0 && !srv->fs_watch_thread_started) {
+    if (srv->fs_inotify_fd < 0 && !srv->fs_watch_thread_started) {
         srv->fs_inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
         if (srv->fs_inotify_fd < 0) {
             pthread_mutex_unlock(&srv->state_lock);
@@ -96,9 +96,14 @@ app_srv_handle_fs_watch(app_server_t* srv, const csilk_json_t* id_node, const cs
             return;
         }
         srv->fs_watch_stop = false;
-        if (pthread_create(&srv->fs_watch_thread, NULL, fs_watch_thread_main, srv) == 0) {
-            srv->fs_watch_thread_started = true;
+        if (pthread_create(&srv->fs_watch_thread, NULL, fs_watch_thread_main, srv) != 0) {
+            close(srv->fs_inotify_fd);
+            srv->fs_inotify_fd = -1;
+            pthread_mutex_unlock(&srv->state_lock);
+            app_srv_send_error_with_id(srv, id_node, -32005, "failed to start fs watch thread");
+            return;
         }
+        srv->fs_watch_thread_started = true;
     }
     int slot = -1;
     for (int i = 0; i < 32; i++) {
@@ -174,7 +179,7 @@ app_srv_fs_watches_shutdown(app_server_t* srv)
         pthread_join(th, NULL);
     }
     pthread_mutex_lock(&srv->state_lock);
-    if (ifd > 0) {
+    if (ifd >= 0) {
         close(ifd);
     }
     srv->fs_inotify_fd = -1;

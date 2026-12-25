@@ -32,6 +32,11 @@ app_srv_handle_workspace_set(app_server_t* srv, const csilk_json_t* id_node, con
     }
 
     pthread_mutex_lock(&srv->state_lock);
+    if (reset_session && srv->turn_running) {
+        pthread_mutex_unlock(&srv->state_lock);
+        app_srv_send_error_with_id(srv, id_node, -32001, "cannot reset session while a turn is running");
+        return;
+    }
     if (next_real[0]) {
         snprintf(srv->workspace_root, sizeof(srv->workspace_root), "%s", next_real);
         pico_coding_config_load(srv->workspace_root, NULL, &srv->coding_cfg);
@@ -62,6 +67,7 @@ app_srv_handle_workspace_set(app_server_t* srv, const csilk_json_t* id_node, con
         csilk_json_free(srv->history);
         srv->history = csilk_json_array();
         pico_cli_session_generate_id(srv->session_id, sizeof(srv->session_id));
+        srv->session_gen++;
         srv->session_title[0] = '\0';
         ai_approval_session_cache_clear(&srv->approval_cache);
     }

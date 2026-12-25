@@ -11,8 +11,10 @@
 
 #include <limits.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #define APP_MAX_PENDING_APPROVALS 16
 
@@ -32,6 +34,8 @@ struct app_server_s {
     pthread_cond_t  approval_cond;
     pthread_cond_t  rpc_workers_cond;
     int             active_rpc_workers;
+    _Atomic int     ref_count;
+    uint64_t        session_gen;
 
     char                 session_id[64];
     char                 session_title[128];
@@ -121,6 +125,8 @@ typedef struct {
     size_t        acc_cap;
 } app_srv_turn_job_t;
 
+void app_srv_retain(app_server_t* srv);
+void app_srv_release(app_server_t* srv);
 void app_srv_fill_turn_callbacks(ai_runtime_callbacks_t* out_cbs);
 void app_srv_send_notification(app_server_t* srv, const char* method, csilk_json_t* params);
 void app_srv_send_result_with_id(app_server_t* srv, const csilk_json_t* id_node, csilk_json_t* result);

@@ -253,8 +253,11 @@ app_srv_handle_subagent_spawn(app_server_t* srv, const csilk_json_t* id_node, co
     sb = srv->sandbox;
     ap = srv->approval;
     web_search = srv->enable_web_search;
+    char extra_copy[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX];
     for (size_t i = 0; i < srv->extra_writable_dir_count && i < AI_MAX_EXTRA_WRITABLE_DIRS; i++) {
-        extra_ptrs[extra_cnt++] = srv->extra_writable_dirs[i];
+        snprintf(extra_copy[extra_cnt], PATH_MAX, "%s", srv->extra_writable_dirs[i]);
+        extra_ptrs[extra_cnt] = extra_copy[extra_cnt];
+        extra_cnt++;
     }
     pthread_mutex_unlock(&srv->state_lock);
 
