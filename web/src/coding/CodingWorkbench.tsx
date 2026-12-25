@@ -107,6 +107,7 @@ export function CodingWorkbench({ onBackToCloud, onToast }: WorkbenchProps) {
         {drawer === 'sessions' && (
           <SessionsDrawer
             onContextStats={s.setContextStats}
+            onMessagesHydrated={s.setMessages}
             onClose={closeDrawer}
             onToast={onToast}
           />

@@ -39,6 +39,21 @@ export async function tauriInvoke<T>(
   }
 }
 
+/** Invokes a Tauri command and throws the real backend/Rust error on failure. */
+export async function tauriInvokeStrict<T>(
+  cmd: string,
+  args?: Record<string, unknown>,
+): Promise<T> {
+  if (!isTauri()) {
+    throw new Error('This action is only available in the Tauri desktop app');
+  }
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (err) {
+    throw new Error(err instanceof Error ? err.message : String(err));
+  }
+}
+
 export async function getDesktopInfo(): Promise<DesktopInfo | null> {
   if (!isTauri()) return null;
   if (cachedDesktopInfo) return cachedDesktopInfo;

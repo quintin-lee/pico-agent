@@ -4,6 +4,7 @@ import type { ApprovalRequestData } from '../components/ApprovalCard';
 import {
   listenLocalAgentEvents,
   localAgentStart,
+  localAgentStatus,
   type ApprovalPolicy,
   type FeatureFlags,
   type Personality,
@@ -115,8 +116,20 @@ export function useLocalAgentSession(onToast: ToastFn) {
   );
 
   useEffect(() => {
-    void startEngine();
     let disposed = false;
+    void (async () => {
+      const st = await localAgentStatus();
+      if (disposed) return;
+      if (st?.running && st.cwd) {
+        await startEngine({
+          cwd: st.cwd,
+          sandbox: st.sandbox_mode as SandboxMode,
+          approval: st.approval_policy as ApprovalPolicy,
+        });
+      } else {
+        await startEngine();
+      }
+    })();
     let unlisten: (() => void) | undefined;
     void listenLocalAgentEvents((ev) => {
       handleLocalAgentEvent(ev, {
@@ -221,6 +234,7 @@ export function useLocalAgentSession(onToast: ToastFn) {
     lastFailedPrompt,
     scrollToBottomSignal,
     messages,
+    setMessages,
     planSteps,
     setPlanSteps,
     planExplanation,

@@ -1,5 +1,5 @@
 import { listen } from '@tauri-apps/api/event';
-import { isTauri, tauriInvoke } from '../platform';
+import { isTauri, tauriInvoke, tauriInvokeStrict } from '../platform';
 import type { ApprovalDecision } from './components/ApprovalCard';
 import type {
   ApprovalPolicy,
@@ -19,15 +19,11 @@ export async function localAgentStart(opts: {
   if (!isTauri()) {
     throw new Error('Local Coding workspace is only available in the Tauri desktop app');
   }
-  const res = await tauriInvoke<LocalAgentInitResult>('local_agent_start', {
+  return tauriInvokeStrict<LocalAgentInitResult>('local_agent_start', {
     cwd: opts.cwd || null,
     sandbox: opts.sandbox || null,
     approval: opts.approval || null,
   });
-  if (!res) {
-    throw new Error('Failed to start the local pico-agent app-server');
-  }
-  return res;
 }
 
 export async function localAgentStop(): Promise<void> {
@@ -42,11 +38,7 @@ export async function localAgentRpc<T = Record<string, unknown>>(
   method: string,
   params: Record<string, unknown> = {},
 ): Promise<T> {
-  const res = await tauriInvoke<T>('local_agent_rpc', { method, params });
-  if (res === null) {
-    throw new Error(`RPC call failed: ${method}`);
-  }
-  return res;
+  return tauriInvokeStrict<T>('local_agent_rpc', { method, params });
 }
 
 export async function pickWorkspaceDir(): Promise<string | null> {
@@ -142,7 +134,7 @@ export async function localAgentRespond(
   result: Record<string, unknown> = {},
   error?: { code: number; message: string },
 ): Promise<void> {
-  await tauriInvoke<void>('local_agent_respond', { id, result, error: error ?? null });
+  await tauriInvokeStrict<void>('local_agent_respond', { id, result, error: error ?? null });
 }
 
 export const fsReadFile = (params: FsReadFileParams) =>

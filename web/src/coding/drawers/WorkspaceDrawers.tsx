@@ -6,7 +6,7 @@ import {
   type CheckpointInfo,
   type SessionMeta,
 } from '../localAgent';
-import type { ToastFn } from '../workbenchTypes';
+import type { ToastFn, WorkbenchMsg } from '../workbenchTypes';
 
 interface GitDiffDrawerProps {
   gitBranch: string;
@@ -65,11 +65,17 @@ interface SessionsDrawerProps {
     context_window?: number;
     context_pct?: number;
   }) => void;
+  onMessagesHydrated: (msgs: WorkbenchMsg[]) => void;
   onClose: () => void;
   onToast: ToastFn;
 }
 
-export function SessionsDrawer({ onContextStats, onClose, onToast }: SessionsDrawerProps) {
+export function SessionsDrawer({
+  onContextStats,
+  onMessagesHydrated,
+  onClose,
+  onToast,
+}: SessionsDrawerProps) {
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [sessionQuery, setSessionQuery] = useState('');
 
@@ -130,6 +136,29 @@ export function SessionsDrawer({ onContextStats, onClose, onToast }: SessionsDra
         context_pct?: number;
       }>('session/resume', { session_id: id });
       onContextStats(res);
+      const hydrated: WorkbenchMsg[] = [];
+      try {
+        const readRes = await localAgentRpc<{
+          thread?: { turns?: Array<{ role?: string; content?: unknown }> };
+        }>('thread/read', { threadId: res.id, includeTurns: true });
+        const turns = readRes.thread?.turns || [];
+        for (let i = 0; i < turns.length; i++) {
+          const t = turns[i];
+          if (t.role !== 'user' && t.role !== 'assistant') continue;
+          const text = typeof t.content === 'string' ? t.content : '';
+          if (!text) continue;
+          hydrated.push({
+            key: `resumed-${res.id}-${i}`,
+            role: t.role,
+            content: text,
+            thinking: '',
+            tools: [],
+          });
+        }
+      } catch {
+        // Fallback to empty hydrated view when thread/read is unavailable.
+      }
+      onMessagesHydrated(hydrated);
       onToast('success', `Restored session ${res.id} (${res.message_count} messages)`);
       onClose();
     } catch (err) {

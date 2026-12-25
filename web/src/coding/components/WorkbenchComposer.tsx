@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   localAgentRpc,
   steerLocalTurn,
@@ -27,6 +27,14 @@ export function WorkbenchComposer({
   const [prompts, setPrompts] = useState<PromptMeta[]>([]);
   const [skills, setSkills] = useState<SkillMeta[]>([]);
   const [atFiles, setAtFiles] = useState<string[]>([]);
+  const atReqSeqRef = useRef(0);
+  const atTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (atTimerRef.current) clearTimeout(atTimerRef.current);
+    };
+  }, []);
 
   async function toggleQuickMenu() {
     const next = !quickOpen;
@@ -148,12 +156,27 @@ export function WorkbenchComposer({
           onChange={(e) => {
             const val = e.target.value;
             setInput(val);
+            if (atTimerRef.current) {
+              clearTimeout(atTimerRef.current);
+              atTimerRef.current = null;
+            }
             const m = val.match(/(?:^|\s)@([^\s]{1,64})$/);
             if (m && engineReady) {
-              void localAgentRpc<{ files?: string[] }>('workspace/files', { query: m[1], limit: 8 })
-                .then((r) => setAtFiles(Array.isArray(r.files) ? r.files : []))
-                .catch(() => setAtFiles([]));
+              const query = m[1];
+              const seq = ++atReqSeqRef.current;
+              atTimerRef.current = setTimeout(() => {
+                void localAgentRpc<{ files?: string[] }>('workspace/files', { query, limit: 8 })
+                  .then((r) => {
+                    if (atReqSeqRef.current === seq) {
+                      setAtFiles(Array.isArray(r.files) ? r.files : []);
+                    }
+                  })
+                  .catch(() => {
+                    if (atReqSeqRef.current === seq) setAtFiles([]);
+                  });
+              }, 150);
             } else {
+              atReqSeqRef.current++;
               setAtFiles([]);
             }
           }}

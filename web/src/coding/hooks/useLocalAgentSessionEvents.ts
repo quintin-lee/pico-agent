@@ -37,6 +37,29 @@ export interface LocalAgentEventContext {
   setLastFailedPrompt: Dispatch<SetStateAction<string>>;
 }
 
+let subagentListTimer: ReturnType<typeof setTimeout> | null = null;
+let lastSubagentListAt = 0;
+
+function scheduleSubagentListRefresh(
+  setRunningSubagentCount: Dispatch<SetStateAction<number>>,
+) {
+  const now = Date.now();
+  const run = () => {
+    subagentListTimer = null;
+    lastSubagentListAt = Date.now();
+    void localAgentRpc<SubagentListResult>('subagent/list')
+      .then((res) => {
+        setRunningSubagentCount((res.agents || []).filter((a) => a.status === 'running').length);
+      })
+      .catch(() => undefined);
+  };
+  if (now - lastSubagentListAt >= 300 && !subagentListTimer) {
+    run();
+  } else if (!subagentListTimer) {
+    subagentListTimer = setTimeout(run, Math.max(50, 300 - (now - lastSubagentListAt)));
+  }
+}
+
 export function handleLocalAgentEvent(
   ev: LocalAgentEvent,
   ctx: LocalAgentEventContext,
@@ -111,11 +134,7 @@ export function handleLocalAgentEvent(
   if (ev.method === 'subagent/event') {
     const agentId = String(p.agent_id || '');
     setSubagentEventSignal((prev) => ({ agentId, seq: prev.seq + 1 }));
-    void localAgentRpc<SubagentListResult>('subagent/list')
-      .then((res) => {
-        setRunningSubagentCount((res.agents || []).filter((a) => a.status === 'running').length);
-      })
-      .catch(() => undefined);
+    scheduleSubagentListRefresh(setRunningSubagentCount);
     return;
   }
 
