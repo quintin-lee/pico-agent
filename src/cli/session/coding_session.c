@@ -1,5 +1,6 @@
 #include "cli/session/coding_session_priv.h"
 
+#include "cli/session/coding_session_store.h"
 #include "application/ai/config_provider.h"
 #include "common/db.h"
 #include "services/ai/coding/compact/coding_compact.h"
@@ -254,8 +255,8 @@ pico_cli_session_generate_id(char* out, size_t cap)
              suffix);
 }
 
-static void
-derive_session_title(const csilk_json_t* history, char* out, size_t cap)
+void
+pico_cs_derive_session_title(const csilk_json_t* history, char* out, size_t cap)
 {
     if (!out || cap == 0) {
         return;
@@ -343,7 +344,7 @@ pico_cs_save_unlocked(const pico_cli_session_meta_t* meta, const csilk_json_t* h
     if (meta->title[0]) {
         snprintf(title_buf, sizeof(title_buf), "%s", meta->title);
     } else {
-        derive_session_title(history, title_buf, sizeof(title_buf));
+        pico_cs_derive_session_title(history, title_buf, sizeof(title_buf));
     }
 
     int msg_count = 0;
@@ -459,6 +460,9 @@ pico_cli_session_save(const pico_cli_session_meta_t* meta, const csilk_json_t* h
 {
     if (!meta || !pico_cs_is_safe_session_id(meta->id)) {
         return -1;
+    }
+    if (pico_cli_store_ready() && pico_cli_store_save(meta, history) == 0) {
+        return 0;
     }
     char dir[PATH_MAX];
     if (!pico_cs_get_session_dir(dir, sizeof(dir))) {

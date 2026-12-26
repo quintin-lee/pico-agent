@@ -1,6 +1,7 @@
 #include "cli/exec/coding_cli_priv.h"
 #include "cli/config/coding_config_priv.h"
 
+#include "cli/session/coding_session_store.h"
 #include "application/ai/config_provider.h"
 #include "services/ai/coding/context/coding_bg_proc.h"
 #include "services/ai/coding/hooks/coding_hooks.h"
@@ -178,12 +179,14 @@ pico_local_runtime_init(const char* explicit_config_path, char* err_buf, size_t 
     ai_tool_registry_init();
     ai_permission_set_user_role(1, AI_USER_ROLE_ADMIN);
     ai_provider_set_local_runtime_default(true);
+    (void)pico_cli_store_init();
     return 0;
 }
 
 void
 pico_local_runtime_shutdown(void)
 {
+    pico_cli_store_shutdown();
     ai_provider_set_local_runtime_default(false);
     ai_otel_flush_and_shutdown(2000);
     coding_subagent_shutdown_all();

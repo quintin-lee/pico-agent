@@ -3,6 +3,13 @@
 static const char*
 resolve_migrations_base_dir(void)
 {
+    /* 1. Explicit env var override */
+    const char* env_dir = getenv("PICO_AGENT_MIGRATIONS_DIR");
+    if (env_dir && env_dir[0] && access(env_dir, R_OK | X_OK) == 0) {
+        return env_dir;
+    }
+
+    /* 2. CWD-relative candidates (works when running from repo root or build dir) */
     static const char* candidates[] = {"sql/migrations",
                                        "backend/sql/migrations",
                                        "../sql/migrations",
@@ -14,6 +21,34 @@ resolve_migrations_base_dir(void)
             return candidates[i];
         }
     }
+
+    /* 3. Walk up from executable directory (handles arbitrary CWD) */
+#ifdef __linux__
+    char dir[PATH_MAX - 64];
+    ssize_t elen = readlink("/proc/self/exe", dir, sizeof(dir) - 1);
+    if (elen > 0) {
+        dir[elen] = '\0';
+        /* Strip filename to get directory */
+        char* slash = strrchr(dir, '/');
+        if (slash) *slash = '\0';
+        static char result_buf[PATH_MAX];
+        for (int up = 0; up < 8; up++) {
+            int n = snprintf(result_buf, sizeof(result_buf), "%s/sql/migrations", dir);
+            if (n > 0 && (size_t)n < sizeof(result_buf) && access(result_buf, R_OK | X_OK) == 0) {
+                return result_buf;
+            }
+            n = snprintf(result_buf, sizeof(result_buf), "%s/backend/sql/migrations", dir);
+            if (n > 0 && (size_t)n < sizeof(result_buf) && access(result_buf, R_OK | X_OK) == 0) {
+                return result_buf;
+            }
+            slash = strrchr(dir, '/');
+            if (!slash) break;
+            *slash = '\0';
+        }
+    }
+#endif
+
+    /* 4. Fallback to relative path (will fail with clear error message) */
     return "sql/migrations";
 }
 

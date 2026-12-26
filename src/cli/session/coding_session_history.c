@@ -1,5 +1,6 @@
 #include "cli/session/coding_session_priv.h"
 
+#include "cli/session/coding_session_store.h"
 #include "application/ai/config_provider.h"
 #include "common/db.h"
 #include "services/ai/coding/compact/coding_compact.h"
@@ -52,6 +53,12 @@ pico_cli_session_list(const char*              workspace_root_filter,
 {
     if (!out_items || max_items == 0) {
         return 0;
+    }
+    if (pico_cli_store_ready()) {
+        int n = pico_cli_store_list(workspace_root_filter, out_items, max_items);
+        if (n > 0) {
+            return n;
+        }
     }
     char dir[PATH_MAX];
     if (!pico_cs_get_session_dir(dir, sizeof(dir))) {

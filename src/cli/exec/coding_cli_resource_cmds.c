@@ -1,6 +1,7 @@
 #include "cli/exec/coding_cli_priv.h"
 #include "cli/config/coding_config.h"
 #include "cli/session/coding_session.h"
+#include "cli/session/coding_session_store.h"
 #include "cli/tui/coding_tui.h"
 
 #include "application/ai/config_provider.h"
@@ -50,6 +51,7 @@ pico_cli_run_sessions(int argc, char** argv)
 
     const char* sub = (argc > 0 && argv[0][0] != '-') ? argv[0] : "list";
     int         arg_i = (argc > 0 && argv[0][0] != '-') ? 1 : 0;
+    (void)pico_cli_store_init();
 
     if (strcmp(sub, "list") == 0) {
         const char* cwd = ".";

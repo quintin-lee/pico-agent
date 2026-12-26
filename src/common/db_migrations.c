@@ -7,6 +7,7 @@
 #include "db.h"
 #include "csilk/csilk.h"
 #include "csilk/drivers/db/migration.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

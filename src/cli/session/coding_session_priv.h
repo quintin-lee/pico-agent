@@ -26,6 +26,7 @@ extern int     pico_cs_lock_path(const char* path, bool exclusive);
 extern void    pico_cs_unlock_path(int fd);
 extern int     pico_cs_save_unlocked(const pico_cli_session_meta_t* meta, const csilk_json_t* history);
 extern csilk_json_t* pico_cs_clone_json_array_mutable(const csilk_json_t* arr);
+extern void    pico_cs_derive_session_title(const csilk_json_t* history, char* out, size_t cap);
 
 /* coding_session_ops.c */
 extern void    pico_cs_parse_session_meta(const csilk_json_t* root, pico_cli_session_meta_t* out_meta);

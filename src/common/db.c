@@ -159,8 +159,21 @@ db_init(csilk_db_pool_t** out_pool)
      */
     char        drv_buf[64] = {0};
     char        dsn_buf[512] = {0};
-    const char* driver_env = config_secret_get("DB_DRIVER", drv_buf, sizeof(drv_buf));
-    const char* dsn_env = config_secret_get("DB_DSN", dsn_buf, sizeof(dsn_buf));
+    /* PICO_AGENT_CLI_SESSIONS_DSN is reserved for the CLI/TUI session store, which
+     * keeps its sessions in a dedicated database (default ~/.pico-agent/sessions.db)
+     * and must never mix with the main web/serve database. */
+    const char* driver_env =
+        config_secret_get("DB_DRIVER", drv_buf, sizeof(drv_buf));
+    const char* dsn_env =
+        config_secret_get("DB_DSN", dsn_buf, sizeof(dsn_buf));
+    if (!driver_env) {
+        driver_env =
+            config_secret_get("CLI_SESSIONS_DB_DRIVER", drv_buf, sizeof(drv_buf));
+    }
+    if (!dsn_env) {
+        dsn_env =
+            config_secret_get("CLI_SESSIONS_DSN", dsn_buf, sizeof(dsn_buf));
+    }
 
     const char* driver = driver_env ? driver_env : "sqlite";
     const char* dsn = dsn_env ? dsn_env

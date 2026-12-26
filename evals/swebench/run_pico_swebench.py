@@ -367,27 +367,31 @@ def _is_ignored_untracked(rel_path: str) -> bool:
     return False
 
 
-def extract_git_patch(ws_dir: Path) -> tuple[str, list[str]]:
-    r_diff = subprocess.run(
-        ["git", "diff", "HEAD"],
-        cwd=str(ws_dir),
-        capture_output=True,
-        text=True,
-        errors="replace",
-        timeout=60,
-    )
-    patch = r_diff.stdout if r_diff.returncode == 0 else ""
+def _run_git(ws_dir: Path, argv: list[str], timeout: int) -> subprocess.CompletedProcess[str] | None:
+    """Run a git command; return None on timeout or any failure so a single
+    slow/huge workspace can never abort the whole evaluation run."""
+    try:
+        return subprocess.run(
+            argv,
+            cwd=str(ws_dir),
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
 
-    r_status = subprocess.run(
-        ["git", "status", "--porcelain", "-uall"],
-        cwd=str(ws_dir),
-        capture_output=True,
-        text=True,
-        errors="replace",
-        timeout=30,
-    )
+
+def extract_git_patch(ws_dir: Path) -> tuple[str, list[str]]:
+    patch = ""
+    r_diff = _run_git(ws_dir, ["git", "diff", "HEAD"], 60)
+    if r_diff is not None and r_diff.returncode == 0:
+        patch = r_diff.stdout
+
     untracked: list[str] = []
-    if r_status.returncode == 0:
+    r_status = _run_git(ws_dir, ["git", "status", "--porcelain", "-uall"], 30)
+    if r_status is not None and r_status.returncode == 0:
         for line in r_status.stdout.splitlines():
             if line.startswith("?? "):
                 rel = line[3:].strip().strip('"')
@@ -1062,9 +1066,19 @@ def main() -> int:
             continue
 
         print(f"[{idx}/{len(selected)}] Running {iid} ({row['repo']} @ {row['base_commit'][:10]})...", flush=True)
-        rec = run_pico_instance(
-            row, args, run_dir, pico_home, effective_ai_config, mirror_cache_dir, model_name_or_path
-        )
+        try:
+            rec = run_pico_instance(
+                row, args, run_dir, pico_home, effective_ai_config, mirror_cache_dir, model_name_or_path
+            )
+        except Exception as exc:
+            print(f"    -> status=instance_error error={type(exc).__name__}: {exc}", flush=True)
+            rec = {
+                "instance_id": iid,
+                "status": "instance_error",
+                "error_message": f"{type(exc).__name__}: {exc}",
+                "duration_s": 0.0,
+                "patch_lines": 0,
+            }
         metrics_by_id[iid] = rec
 
         patch_text = (run_dir / "instances" / iid / "patch.diff").read_text(encoding="utf-8")
