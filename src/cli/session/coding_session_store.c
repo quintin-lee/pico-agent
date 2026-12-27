@@ -120,6 +120,7 @@ pico_cli_store_open_locked(void)
         return NULL;
     }
     pico_cli_store_import_legacy_locked(pool);
+    pico_cli_store_history_import_locked(pool);
     store_chmod_files(dsn);
     g_cli_pool = pool;
     return g_cli_pool;

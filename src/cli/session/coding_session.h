@@ -160,7 +160,9 @@ size_t pico_cli_find_workspace_files(const char* workspace_root,
                                      size_t      max_results);
 
 /* -------------------------------------------------------------------------- */
-/* Persistent input history (~/.pico-agent/history.jsonl)                     */
+/* Persistent input history (SQLite cli_input_history table; the legacy       */
+/* history.jsonl file is imported once and only used as a fallback while the  */
+/* store is unavailable)                                                      */
 /* -------------------------------------------------------------------------- */
 
 size_t pico_cli_history_load(char** out_items, size_t max_items);

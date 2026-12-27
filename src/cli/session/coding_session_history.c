@@ -1,6 +1,7 @@
 #include "cli/session/coding_session_priv.h"
 
 #include "cli/session/coding_session_store.h"
+#include "cli/session/coding_session_store_internal.h"
 #include "application/ai/config_provider.h"
 #include "common/db.h"
 #include "services/ai/coding/compact/coding_compact.h"
@@ -157,11 +158,11 @@ pico_cli_session_find_latest(const char* workspace_root, char* out_id, size_t ca
 }
 
 /* -------------------------------------------------------------------------- */
-/* Persistent input history (~/.pico-agent/history.jsonl)                     */
+/* Persistent input history (SQLite cli_input_history; legacy JSONL fallback) */
 /* -------------------------------------------------------------------------- */
 
-static bool
-get_history_path(char* out, size_t cap)
+bool
+pico_cli_history_file_path(char* out, size_t cap)
 {
     const char* env_file = getenv("PICO_AGENT_HISTORY_FILE");
     if (env_file && env_file[0]) {
@@ -184,8 +185,12 @@ pico_cli_history_load(char** out_items, size_t max_items)
     if (!out_items || max_items == 0) {
         return 0;
     }
+    if (pico_cli_store_ready()) {
+        /* SQLite store is authoritative: no legacy JSONL fallback once ready. */
+        return pico_cli_store_history_load(out_items, max_items);
+    }
     char path[PATH_MAX];
-    if (!get_history_path(path, sizeof(path))) {
+    if (!pico_cli_history_file_path(path, sizeof(path))) {
         return 0;
     }
     FILE* fp = fopen(path, "rb");
@@ -247,8 +252,12 @@ pico_cli_history_append(const char* line)
     if (!line || !line[0]) {
         return 0;
     }
+    if (pico_cli_store_ready()) {
+        /* SQLite store is authoritative: no legacy JSONL fallback once ready. */
+        return pico_cli_store_history_append(line);
+    }
     char path[PATH_MAX];
-    if (!get_history_path(path, sizeof(path))) {
+    if (!pico_cli_history_file_path(path, sizeof(path))) {
         return -1;
     }
     char dir[PATH_MAX];

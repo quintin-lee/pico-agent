@@ -29,6 +29,12 @@ int pico_cli_store_run_migrations(csilk_db_pool_t* pool);
 /* Legacy JSON one-time import (coding_session_store_import.c). Requires store lock. */
 void pico_cli_store_import_legacy_locked(csilk_db_pool_t* pool);
 
+/* Persistent input history (coding_session_store_history.c).
+ * The import helper requires the store lock; append/load take it themselves. */
+void   pico_cli_store_history_import_locked(csilk_db_pool_t* pool);
+int    pico_cli_store_history_append(const char* line);
+size_t pico_cli_store_history_load(char** out_items, size_t max_items);
+
 /* Insert/replace one session + message rows. Caller owns the transaction. */
 int pico_cli_store_insert_session_locked(csilk_db_pool_t*        pool,
                                          const pico_cli_session_meta_t* meta,

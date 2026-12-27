@@ -1,6 +1,7 @@
 #include "cli/exec/coding_cli.h"
 #include "cli/config/coding_config.h"
 #include "cli/session/coding_session.h"
+#include "cli/session/coding_session_store.h"
 #include "cli/tui/coding_tui_priv.h"
 #include "services/ai/model/provider.h"
 #include "services/ai/runtime/loop_internal.h"
@@ -325,6 +326,57 @@ main(void)
     assert(strcmp(hitems[1], "second prompt") == 0);
     for (size_t i = 0; i < hcnt; i++) {
         free(hitems[i]);
+    }
+
+    /* 4d. Legacy history.jsonl is imported once into SQLite (fresh DSN so the
+     * import runs against an empty table; consecutive duplicate lines collapse
+     * and the original file is kept as a backup). */
+    {
+        const char* hist_json =
+            "{\"text\":\"legacy one\"}\n{\"text\":\"legacy one\"}\n{\"text\":\"legacy two\"}\n";
+        char hist_file[PATH_MAX + 32];
+        snprintf(hist_file, sizeof(hist_file), "%s/legacy_history.jsonl", sess_dir);
+        write_file(hist_file, hist_json, strlen(hist_json));
+
+        char old_dsn[PATH_MAX + 64];
+        snprintf(old_dsn, sizeof(old_dsn), "%s", getenv("PICO_AGENT_CLI_SESSIONS_DSN"));
+        pico_cli_store_shutdown(); /* force a reopen so the history importer runs */
+        char new_dsn[PATH_MAX + 64];
+        snprintf(new_dsn, sizeof(new_dsn), "%s/sessions_hist.db", sess_dir);
+        setenv("PICO_AGENT_CLI_SESSIONS_DSN", new_dsn, 1);
+        setenv("PICO_AGENT_HISTORY_FILE", hist_file, 1);
+
+        char* hist_items2[8] = {0};
+        size_t hn = pico_cli_history_load(hist_items2, 8);
+        assert(hn == 2);
+        assert(strcmp(hist_items2[0], "legacy one") == 0);
+        assert(strcmp(hist_items2[1], "legacy two") == 0);
+        for (size_t i = 0; i < hn; i++) {
+            free(hist_items2[i]);
+            hist_items2[i] = NULL;
+        }
+        /* Append dedups against the most recent entry. */
+        assert(pico_cli_history_append("legacy two") == 0);
+        assert(pico_cli_history_append("legacy three") == 0);
+        hn = pico_cli_history_load(hist_items2, 8);
+        assert(hn == 3);
+        assert(strcmp(hist_items2[0], "legacy one") == 0);
+        assert(strcmp(hist_items2[2], "legacy three") == 0);
+        for (size_t i = 0; i < hn; i++) {
+            free(hist_items2[i]);
+            hist_items2[i] = NULL;
+        }
+        /* Reopen on the same DSN: the import marker must prevent re-import. */
+        pico_cli_store_shutdown();
+        hn = pico_cli_history_load(hist_items2, 8);
+        assert(hn == 3);
+        for (size_t i = 0; i < hn; i++) {
+            free(hist_items2[i]);
+        }
+        assert(access(hist_file, F_OK) == 0); /* original kept as backup */
+        pico_cli_store_shutdown();
+        setenv("PICO_AGENT_CLI_SESSIONS_DSN", old_dsn, 1);
+        unsetenv("PICO_AGENT_HISTORY_FILE");
     }
 
     /* 5. Tool call & result formatting (no false-positive error on file text containing "error") */

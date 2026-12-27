@@ -32,3 +32,7 @@ extern void    pico_cs_derive_session_title(const csilk_json_t* history, char* o
 extern void    pico_cs_parse_session_meta(const csilk_json_t* root, pico_cli_session_meta_t* out_meta);
 extern int     pico_cs_resolve_session_file(const char* id_or_prefix, char* out_path, size_t cap);
 extern int     pico_cs_load_file_unlocked(const char* path, pico_cli_session_meta_t* out_meta, csilk_json_t** out_history);
+
+/* coding_session_history.c: legacy input-history JSONL path (PICO_AGENT_HISTORY_FILE
+ * override, else <session_dir>/history.jsonl, else $HOME/.pico-agent/history.jsonl). */
+extern bool    pico_cli_history_file_path(char* out, size_t cap);
