@@ -325,6 +325,67 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
             app->dirty = true;
         }
         break;
+    case EV_CTRL_Y: {
+        bool had_comp_sel = false;
+        char* comp_sel = NULL;
+        pthread_mutex_lock(&app->state_lock);
+        if (app->sel_active && app->sel_in_composer) {
+            comp_sel = tui_sel_comp_extract_locked(app);
+            had_comp_sel = true;
+            app->sel_active = false;
+        }
+        pthread_mutex_unlock(&app->state_lock);
+        if (had_comp_sel) {
+            if (comp_sel && comp_sel[0] != '\0') {
+                size_t len = strlen(comp_sel);
+                size_t char_count = tui_count_utf8_chars(comp_sel, len);
+                pico_cli_osc52_copy(comp_sel, len);
+                pthread_mutex_lock(&app->state_lock);
+                snprintf(app->toast_msg,
+                         sizeof(app->toast_msg),
+                         " Copied %zu chars (OSC52)",
+                         char_count);
+                app->toast_until_ms = tui_monotonic_ms() + 2000;
+                app->dirty = true;
+                pthread_mutex_unlock(&app->state_lock);
+                tui_copy_to_clipboard_async(app, comp_sel, len, char_count);
+            } else {
+                pthread_mutex_lock(&app->state_lock);
+                snprintf(app->toast_msg, sizeof(app->toast_msg), " Nothing to copy");
+                app->toast_until_ms = tui_monotonic_ms() + 1500;
+                app->dirty = true;
+                pthread_mutex_unlock(&app->state_lock);
+            }
+            free(comp_sel);
+            break;
+        }
+        free(comp_sel);
+        if (app->input.len > 0 && app->input.data) {
+            char* copy = tui_expand_paste_pills(app, app->input.data);
+            if (copy) {
+                size_t len = strlen(copy);
+                size_t char_count = tui_count_utf8_chars(copy, len);
+                pico_cli_osc52_copy(copy, len);
+                pthread_mutex_lock(&app->state_lock);
+                snprintf(app->toast_msg,
+                         sizeof(app->toast_msg),
+                         " Copied %zu chars (OSC52)",
+                         char_count);
+                app->toast_until_ms = tui_monotonic_ms() + 2000;
+                app->dirty = true;
+                pthread_mutex_unlock(&app->state_lock);
+                tui_copy_to_clipboard_async(app, copy, len, char_count);
+                free(copy);
+            }
+        } else {
+            pthread_mutex_lock(&app->state_lock);
+            snprintf(app->toast_msg, sizeof(app->toast_msg), " Nothing to copy");
+            app->toast_until_ms = tui_monotonic_ms() + 1500;
+            app->dirty = true;
+            pthread_mutex_unlock(&app->state_lock);
+        }
+        break;
+    }
     case EV_CTRL_R:
         tui_modal_open_hist_search(app);
         break;

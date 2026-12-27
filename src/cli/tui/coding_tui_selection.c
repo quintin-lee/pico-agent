@@ -4,8 +4,8 @@
 #include <pthread.h>
 #include <stdio.h>
 
-static size_t
-count_utf8_chars(const char* s, size_t len)
+size_t
+tui_count_utf8_chars(const char* s, size_t len)
 {
     size_t count = 0;
     size_t pos = 0;
@@ -57,6 +57,7 @@ tui_sel_clear_locked(tui_app_t* app)
     bool changed = app->sel_active || app->sel_dragging;
     app->sel_active = false;
     app->sel_dragging = false;
+    app->sel_in_composer = false;
     app->sel_click_count = 0;
     if (changed) {
         app->dirty = true;
@@ -106,10 +107,23 @@ tui_sel_normalize(int  l0,
     }
 }
 
+/* Composer text column for a terminal column; clamped at 0 because negative
+ * values collide with the "no selection" sentinel used by the renderer. */
+static int
+tui_sel_comp_vcol(const tui_app_t* app, int col)
+{
+    int vcol = col - 1 - app->comp_pfx_w;
+    return vcol > 0 ? vcol : 0;
+}
+
 void
 tui_sel_on_mouse_down(tui_app_t* app, int col, int row)
 {
     if (!app) {
+        return;
+    }
+    if (tui_sel_comp_hit(app, row)) {
+        tui_sel_comp_on_down(app, tui_sel_comp_vcol(app, col), row - app->comp_first_row);
         return;
     }
     pthread_mutex_lock(&app->state_lock);
@@ -196,6 +210,10 @@ tui_sel_on_mouse_drag(tui_app_t* app, int col, int row)
     if (!app) {
         return;
     }
+    if (app->sel_in_composer) {
+        tui_sel_comp_on_drag(app, tui_sel_comp_vcol(app, col), row - app->comp_first_row);
+        return;
+    }
     pthread_mutex_lock(&app->state_lock);
     if (!app->sel_dragging) {
         pthread_mutex_unlock(&app->state_lock);
@@ -246,6 +264,10 @@ tui_sel_on_mouse_up(tui_app_t* app, int col, int row)
     if (!app) {
         return;
     }
+    if (app->sel_in_composer) {
+        tui_sel_comp_on_up(app, tui_sel_comp_vcol(app, col), row - app->comp_first_row);
+        return;
+    }
     pthread_mutex_lock(&app->state_lock);
     if (!app->sel_dragging) {
         pthread_mutex_unlock(&app->state_lock);
@@ -288,7 +310,7 @@ tui_sel_on_mouse_up(tui_app_t* app, int col, int row)
     pthread_mutex_unlock(&app->state_lock);
 
     if (copied.data && copied.len > 0) {
-        size_t char_count = count_utf8_chars(copied.data, copied.len);
+        size_t char_count = tui_count_utf8_chars(copied.data, copied.len);
         pico_cli_osc52_copy(copied.data, copied.len);
         pthread_mutex_lock(&app->state_lock);
         snprintf(app->toast_msg,

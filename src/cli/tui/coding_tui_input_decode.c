@@ -214,6 +214,11 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
         ev->kind = EV_CTRL_W;
         return 1;
     }
+    if (c == 0x19) {
+        ev->kind = EV_CTRL_Y;
+        return 1;
+    }
+
     if (c == 0x1a) {
         ev->kind = EV_CTRL_Z;
         return 1;

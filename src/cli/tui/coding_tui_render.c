@@ -255,7 +255,9 @@ tui_render_frame(tui_app_t* app)
     app->view_total_lines = total_lines;
     app->view_has_scroll_bar = (app->scroll_offset > 0 && view_rows > 0);
 
-    bool has_sel = app->sel_active;
+    /* Composer selections live in their own coordinate space (rendered by
+     * tui_sel_comp_render_line); never highlight transcript lines for them. */
+    bool has_sel = app->sel_active && !app->sel_in_composer;
     int  sel_l0 = 0, sel_c0 = 0, sel_l1 = 0, sel_c1 = 0;
     if (has_sel) {
         tui_sel_normalize(app->sel_anchor_line,
@@ -364,7 +366,7 @@ tui_render_frame(tui_app_t* app)
     coding_tui_render_priv_append_status_and_queued(
         &frame, app, th, status_vis, queued_vis, dock_shows_plan, turn_start, spin, rows, cols, &cur_row);
 
-    int first_comp_row = cur_row;
+    int first_comp_row = 0;
     coding_tui_render_priv_append_composer(&frame,
                                            app,
                                            th,

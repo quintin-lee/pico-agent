@@ -93,26 +93,26 @@ coding_tui_render_priv_build_composer_lines(const char*                    buf,
 }
 
 void
-coding_tui_render_priv_append_composer(sbuf_t*                              frame,
-                                       const tui_app_t*                     app,
-                                       const tui_theme_t*                   th,
-                                       int                                  comp_sep_rows,
-                                       int                                  vis_clines,
-                                       int                                  comp_scroll,
-                                       int                                  total_clines,
+coding_tui_render_priv_append_composer(sbuf_t*            frame,
+                                       tui_app_t*               app,
+                                       const tui_theme_t*    th,
+                                       int                   comp_sep_rows,
+                                       int                   vis_clines,
+                                       int                   comp_scroll,
+                                       int                   total_clines,
                                        const coding_tui_render_comp_line_t* clines,
-                                       const char*                          prompt_pfx,
-                                       int                                  pfx_w,
-                                       const char*                          comp_text,
-                                       size_t                               comp_len,
-                                       int                                  comp_avail,
-                                       bool                                 ap_pending,
-                                       bool                                 ui_pending,
-                                       bool                                 running,
-                                       int                                  rows,
-                                       int                                  cols,
-                                       int*                                 cur_row,
-                                       int*                                 out_first_comp_row)
+                                       const char*           prompt_pfx,
+                                       int                   pfx_w,
+                                       const char*           comp_text,
+                                       size_t                comp_len,
+                                       int                   comp_avail,
+                                       bool                  ap_pending,
+                                       bool                  ui_pending,
+                                       bool                  running,
+                                       int                   rows,
+                                       int                   cols,
+                                       int*                  cur_row,
+                                       int*                  out_first_comp_row)
 {
     /* Composer separator */
     if (comp_sep_rows && *cur_row <= rows) {
@@ -124,43 +124,33 @@ coding_tui_render_priv_append_composer(sbuf_t*                              fram
         sb_append(frame, ANSI_RESET);
     }
 
+    /* Snapshot composer geometry + wrap layout for mouse-selection hit-testing
+     * and highlighted rendering. */
+    tui_sel_comp_snapshot_locked(app,
+                                 *cur_row,
+                                 pfx_w,
+                                 comp_avail,
+                                 clines,
+                                 total_clines,
+                                 vis_clines,
+                                 comp_scroll);
+
     /* Composer prompt lines (tabs expanded identically to build_composer_lines) */
     *out_first_comp_row = *cur_row;
-    const char* inp_buf = comp_text;
+    bool show_placeholder = (total_clines == 1 && comp_len == 0 && !ap_pending && !ui_pending && !running);
     for (int r = 0; r < vis_clines && *cur_row <= rows; r++) {
         sb_printf(frame, "\x1b[%d;1H\x1b[2K", (*cur_row)++);
-        int         li = comp_scroll + r;
-        const char* pcolor = (ap_pending || ui_pending)
-                                 ? th->warning
-                                 : (app->sandbox == AI_SANDBOX_READ_ONLY
-                                        ? th->info
-                                        : (app->approval == AI_APPROVAL_NEVER ? th->secondary : th->accent));
-        if (r == 0) {
-            sb_printf(frame, ANSI_BOLD "%s", pcolor);
-            sb_append_clipped(frame, prompt_pfx, pfx_w);
-            sb_append(frame, ANSI_RESET);
-        } else {
-            for (int sp = 0; sp < pfx_w; sp++) {
-                sb_append_n(frame, " ", 1);
-            }
-        }
-        if (li >= 0 && li < total_clines) {
-            if (r == 0 && total_clines == 1 && comp_len == 0 && !ap_pending && !ui_pending && !running) {
-                sb_append(frame, th->muted);
-                sb_append_clipped(frame, "Ask anything · @file · $skill · !cmd · /help", comp_avail);
-                sb_append(frame, ANSI_RESET);
-            } else {
-                sbuf_t seg = {0};
-                tui_sanitize_plain(inp_buf + clines[li].start,
-                                   clines[li].end - clines[li].start,
-                                   &seg,
-                                   false);
-                if (seg.data) {
-                    sb_append_clipped(frame, seg.data, comp_avail);
-                }
-                sb_free(&seg);
-            }
-        }
+        tui_sel_comp_render_line(frame,
+                                 app,
+                                 th,
+                                 r,
+                                 r == 0,
+                                 prompt_pfx,
+                                 pfx_w,
+                                 comp_avail,
+                                 comp_text,
+                                 comp_len,
+                                 show_placeholder);
     }
 }
 

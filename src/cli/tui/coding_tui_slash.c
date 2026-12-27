@@ -125,7 +125,7 @@ tui_handle_slash(tui_app_t* app, const char* line)
         }
         sb_append(&b,
                   "Syntax: !<cmd> shell  |  @path attach  |  $skill invoke\n"
-                  "Keys:   Enter send · Ctrl+J nl · Shift+Tab mode · Ctrl+F find\n"
+                  "Keys:   Enter send · Ctrl+J nl · Shift+Tab mode · Ctrl+F find · Ctrl+Y copy\n"
                   "        Wheel/PgUp/PgDn/Shift+↑↓ scroll · Ctrl+O expand · Alt+M mouse · Alt+R /retry");
         tui_add_system_msg(app, b.data ? b.data : "");
         sb_free(&b);

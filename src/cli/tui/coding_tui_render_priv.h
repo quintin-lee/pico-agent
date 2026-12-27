@@ -6,10 +6,8 @@
 #include <stddef.h>
 #include <time.h>
 
-typedef struct {
-    size_t start;
-    size_t end;
-} coding_tui_render_comp_line_t;
+typedef struct tui_app_struct tui_app_t;
+typedef struct tui_theme_struct tui_theme_t;
 
 void coding_tui_render_priv_build_header_strings(const tui_app_t* app,
                                                  bool             show_git,
@@ -71,8 +69,8 @@ int coding_tui_render_priv_build_composer_lines(const char*                    b
                                                 int*                           out_cur_line,
                                                 int*                           out_cur_col);
 
-void coding_tui_render_priv_append_composer(sbuf_t*                              frame,
-                                            const tui_app_t*                     app,
+void coding_tui_render_priv_append_composer(sbuf_t*            frame,
+                                            tui_app_t*               app,
                                             const tui_theme_t*                   th,
                                             int                                  comp_sep_rows,
                                             int                                  vis_clines,

@@ -1905,6 +1905,67 @@ def main() -> int:
             assert rc26n == 0
             print("[PASS] 26. Web tools default-ON, [WEB TOOLS] prompt, /tools, /search modes, /fetch SSRF, --no-search")
 
+            # ----------------------------------------------------------------
+            # 27. Composer input area: drag-select highlight + OSC52 auto-copy
+            # ----------------------------------------------------------------
+            s = PtySession([bin_path, "cli", "--cwd", ws], env, rows=24, cols=80)
+            s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            # Type text into the composer without submitting it
+            s.write(b"hello composer world")
+            s.read_for(0.3)
+            pos_probe = s.mark()
+            s.write(b" ")
+            s.read_for(0.3)
+            comp_row = None
+            latest = s.text_since(pos_probe)
+            for rnum_s, rcontent in re.findall(
+                r"\x1b\[(\d+);1H\x1b\[2K([^\x1b]*(?:\x1b\[[0-9;]*m[^\x1b]*)*)", latest
+            ):
+                plain_r = strip_ansi(rcontent)
+                if "pico>" in plain_r and "hello composer world" in plain_r:
+                    comp_row = int(rnum_s)
+                    break
+            assert comp_row is not None, f"Composer text row not found in frame: {latest[:400]!r}"
+            # Prompt prefix is 12 wide; text starts at terminal column 13.
+            # Drag across "hello composer" (15 chars -> columns 13..27).
+            s.write(f"\x1b[<0;13;{comp_row}M".encode())
+            s.read_for(0.1)
+            s.write(f"\x1b[<32;27;{comp_row}M".encode())
+            comp_drag = s.read_for(0.25)
+            if "\x1b[7m" not in comp_drag:
+                comp_drag += s.read_for(0.6)
+            assert "\x1b[7m" in comp_drag, (
+                f"Composer drag did not render reverse-video highlight: {comp_drag[:300]!r}"
+            )
+            # Highlight must stay inside the composer row only; the transcript
+            # viewport above must not be highlighted with composer coordinates.
+            for rnum_s, rcontent in re.findall(
+                r"\x1b\[(\d+);1H\x1b\[2K([^\x1b]*(?:\x1b\[[0-9;]*m[^\x1b]*)*)", comp_drag
+            ):
+                if int(rnum_s) != comp_row:
+                    assert "\x1b[7m" not in rcontent, (
+                        f"Transcript row {rnum_s} highlighted during composer drag: {rcontent[:200]!r}"
+                    )
+            s.write(f"\x1b[<0;27;{comp_row}m".encode())
+            comp_up = s.read_for(0.35)
+            m_comp = re.search(r"\x1b\]52;c;([A-Za-z0-9+/=]+)\x07", comp_up)
+            assert m_comp is not None, (
+                f"Composer drag did not emit OSC52 copy sequence: {comp_up[:300]!r}"
+            )
+            import base64 as _b64
+
+            comp_clip = _b64.b64decode(m_comp.group(1)).decode("utf-8", errors="replace")
+            assert comp_clip == "hello composer", (
+                f"Composer selection copied {comp_clip!r}, expected 'hello composer'"
+            )
+            # Clear the draft and exit
+            s.write(b"\x15")
+            s.read_for(0.2)
+            s.write(b"/exit\r")
+            rc27, _ = s.close_wait()
+            assert rc27 == 0, f"Test 27 rc={rc27}"
+            print("[PASS] 27. Composer input area drag-select + OSC52 auto-copy")
+
         print("ALL E2E PTY + MOCK-LLM TUI TESTS PASSED.")
         return 0
     finally:

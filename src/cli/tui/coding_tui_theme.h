@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-typedef struct {
+typedef struct tui_theme_struct {
     const char* name;
     const char* desc;
     bool        is_light;

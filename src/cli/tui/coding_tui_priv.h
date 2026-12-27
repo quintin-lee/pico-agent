@@ -66,6 +66,13 @@ extern int sb_append_clipped_ellipsis(sbuf_t* dst, const char* plain, int max_co
 extern void tui_utf8_trim_incomplete_tail(char* buf);
 extern void tui_sanitize_plain(const char* src, size_t len, sbuf_t* out, bool keep_newlines);
 
+/* ── Composer wrap line (byte range within the input buffer) ──────────── */
+
+typedef struct {
+    size_t start;
+    size_t end;
+} coding_tui_render_comp_line_t;
+
 /* ── Rendered line list ───────────────────────────────────────────────── */
 
 typedef struct {
@@ -169,7 +176,7 @@ typedef struct {
     bool active;
 } tui_modal_item_t;
 
-typedef struct {
+typedef struct tui_app_struct {
     pthread_mutex_t state_lock;
     pthread_cond_t  approval_cond;
     pthread_cond_t  user_input_cond;
@@ -371,6 +378,7 @@ typedef struct {
     /* Mouse drag selection state (protected by state_lock) */
     bool    sel_active;
     bool    sel_dragging;
+    bool    sel_in_composer;
     int     sel_anchor_line;
     int     sel_anchor_col;
     int     sel_end_line;
@@ -379,6 +387,17 @@ typedef struct {
     int     sel_last_click_line;
     int     sel_last_click_col;
     int     sel_click_count;
+
+    /* Last-rendered composer geometry + wrap layout for composer selection */
+    int   comp_first_row;
+    int   comp_pfx_w;
+    int   comp_avail;
+    int   comp_total_clines;
+    int   comp_vis_clines;
+    int   comp_scroll;
+    bool  comp_buffered;
+    size_t comp_line_start[128];
+    size_t comp_line_end[128];
 
     /* Transient footer toast (e.g. "Copied 42 chars") */
     char    toast_msg[128];
@@ -417,6 +436,7 @@ extern void tui_cycle_mode(tui_app_t* app);
 extern void tui_pop_trailing_user_locked(tui_app_t* app);
 extern void tui_clear_pasted_chunks(tui_app_t* app);
 extern char* tui_expand_paste_pills(tui_app_t* app, const char* raw);
+extern size_t tui_count_utf8_chars(const char* s, size_t len);
 extern bool tui_is_exploration_tool_entry(const tui_entry_t* e);
 
 /* ── Terminal restore state ───────────────────────────────────────────── */
@@ -612,6 +632,7 @@ typedef enum {
     EV_CTRL_T,
     EV_CTRL_U,
     EV_CTRL_W,
+    EV_CTRL_Y,
     EV_CTRL_Z,
     EV_ALT_M,
     EV_ALT_R,
@@ -669,6 +690,33 @@ extern void tui_clip_shutdown(tui_app_t* app);
 extern void tui_sel_on_mouse_down(tui_app_t* app, int col, int row);
 extern void tui_sel_on_mouse_drag(tui_app_t* app, int col, int row);
 extern void tui_sel_on_mouse_up(tui_app_t* app, int col, int row);
+
+/* ── Composer input-area selection (coding_tui_selection_composer.c) ───── */
+
+extern void tui_sel_comp_snapshot_locked(tui_app_t*                          app,
+                                         int                                 comp_first_row,
+                                         int                                 pfx_w,
+                                         int                                 comp_avail,
+                                         const coding_tui_render_comp_line_t* clines,
+                                         int                                 total_clines,
+                                         int                                 vis_clines,
+                                         int                                 comp_scroll);
+extern void tui_sel_comp_render_line(sbuf_t*            frame,
+                                     const tui_app_t*   app,
+                                     const tui_theme_t* th,
+                                     int                disp_row,
+                                     int                is_first,
+                                     const char*        prompt_pfx,
+                                     int                pfx_w,
+                                     int                comp_avail_arg,
+                                     const char*        comp_text,
+                                     size_t             comp_len,
+                                     bool               show_placeholder);
+extern char* tui_sel_comp_extract_locked(tui_app_t* app);
+extern bool  tui_sel_comp_hit(const tui_app_t* app, int row);
+extern void  tui_sel_comp_on_down(tui_app_t* app, int vcol, int disp_row);
+extern void  tui_sel_comp_on_drag(tui_app_t* app, int vcol, int disp_row);
+extern void  tui_sel_comp_on_up(tui_app_t* app, int vcol, int disp_row);
 
 /* ── Entry point ──────────────────────────────────────────────────────── */
 
