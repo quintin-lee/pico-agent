@@ -5,6 +5,7 @@
 #include "services/ai/coding/context/coding_bg_proc.h"
 #include "services/ai/coding/context/coding_context.h"
 #include "services/ai/coding/context/coding_user_wrap.h"
+#include "services/ai/tools/tool_metrics.h"
 #include "services/ai/coding/hooks/coding_hooks.h"
 #include "services/ai/coding/context/coding_image.h"
 #include "services/ai/coding/mcp/coding_local_mcp.h"
@@ -564,6 +565,40 @@ main(void)
         free(r4);
         unlink(g_uw);
         coding_user_wrap_cache_reset();
+    }
+
+    /* 18c. Tool execution metrics sidecar (observability-only): every dispatch
+     *      records duration/result-size/error into the ring buffer and the
+     *      <PICO_AGENT_HOME>/toolmetrics.jsonl sidecar. */
+    {
+        ai_tool_metrics_reset(true);
+        /* NOTE: test 12 moved hello.txt -> hello_moved.txt, so read that one. */
+        char* r_metric = ai_tool_dispatch(
+            ctx, "read_file", "{\"path\":\"hello_moved.txt\",\"start_line\":1,\"end_line\":1}");
+        assert(r_metric != NULL);
+        free(r_metric);
+
+        size_t m_cnt = 0;
+        const ai_tool_metric_t* m_recent = ai_tool_metrics_get_recent(&m_cnt);
+        assert(m_cnt >= 1);
+        const ai_tool_metric_t* m_last = &m_recent[m_cnt - 1];
+        assert(strcmp(m_last->tool, "read_file") == 0);
+        assert(m_last->result_bytes > 0);
+        assert(!m_last->is_error);
+        assert(m_last->duration_ms >= 0);
+
+        /* Sidecar JSONL written under PICO_AGENT_HOME (fake_home here). */
+        char sidecar[700];
+        snprintf(sidecar, sizeof(sidecar), "%s/toolmetrics.jsonl", fake_home);
+        FILE* sf = fopen(sidecar, "rb");
+        assert(sf != NULL);
+        char line[1024];
+        char* got = fgets(line, sizeof(line), sf);
+        fclose(sf);
+        assert(got != NULL);
+        assert(strstr(line, "\"tool\":\"read_file\"") != NULL);
+        assert(strstr(line, "\"is_error\":false") != NULL);
+        ai_tool_metrics_reset(true);
     }
 
     /* 19. Local SKILL.md discovery, L1 prompt, use_skill/list_skills, and $skill expansion */

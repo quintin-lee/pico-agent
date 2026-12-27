@@ -1,4 +1,5 @@
 #include "services/ai/tools/dispatcher.h"
+#include "services/ai/tools/dispatcher_internal.h"
 #include "services/ai/tools/mask.h"
 #include "services/ai/tools/tool_args_repair.h"
 #include "services/ai/tools/tool_feedback.h"
@@ -10,9 +11,11 @@
 #include "services/ai/policy/policy.h"
 #include "services/ai/policy/permission.h"
 #include "services/ai/policy/audit.h"
+#include "services/ai/tools/tool_metrics.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <time.h>
 
 /**
@@ -30,69 +33,6 @@ is_ratio_only_blocked_write_tool(const ai_tool_t* tool, const char* tool_name)
     }
     return tool->is_mutation || tool->permission >= AI_PERM_WRITE ||
            ai_permission_get_level(tool_name) >= AI_PERM_WRITE;
-}
-
-static bool
-is_error_meta_key(const char* k)
-{
-    if (!k) {
-        return false;
-    }
-    return strcmp(k, "error") == 0 || strcmp(k, "reason") == 0 || strcmp(k, "code") == 0 ||
-           strcmp(k, "note") == 0 || strcmp(k, "message") == 0 ||
-           strcmp(k, "confirmation_required") == 0 || strcmp(k, "requires_confirmation") == 0 ||
-           strcmp(k, "draft_id") == 0;
-}
-
-bool
-ai_tool_result_is_error(const char* result_json)
-{
-    if (!result_json || !result_json[0]) {
-        return true;
-    }
-    csilk_json_t* parsed = csilk_json_parse(result_json);
-    if (!parsed) {
-        return false;
-    }
-    bool is_err = false;
-    if (csilk_json_is_object(parsed)) {
-        const csilk_json_t* err_v = csilk_json_get(parsed, "error");
-        if (err_v && !csilk_json_is_null(err_v) &&
-            !(csilk_json_is_bool(err_v) && !csilk_json_bool_value(err_v))) {
-            is_err = true;
-        }
-    }
-    csilk_json_free(parsed);
-    return is_err;
-}
-
-static bool
-ai_tool_result_is_pure_error(const char* result_json)
-{
-    if (!result_json || !result_json[0]) {
-        return true;
-    }
-    csilk_json_t* parsed = csilk_json_parse(result_json);
-    if (!parsed) {
-        return false;
-    }
-    bool pure = false;
-    if (csilk_json_is_object(parsed)) {
-        const csilk_json_t* err_v = csilk_json_get(parsed, "error");
-        if (err_v && !csilk_json_is_null(err_v) &&
-            !(csilk_json_is_bool(err_v) && !csilk_json_bool_value(err_v))) {
-            pure = true;
-            size_t n = csilk_json_object_size(parsed);
-            for (size_t i = 0; i < n; i++) {
-                if (!is_error_meta_key(csilk_json_object_key(parsed, i))) {
-                    pure = false;
-                    break;
-                }
-            }
-        }
-    }
-    csilk_json_free(parsed);
-    return pure;
 }
 
 char*
@@ -411,7 +351,9 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
     csilk_json_t* normalized = ai_tool_normalize_args(tool->parameters_schema, args);
 
     /* 7. Execution - if a remote Runner is bound, Coding tools are always forwarded to the local Runner and never executed on the cloud host */
-    char* result = NULL;
+    char*           result = NULL;
+    struct timespec tm_exec_start = {0};
+    (void)ai_tool_metric_capture_start(&tm_exec_start);
     if (tool->is_coding_tool && ctx->runner_id[0] != '\0') {
         size_t      alen = 0;
         const char* args_src = NULL;
@@ -441,6 +383,10 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
     }
 
     bool pure_err = ai_tool_result_is_pure_error(result);
+
+    /* Tool execution metrics sidecar (observability-only, never enters the
+     * conversation): duration + result size + error/truncation flags. */
+    ai_tool_metric_record_exec(ctx->user_id, ctx->session_id, tool_name, result, &tm_exec_start);
 
     /* Data redaction layer: only pure error metadata and Coding tools (preserving source/line numbers/diffs verbatim) skip redaction;
        all other business fields or non-JSON payloads are forced through redaction to prevent forged `"error":` from bypassing PII/amount redaction. */
