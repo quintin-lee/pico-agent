@@ -7,6 +7,7 @@
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/runtime/loop.h"
 #include "services/ai/tools/registry.h"
+#include "services/ai/tools/tool_args_repair.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/coding/sandbox/coding_sandbox_exec_policy.h"
 #include <stdlib.h>
@@ -290,9 +291,8 @@ loop_dispatch_mixed_tools(csilk_db_pool_t*              pool,
             if (!ctx->enable_coding_tools || (!ctx->workspace_root[0] && !ctx->runner_id[0])) {
                 continue;
             }
-            csilk_json_t* args =
-                csilk_json_parse(tool_calls[i].arguments ? tool_calls[i].arguments : "{}");
-            if (args && csilk_json_is_object(args)) {
+            csilk_json_t* args = ai_tool_args_parse_or_repair(tool_calls[i].arguments, NULL);
+            if (args) {
                 /* Only one-shot shell_exec/shell_command (never stateful exec_command or
                  * shell_start) may join a parallel batch, and only when the exec-policy
                  * classifier deems the call safe read-only without escalation/network/login. */

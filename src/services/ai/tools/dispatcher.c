@@ -1,5 +1,6 @@
 #include "services/ai/tools/dispatcher.h"
 #include "services/ai/tools/mask.h"
+#include "services/ai/tools/tool_args_repair.h"
 #include "services/ai/tools/tool_feedback.h"
 #include "services/ai/tools/tool_helpers.h"
 #include "services/ai/tools/validation.h"
@@ -487,7 +488,7 @@ ai_tool_dispatch(const ai_tool_context_t* ctx,
         return strdup("{\"error\":\"missing tool_name or raw_arguments_json\"}");
     }
 
-    csilk_json_t* args = csilk_json_parse(raw_arguments_json);
+    csilk_json_t* args = ai_tool_args_parse_or_repair(raw_arguments_json, NULL);
     if (!args) {
         return strdup("{\"error\":\"invalid json arguments\"}");
     }

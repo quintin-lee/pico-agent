@@ -9,6 +9,7 @@
 #include "services/ai/policy/policy.h"
 #include "services/ai/policy/risk.h"
 #include "services/ai/tools/registry.h"
+#include "services/ai/tools/tool_args_repair.h"
 #include "services/ai/coding/hooks/coding_hooks.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/ai_tools.h"
@@ -176,15 +177,9 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
             cbs->on_tool_call(tc->id, tc->name, tc->arguments, user_data);
         }
 
-        csilk_json_t* args = csilk_json_parse(tc->arguments ? tc->arguments : "{}");
-        bool          malformed_args = false;
-        if (!args || !csilk_json_is_object(args)) {
-            if (args) {
-                csilk_json_free(args);
-                malformed_args = true;
-            } else {
-                malformed_args = (tc->arguments != NULL && tc->arguments[0] != '\0');
-            }
+        csilk_json_t* args = ai_tool_args_parse_or_repair(tc->arguments, NULL);
+        bool          malformed_args = (args == NULL && tc->arguments != NULL && tc->arguments[0] != '\0');
+        if (!args) {
             args = csilk_json_object();
         }
 

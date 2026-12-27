@@ -7,6 +7,7 @@
 #include "services/ai/policy/policy.h"
 #include "services/ai/policy/risk.h"
 #include "services/ai/tools/registry.h"
+#include "services/ai/tools/tool_args_repair.h"
 #include "services/ai/coding/hooks/coding_hooks.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/ai_tools.h"
@@ -219,9 +220,8 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
                 cbs->on_tool_call(tc->id, tc->name, tc->arguments, user_data);
             }
 
-            tasks[t].args =
-                tasks[t].raw_arguments ? csilk_json_parse(tasks[t].raw_arguments) : NULL;
-            if (!tasks[t].args || !csilk_json_is_object(tasks[t].args)) {
+            tasks[t].args = ai_tool_args_parse_or_repair(tasks[t].raw_arguments, NULL);
+            if (!tasks[t].args) {
                 /* Malformed or non-Object tool arguments: return a JSON error rather than silently falling back to an empty object,
                  * and ensure on_tool_call is paired and sent first so the frontend displays the tool card */
                 if (tasks[t].args) {
