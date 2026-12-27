@@ -74,9 +74,15 @@ char* coding_compact_build_transcript_ai(const csilk_ai_message_t*             m
                                          const coding_compact_options_t*       opts,
                                          const coding_compact_touched_files_t* tf);
 
-/* Exported by coding_compact_summary.c */
+/* Exported by coding_compact_summary_llm.c */
 char* coding_compact_run_llm_summary(const char*                     transcript,
                                      const coding_compact_options_t* opts);
+
+/* Exported by coding_compact_summary_quality.c */
+bool  coding_compact_summary_is_degenerate(const char* body);
+bool  coding_compact_summary_passes_quality_check(const char* body);
+
+/* Exported by coding_compact_summary.c */
 char* coding_compact_build_heuristic_summary_json(const csilk_json_t*                   old,
                                                   size_t                                sys_end,
                                                   size_t                                summarize_end,
