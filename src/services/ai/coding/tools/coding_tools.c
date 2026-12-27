@@ -46,7 +46,8 @@ ai_tool_coding_is_coding_tool(const char* tool_name)
     if (!tool_name || !tool_name[0]) {
         return false;
     }
-    return strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "list_dir") == 0 ||
+    return strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "read_artifact") == 0 ||
+           strcmp(tool_name, "list_dir") == 0 ||
            strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "find_files") == 0 ||
            strcmp(tool_name, "file_outline") == 0 ||
            strcmp(tool_name, "lsp_query") == 0 ||
@@ -116,6 +117,24 @@ ai_tool_coding_register_all(void)
             .is_coding_tool = true,
             .parallel_safe = true,
             .execute = coding_tool_exec_read_file,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "id", "string", "Artifact id from preview");
+        ai_schema_add_prop(s, "offset", "integer", "Byte offset");
+        ai_schema_add_prop(s, "max_bytes", "integer", "Max bytes (<=524288)");
+        ai_tool_t t = {
+            .name = "read_artifact",
+            .description = "Read stored tool-output artifact by id.",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_READ_ONLY,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = true,
+            .execute = coding_tool_exec_read_artifact,
         };
         ai_tool_register(&t);
     }

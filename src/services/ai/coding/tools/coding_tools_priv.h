@@ -6,6 +6,7 @@
 #include "services/ai/tools/context.h"
 
 char* coding_tool_exec_read_file(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);
+char* coding_tool_exec_read_artifact(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);
 char* coding_tool_exec_list_dir(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);
 char* coding_tool_exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);
 char* coding_tool_exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);

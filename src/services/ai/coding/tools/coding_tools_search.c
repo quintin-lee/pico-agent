@@ -1,4 +1,5 @@
 #include "services/ai/coding/tools/coding_tools_search_priv.h"
+#include "services/ai/coding/context/coding_artifact.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/tools/tool_helpers.h"
 #include "common/db.h"
@@ -428,10 +429,22 @@ coding_tool_exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ct
     csilk_json_add_bool(res, "truncated", truncated);
     if (truncated && spill_path[0]) {
         csilk_json_add_string(res, "spill_path", spill_path);
+        char artifact_id[CODING_ARTIFACT_ID_HEX + 1] = {0};
+        if (coding_artifact_store_file(ctx->user_id,
+                                       ctx->session_id,
+                                       spill_path,
+                                       artifact_id,
+                                       sizeof(artifact_id),
+                                       NULL,
+                                       0)) {
+            csilk_json_add_string(res, "artifact_id", artifact_id);
+        }
         csilk_json_add_string(
             res,
             "hint",
-            "Full matches saved to spill_path; inspect with read_file or narrow search_files.");
+            artifact_id[0]
+                ? "Full matches saved to spill_path and artifact_id; inspect with read_file or read_artifact."
+                : "Full matches saved to spill_path; inspect with read_file or narrow search_files.");
     }
     return ai_tool_json_serialize_free(res);
 }

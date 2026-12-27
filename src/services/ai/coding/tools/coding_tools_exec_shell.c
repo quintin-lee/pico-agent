@@ -1,4 +1,6 @@
 #include "services/ai/coding/tools/coding_tools_priv.h"
+#include "services/ai/coding/context/coding_artifact.h"
+#include "services/ai/coding/context/coding_output_sanitizer.h"
 #include "services/ai/coding/context/coding_bg_proc.h"
 #include "services/ai/coding/context/coding_image.h"
 #include "services/ai/coding/mcp/coding_local_mcp.h"
@@ -57,6 +59,15 @@ text_has_offline_env_error(const char* text)
            strstr(text, "cannot perform this operation unless you are root") != NULL ||
            strstr(text, "Read-only file system") != NULL ||
            strstr(text, "Network is unreachable") != NULL;
+}
+
+static char*
+shell_sanitize_output(const ai_tool_context_t* ctx, const char* text, size_t* out_len)
+{
+    const char* src = text ? text : "";
+    size_t      budget = coding_artifact_adaptive_budget(ctx ? ctx->model_name : NULL);
+    char*       clean = coding_output_sanitize(src, strlen(src), budget, out_len);
+    return clean ? clean : strdup(src);
 }
 
 char*
@@ -177,6 +188,23 @@ coding_tool_exec_shell_exec(const ai_tool_t* tool, const ai_tool_context_t* ctx,
                 exit_code = stop_rc;
             }
         }
+        const char* src = out ? out : "";
+        size_t      budget = coding_artifact_adaptive_budget(ctx->model_name);
+        char        artifact_id[CODING_ARTIFACT_ID_HEX + 1] = {0};
+        char*       display = NULL;
+        if (out && out_len > budget &&
+            coding_artifact_store(ctx->user_id,
+                                  ctx->session_id,
+                                  out,
+                                  out_len,
+                                  artifact_id,
+                                  sizeof(artifact_id),
+                                  NULL,
+                                  0)) {
+            display = coding_artifact_preview(out, out_len, budget, exit_code == 0, artifact_id);
+        }
+        size_t        clean_len = 0;
+        char*         clean = shell_sanitize_output(ctx, display ? display : src, &clean_len);
         csilk_json_t* res = csilk_json_object();
         csilk_json_add_number(res, "exit_code", (double)exit_code);
         csilk_json_add_bool(res, "timed_out", running && !cancelled);
@@ -184,14 +212,19 @@ coding_tool_exec_shell_exec(const ai_tool_t* tool, const ai_tool_context_t* ctx,
         csilk_json_add_bool(res, "truncated", truncated);
         csilk_json_add_bool(res, "network_access", allow_net);
         csilk_json_add_string(res, "sandbox_backend", coding_sandbox_effective_backend_name(ctx->sandbox_mode));
-        csilk_json_add_string(res, "stdout", out ? out : "");
+        csilk_json_add_string(res, "stdout", clean ? clean : "");
         csilk_json_add_string(res, "stderr", "");
+        if (artifact_id[0]) {
+            csilk_json_add_string(res, "artifact_id", artifact_id);
+        }
         if (!allow_net && (exit_code != 0 || text_has_offline_env_error(out))) {
             csilk_json_add_string(
                 res,
                 "hint",
                 "Sandbox has network_access=false and read-only $HOME; do not retry package installs or network requests.");
         }
+        free(clean);
+        free(display);
         free(out);
         return ai_tool_json_serialize_free(res);
     }
@@ -211,6 +244,20 @@ coding_tool_exec_shell_exec(const ai_tool_t* tool, const ai_tool_context_t* ctx,
                         &bridge,
                         &sres);
 
+    char artifact_id[CODING_ARTIFACT_ID_HEX + 1] = {0};
+    if (sres.truncated && sres.log_path[0]) {
+        coding_artifact_store_file(ctx->user_id,
+                                   ctx->session_id,
+                                   sres.log_path,
+                                   artifact_id,
+                                   sizeof(artifact_id),
+                                   NULL,
+                                   0);
+    }
+    size_t        stdout_len = 0;
+    size_t        stderr_len = 0;
+    char*         stdout_clean = shell_sanitize_output(ctx, sres.stdout_buf, &stdout_len);
+    char*         stderr_clean = shell_sanitize_output(ctx, sres.stderr_buf, &stderr_len);
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_number(res, "exit_code", (double)sres.exit_code);
     csilk_json_add_bool(res, "timed_out", sres.timed_out);
@@ -221,8 +268,11 @@ coding_tool_exec_shell_exec(const ai_tool_t* tool, const ai_tool_context_t* ctx,
     if (sres.log_path[0]) {
         csilk_json_add_string(res, "log_path", sres.log_path);
     }
-    csilk_json_add_string(res, "stdout", sres.stdout_buf ? sres.stdout_buf : "");
-    csilk_json_add_string(res, "stderr", sres.stderr_buf ? sres.stderr_buf : "");
+    if (artifact_id[0]) {
+        csilk_json_add_string(res, "artifact_id", artifact_id);
+    }
+    csilk_json_add_string(res, "stdout", stdout_clean ? stdout_clean : "");
+    csilk_json_add_string(res, "stderr", stderr_clean ? stderr_clean : "");
     if (!allow_net &&
         (sres.exit_code != 0 || text_has_offline_env_error(sres.stdout_buf) ||
          text_has_offline_env_error(sres.stderr_buf))) {
@@ -231,6 +281,8 @@ coding_tool_exec_shell_exec(const ai_tool_t* tool, const ai_tool_context_t* ctx,
             "hint",
             "Sandbox has network_access=false and read-only $HOME; do not retry package installs or network requests.");
     }
+    free(stdout_clean);
+    free(stderr_clean);
     coding_shell_result_free(&sres);
     return ai_tool_json_serialize_free(res);
 }
