@@ -156,7 +156,10 @@ loop_segment_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
     int soft_pct = (pct_th > 20) ? (pct_th - 10) : 50;
     if (eff_tok >= (size_t)ctx_win * (size_t)soft_pct / 100 || total_bytes > byte_th) {
         size_t bytes_saved = 0;
-        size_t pruned = coding_compact_micro_ai_messages(env->msgs, env->mc, 6, 2048, &bytes_saved);
+        size_t bytes_before = 0;
+        size_t bytes_after = 0;
+        size_t pruned = coding_compact_micro_ai_messages(
+            env->msgs, env->mc, 6, 2048, &bytes_saved, &bytes_before, &bytes_after);
         if (pruned > 0) {
             env->active_response_id[0] = '\0';
             env->chained_msg_idx = 0;

@@ -119,33 +119,97 @@ test_micro_compact(void)
     csilk_json_array_append(hist, new_tool);
 
     size_t saved = 0;
-    size_t pruned = coding_compact_micro_history(&hist, 2, 512, &saved);
+    size_t bytes_before = 0;
+    size_t bytes_after = 0;
+    size_t pruned = coding_compact_micro_history(&hist, 2, 512, &saved, &bytes_before, &bytes_after);
     assert(pruned == 1);
     assert(saved > 1000);
+    assert(bytes_before > bytes_after);
     const char* old_c = csilk_json_get_string(csilk_json_array_get(hist, 1), "content");
     const char* new_c = csilk_json_get_string(csilk_json_array_get(hist, 3), "content");
     assert(old_c && strstr(old_c, "[micro-compacted tool output:") != NULL);
-    assert(old_c && strstr(old_c, "_TAIL_END") != NULL);
+    /* Deterministic stub: head preserved, no tail snippet (monotonic design). */
+    assert(old_c && strstr(old_c, "Hello world_HEAD_") != NULL);
+    assert(old_c && strstr(old_c, "_TAIL_END") == NULL);
     assert(new_c && strlen(new_c) == strlen(big));
     assert(strcmp(csilk_json_get_string(csilk_json_array_get(hist, 1), "tool_call_id"), "tc_old") == 0);
+
+    /* Monotonic re-run: a second pass over already-stubbed history is a noop
+     * and leaves every byte identical (cache-stable prefix). */
+    char* before_copy = strdup(old_c);
+    pruned = coding_compact_micro_history(&hist, 2, 512, &saved, &bytes_before, &bytes_after);
+    assert(pruned == 0);
+    assert(bytes_before == bytes_after);
+    const char* old_c2 = csilk_json_get_string(csilk_json_array_get(hist, 1), "content");
+    assert(old_c2 && strcmp(old_c2, before_copy) == 0);
+    free(before_copy);
     csilk_json_free(hist);
 
-    /* AI messages array micro-compact */
-    csilk_ai_message_t msgs[4];
+    /* AI messages array micro-compact. Layout mirrors a real wire history:
+     * system -> user (sacred floor) -> assistant tool_calls -> old tool result
+     * -> recent assistant -> recent tool result. The old tool (index 3) is
+     * inside the prune window; the recent tool (index 5) is protected by
+     * keep_recent_msgs=2. */
+    csilk_ai_message_t msgs[6];
     memset(msgs, 0, sizeof(msgs));
-    msgs[0] = (csilk_ai_message_t){.role = "user", .content = strdup("u0")};
-    msgs[1] = (csilk_ai_message_t){.role = "tool", .content = strdup(big), .tool_call_id = strdup("tc_old")};
-    msgs[2] = (csilk_ai_message_t){.role = "assistant", .content = strdup("a1")};
-    msgs[3] = (csilk_ai_message_t){.role = "tool", .content = strdup(big), .tool_call_id = strdup("tc_new")};
+    csilk_ai_tool_call_t etc_old = {
+        .id = strdup("tc_old"),
+        .name = strdup("read_file"),
+        .arguments = strdup("{}"),
+    };
+    msgs[0] = (csilk_ai_message_t){.role = "system", .content = strdup("sys prompt")};
+    msgs[1] = (csilk_ai_message_t){.role = "user", .content = strdup("u0")};
+    msgs[2] = (csilk_ai_message_t){.role = "assistant", .tool_calls = &etc_old, .tool_call_count = 1};
+    msgs[3] = (csilk_ai_message_t){.role = "tool", .content = strdup(big), .tool_call_id = strdup("tc_old")};
+    msgs[4] = (csilk_ai_message_t){.role = "assistant", .content = strdup("a1")};
+    msgs[5] = (csilk_ai_message_t){.role = "tool", .content = strdup(big), .tool_call_id = strdup("tc_new")};
     saved = 0;
-    pruned = coding_compact_micro_ai_messages(msgs, 4, 2, 512, &saved);
+    pruned = coding_compact_micro_ai_messages(msgs, 6, 2, 512, &saved, NULL, NULL);
     assert(pruned == 1);
     assert(saved > 1000);
-    assert(strstr(msgs[1].content, "[micro-compacted tool output:") != NULL);
-    assert(strlen(msgs[3].content) == strlen(big));
-    for (int i = 0; i < 4; i++) {
+    assert(strstr(msgs[3].content, "[micro-compacted tool output:") != NULL);
+    assert(strstr(msgs[3].content, "Hello world_HEAD_") != NULL);
+    /* Sacred floor: the system/user prefix is untouched. */
+    assert(strcmp(msgs[0].content, "sys prompt") == 0);
+    assert(strcmp(msgs[1].content, "u0") == 0);
+    /* keep_recent_msgs=2 protects the newest tool result. */
+    assert(strlen(msgs[5].content) == strlen(big));
+    /* Monotonic re-run on the AI-message path is a byte-identical noop. */
+    char* m3_copy = strdup(msgs[3].content);
+    size_t re_pruned = coding_compact_micro_ai_messages(msgs, 6, 2, 512, &saved, NULL, NULL);
+    assert(re_pruned == 0);
+    assert(strcmp(msgs[3].content, m3_copy) == 0);
+    free(m3_copy);
+    free(etc_old.id);
+    free(etc_old.name);
+    free(etc_old.arguments);
+    for (int i = 0; i < 6; i++) {
         free((void*)msgs[i].content);
         free((void*)msgs[i].tool_call_id);
+    }
+
+    /* Sacred floor: a tool result that sits BEFORE the first real user turn is
+     * never rewritten, even when it is huge and inside the nominal window. */
+    csilk_ai_message_t floor_msgs[3];
+    memset(floor_msgs, 0, sizeof(floor_msgs));
+    csilk_ai_tool_call_t etc_floor = {
+        .id = strdup("tc_floor"),
+        .name = strdup("read_file"),
+        .arguments = strdup("{}"),
+    };
+    floor_msgs[0] = (csilk_ai_message_t){.role = "assistant", .tool_calls = &etc_floor, .tool_call_count = 1};
+    floor_msgs[1] = (csilk_ai_message_t){.role = "tool", .content = strdup(big), .tool_call_id = strdup("tc_floor")};
+    floor_msgs[2] = (csilk_ai_message_t){.role = "user", .content = strdup("first real prompt")};
+    saved = 0;
+    pruned = coding_compact_micro_ai_messages(floor_msgs, 3, 0, 512, &saved, NULL, NULL);
+    assert(pruned == 0);
+    assert(strlen(floor_msgs[1].content) == strlen(big));
+    free(etc_floor.id);
+    free(etc_floor.name);
+    free(etc_floor.arguments);
+    for (int i = 0; i < 3; i++) {
+        free((void*)floor_msgs[i].content);
+        free((void*)floor_msgs[i].tool_call_id);
     }
 
     /* Tool-aware JSON error stub + keep_recent_msgs=0 overflow recovery */
@@ -167,13 +231,14 @@ test_micro_compact(void)
     emsgs[0] = (csilk_ai_message_t){.role = "assistant", .tool_calls = &etc, .tool_call_count = 1};
     emsgs[1] = (csilk_ai_message_t){.role = "tool", .content = strdup(json_err), .tool_call_id = strdup("tc_err")};
     saved = 0;
-    pruned = coding_compact_micro_ai_messages(emsgs, 2, 0, 512, &saved);
+    pruned = coding_compact_micro_ai_messages(emsgs, 2, 0, 512, &saved, NULL, NULL);
     assert(pruned == 1);
     assert(saved > 500);
+    /* Deterministic stub keeps the tool name and the raw head of the output. */
     assert(strstr(emsgs[1].content, "shell_exec") != NULL);
-    assert(strstr(emsgs[1].content, "exit_code=1") != NULL);
-    assert(strstr(emsgs[1].content, "undefined reference to foo") != NULL);
-    assert(strstr(emsgs[1].content, "_ERR_TAIL_MARKER") != NULL);
+    assert(strstr(emsgs[1].content, "{\"ok\":false") != NULL);
+    /* The error body stays visible via the head, but the tail marker is gone. */
+    assert(strstr(emsgs[1].content, "_ERR_TAIL_MARKER") == NULL);
     free(etc.id);
     free(etc.name);
     free(etc.arguments);

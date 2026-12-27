@@ -232,8 +232,8 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
             size_t tok_before = coding_compact_estimate_ai_messages_tokens(*msgs_pptr, old_mc);
             size_t bytes_saved = 0;
             size_t keep_micro = (overflow_attempts == 1) ? 2 : 0;
-            size_t pruned =
-                coding_compact_micro_ai_messages(*msgs_pptr, old_mc, keep_micro, 512, &bytes_saved);
+            size_t pruned = coding_compact_micro_ai_messages(
+                *msgs_pptr, old_mc, keep_micro, 8192, &bytes_saved, NULL, NULL);
 
             coding_compact_options_t copts;
             coding_compact_options_init(&copts);
@@ -256,8 +256,8 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
             if (overflow_attempts == 1 && tok_before > 0 &&
                 tok_after > (tok_before * 85) / 100) {
                 size_t extra_saved = 0;
-                size_t extra_pruned =
-                    coding_compact_micro_ai_messages(*msgs_pptr, *mc_ptr, 0, 8192, &extra_saved);
+                size_t extra_pruned = coding_compact_micro_ai_messages(
+                    *msgs_pptr, *mc_ptr, 0, 16384, &extra_saved, NULL, NULL);
                 if (extra_pruned > 0) {
                     pruned += extra_pruned;
                     tok_after = coding_compact_estimate_ai_messages_tokens(*msgs_pptr, *mc_ptr);

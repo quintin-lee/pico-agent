@@ -80,23 +80,35 @@ int    coding_compact_adjust_prompt_tokens(int old_prompt_tokens, size_t est_bef
 /**
  * @brief Tier 1 micro-compaction on a live heap-owned csilk_ai_message_t array.
  *        Shrinks older tool outputs exceeding min_bytes_to_prune to compact previews.
+ *
+ *        Cache-friendly invariants (monotonic stub design):
+ *        - Stubs are deterministic and far below the minimum collapse size, so
+ *          re-running is a byte-identical noop (already-stubbed content is skipped).
+ *        - min_bytes_to_prune is clamped up to the minimum collapse size (500 B).
+ *        - The frozen prompt prefix (system messages through the first real user
+ *          turn) is never rewritten (sacred floor).
  * @return Number of tool outputs pruned.
  */
 size_t coding_compact_micro_ai_messages(csilk_ai_message_t* msgs,
                                         size_t              mc,
                                         size_t              keep_recent_msgs,
                                         size_t              min_bytes_to_prune,
-                                        size_t*             out_bytes_saved);
+                                        size_t*             out_bytes_saved,
+                                        size_t*             out_bytes_before,
+                                        size_t*             out_bytes_after);
 
 /**
  * @brief Tier 1 micro-compaction on a mutable JSON message history array.
  *        Replaces *history_ptr if any tool outputs were pruned.
+ *        Same monotonic-stub and sacred-floor invariants as the AI-message variant.
  * @return Number of tool outputs pruned.
  */
 size_t coding_compact_micro_history(csilk_json_t** history_ptr,
                                     size_t         keep_recent_msgs,
                                     size_t         min_bytes_to_prune,
-                                    size_t*        out_bytes_saved);
+                                    size_t*        out_bytes_saved,
+                                    size_t*        out_bytes_before,
+                                    size_t*        out_bytes_after);
 
 /**
  * @brief Tier 2/3 full compaction on a JSON message history array.
