@@ -460,6 +460,63 @@ main(void)
     coding_shell_result_free(&eres);
     assert(access(extra_file, F_OK) == 0);
 
+    /* 15b. Special-directory expansion (JeikCode special_dirs port): a leading
+     *      ~/$TMPDIR/$HOME prefix resolves to the SAME directory the sandboxed
+     *      shell would expand it to; unknown names stay untouched. */
+    {
+        char tmp_home[600];
+        char tmp_val[600];
+        snprintf(tmp_home, sizeof(tmp_home), "/tmp/pico-sd-home-XXXXXX");
+        char* sd_home = mkdtemp(tmp_home);
+        assert(sd_home != NULL);
+        snprintf(tmp_val, sizeof(tmp_val), "/tmp/pico-sd-tmp-XXXXXX");
+        char* sd_tmp = mkdtemp(tmp_val);
+        assert(sd_tmp != NULL);
+        setenv("HOME", sd_home, 1);
+        setenv("TMPDIR", sd_tmp, 1);
+
+        /* $TMPDIR/file resolves under the TMPDIR value (absolute => outside ws
+         * read is allowed for read mode when allow_outside_read). */
+        char sd_out[PATH_MAX];
+        char sd_err[256];
+        int  rc = coding_resolve_path_ex(ws, NULL, 0, "$TMPDIR/sdfile.txt", false, true, false,
+                                         sd_out, sizeof(sd_out), sd_err, sizeof(sd_err));
+        assert(rc == 0);
+        char sd_expect[PATH_MAX + 32];
+        snprintf(sd_expect, sizeof(sd_expect), "%s/sdfile.txt", sd_tmp);
+        assert(strcmp(sd_out, sd_expect) == 0);
+
+        /* ${HOME}/sub likewise. */
+        rc = coding_resolve_path_ex(ws, NULL, 0, "${HOME}/sdsub.txt", false, true, false, sd_out,
+                                    sizeof(sd_out), sd_err, sizeof(sd_err));
+        assert(rc == 0);
+        snprintf(sd_expect, sizeof(sd_expect), "%s/sdsub.txt", sd_home);
+        assert(strcmp(sd_out, sd_expect) == 0);
+
+        /* ~/sdhome.txt expands the home directory. */
+        rc = coding_resolve_path_ex(ws, NULL, 0, "~/sdhome.txt", false, true, false, sd_out,
+                                    sizeof(sd_out), sd_err, sizeof(sd_err));
+        assert(rc == 0);
+        snprintf(sd_expect, sizeof(sd_expect), "%s/sdhome.txt", sd_home);
+        assert(strcmp(sd_out, sd_expect) == 0);
+
+        /* Unknown name $NOPE_DIR is left untouched => relative to workspace. */
+        rc = coding_resolve_path_ex(ws, NULL, 0, "$NOPE_DIR/x.txt", false, false, false, sd_out,
+                                    sizeof(sd_out), sd_err, sizeof(sd_err));
+        assert(rc == 0);
+        snprintf(sd_expect, sizeof(sd_expect), "%s/$NOPE_DIR/x.txt", ws);
+        assert(strcmp(sd_out, sd_expect) == 0);
+
+        /* Plain relative paths are unaffected. */
+        rc = coding_resolve_path_ex(ws, NULL, 0, "hello_moved.txt", false, false, false, sd_out,
+                                    sizeof(sd_out), sd_err, sizeof(sd_err));
+        assert(rc == 0);
+        assert(strstr(sd_out, "hello_moved.txt") != NULL);
+
+        unsetenv("HOME");
+        unsetenv("TMPDIR");
+    }
+
     /* 16. Shell chaining never uses or stores 2-token prefix cache */
     ai_approval_session_cache_clear(&cache);
     csilk_json_t* simple_cmd = csilk_json_parse("{\"command\":\"printf ok\"}");

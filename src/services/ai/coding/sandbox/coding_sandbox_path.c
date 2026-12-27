@@ -1,11 +1,11 @@
 #include "services/ai/coding/sandbox/coding_sandbox_priv.h"
+#include "services/ai/coding/sandbox/coding_sandbox_path_special_internal.h"
 
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-
 
 bool
 coding_path_is_within(const char* canonical_root, const char* candidate)
@@ -299,7 +299,13 @@ coding_resolve_path_ex(const char*        workspace_root,
         return -1;
     }
 
+    /* Special-directory expansion (JeikCode special_dirs port): a leading
+     * `~`/`$TMPDIR`/`$HOME` prefix resolves like the sandboxed shell would. */
+    char   expanded[PATH_MAX];
     const char* rel_input = (input_path && input_path[0]) ? input_path : ".";
+    if (coding_expand_special_prefix(rel_input, expanded, sizeof(expanded))) {
+        rel_input = expanded;
+    }
     char        joined[PATH_MAX];
     if (rel_input[0] == '/') {
         if (snprintf(joined, sizeof(joined), "%s", rel_input) >= (int)sizeof(joined)) {
