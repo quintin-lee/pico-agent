@@ -73,7 +73,7 @@ loop_run_segment(csilk_db_pool_t*              pool,
             return res;
         }
         if (ctx->enable_coding_tools) {
-            loop_segment_maybe_compact_mid_turn(ctx, env, &seg->full_compacts_done, cbs, user_data);
+            loop_segment_maybe_compact_mid_turn(ctx, env, seg, cbs, user_data);
         }
         reset_seg_bridge(bridge);
 

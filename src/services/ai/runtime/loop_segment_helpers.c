@@ -122,11 +122,11 @@ loop_append_user_notice(csilk_ai_message_t** msgs_ptr, size_t* mc_ptr, const cha
 void
 loop_segment_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
                                     loop_exec_env_t*              env,
-                                    int*                          full_compacts_done,
+                                    loop_segment_state_t*         seg,
                                     const ai_runtime_callbacks_t* cbs,
                                     void*                         user_data)
 {
-    if (!ctx || !env || !env->msgs || env->mc == 0 || !ctx->enable_coding_tools) {
+    if (!ctx || !env || !env->msgs || env->mc == 0 || !ctx->enable_coding_tools || !seg) {
         return;
     }
     int pct_th = coding_compact_resolve_threshold_pct(ctx->auto_compact_pct);
@@ -153,14 +153,24 @@ loop_segment_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
         }
     }
 
+    /* Tier-1 mid-turn micro-compaction (cache-friendly, JeikCode-style).
+     * Each segment runs at most ONE mid-turn stub pass: stubbing is cheap and
+     * monotonic, but every pass still rewrites historical bytes and therefore
+     * re-breaks the provider prefix cache once. Bounding it to one pass per
+     * segment keeps short/normal turns purely append-only (perfect cache) and
+     * confines the single unavoidable cache break to the first soft-threshold
+     * crossing. The expensive Tier-2 full compaction stays gated on the hard
+     * threshold below, so it never fires mid-turn before the window is tight. */
     int soft_pct = (pct_th > 20) ? (pct_th - 10) : 50;
-    if (eff_tok >= (size_t)ctx_win * (size_t)soft_pct / 100 || total_bytes > byte_th) {
+    if (seg->mid_turn_micro_done < 1 &&
+        (eff_tok >= (size_t)ctx_win * (size_t)soft_pct / 100 || total_bytes > byte_th)) {
         size_t bytes_saved = 0;
         size_t bytes_before = 0;
         size_t bytes_after = 0;
         size_t pruned = coding_compact_micro_ai_messages(
             env->msgs, env->mc, 6, 2048, &bytes_saved, &bytes_before, &bytes_after);
         if (pruned > 0) {
+            seg->mid_turn_micro_done++;
             env->active_response_id[0] = '\0';
             env->chained_msg_idx = 0;
             size_t new_est = coding_compact_estimate_ai_messages_tokens(env->msgs, env->mc);
@@ -175,7 +185,7 @@ loop_segment_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
     }
 
     if (eff_tok >= (size_t)ctx_win * (size_t)pct_th / 100 &&
-        full_compacts_done && *full_compacts_done < 3) {
+        seg->full_compacts_done < 3) {
         coding_compact_options_t copts;
         coding_compact_options_init(&copts);
         copts.trigger = CODING_COMPACT_TRIGGER_MID_TURN;
@@ -193,7 +203,7 @@ loop_segment_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
 
         coding_compact_result_t cres;
         if (coding_compact_ai_messages(&env->msgs, &env->mc, &copts, &cres) == 0 && cres.compacted) {
-            (*full_compacts_done)++;
+            seg->full_compacts_done++;
             env->had_full_compact = true;
             snprintf(env->last_compact_trigger, sizeof(env->last_compact_trigger), "%s", cres.trigger_name);
             snprintf(env->last_compact_strategy, sizeof(env->last_compact_strategy), "%s", cres.strategy_name);

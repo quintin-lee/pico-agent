@@ -311,7 +311,7 @@ loop_run_segments(csilk_db_pool_t*              pool,
 
         /* Hidden checkpoint phase */
         if (ctx->enable_coding_tools) {
-            loop_segment_maybe_compact_mid_turn(ctx, env, &seg.full_compacts_done, cbs, user_data);
+            loop_segment_maybe_compact_mid_turn(ctx, env, &seg, cbs, user_data);
         }
         (void)loop_append_user_notice(&env->msgs, &env->mc, k_ckpt_prompt);
         loop_tool_free_out_t ckpt = {0};

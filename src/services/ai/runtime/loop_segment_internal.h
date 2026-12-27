@@ -10,6 +10,7 @@
 
 typedef struct {
     int      full_compacts_done;
+    int      mid_turn_micro_done; /* mid-turn Tier-1 stub passes already run this segment */
     int      empty_recoveries;
     uint64_t last_err_sig;
     int      consecutive_same_err;
@@ -44,7 +45,7 @@ void loop_segment_state_init(loop_segment_state_t* seg);
 
 void loop_segment_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
                                          loop_exec_env_t*              env,
-                                         int*                          full_compacts_done,
+                                         loop_segment_state_t*         seg,
                                          const ai_runtime_callbacks_t* cbs,
                                          void*                         user_data);
 
