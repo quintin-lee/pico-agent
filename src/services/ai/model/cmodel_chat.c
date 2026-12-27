@@ -324,7 +324,21 @@ ai_cmodel_priv_get_or_create_cm_client(ai_cmodel_client_t* st,
         ep.connect_timeout_ms =
             timeout_ms < AI_CMODEL_DEFAULT_CONNECT_CAP_MS ? timeout_ms
                                                           : AI_CMODEL_DEFAULT_CONNECT_CAP_MS;
-        ep.stream_idle_timeout_ms = timeout_ms;
+        /* Phase-separated stream-idle (stall) timeout: keep inter-token stall
+         * detection prompt instead of waiting out the whole request budget.
+         * Default to 45s (cmodel's idle cap), or the request total if smaller;
+         * override with PICO_AGENT_STREAM_IDLE_TIMEOUT_MS (clamped 1000..600000).
+         * A stalled stream then errors promptly and loop_chat_with_retry
+         * retries it (loop_is_timeout_error_msg). */
+        int64_t stream_idle_ms = timeout_ms < 45000 ? timeout_ms : 45000;
+        const char* idle_env = getenv("PICO_AGENT_STREAM_IDLE_TIMEOUT_MS");
+        if (idle_env && idle_env[0]) {
+            long idle_v = atol(idle_env);
+            if (idle_v >= 1000 && idle_v <= 600000) {
+                stream_idle_ms = idle_v;
+            }
+        }
+        ep.stream_idle_timeout_ms = stream_idle_ms > timeout_ms ? timeout_ms : stream_idle_ms;
     }
 
     cm_status_t rc = cm_client_add_endpoint(client, &ep, err);
