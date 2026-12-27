@@ -71,6 +71,20 @@ ai_policy_decision_t* ai_policy_evaluate_ex(int64_t             user_id,
                                             bool                count);
 
 /**
+ * @brief Workspace-aware evaluation: runs ai_policy_evaluate_ex, then applies the
+ *        fine-grained path/command approval gates (sensitive reads, out-of-workspace
+ *        writes, unresolvable shell deletes). Gates force secondary confirmation.
+ *        Pass workspace_root=NULL/"" to disable the gates (non-coding callers).
+ */
+ai_policy_decision_t* ai_policy_evaluate_ctx(int64_t             user_id,
+                                             int64_t             session_id,
+                                             const char*         tool_name,
+                                             const csilk_json_t* args,
+                                             ai_risk_level_t     risk_override,
+                                             const char*         workspace_root,
+                                             bool                count);
+
+/**
  * @brief Free a policy decision object
  */
 void ai_policy_decision_free(ai_policy_decision_t* decision);

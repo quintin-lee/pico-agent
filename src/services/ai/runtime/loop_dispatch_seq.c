@@ -183,8 +183,9 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
             args = csilk_json_object();
         }
 
-        ai_policy_decision_t* decision =
-            ai_policy_evaluate(ctx->user_id, ctx->session_id, tc->name, args, AI_RISK_NO_OVERRIDE);
+        ai_policy_decision_t* decision = ai_policy_evaluate_ctx(
+            ctx->user_id, ctx->session_id, tc->name, args, AI_RISK_NO_OVERRIDE, ctx->workspace_root,
+            true);
         char*           result_str = NULL;
         int             tool_success = 0;
         int             executed = 0;

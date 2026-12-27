@@ -1,4 +1,5 @@
 #include "services/ai/policy/policy.h"
+#include "services/ai/policy/path_gate.h"
 #include "services/ai/policy/rate_limit.h"
 #include "common/db.h"
 #include <stdio.h>
@@ -57,12 +58,13 @@ ai_policy_evaluate(int64_t             user_id,
 }
 
 ai_policy_decision_t*
-ai_policy_evaluate_ex(int64_t             user_id,
-                      int64_t             session_id,
-                      const char*         tool_name,
-                      const csilk_json_t* args,
-                      ai_risk_level_t     risk_override,
-                      bool                count)
+ai_policy_evaluate_ctx(int64_t             user_id,
+                       int64_t             session_id,
+                       const char*         tool_name,
+                       const csilk_json_t* args,
+                       ai_risk_level_t     risk_override,
+                       const char*         workspace_root,
+                       bool                count)
 {
     (void)session_id;
     ai_policy_decision_t* dec = (ai_policy_decision_t*)calloc(1, sizeof(ai_policy_decision_t));
@@ -153,12 +155,40 @@ ai_policy_evaluate_ex(int64_t             user_id,
              "Policy check passed, risk=%s",
              ai_risk_level_to_string(dec->risk_level));
 
+    /* 5a. Path/command approval gates (P1-3): sensitive reads, out-of-workspace
+     *     writes, and unresolvable shell deletes force confirmation regardless of
+     *     the enforce_confirmation rule. Complements (never weakens) the sandbox. */
+    if (workspace_root && workspace_root[0] && dec->allowed) {
+        ai_path_gate_result_t g = ai_path_gate_assess(workspace_root, tool_name, args);
+        if (g.force_confirmation) {
+            if (g.risk > dec->risk_level) {
+                dec->risk_level = g.risk;
+            }
+            dec->requires_confirmation = true;
+            if (g.reason[0]) {
+                /* Gate reason is the actionable one; keep it within the field. */
+                snprintf(dec->reason, sizeof(dec->reason), "%s", g.reason);
+            }
+        }
+    }
+
     /* 5. Confirmation requirement evaluation (Confirmation Requirement) */
     if (enforce_confirm && (dec->risk_level >= AI_RISK_MEDIUM)) {
         dec->requires_confirmation = true;
     }
 
     return dec;
+}
+
+ai_policy_decision_t*
+ai_policy_evaluate_ex(int64_t             user_id,
+                      int64_t             session_id,
+                      const char*         tool_name,
+                      const csilk_json_t* args,
+                      ai_risk_level_t     risk_override,
+                      bool                count)
+{
+    return ai_policy_evaluate_ctx(user_id, session_id, tool_name, args, risk_override, NULL, count);
 }
 
 void

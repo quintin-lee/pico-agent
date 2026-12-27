@@ -268,11 +268,13 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
                 }
             }
 
-            ai_policy_decision_t* decision = ai_policy_evaluate(ctx->user_id,
-                                                                ctx->session_id,
-                                                                tasks[t].tool_name,
-                                                                tasks[t].args,
-                                                                AI_RISK_NO_OVERRIDE);
+            ai_policy_decision_t* decision = ai_policy_evaluate_ctx(ctx->user_id,
+                                                                    ctx->session_id,
+                                                                    tasks[t].tool_name,
+                                                                    tasks[t].args,
+                                                                    AI_RISK_NO_OVERRIDE,
+                                                                    ctx->workspace_root,
+                                                                    true);
 
             if (!decision || !decision->allowed) {
                 csilk_json_t* err_obj = csilk_json_object();
