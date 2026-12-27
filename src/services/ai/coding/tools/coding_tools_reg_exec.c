@@ -1,6 +1,41 @@
 #include "services/ai/coding/tools/coding_tools_priv.h"
 #include "services/ai/coding/tools/coding_tools_reg_priv.h"
 #include "services/ai/tools/schema.h"
+#include "cli/session/coding_session_store.h"
+
+#include <string.h>
+
+static char*
+coding_tool_exec_recall(const ai_tool_t* tool,
+                        const ai_tool_context_t* ctx,
+                        const csilk_json_t* args)
+{
+    (void)tool;
+    (void)ctx;
+    const char* query = args ? csilk_json_get_string(args, "query") : NULL;
+    if (!query || !query[0]) {
+        return strdup("{\"ok\":false,\"error\":\"query is required\"}");
+    }
+    int64_t limit_i = args ? csilk_json_get_int(args, "limit") : 0;
+    int     limit = (limit_i > 0) ? (int)limit_i : 8;
+    if (limit > 50) {
+        limit = 50;
+    }
+    csilk_json_t* rows = pico_cli_session_search(query, limit);
+    csilk_json_t* out = csilk_json_object();
+    if (!out) {
+        if (rows) {
+            csilk_json_free(rows);
+        }
+        return strdup("{\"ok\":false,\"error\":\"out of memory\"}");
+    }
+    csilk_json_add_bool(out, "ok", true);
+    csilk_json_add_array(out, "results", rows ? rows : csilk_json_array());
+    size_t len = 0;
+    char*  s = csilk_json_serialize(out, &len);
+    csilk_json_free(out);
+    return s ? s : strdup("{\"ok\":false,\"error\":\"serialize failed\"}");
+}
 
 void
 coding_tools_priv_register_exec_and_plan(void)
@@ -233,6 +268,24 @@ coding_tools_priv_register_exec_and_plan(void)
             .is_coding_tool = true,
             .parallel_safe = false,
             .execute = coding_tool_exec_shell_stop,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "query", "string", "Search your past session messages (substring).");
+        ai_schema_add_prop(s, "limit", "integer", "Max results (default 8, max 50)");
+        ai_schema_add_required(s, "query");
+        ai_tool_t t = {
+            .name = "recall",
+            .description = "Search past session messages by content (FTS5 trigram).",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_LOW,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = true,
+            .execute = coding_tool_exec_recall,
         };
         ai_tool_register(&t);
     }

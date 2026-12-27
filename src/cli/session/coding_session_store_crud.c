@@ -97,6 +97,7 @@ pico_cli_store_insert_session_locked(csilk_db_pool_t*              pool,
         return -1;
     }
     if (!history || !csilk_json_is_array(history)) {
+        pico_cli_fts_delete_session(pool, meta->id);
         return 0;
     }
     size_t n = csilk_json_array_size(history);
@@ -125,6 +126,7 @@ pico_cli_store_insert_session_locked(csilk_db_pool_t*              pool,
             return -1;
         }
     }
+    pico_cli_fts_replace_session(pool, meta->id, history);
     return 0;
 }
 

@@ -141,6 +141,7 @@ pico_cli_store_delete(const char* id)
         pico_cli_store_tx_rollback(pool);
         goto done;
     }
+    pico_cli_fts_delete_session(pool, id);
     /* Tombstone: never re-import the legacy backup after an explicit delete. */
     csilk_db_param_t mark[] = {
         db_param_text(id),

@@ -26,6 +26,14 @@ void             pico_cli_store_tx_rollback(csilk_db_pool_t* pool);
 /* Dedicated CLI schema loader (coding_session_store_migrations.c). */
 int pico_cli_store_run_migrations(csilk_db_pool_t* pool);
 
+/* FTS5 trigram session search (coding_session_store_fts.c). Require store lock. */
+int           pico_cli_fts_replace_session(csilk_db_pool_t* pool,
+                                           const char*        session_id,
+                                           const csilk_json_t* history);
+int           pico_cli_fts_delete_session(csilk_db_pool_t* pool, const char* session_id);
+csilk_json_t* pico_cli_fts_search(csilk_db_pool_t* pool, const char* query, int limit);
+int           pico_cli_fts_reindex_all(csilk_db_pool_t* pool);
+
 /* Legacy JSON one-time import (coding_session_store_import.c). Requires store lock. */
 void pico_cli_store_import_legacy_locked(csilk_db_pool_t* pool);
 

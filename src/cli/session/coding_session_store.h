@@ -55,6 +55,12 @@ int pico_cli_store_rename(const char* id, const char* new_title);
 /** Delete session row + auxiliary files (keeps legacy JSON backup). 0 = ok, -1 = not found/error. */
 int pico_cli_store_delete(const char* id);
 
+/** FTS5 trigram substring search over past session message content. Returns a
+ *  malloc'd JSON array of {session_id, seq, body} rows ordered by rank (caller
+ *  frees) or NULL on error. Lazily rebuilds the index when it is empty but
+ *  messages exist. `limit` is clamped to 1..50. */
+csilk_json_t* pico_cli_session_search(const char* query, int limit);
+
 /* ------------------------------------------------------------------ */
 /* Thread-host desktop catalog (cli_catalog_*). The list/save JSON      */
 /* shapes mirror the legacy desktop JSON item objects, so callers can   */
