@@ -78,6 +78,10 @@ char* coding_compact_build_transcript_ai(const csilk_ai_message_t*             m
 char* coding_compact_run_llm_summary(const char*                     transcript,
                                      const coding_compact_options_t* opts);
 
+/* Exported by coding_compact_precompute.c (internal apply seam used by the
+ * runtime mid-turn compaction path). */
+bool coding_compact_precompute_has_ready(void);
+
 /* Exported by coding_compact_summary_quality.c */
 bool  coding_compact_summary_is_degenerate(const char* body);
 bool  coding_compact_summary_passes_quality_check(const char* body);

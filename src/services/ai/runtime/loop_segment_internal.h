@@ -11,6 +11,7 @@
 typedef struct {
     int      full_compacts_done;
     int      mid_turn_micro_done; /* mid-turn Tier-1 stub passes already run this segment */
+    int      precompute_kicked;   /* background pre-compaction already kicked this segment */
     int      empty_recoveries;
     uint64_t last_err_sig;
     int      consecutive_same_err;

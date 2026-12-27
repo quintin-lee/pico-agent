@@ -1,6 +1,7 @@
 #include "application/ai/config_provider.h"
 #include "cli/session/coding_session.h"
 #include "services/ai/coding/compact/coding_compact.h"
+#include "services/ai/coding/compact/coding_compact_priv.h"
 #include "services/ai/coding/hooks/coding_hooks.h"
 #include "services/ai/coding/context/coding_types.h"
 #include "services/ai/runtime/context.h"
@@ -612,6 +613,104 @@ test_cancel_manual_small_and_history_export(void)
     csilk_json_free(exported);
 }
 
+/* -------------------------------------------------------------------------- */
+/* Async pre-compaction state machine                                         */
+/* -------------------------------------------------------------------------- */
+
+static void
+test_precompute_state_machine(void)
+{
+    /* Feature flag defaults to on; env override disables it. */
+    assert(coding_compact_precompute_enabled());
+    setenv("PICO_AGENT_COMPACT_PRECOMPUTE", "0", 1);
+    assert(!coding_compact_precompute_enabled());
+    unsetenv("PICO_AGENT_COMPACT_PRECOMPUTE");
+    assert(coding_compact_precompute_enabled());
+
+    /* Breaker starts closed. */
+    assert(!coding_compact_precompute_breaker_open());
+    coding_compact_precompute_note_success();
+    assert(!coding_compact_precompute_breaker_open());
+
+    /* Kick with no messages / degenerate window is refused. */
+    coding_compact_options_t copts;
+    coding_compact_options_init(&copts);
+    copts.allow_llm = true;
+    assert(!coding_compact_precompute_kick(NULL, 0, 0, 0, &copts, "s"));
+
+    csilk_ai_message_t msgs[2] = {0};
+    msgs[0] = (csilk_ai_message_t){.role = "system", .content = "sys"};
+    msgs[1] = (csilk_ai_message_t){.role = "user", .content = "hello"};
+    /* summarize_end <= sys_end: nothing to summarize. */
+    assert(!coding_compact_precompute_kick(msgs, 2, 1, 1, &copts, "s"));
+
+    /* Cancel with nothing in flight is a safe no-op. */
+    coding_compact_precompute_cancel();
+
+    /* Harvest with nothing ready returns false. */
+    char* summary = NULL;
+    size_t tokens = 0;
+    assert(!coding_compact_precompute_harvest(&summary, &tokens));
+    assert(summary == NULL);
+}
+
+static void
+test_precomputed_apply_net_loss_guard(void)
+{
+    /* The precomputed-apply seam must reject a summary that is not smaller
+     * than the window it replaces (net-loss guard), falling back to the
+     * heuristic instead of growing the history. */
+    csilk_ai_message_t msgs[6];
+    memset(msgs, 0, sizeof(msgs));
+    char* big = (char*)malloc(4096);
+    assert(big != NULL);
+    memset(big, 'x', 4095);
+    big[4095] = '\0';
+
+    msgs[0] = (csilk_ai_message_t){.role = "system", .content = strdup("sys")};
+    msgs[1] = (csilk_ai_message_t){.role = "user", .content = strdup("task")};
+    msgs[2] = (csilk_ai_message_t){.role = "assistant", .content = strdup(big)};
+    msgs[3] = (csilk_ai_message_t){.role = "tool", .content = strdup(big), .tool_call_id = strdup("t1")};
+    msgs[4] = (csilk_ai_message_t){.role = "assistant", .content = strdup("done")};
+    msgs[5] = (csilk_ai_message_t){.role = "user", .content = strdup("next")};
+
+    coding_compact_options_t copts;
+    coding_compact_options_init(&copts);
+    copts.trigger = CODING_COMPACT_TRIGGER_MID_TURN;
+    copts.allow_llm = false; /* force deterministic path */
+    copts.run_hooks = false;
+    copts.keep_min_messages = 1;
+
+    /* A huge "precomputed" summary must NOT be applied verbatim. Use varied
+     * content so the token estimator does not under-count a repetitive fill
+     * (the guard compares estimated tokens, not bytes). */
+    size_t hcap = 64 * 1024;
+    char* huge_summary = (char*)malloc(hcap);
+    assert(huge_summary != NULL);
+    for (size_t i = 0; i + 64 < hcap; i += 64) {
+        snprintf(huge_summary + i, 64, "segment %zu filler words to inflate token estimate\n", i);
+    }
+    huge_summary[hcap - 1] = '\0';
+
+    size_t mc = 6;
+    csilk_ai_message_t* msgs_heap = msgs;
+    coding_compact_result_t cres;
+    int rc = coding_compact_ai_messages_precomputed(&msgs_heap, &mc, &copts, huge_summary, &cres);
+    assert(rc == 0);
+    if (cres.compacted) {
+        /* If it compacted, history must not have grown and tokens must not
+         * increase (net-loss guard rejects the oversized summary). */
+        assert(cres.messages_after <= 6);
+        assert(cres.tokens_after <= cres.tokens_before);
+    }
+    coding_compact_result_free(&cres);
+    free(huge_summary);
+    for (size_t i = 0; i < mc; i++) {
+        coding_compact_free_ai_message_contents(&msgs_heap[i]);
+    }
+    free(big);
+}
+
 int
 main(void)
 {
@@ -629,6 +728,10 @@ main(void)
     printf("[OK] two-pass touched files & rolling recency-biased heuristic\n");
     test_cancel_manual_small_and_history_export();
     printf("[OK] cancellation, small manual compact & live history export\n");
+    test_precompute_state_machine();
+    printf("[OK] precompute state machine (flag/breaker/kick/harvest/cancel)\n");
+    test_precomputed_apply_net_loss_guard();
+    printf("[OK] precomputed apply net-loss guard\n");
     printf("ALL COMPACT TESTS PASSED\n");
     return 0;
 }

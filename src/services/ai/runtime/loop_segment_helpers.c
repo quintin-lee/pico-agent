@@ -138,6 +138,23 @@ loop_segment_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
     size_t est_tok = coding_compact_estimate_ai_messages_tokens(env->msgs, env->mc);
     size_t eff_tok = coding_compact_effective_context_tokens(est_tok, ctx->stats.last_prompt_tokens);
 
+    /* Shared compaction options for this iteration (mid-turn kick/apply and
+     * the hard-threshold synchronous path use the same configuration). */
+    coding_compact_options_t copts;
+    coding_compact_options_init(&copts);
+    copts.trigger = CODING_COMPACT_TRIGGER_MID_TURN;
+    copts.provider = (env->prov && env->prov->id[0]) ? env->prov->id : ctx->provider_id;
+    copts.model = env->model ? env->model : ctx->model_name;
+    copts.workspace_root = ctx->workspace_root;
+    copts.session_id = ctx->compact_session_id;
+    copts.active_plan_json = ctx->active_plan_json;
+    copts.context_window = ctx_win;
+    copts.auto_compact_pct = pct_th;
+    copts.keep_min_messages = 4;
+    copts.allow_llm = true;
+    copts.run_hooks = true;
+    copts.cancel_token = ctx->cancel_token;
+
     size_t      byte_th = (size_t)ctx_win * 3;
     const char* env_th = getenv("PICO_AGENT_COMPACT_BYTES");
     if (env_th && env_th[0]) {
@@ -186,45 +203,94 @@ loop_segment_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
 
     if (eff_tok >= (size_t)ctx_win * (size_t)pct_th / 100 &&
         seg->full_compacts_done < 3) {
-        coding_compact_options_t copts;
-        coding_compact_options_init(&copts);
-        copts.trigger = CODING_COMPACT_TRIGGER_MID_TURN;
-        copts.provider = (env->prov && env->prov->id[0]) ? env->prov->id : ctx->provider_id;
-        copts.model = env->model ? env->model : ctx->model_name;
-        copts.workspace_root = ctx->workspace_root;
-        copts.session_id = ctx->compact_session_id;
-        copts.active_plan_json = ctx->active_plan_json;
-        copts.context_window = ctx_win;
-        copts.auto_compact_pct = pct_th;
-        copts.keep_min_messages = 4;
-        copts.allow_llm = true;
-        copts.run_hooks = true;
-        copts.cancel_token = ctx->cancel_token;
-
         coding_compact_result_t cres;
-        if (coding_compact_ai_messages(&env->msgs, &env->mc, &copts, &cres) == 0 && cres.compacted) {
+        bool                    applied = false;
+        size_t                  applied_msgs = 0;
+        size_t                  applied_tok_before = 0;
+        size_t                  applied_tok_after = 0;
+        char*                   applied_summary = NULL;
+        char                    applied_trigger[24] = {0};
+        char                    applied_strategy_name[24] = {0};
+
+        /* Async pre-compute path: if a background summary is ready, apply it
+         * without a synchronous LLM call. The summary was generated from an
+         * older message snapshot; the split is recomputed against the CURRENT
+         * history and the net-loss guard inside the apply seam rejects a
+         * summary that no longer helps. */
+        char*  pc_summary = NULL;
+        size_t pc_tokens = 0;
+        if (coding_compact_precompute_harvest(&pc_summary, &pc_tokens) && pc_summary) {
+            if (coding_compact_ai_messages_precomputed(&env->msgs, &env->mc, &copts, pc_summary,
+                                                       &cres) == 0 &&
+                cres.compacted) {
+                applied = true;
+                applied_msgs = cres.messages_compacted;
+                applied_tok_before = cres.tokens_before;
+                applied_tok_after = cres.tokens_after;
+                applied_summary = cres.summary ? strdup(cres.summary) : NULL;
+                snprintf(applied_trigger, sizeof(applied_trigger), "%s", cres.trigger_name);
+                snprintf(applied_strategy_name, sizeof(applied_strategy_name), "%s", cres.strategy_name);
+            }
+            coding_compact_result_free(&cres);
+            free(pc_summary);
+        }
+
+        if (!applied) {
+            if (coding_compact_ai_messages(&env->msgs, &env->mc, &copts, &cres) == 0 &&
+                cres.compacted) {
+                applied = true;
+                applied_msgs = cres.messages_compacted;
+                applied_tok_before = cres.tokens_before;
+                applied_tok_after = cres.tokens_after;
+                applied_summary = cres.summary ? strdup(cres.summary) : NULL;
+                snprintf(applied_trigger, sizeof(applied_trigger), "%s", cres.trigger_name);
+                snprintf(applied_strategy_name, sizeof(applied_strategy_name), "%s", cres.strategy_name);
+            }
+            coding_compact_result_free(&cres);
+        }
+
+        if (applied) {
             seg->full_compacts_done++;
+            coding_compact_precompute_note_success();
             env->had_full_compact = true;
-            snprintf(env->last_compact_trigger, sizeof(env->last_compact_trigger), "%s", cres.trigger_name);
-            snprintf(env->last_compact_strategy, sizeof(env->last_compact_strategy), "%s", cres.strategy_name);
-            env->last_compact_messages = cres.messages_compacted;
-            env->last_compact_tokens_before = cres.tokens_before;
-            env->last_compact_tokens_after = cres.tokens_after;
+            snprintf(env->last_compact_trigger, sizeof(env->last_compact_trigger), "%s", applied_trigger);
+            snprintf(env->last_compact_strategy, sizeof(env->last_compact_strategy), "%s", applied_strategy_name);
+            env->last_compact_messages = applied_msgs;
+            env->last_compact_tokens_before = applied_tok_before;
+            env->last_compact_tokens_after = applied_tok_after;
             ctx->stats.last_prompt_tokens = 0;
             ctx->stats.last_cached_tokens = 0;
             env->active_response_id[0] = '\0';
             env->chained_msg_idx = 0;
             if (cbs && cbs->on_compact) {
-                cbs->on_compact(cres.trigger_name,
-                                cres.strategy_name,
-                                cres.messages_compacted,
-                                cres.tokens_before,
-                                cres.tokens_after,
-                                cres.summary,
+                cbs->on_compact(applied_trigger,
+                                applied_strategy_name,
+                                applied_msgs,
+                                applied_tok_before,
+                                applied_tok_after,
+                                applied_summary,
                                 user_data);
             }
+            free(applied_summary);
         }
-        coding_compact_result_free(&cres);
+    } else if (coding_compact_precompute_enabled() && !coding_compact_precompute_breaker_open() &&
+               seg->precompute_kicked < 1) {
+        /* Kick the background summary once per segment while the window is
+         * filling but below the hard threshold: the worker generates the LLM
+         * handoff while the main loop keeps running, so the eventual apply at
+         * the hard threshold costs no synchronous LLM latency. */
+        size_t sys_end = 0;
+        while (sys_end < env->mc && env->msgs[sys_end].role &&
+               strcmp(env->msgs[sys_end].role, "system") == 0) {
+            sys_end++;
+        }
+        size_t summarize_end = coding_compact_compute_split_ai_pub(
+            env->msgs, env->mc, sys_end, est_tok, &copts);
+        if (summarize_end > sys_end &&
+            coding_compact_precompute_kick(env->msgs, env->mc, sys_end, summarize_end, &copts,
+                                           ctx->compact_session_id)) {
+            seg->precompute_kicked++;
+        }
     }
 }
 

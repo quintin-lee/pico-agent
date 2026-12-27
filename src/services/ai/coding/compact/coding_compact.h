@@ -131,6 +131,31 @@ int coding_compact_ai_messages(csilk_ai_message_t**            msgs_pptr,
                                coding_compact_result_t*        out_res);
 
 /**
+ * @brief Same as coding_compact_ai_messages but applies a precomputed LLM
+ *        summary (from coding_compact_precompute_harvest) instead of making
+ *        a synchronous LLM call. The summary replaces the window
+ *        [sys_end, summarize_end) as-is; hooks, bridge message and result
+ *        bookkeeping are identical to the synchronous path.
+ * @return 0 on success (including no-op; inspect out_res), -1 on fatal error.
+ */
+int coding_compact_ai_messages_precomputed(csilk_ai_message_t**            msgs_pptr,
+                                           size_t*                         mc_ptr,
+                                           const coding_compact_options_t* opts,
+                                           const char*                     summary,
+                                           coding_compact_result_t*        out_res);
+
+/**
+ * @brief Public wrapper for the compaction split-point computation so runtime
+ *        callers (pre-compaction kick) can derive the summarize window without
+ *        depending on the compact module's private header.
+ */
+size_t coding_compact_compute_split_ai_pub(const csilk_ai_message_t*       msgs,
+                                           size_t                          n,
+                                           size_t                          sys_end,
+                                           size_t                          tokens_before,
+                                           const coding_compact_options_t* opts);
+
+/**
  * @brief Export a session-compatible JSON history array from live AI messages
  *        after a mid-turn or overflow full compaction.
  * @return Newly allocated JSON array owned by caller, or NULL if no summary found.
@@ -143,6 +168,45 @@ csilk_json_t* coding_compact_export_history_from_ai_messages(const csilk_ai_mess
                                                              size_t                    tokens_before,
                                                              size_t                    tokens_after,
                                                              const char*               focus);
+
+/* -------------------------------------------------------------------------- */
+/* Async pre-compaction (coding_compact_precompute.c)                          */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * @brief Kick a background LLM summary job for the message window
+ *        [sys_end, summarize_end). The job snapshots the transcript at kick
+ *        time; the main loop keeps running while the worker generates the
+ *        summary. Only one job may be in flight; a kick while busy is a no-op.
+ *
+ *        Disabled by PICO_AGENT_COMPACT_PRECOMPUTE=0/off/false, and by the
+ *        transient breaker after two consecutive failed summary runs.
+ * @return true when a job was kicked.
+ */
+bool coding_compact_precompute_kick(const csilk_ai_message_t*       msgs,
+                                    size_t                          mc,
+                                    size_t                          sys_end,
+                                    size_t                          summarize_end,
+                                    const coding_compact_options_t* opts,
+                                    const char*                     session_key);
+
+/**
+ * @brief Harvest a completed precomputed summary (ownership transferred to
+ *        the caller). Returns false when no ready result exists.
+ */
+bool coding_compact_precompute_harvest(char** out_summary, size_t* out_tokens);
+
+/** @brief Cancel any in-flight job (session stop / shutdown). */
+void coding_compact_precompute_cancel(void);
+
+/** @brief True when the transient breaker is open (no kicks until reset). */
+bool coding_compact_precompute_breaker_open(void);
+
+/** @brief Reset the transient breaker after a successful synchronous compaction. */
+void coding_compact_precompute_note_success(void);
+
+/** @brief Feature flag: PICO_AGENT_COMPACT_PRECOMPUTE (default on). */
+bool coding_compact_precompute_enabled(void);
 
 #ifdef __cplusplus
 }

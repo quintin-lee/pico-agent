@@ -1,5 +1,6 @@
 #include "services/ai/ai_service_priv.h"
 #include "common/sse_async.h"
+#include "services/ai/coding/compact/coding_compact.h"
 #include "services/ai/memory/memory_distill.h"
 #include "services/ai/memory/memory_sync.h"
 #include "services/ai/coding/lsp/coding_lsp.h"
@@ -67,6 +68,7 @@ ai_init(csilk_db_pool_t* pool)
 void
 ai_shutdown(void)
 {
+    coding_compact_precompute_cancel();
     ai_memory_distill_pool_shutdown();
     ai_memory_sync_shutdown();
     ai_summary_pool_shutdown();
