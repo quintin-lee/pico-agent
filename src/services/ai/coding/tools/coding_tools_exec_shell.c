@@ -62,11 +62,13 @@ text_has_offline_env_error(const char* text)
 }
 
 static char*
-shell_sanitize_output(const ai_tool_context_t* ctx, const char* text, size_t* out_len)
+shell_sanitize_output(const ai_tool_context_t* ctx, const char* text, size_t* out_len,
+                      bool is_failure, const char* artifact_id)
 {
     const char* src = text ? text : "";
     size_t      budget = coding_artifact_adaptive_budget(ctx ? ctx->model_name : NULL);
-    char*       clean = coding_output_sanitize(src, strlen(src), budget, out_len);
+    char*       clean =
+        coding_output_sanitize_failure(src, strlen(src), budget, is_failure, artifact_id, out_len);
     return clean ? clean : strdup(src);
 }
 
@@ -204,7 +206,8 @@ coding_tool_exec_shell_exec(const ai_tool_t* tool, const ai_tool_context_t* ctx,
             display = coding_artifact_preview(out, out_len, budget, exit_code == 0, artifact_id);
         }
         size_t        clean_len = 0;
-        char*         clean = shell_sanitize_output(ctx, display ? display : src, &clean_len);
+        char*         clean = shell_sanitize_output(ctx, display ? display : src, &clean_len,
+                                                    (exit_code != 0), artifact_id);
         csilk_json_t* res = csilk_json_object();
         csilk_json_add_number(res, "exit_code", (double)exit_code);
         csilk_json_add_bool(res, "timed_out", running && !cancelled);
@@ -256,8 +259,10 @@ coding_tool_exec_shell_exec(const ai_tool_t* tool, const ai_tool_context_t* ctx,
     }
     size_t        stdout_len = 0;
     size_t        stderr_len = 0;
-    char*         stdout_clean = shell_sanitize_output(ctx, sres.stdout_buf, &stdout_len);
-    char*         stderr_clean = shell_sanitize_output(ctx, sres.stderr_buf, &stderr_len);
+    char*         stdout_clean = shell_sanitize_output(ctx, sres.stdout_buf, &stdout_len,
+                                                       (sres.exit_code != 0), artifact_id);
+    char*         stderr_clean = shell_sanitize_output(ctx, sres.stderr_buf, &stderr_len,
+                                                       (sres.exit_code != 0), artifact_id);
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_number(res, "exit_code", (double)sres.exit_code);
     csilk_json_add_bool(res, "timed_out", sres.timed_out);

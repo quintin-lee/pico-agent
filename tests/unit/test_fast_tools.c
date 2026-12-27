@@ -1,5 +1,6 @@
 #include "application/ai/config_provider.h"
 #include "services/ai/coding/context/coding_context.h"
+#include "services/ai/coding/context/coding_output_sanitizer.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/coding/sandbox/coding_sandbox_exec_policy.h"
 #include "services/ai/coding/subagent/coding_subagent.h"
@@ -1207,6 +1208,63 @@ test_prompt_and_schema_token_efficiency(const char* ws)
     printf("[PASS] test_prompt_and_schema_token_efficiency\n");
 }
 
+static void
+test_output_sanitizer_failure_aware(void)
+{
+    /* Build a synthetic failing build log: many progress lines + warning block
+     * BEFORE the first error, then a verbatim error tail that must survive. */
+    char* log = (char*)malloc(64 * 1024);
+    assert(log != NULL);
+    size_t off = 0;
+    for (int i = 0; i < 40; i++) {
+        off += (size_t)snprintf(log + off, 64 * 1024 - off, "[ %2d%%] Building C object src/f%d.c.o\n", i * 2, i);
+    }
+    off += (size_t)snprintf(log + off, 64 * 1024 - off,
+                            "src/a.c:10:1: warning: unused variable 'x'\n"
+                            "src/a.c:10:1: note: declared here\n"
+                            "   | ^\n"
+                            "src/b.c:20:1: warning: unused parameter 'y'\n"
+                            "src/b.c:20:1: note: declared here\n"
+                            "   | ^\n");
+    const char* err_tail =
+        "src/main.c:42:5: error: expected ';' before '}'\n"
+        "   42 |     return 0\n"
+        "      |         ^\n"
+        "compilation terminated due to -Wfatal-errors.\n";
+    off += (size_t)snprintf(log + off, 64 * 1024 - off, "%s", err_tail);
+
+    size_t out_len = 0;
+    char*  out = coding_output_sanitize_failure(log, off, 4096, true, "abc123def4567890", &out_len);
+    assert(out != NULL);
+    /* The verbatim error tail must be preserved 100%. */
+    assert(strstr(out, "error: expected ';' before '}'") != NULL);
+    assert(strstr(out, "compilation terminated due to -Wfatal-errors.") != NULL);
+    /* The artifact recall hint must point at the stored full log. */
+    assert(strstr(out, "abc123def4567890") != NULL);
+    /* Progress noise before the failure must be folded (banner present). */
+    assert(strstr(out, "omitted before first failure") != NULL);
+    free(out);
+
+    /* Success path: no error marker -> generic sanitizer, no fold banner. */
+    char* ok_log = (char*)malloc(64 * 1024);
+    assert(ok_log != NULL);
+    size_t ok_off = 0;
+    for (int i = 0; i < 40; i++) {
+        ok_off += (size_t)snprintf(ok_log + ok_off, 64 * 1024 - ok_off,
+                                   "[ %2d%%] Built target lib%d\n", i * 2, i);
+    }
+    ok_off += (size_t)snprintf(ok_log + ok_off, 64 * 1024 - ok_off, "[100%] Built target app\nDone.\n");
+    size_t ok_len = 0;
+    char*  ok_out = coding_output_sanitize_failure(ok_log, ok_off, 4096, false, NULL, &ok_len);
+    assert(ok_out != NULL);
+    assert(strstr(ok_out, "omitted before first failure") == NULL);
+    free(ok_out);
+
+    free(log);
+    free(ok_log);
+    printf("[PASS] output sanitizer (failure-aware fold + verbatim error tail)\n");
+}
+
 int
 main(void)
 {
@@ -1236,6 +1294,7 @@ main(void)
     test_p2a_apply_patch_verify_and_best_effort(ws);
     test_p2b_subagent_discipline(ws);
     test_prompt_and_schema_token_efficiency(ws);
+    test_output_sanitizer_failure_aware();
 
     if (prev_home) {
         setenv("PICO_AGENT_HOME", prev_home, 1);

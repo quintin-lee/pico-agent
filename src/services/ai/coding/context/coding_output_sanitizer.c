@@ -1,4 +1,5 @@
 #include "services/ai/coding/context/coding_output_sanitizer.h"
+#include "services/ai/coding/context/coding_output_sanitizer_internal.h"
 
 #include <ctype.h>
 #include <stdbool.h>
@@ -13,19 +14,13 @@
 #define OS_FOLD_MIN_RUN 12
 
 typedef struct {
-    char*  data;
-    size_t len;
-    size_t cap;
-} os_buf_t;
-
-typedef struct {
     char*  line;
     size_t len;
     bool   important;
     bool   keep;
 } os_line_t;
 
-static bool
+bool
 os_buf_reserve(os_buf_t* b, size_t add)
 {
     if (b->len + add + 1 <= b->cap) {
@@ -44,7 +39,7 @@ os_buf_reserve(os_buf_t* b, size_t add)
     return true;
 }
 
-static bool
+bool
 os_buf_append_n(os_buf_t* b, const char* s, size_t n)
 {
     if (!os_buf_reserve(b, n)) {
@@ -93,8 +88,9 @@ os_important(const char* line)
     return false;
 }
 
+
 /* Strip ANSI escapes and normalize CR/CRLF into plain newlines. */
-static char*
+char*
 os_normalize(const char* text, size_t len, size_t* out_len)
 {
     char*  out = (char*)malloc(len + 1);
@@ -463,3 +459,4 @@ coding_output_sanitize(const char* text, size_t len, size_t budget, size_t* out_
     }
     return result;
 }
+
