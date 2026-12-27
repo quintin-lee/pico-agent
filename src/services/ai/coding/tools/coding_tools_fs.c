@@ -1,5 +1,6 @@
 #include "services/ai/coding/tools/coding_tools_fs_priv.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
+#include "services/ai/tools/tool_feedback.h"
 #include "services/ai/tools/tool_helpers.h"
 #include "common/db.h"
 
@@ -213,6 +214,13 @@ coding_tool_exec_read_file(const ai_tool_t* tool, const ai_tool_context_t* ctx, 
 
     struct stat st;
     if (stat(resolved, &st) != 0 || !S_ISREG(st.st_mode)) {
+        char* fmsg = ai_tool_feedback_path_not_found(
+            ctx->workspace_root, rel_path, "file does not exist or is not a regular file");
+        if (fmsg) {
+            char* fres = ai_tool_json_error(fmsg, 0);
+            free(fmsg);
+            return fres;
+        }
         return ai_tool_json_error("file does not exist or is not a regular file", 0);
     }
     if (st.st_size > 16 * 1024 * 1024) {

@@ -1,5 +1,6 @@
 #include "services/ai/coding/tools/coding_tools_priv.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
+#include "services/ai/tools/tool_feedback.h"
 #include "services/ai/tools/tool_helpers.h"
 #include "common/db.h"
 
@@ -181,6 +182,14 @@ coding_tool_exec_find_files(const ai_tool_t* tool, const ai_tool_context_t* ctx,
 
     struct stat st;
     if (stat(resolved, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        const char* req = (rel_path && rel_path[0]) ? rel_path : ".";
+        char* fmsg = ai_tool_feedback_path_not_found(
+            ctx->workspace_root, req, "path is not a directory");
+        if (fmsg) {
+            char* fres = ai_tool_json_error(fmsg, 0);
+            free(fmsg);
+            return fres;
+        }
         return ai_tool_json_error("path is not a directory", 0);
     }
 

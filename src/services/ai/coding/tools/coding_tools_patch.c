@@ -1,6 +1,7 @@
 #include "services/ai/coding/tools/coding_tools_diff_priv.h"
 #include "services/ai/coding/lsp/coding_lsp.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
+#include "services/ai/tools/tool_feedback.h"
 #include "services/ai/tools/tool_helpers.h"
 
 #include <errno.h>
@@ -272,7 +273,10 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
                 disp, op->orig_content, op->new_content, &op->added, &op->removed);
         } else if (op->kind == CODEX_OP_DELETE) {
             if (access(op->resolved, F_OK) != 0) {
-                snprintf(err_buf, sizeof(err_buf), "delete target does not exist: %.200s", op->path);
+                char* fmsg = ai_tool_feedback_path_not_found(
+                    ctx->workspace_root, op->path, "delete target does not exist");
+                snprintf(err_buf, sizeof(err_buf), "%s", fmsg ? fmsg : "delete target does not exist");
+                free(fmsg);
                 if (best_effort) {
                     op->failed = true;
                     snprintf(op->error, sizeof(op->error), "%s", err_buf);
@@ -297,7 +301,10 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
             op->diff = coding_diff_generate_simple(disp, op->orig_content, "", &op->added, &op->removed);
         } else if (op->kind == CODEX_OP_UPDATE) {
             if (access(op->resolved, F_OK) != 0) {
-                snprintf(err_buf, sizeof(err_buf), "update target does not exist: %.200s", op->path);
+                char* fmsg = ai_tool_feedback_path_not_found(
+                    ctx->workspace_root, op->path, "update target does not exist");
+                snprintf(err_buf, sizeof(err_buf), "%s", fmsg ? fmsg : "update target does not exist");
+                free(fmsg);
                 if (best_effort) {
                     op->failed = true;
                     snprintf(op->error, sizeof(op->error), "%s", err_buf);

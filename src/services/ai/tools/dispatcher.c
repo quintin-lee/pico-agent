@@ -1,5 +1,6 @@
 #include "services/ai/tools/dispatcher.h"
 #include "services/ai/tools/mask.h"
+#include "services/ai/tools/tool_feedback.h"
 #include "services/ai/tools/tool_helpers.h"
 #include "services/ai/tools/validation.h"
 #include "services/ai/coding/mcp/coding_local_mcp.h"
@@ -237,7 +238,8 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
                  "Tool not registered in registry");
         ai_audit_log(&audit);
 
-        return strdup("{\"error\":\"unknown tool\"}");
+        char* unknown_res = ai_tool_feedback_unknown_tool_json(tool_name);
+        return unknown_res ? unknown_res : strdup("{\"error\":\"unknown tool\"}");
     }
 
     if (tool->is_coding_tool && !ctx->workspace_root[0] && !ctx->runner_id[0]) {
@@ -296,8 +298,9 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
     }
 
     /* 3. Schema Validator */
-    char err_buf[256] = {0};
-    if (ai_tool_validate_args(tool->parameters_schema, args, err_buf, sizeof(err_buf)) != 0) {
+    char err_buf[256] = {0}, val_code[48] = {0}, val_field[128] = {0};
+    if (ai_tool_validate_args_ex(tool->parameters_schema, args, err_buf, sizeof(err_buf),
+                                 val_code, sizeof(val_code), val_field, sizeof(val_field)) != 0) {
         ai_audit_record_t audit = {
             .stage = AI_AUDIT_STAGE_REJECTION,
             .actor_id = ctx->user_id,
@@ -320,6 +323,12 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
 
         csilk_json_t* err_obj = csilk_json_object();
         csilk_json_add_string(err_obj, "error", err_buf[0] ? err_buf : "schema validation failed");
+        if (val_code[0]) {
+            csilk_json_add_string(err_obj, "code", val_code);
+        }
+        if (val_field[0]) {
+            csilk_json_add_string(err_obj, "field", val_field);
+        }
         size_t len = 0;
         char*  err_str = csilk_json_serialize(err_obj, &len);
         csilk_json_free(err_obj);
