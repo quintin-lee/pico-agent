@@ -274,11 +274,15 @@ loop_segment_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
             free(applied_summary);
         }
     } else if (coding_compact_precompute_enabled() && !coding_compact_precompute_breaker_open() &&
-               seg->precompute_kicked < 1) {
-        /* Kick the background summary once per segment while the window is
-         * filling but below the hard threshold: the worker generates the LLM
-         * handoff while the main loop keeps running, so the eventual apply at
-         * the hard threshold costs no synchronous LLM latency. */
+               seg->precompute_kicked < 1 &&
+               eff_tok >= (size_t)ctx_win * (size_t)soft_pct / 100) {
+        /* Kick the background summary once per segment ONLY when the window is
+         * approaching the soft threshold (the same signal that arms Tier-1
+         * micro-compaction): the worker generates the LLM handoff while the
+         * main loop keeps running, so the eventual apply at the hard threshold
+         * costs no synchronous LLM latency. Gating on the soft threshold
+         * avoids firing a background LLM call on every short conversation
+         * (which would waste tokens and pollute request accounting). */
         size_t sys_end = 0;
         while (sys_end < env->mc && env->msgs[sys_end].role &&
                strcmp(env->msgs[sys_end].role, "system") == 0) {
