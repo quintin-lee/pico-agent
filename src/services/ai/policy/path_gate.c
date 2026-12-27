@@ -119,8 +119,30 @@ pg_is_sensitive_path(const char* path)
     if (!path || !path[0]) {
         return false;
     }
+    /* Path-level rules (credential directories) need the full path. */
+    static const char* const k_path_sub[] = {
+        "/.ssh/", "/.aws/", "/.kube/", "/secrets/", "/.config/gcloud",
+        "/.gnupg/", "/.docker/", "/.git-credentials",
+    };
+    for (size_t i = 0; i < sizeof(k_path_sub) / sizeof(k_path_sub[0]); i++) {
+        if (strstr(path, k_path_sub[i]) != NULL) {
+            return true;
+        }
+    }
     const char* base = strrchr(path, '/');
     base = base ? base + 1 : path;
+    return pg_is_sensitive_basename(base);
+}
+
+/* Path-independent basename predicate: the single source of truth shared by
+ * pg_is_sensitive_path and the search/find post-filter (a search hit path may
+ * be workspace-relative, so the basename rule must not depend on the path). */
+bool
+pg_is_sensitive_basename(const char* base)
+{
+    if (!base || !base[0]) {
+        return false;
+    }
 
     static const char* const k_exact[] = {
         ".env",        ".netrc",     "_netrc",    ".pgpass",
@@ -147,15 +169,6 @@ pg_is_sensitive_path(const char* path)
     };
     for (size_t i = 0; i < sizeof(k_base_sub) / sizeof(k_base_sub[0]); i++) {
         if (pg_contains_ci(base, k_base_sub[i])) {
-            return true;
-        }
-    }
-    static const char* const k_path_sub[] = {
-        "/.ssh/", "/.aws/", "/.kube/", "/secrets/", "/.config/gcloud",
-        "/.gnupg/", "/.docker/", "/.git-credentials",
-    };
-    for (size_t i = 0; i < sizeof(k_path_sub) / sizeof(k_path_sub[0]); i++) {
-        if (strstr(path, k_path_sub[i]) != NULL) {
             return true;
         }
     }

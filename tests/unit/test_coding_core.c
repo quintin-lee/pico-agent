@@ -234,6 +234,30 @@ main(void)
     assert(r_search && strstr(r_search, "hello.txt") != NULL && strstr(r_search, "line3") != NULL);
     free(r_search);
 
+    /* 4d2. search_files/find_files exclude sensitive files even when the project
+     *      .gitignore tries to re-include them with a `!` negation (the
+     *      sensitive matcher is a separate matcher and cannot be overridden). */
+    {
+        char f_gitignore[512];
+        char f_secret_key[512];
+        char f_secret_env[512];
+        snprintf(f_gitignore, sizeof(f_gitignore), "%s/.gitignore", ws);
+        snprintf(f_secret_key, sizeof(f_secret_key), "%s/secret_key.pem", ws);
+        snprintf(f_secret_env, sizeof(f_secret_env), "%s/.env", ws);
+        write_text(f_gitignore, "*.pem\n!.env\nSECRETTOKEN\n");
+        write_text(f_secret_key, "SECRETTOKEN=should_never_match\n");
+        write_text(f_secret_env, "SECRETTOKEN=also_never_match\n");
+        char* r_s1 = ai_tool_dispatch(ctx, "search_files", "{\"pattern\":\"SECRETTOKEN\"}");
+        assert(r_s1 && strstr(r_s1, "secret_key.pem") == NULL && strstr(r_s1, ".env") == NULL);
+        free(r_s1);
+        char* r_s2 = ai_tool_dispatch(ctx, "find_files", "{\"pattern\":\"*.pem\"}");
+        assert(r_s2 && strstr(r_s2, "secret_key.pem") == NULL);
+        free(r_s2);
+        unlink(f_gitignore);
+        unlink(f_secret_key);
+        unlink(f_secret_env);
+    }
+
     /* 4e. apply_patch old_text/new_text */
     char* r_patch1 = ai_tool_dispatch(ctx, "apply_patch", "{\"path\":\"hello.txt\",\"old_text\":\"line2\",\"new_text\":\"LINE_TWO\"}");
     assert(r_patch1 && strstr(r_patch1, "\"ok\":true") != NULL && strstr(r_patch1, "-line2") != NULL && strstr(r_patch1, "+LINE_TWO") != NULL);

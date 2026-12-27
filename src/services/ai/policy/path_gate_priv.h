@@ -17,6 +17,13 @@ bool pg_path_under(const char* canon_path, const char* canon_base);
 bool pg_is_sensitive_path(const char* path);
 
 /**
+ * Path-independent basename predicate (single source of truth shared by
+ * pg_is_sensitive_path and the search/find post-filter). Use this on search
+ * hit paths, which may be workspace-relative and lack credential-dir context.
+ */
+bool pg_is_sensitive_basename(const char* base);
+
+/**
  * Canonicalize a path that may not exist: realpath the longest existing prefix,
  * then append the remaining tail lexically. Returns false if nothing resolves.
  */

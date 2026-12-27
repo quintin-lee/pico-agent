@@ -1,4 +1,5 @@
 #include "services/ai/coding/tools/coding_tools_search_priv.h"
+#include "services/ai/policy/path_gate_priv.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -169,6 +170,11 @@ search_fallback_search_file(const char*   root_real,
                             csilk_json_t* matches)
 {
     if (*found >= max_results && *truncated) {
+        return;
+    }
+    /* Sensitive-file exclusion (single source of truth with the rg glob list):
+     * the fallback walker must not surface credential/secret files either. */
+    if (pg_is_sensitive_path(full)) {
         return;
     }
     struct stat fst;

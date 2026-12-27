@@ -1,11 +1,13 @@
 #include "services/ai/coding/tools/coding_tools_search_priv.h"
 #include "services/ai/coding/context/coding_artifact.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
+#include "services/ai/policy/path_gate_priv.h"
 #include "services/ai/tools/tool_helpers.h"
 #include "common/db.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <ctype.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
@@ -247,6 +249,38 @@ coding_tool_exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ct
                         continue;
                     }
                     spill_line.len = 0;
+                    /* Sensitive-file post-filter: rg's globs are last-match-wins,
+                     * so a user glob or .gitignore `!` can re-open a credential
+                     * path; drop those here instead (single source of truth). */
+                    {
+                        const char* hit = line;
+                        char        sep = 0;
+                        char*       sep_pos = NULL;
+                        if (search_mode != SEARCH_MODE_FILES) {
+                            /* content/count lines are "<path>:<line>:<text>"; split at
+                             * the first colon/dash followed by a digit. */
+                            char* c = line;
+                            while (*c) {
+                                if ((*c == ':' || *c == '-') && isdigit((unsigned char)c[1])) {
+                                    sep = *c;
+                                    sep_pos = c;
+                                    *c = '\0';
+                                    break;
+                                }
+                                c++;
+                            }
+                        }
+                        hit = line;
+                        const char* b = strrchr(hit, '/');
+                        b = b ? b + 1 : hit;
+                        bool sensitive = pg_is_sensitive_basename(b);
+                        if (sep_pos) {
+                            *sep_pos = sep; /* restore before any downstream parse */
+                        }
+                        if (sensitive) {
+                            continue;
+                        }
+                    }
                     if (search_mode == SEARCH_MODE_FILES) {
                         if (skipped < offset) {
                             skipped++;

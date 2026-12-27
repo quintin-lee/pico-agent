@@ -1,5 +1,6 @@
 #include "services/ai/coding/tools/coding_tools_priv.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
+#include "services/ai/policy/path_gate_priv.h"
 #include "services/ai/tools/tool_feedback.h"
 #include "services/ai/tools/tool_helpers.h"
 #include "common/db.h"
@@ -66,6 +67,11 @@ find_files_walk(const char*   root_real,
             continue;
         }
         if (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) {
+            continue;
+        }
+        /* Sensitive-file exclusion (single source of truth with the rg glob list
+         * and the search fallback walker). */
+        if (pg_is_sensitive_path(full)) {
             continue;
         }
         const char* rel = make_relative_display(root_real, full);
@@ -254,6 +260,16 @@ coding_tool_exec_find_files(const ai_tool_t* tool, const ai_tool_context_t* ctx,
                         continue;
                     }
                     const char* rel = make_relative_display(ctx->workspace_root, line);
+                    /* Sensitive-file post-filter: rg's globs are last-match-wins,
+                     * so a user glob or .gitignore `!` can re-open a credential
+                     * path; drop those here instead (single source of truth). */
+                    {
+                        const char* b = strrchr(rel, '/');
+                        b = b ? b + 1 : rel;
+                        if (pg_is_sensitive_basename(b)) {
+                            continue;
+                        }
+                    }
                     bool        match = true;
                     if (!is_glob && pattern && pattern[0] && strcmp(pattern, "*") != 0) {
                         match = (strcasestr(rel, pattern) != NULL);
