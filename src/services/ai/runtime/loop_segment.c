@@ -196,6 +196,31 @@ loop_run_segments(csilk_db_pool_t*              pool,
     ctx->stats.budget_reason[0] = '\0';
     snprintf(ctx->stats.finish_reason, sizeof(ctx->stats.finish_reason), "stop");
 
+    /* Per-execution calendar clock (JeikCode StatusReminderHook convention):
+     * appended to the BOTTOM of the system prompt so the model can resolve
+     * relative dates ("yesterday", "last week") into concrete dates. System
+     * prompt edits stay wire-level (no extra user message, no history
+     * pollution); the <runtime-notice> wrapper keeps the model from reading
+     * the injected line as part of the persona's own instructions. */
+    if (env->msgs && env->mc > 0 && env->msgs[0].role &&
+        strcmp(env->msgs[0].role, "system") == 0 && env->msgs[0].content) {
+        char date_line[128];
+        time_t now = time(NULL);
+        struct tm tm_local;
+        if (localtime_r(&now, &tm_local) != NULL &&
+            strftime(date_line, sizeof(date_line),
+                     "<runtime-notice>Current date: %Y-%m-%d (%A).</runtime-notice>",
+                     &tm_local) > 0) {
+            size_t clen = strlen(env->msgs[0].content);
+            char*  grown = (char*)realloc((void*)env->msgs[0].content, clen + strlen(date_line) + 2);
+            if (grown) {
+                grown[clen] = '\n';
+                memcpy(grown + clen + 1, date_line, strlen(date_line) + 1);
+                env->msgs[0].content = grown;
+            }
+        }
+    }
+
     loop_segment_state_t seg;
     loop_segment_state_init(&seg);
     int seg_start = ctx->stats.iterations_done;

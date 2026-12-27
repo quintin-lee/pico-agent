@@ -230,7 +230,9 @@ loop_run_segment(csilk_db_pool_t*              pool,
         if (cbs && cbs->on_steer_poll && !loop_is_cancelled(ctx->cancel_token)) {
             char steer_buf[4096] = {0};
             if (cbs->on_steer_poll(steer_buf, sizeof(steer_buf), user_data) && steer_buf[0]) {
-                if (loop_append_user_notice(&env->msgs, &env->mc, steer_buf)) {
+                /* Steer messages are real user input: never wrap them as a
+                 * runtime notice (the model must read them as user words). */
+                if (loop_append_user_message(&env->msgs, &env->mc, steer_buf, false)) {
                     seg->seen_count = 0;
                 }
             }

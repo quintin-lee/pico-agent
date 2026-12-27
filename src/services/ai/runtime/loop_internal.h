@@ -221,6 +221,11 @@ void loop_dispatch_mixed_tools(csilk_db_pool_t*              pool,
 
 int loop_effective_max_tokens(bool is_openai_driver, int requested_max_tokens);
 bool loop_append_user_notice(csilk_ai_message_t** msgs_ptr, size_t* mc_ptr, const char* text);
+/* Append a raw user-role message. wrap_notice=true wraps runtime-injected
+ * context in <runtime-notice> (single wrapper point); pass false for real
+ * user input (e.g. steer messages) so it is never misread as a system notice. */
+bool loop_append_user_message(csilk_ai_message_t** msgs_ptr, size_t* mc_ptr, const char* text,
+                              bool wrap_notice);
 
 typedef enum {
     LOOP_TOOL_FREE_VISIBLE = 0,

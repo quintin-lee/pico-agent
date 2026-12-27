@@ -98,14 +98,39 @@ loop_append_user_notice(csilk_ai_message_t** msgs_ptr, size_t* mc_ptr, const cha
     if (!msgs_ptr || !mc_ptr || !text || !text[0]) {
         return false;
     }
+    return loop_append_user_message(msgs_ptr, mc_ptr, text, true);
+}
+
+bool
+loop_append_user_message(csilk_ai_message_t** msgs_ptr, size_t* mc_ptr, const char* text,
+                         bool wrap_notice)
+{
+    if (!msgs_ptr || !mc_ptr || !text || !text[0]) {
+        return false;
+    }
+    /* Single wrapper point for runtime-injected context (JeikCode's
+     * <system-reminder> convention): every runtime notice is wrapped so the
+     * model reads it as injected context, never as the user's own words.
+     * Real user input (e.g. steer messages) passes wrap_notice=false and is
+     * appended verbatim. Text that already carries the tag is not double
+     * wrapped. */
+    const char* tag = "<runtime-notice>";
+    bool        wrapped = wrap_notice && (strncmp(text, tag, strlen(tag)) != 0);
+    size_t      tlen = strlen(text);
+    size_t      wlen = tlen + (wrapped ? strlen(tag) * 2 + 3 : 0) + 1;
+    char*       copy = (char*)malloc(wlen);
+    if (!copy) {
+        return false;
+    }
+    if (wrapped) {
+        snprintf(copy, wlen, "<runtime-notice>\n%s\n</runtime-notice>", text);
+    } else {
+        memcpy(copy, text, tlen + 1);
+    }
     csilk_ai_message_t* grown =
         (csilk_ai_message_t*)realloc(*msgs_ptr, sizeof(csilk_ai_message_t) * (*mc_ptr + 1));
     if (!grown) {
-        return false;
-    }
-    char* copy = strdup(text);
-    if (!copy) {
-        *msgs_ptr = grown;
+        free(copy);
         return false;
     }
     *msgs_ptr = grown;
