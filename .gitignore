@@ -17,3 +17,4 @@ evals/swebench/runs/
 __pycache__/
 *.py[cod]
 docs/superpowers/
+.jeikcode/codegraph/
