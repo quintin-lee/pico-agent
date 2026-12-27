@@ -356,10 +356,14 @@ else:
                 assert f.read().strip() == "hello"
             after_msgs = cli.rpc("thread/read", {"threadId": tid_main, "includeTurns": True})["result"]["turns"]
             assert len(after_msgs) == rw["messageCount"]
-            sess_file = os.path.join(home, "sessions", f"{tid_main}.json")
-            with open(sess_file, encoding="utf-8") as sf:
-                disk_msgs = json.load(sf).get("messages", [])
-            assert len(disk_msgs) == rw["messageCount"], (len(disk_msgs), rw["messageCount"])
+            # SQLite store is authoritative: verify persisted message rows there.
+            import sqlite3
+            con = sqlite3.connect(os.path.join(home, "sessions.db"))
+            db_msgs = con.execute(
+                "SELECT COUNT(*) FROM cli_session_messages WHERE session_id = ?",
+                (tid_main,)).fetchone()[0]
+            con.close()
+            assert db_msgs == rw["messageCount"], (db_msgs, rw["messageCount"])
 
             # 5. Terminal lifecycle + unregistered cwd rejection
             bad_term = cli.rpc("workspace/terminal/start", {"cwd": unreg})

@@ -1488,7 +1488,8 @@ def main() -> int:
             s.wait_for("localdemo", timeout=4, start_pos=pm)
             s.write(b"\x1b")  # close modal
             s.read_for(0.15)
-            # One turn then /fork creates second session file
+            # One turn then /fork creates a second session. SQLite store is
+            # authoritative: sessions live in tmpdir/sessions.db, not .json files.
             pt = s.mark()
             s.write(b"hello fork test\r")
             s.wait_for("TURN_REPLY_1", timeout=8, start_pos=pt)
@@ -1496,8 +1497,17 @@ def main() -> int:
             pf = s.mark()
             s.write(b"/fork\r")
             s.wait_for("Forked session", timeout=4, start_pos=pf)
-            sess_files = [fn for fn in os.listdir(sess_dir_14) if fn.endswith(".json")]
-            assert len(sess_files) >= 2, f"Expected >=2 session files after /fork, got {sess_files}"
+            import sqlite3
+            db_path = os.path.join(tmpdir, "sessions.db")
+            assert os.path.isfile(db_path), f"Expected {db_path} after /fork"
+            con = sqlite3.connect(db_path)
+            # /fork continues the history under a new session id: at least two
+            # sessions must share the "hello fork test" message in the store.
+            n_forked = con.execute(
+                "SELECT COUNT(DISTINCT session_id) FROM cli_session_messages "
+                "WHERE payload_json LIKE '%hello fork test%'").fetchone()[0]
+            con.close()
+            assert n_forked >= 2, f"Expected >=2 sessions sharing fork history after /fork, got {n_forked}"
             # /status shows Skills: and MCP:
             pst = s.mark()
             s.write(b"/status\r")

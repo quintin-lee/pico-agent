@@ -461,8 +461,9 @@ pico_cli_session_save(const pico_cli_session_meta_t* meta, const csilk_json_t* h
     if (!meta || !pico_cs_is_safe_session_id(meta->id)) {
         return -1;
     }
-    if (pico_cli_store_ready() && pico_cli_store_save(meta, history) == 0) {
-        return 0;
+    if (pico_cli_store_ready()) {
+        /* SQLite store is authoritative: never fall back to JSON once ready. */
+        return pico_cli_store_save(meta, history);
     }
     char dir[PATH_MAX];
     if (!pico_cs_get_session_dir(dir, sizeof(dir))) {

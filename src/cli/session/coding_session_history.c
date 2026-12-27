@@ -55,10 +55,9 @@ pico_cli_session_list(const char*              workspace_root_filter,
         return 0;
     }
     if (pico_cli_store_ready()) {
-        int n = pico_cli_store_list(workspace_root_filter, out_items, max_items);
-        if (n > 0) {
-            return n;
-        }
+        /* SQLite store is authoritative: no legacy JSON fallback once ready
+         * (prevents deleted sessions from resurrecting via stale files). */
+        return pico_cli_store_list(workspace_root_filter, out_items, max_items);
     }
     char dir[PATH_MAX];
     if (!pico_cs_get_session_dir(dir, sizeof(dir))) {

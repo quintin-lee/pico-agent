@@ -11,6 +11,7 @@
 
 #include <assert.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <locale.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -140,6 +141,11 @@ main(void)
     char* sess_dir = mkdtemp(tmpl_sess);
     assert(sess_dir != NULL);
     setenv("PICO_AGENT_SESSION_DIR", sess_dir, 1);
+    /* Isolate the CLI session SQLite store inside the temp dir (default would be
+     * the sibling /tmp/sessions.db, shared across test runs). */
+    char sess_db[PATH_MAX + 32];
+    snprintf(sess_db, sizeof(sess_db), "%s/sessions.db", sess_dir);
+    setenv("PICO_AGENT_CLI_SESSIONS_DSN", sess_db, 1);
 
     /* Create workspace files */
     char f_a[512], f_bin[512], f_agents[512], d_git[512], d_src[512], f_src[512], f_new[512];
@@ -170,6 +176,10 @@ main(void)
     m1.approval = AI_APPROVAL_ON_REQUEST;
     m1.updated_at = 1700000100;
     m1.total_tokens = 123;
+    m1.prompt_tokens = 70;
+    m1.completion_tokens = 40;
+    m1.cached_tokens = 10;
+    m1.reasoning_tokens = 3;
     m1.total_cost = 0.0123;
 
     csilk_json_t* h1 = csilk_json_array();
@@ -201,9 +211,49 @@ main(void)
     assert(pico_cli_session_load(prefix, &loaded_meta, &loaded_hist) == 0);
     assert(strcmp(loaded_meta.id, m1.id) == 0);
     assert(loaded_meta.total_tokens == 123);
+    /* Token breakdown + cost must survive the SQLite round-trip (the old JSON
+     * store dropped these columns on save/load). */
+    assert(loaded_meta.prompt_tokens == 70);
+    assert(loaded_meta.completion_tokens == 40);
+    assert(loaded_meta.cached_tokens == 10);
+    assert(loaded_meta.reasoning_tokens == 3);
+    assert(loaded_meta.total_cost == 0.0123);
+    assert(loaded_meta.message_count == 2);
+    /* Message payload order is preserved by seq. */
     assert(csilk_json_array_size(loaded_hist) == 2);
+    assert(strcmp(csilk_json_get_string(csilk_json_array_get(loaded_hist, 0), "role"), "user") == 0);
+    assert(strcmp(csilk_json_get_string(csilk_json_array_get(loaded_hist, 1), "role"), "assistant") == 0);
     csilk_json_free(loaded_hist);
     csilk_json_free(h1);
+
+    /* 1b. Re-save preserves created_at, updates stats, and replaces messages. */
+    {
+        pico_cli_session_meta_t reloaded;
+        csilk_json_t*           rhist = NULL;
+        assert(pico_cli_session_load(m1.id, &reloaded, &rhist) == 0);
+        int64_t orig_created = reloaded.created_at;
+        assert(orig_created > 0);
+        reloaded.total_tokens = 200;
+        /* Replace the history with a single new message. */
+        csilk_json_t* nh = csilk_json_array();
+        csilk_json_t* nm = csilk_json_object();
+        csilk_json_add_string(nm, "role", "user");
+        csilk_json_add_string(nm, "content", "updated turn");
+        csilk_json_array_append(nh, nm);
+        assert(pico_cli_session_save(&reloaded, nh) == 0);
+        csilk_json_free(nh);
+        pico_cli_session_meta_t after;
+        csilk_json_t*           after_hist = NULL;
+        assert(pico_cli_session_load(m1.id, &after, &after_hist) == 0);
+        assert(after.created_at == orig_created); /* created_at preserved on update */
+        assert(after.total_tokens == 200);
+        assert(after.message_count == 1);
+        assert(csilk_json_array_size(after_hist) == 1);
+        assert(strcmp(csilk_json_get_string(csilk_json_array_get(after_hist, 0), "content"),
+                       "updated turn") == 0);
+        csilk_json_free(after_hist);
+        csilk_json_free(rhist);
+    }
 
     /* 2. Undo stack: overwrite + create + restore */
     pico_undo_stack_t undo;

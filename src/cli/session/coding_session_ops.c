@@ -203,12 +203,6 @@ pico_cs_load_file_unlocked(const char*              path,
         *out_history = pico_cs_clone_json_array_mutable(msgs);
     }
     csilk_json_free(root);
-    if (out_meta && pico_cli_store_ready() && out_meta->id[0]) {
-        csilk_json_t* hist_copy = out_history ? *out_history : NULL;
-        if (pico_cli_store_save(out_meta, hist_copy) == 0) {
-            csilk_json_free(hist_copy);
-        }
-    }
     return 0;
 }
 
@@ -251,14 +245,14 @@ pico_cli_session_load(const char*              id_or_prefix,
                       csilk_json_t**           out_history)
 {
     if (pico_cli_store_ready()) {
+        /* SQLite store is authoritative: no legacy JSON fallback once ready. */
         char* full_id = pico_cli_store_resolve_id(id_or_prefix);
-        if (full_id) {
-            int rc = pico_cli_store_load(full_id, out_meta, out_history);
-            free(full_id);
-            if (rc == 0) {
-                return 0;
-            }
+        if (!full_id) {
+            return -1;
         }
+        int rc = pico_cli_store_load(full_id, out_meta, out_history);
+        free(full_id);
+        return rc;
     }
     char path[PATH_MAX];
     if (pico_cs_resolve_session_file(id_or_prefix, path, sizeof(path)) != 0) {
@@ -308,14 +302,14 @@ int
 pico_cli_session_delete(const char* id_or_prefix)
 {
     if (pico_cli_store_ready()) {
+        /* SQLite store is authoritative: no legacy JSON fallback once ready. */
         char* full_id = pico_cli_store_resolve_id(id_or_prefix);
-        if (full_id) {
-            int rc = pico_cli_store_delete(full_id);
-            free(full_id);
-            if (rc == 0) {
-                return 0;
-            }
+        if (!full_id) {
+            return -1;
         }
+        int rc = pico_cli_store_delete(full_id);
+        free(full_id);
+        return rc;
     }
     char path[PATH_MAX];
     if (pico_cs_resolve_session_file(id_or_prefix, path, sizeof(path)) != 0) {
@@ -364,14 +358,14 @@ pico_cli_session_rename(const char* id_or_prefix, const char* new_title)
         return -1;
     }
     if (pico_cli_store_ready()) {
+        /* SQLite store is authoritative: no legacy JSON fallback once ready. */
         char* full_id = pico_cli_store_resolve_id(id_or_prefix);
-        if (full_id) {
-            int rc = pico_cli_store_rename(full_id, new_title);
-            free(full_id);
-            if (rc == 0) {
-                return 0;
-            }
+        if (!full_id) {
+            return -1;
         }
+        int rc = pico_cli_store_rename(full_id, new_title);
+        free(full_id);
+        return rc;
     }
     char path[PATH_MAX];
     if (pico_cs_resolve_session_file(id_or_prefix, path, sizeof(path)) != 0) {

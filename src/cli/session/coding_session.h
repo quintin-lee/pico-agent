@@ -14,7 +14,8 @@ extern "C" {
 #endif
 
 /* -------------------------------------------------------------------------- */
-/* Session persistence (~/.pico-agent/sessions/<id>.json)                     */
+/* Session persistence (SQLite store ~/.pico-agent/sessions.db; legacy JSON   */
+/* files are only used as a fallback while the store is unavailable)          */
 /* -------------------------------------------------------------------------- */
 
 typedef struct {

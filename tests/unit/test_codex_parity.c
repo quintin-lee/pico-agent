@@ -769,6 +769,16 @@ test_git_session_meta_and_context(void)
         snprintf(prev_sdir_buf, sizeof(prev_sdir_buf), "%s", prev_sdir);
     }
     setenv("PICO_AGENT_SESSION_DIR", sdir, 1);
+    /* Isolate the CLI session SQLite store inside the temp dir; the store pool is
+     * opened lazily on the first session call below, so this env is honored. */
+    const char* prev_dsn = getenv("PICO_AGENT_CLI_SESSIONS_DSN");
+    char prev_dsn_buf[PATH_MAX] = {0};
+    if (prev_dsn) {
+        snprintf(prev_dsn_buf, sizeof(prev_dsn_buf), "%s", prev_dsn);
+    }
+    char sess_db[PATH_MAX + 32];
+    snprintf(sess_db, sizeof(sess_db), "%s/sessions.db", sdir);
+    setenv("PICO_AGENT_CLI_SESSIONS_DSN", sess_db, 1);
 
     char cwd_buf[PATH_MAX] = {0};
     assert(getcwd(cwd_buf, sizeof(cwd_buf)) != NULL);
@@ -808,6 +818,11 @@ test_git_session_meta_and_context(void)
         setenv("PICO_AGENT_SESSION_DIR", prev_sdir_buf, 1);
     } else {
         unsetenv("PICO_AGENT_SESSION_DIR");
+    }
+    if (prev_dsn_buf[0]) {
+        setenv("PICO_AGENT_CLI_SESSIONS_DSN", prev_dsn_buf, 1);
+    } else {
+        unsetenv("PICO_AGENT_CLI_SESSIONS_DSN");
     }
 
     /* .agents/AGENTS.md discovery + date & sandbox_backend in workspace prompt */

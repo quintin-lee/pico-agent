@@ -4,6 +4,7 @@
 #include "cli/app_server/host/thread_host_ext_priv.h"
 #include "cli/session/coding_session.h"
 #include "cli/session/coding_session_priv.h"
+#include "cli/session/coding_session_store.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -105,14 +106,16 @@ main(void)
     assert(app_server_thread_ext_priv_ext_path(m.id, ext_path, sizeof(ext_path)));
     write_text(ext_path, "{\"sectionId\":\"sec_1\"}");
 
-    /* *.ext.json must be ignored by session list and prefix resolution */
+    /* SQLite store is authoritative: *.ext.json sidecars never appear as sessions
+     * and prefix resolution resolves through the store, not the JSON directory. */
     pico_cli_session_meta_t items[8];
     int cnt = pico_cli_session_list(NULL, items, 8);
     assert(cnt == 1);
     assert(strcmp(items[0].id, m.id) == 0);
-    char resolved_path[PATH_MAX];
-    assert(pico_cs_resolve_session_file("20261225-000001", resolved_path, sizeof(resolved_path)) == 0);
-    assert(strstr(resolved_path, ".ext.json") == NULL);
+    char* resolved = pico_cli_store_resolve_id("20261225-000001");
+    assert(resolved != NULL && strcmp(resolved, m.id) == 0);
+    free(resolved);
+    assert(pico_cli_store_resolve_id("20261225-999999") == NULL);
 
     /* 2. Bootstrap symlink escape rejection vs valid external project symlink */
     char esc_link[PATH_MAX];
@@ -191,51 +194,25 @@ main(void)
     assert(th_catalog_load(&h) != 0);
     destroy_test_host(&h);
 
-    /* 6. Cross-process flock serialization */
-    char lock_path[PATH_MAX + 16];
-    snprintf(lock_path, sizeof(lock_path), "%s.lock", resolved_path);
-    int pfd[2];
-    assert(pipe(pfd) == 0);
-    pid_t pid = fork();
-    assert(pid >= 0);
-    if (pid == 0) {
-        close(pfd[0]);
-        int lfd = open(lock_path, O_CREAT | O_RDWR, 0600);
-        assert(lfd >= 0);
-        assert(flock(lfd, LOCK_EX) == 0);
-        char c = 'L';
-        assert(write(pfd[1], &c, 1) == 1);
-        close(pfd[1]);
-        struct timespec ts = {.tv_sec = 0, .tv_nsec = 250000000L};
-        nanosleep(&ts, NULL);
-        (void)flock(lfd, LOCK_UN);
-        close(lfd);
-        _exit(0);
-    }
-    close(pfd[1]);
-    char ready = 0;
-    assert(read(pfd[0], &ready, 1) == 1);
-    close(pfd[0]);
-
-    struct timespec t0, t1;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
-    assert(pico_cli_session_rename(m.id, "Renamed After Lock") == 0);
-    clock_gettime(CLOCK_MONOTONIC, &t1);
-    int64_t elapsed_ms = (int64_t)(t1.tv_sec - t0.tv_sec) * 1000LL +
-                         (int64_t)(t1.tv_nsec - t0.tv_nsec) / 1000000L;
-    int st = 0;
-    assert(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
-    assert(elapsed_ms >= 150);
-
+    /* 6. Rename persists and bumps ordering; delete removes row + aux files.
+     * Cross-process write serialization is now handled by SQLite (WAL +
+     * busy_timeout) instead of per-file flock, so no external lock is needed. */
+    assert(pico_cli_session_rename(m.id, "Renamed Session") == 0);
     pico_cli_session_meta_t loaded;
     assert(pico_cli_session_load(m.id, &loaded, NULL) == 0);
-    assert(strcmp(loaded.title, "Renamed After Lock") == 0);
+    assert(strcmp(loaded.title, "Renamed Session") == 0);
 
-    /* Delete removes .json, .ext.json, .rollout.jsonl, .json.lock */
+    /* Save emitted a rollout sidecar; delete must clean it plus .ext.json. */
+    char rollout_path[PATH_MAX + 32];
+    snprintf(rollout_path, sizeof(rollout_path), "%s/%s.rollout.jsonl", expect_sess, m.id);
+    assert(access(rollout_path, F_OK) == 0);
     assert(pico_cli_session_delete(m.id) == 0);
-    assert(access(resolved_path, F_OK) != 0);
+    assert(pico_cli_session_load(m.id, NULL, NULL) == -1);
     assert(access(ext_path, F_OK) != 0);
-    assert(access(lock_path, F_OK) != 0);
+    assert(access(rollout_path, F_OK) != 0);
+    /* Deleting an already-deleted (or unknown) session fails. */
+    assert(pico_cli_session_delete(m.id) == -1);
+    assert(pico_cli_session_delete("20261225-999999-zzzz") == -1);
 
     /* 7. Phase 2 repo helpers: path validation, UTF-8 sanitize/cap, argv exec */
     assert(th_is_safe_rel_repo_path("src/main.c"));

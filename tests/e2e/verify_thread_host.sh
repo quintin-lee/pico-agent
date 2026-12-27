@@ -265,7 +265,10 @@ try:
         sec = host.rpc_ok("threadSection/create", {"name": "Important"})["section"]
         host.rpc_ok("thread/section/move", {"threadId": tid1, "sectionId": sec["id"]})
         sess_dir = os.path.join(home, "sessions")
-        assert os.path.isfile(os.path.join(sess_dir, f"{tid1}.json"))
+        # SQLite store is authoritative: session metadata lives in home/sessions.db,
+        # only the .ext.json sidecar remains on disk.
+        db_path = os.path.join(home, "sessions.db")
+        assert os.path.isfile(db_path)
         assert os.path.isfile(os.path.join(sess_dir, f"{tid1}.ext.json"))
 
         lst = host.rpc_ok("thread/list", {"limit": 1})
@@ -337,8 +340,14 @@ try:
         host.rpc_ok("thread/unarchive", {"threadId": fk["ref"]["threadId"]})
 
         host.rpc_ok("thread/delete", {"threadId": tid1})
+        # Delete removes the DB row (messages cascade) and cleans aux files;
+        # no primary <id>.json is ever written under the SQLite store.
         for suf in (".json", ".ext.json", ".rollout.jsonl", ".json.lock"):
             assert not os.path.exists(os.path.join(sess_dir, f"{tid1}{suf}")), f"{suf} leaked!"
+        import sqlite3
+        con = sqlite3.connect(db_path)
+        assert con.execute("SELECT 1 FROM cli_sessions WHERE id = ?", (tid1,)).fetchone() is None
+        con.close()
 
         # 8. SIGKILL worker recovery
         host.rpc_ok("thread/resume", {"threadId": tid2})
@@ -390,7 +399,10 @@ try:
                 break
             time.sleep(0.1)
         assert len(child_worker_pids(host3.proc.pid)) == 0, "idle worker was not evicted"
-        assert os.path.isfile(os.path.join(sess_dir, f"{tid2}.json"))
+        # Session survived across processes via the SQLite store.
+        con = sqlite3.connect(db_path)
+        assert con.execute("SELECT 1 FROM cli_sessions WHERE id = ?", (tid2,)).fetchone() is not None
+        con.close()
         host3.close()
 finally:
     httpd.shutdown()
