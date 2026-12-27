@@ -18,21 +18,31 @@ resolve_exec_on_path(const char* prog, char* out, size_t out_sz)
     if (!path) {
         path = "/usr/local/bin:/usr/bin:/bin";
     }
-    char path_copy[1024];
-    snprintf(path_copy, sizeof(path_copy), "%s", path);
+    /* Heap-copy PATH at its exact length: a fixed 1024B buffer silently truncated
+     * long PATH values and dropped /usr/bin, making bare interpreter names
+     * (python3/bash/node) unresolvable and execve fail with ENOENT. */
+    char* path_copy = strdup(path);
+    if (!path_copy) {
+        return 1;
+    }
+    int found = 1;
     char* saveptr = NULL;
     for (char* tok = strtok_r(path_copy, ":", &saveptr); tok; tok = strtok_r(NULL, ":", &saveptr)) {
-        char full[1024];
-        snprintf(full, sizeof(full), "%s/%s", tok, prog);
+        char full[PATH_MAX];
+        if (snprintf(full, sizeof(full), "%s/%s", tok, prog) >= (int)sizeof(full)) {
+            continue;
+        }
         if (access(full, X_OK) == 0) {
             if (strlen(full) >= out_sz) {
                 continue;
             }
             snprintf(out, out_sz, "%s", full);
-            return 0;
+            found = 0;
+            break;
         }
     }
-    return 1;
+    free(path_copy);
+    return found;
 }
 
 /* Parse command + args_json -> NULL-terminated argv array */
