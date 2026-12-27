@@ -203,6 +203,10 @@ try:
         env.pop("PICO_AGENT_SESSION_DIR", None)
         env["PICO_AGENT_HOME"] = home
         env["AI_API_KEY"] = "test-key"
+        # Pin the AI config to the mock server: a developer AI_CONFIG env var
+        # (or a repo-local config/ai.json) would otherwise take precedence and
+        # run turns against a real provider instead of the mock.
+        env["AI_CONFIG"] = os.path.join(home, "ai.json")
 
         host = HostClient(env)
         try:
