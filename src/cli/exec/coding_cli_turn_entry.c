@@ -17,6 +17,7 @@
 #include "services/ai/coding/context/coding_skills.h"
 #include "services/ai/coding/subagent/coding_subagent.h"
 #include "services/ai/coding/context/coding_types.h"
+#include "services/ai/coding/context/coding_user_wrap.h"
 #include "services/ai/model/vision.h"
 #include "services/ai/policy/permission.h"
 #include "services/ai/runtime/loop.h"
@@ -88,6 +89,16 @@ coding_cli_run_single_turn(const char*                  workspace_root,
     if (expanded_sk) {
         free(expanded_prompt);
         expanded_prompt = expanded_sk;
+    }
+    /* user-wrap.md template wrapping: applies to the REAL user prompt only,
+     * after prompt/@mention/skill expansion (JeikCode UserWrapHook: last real
+     * user message only). */
+    {
+        char* wrapped = coding_user_wrap_apply(workspace_root, expanded_prompt);
+        if (wrapped) {
+            free(expanded_prompt);
+            expanded_prompt = wrapped;
+        }
     }
     if (image_paths && image_count > 0) {
         char        resolved_imgs[AI_VISION_MAX_IMAGES][PATH_MAX];

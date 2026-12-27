@@ -1,4 +1,5 @@
 #include "cli/tui/coding_tui_worker_priv.h"
+#include "services/ai/coding/context/coding_user_wrap.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -141,6 +142,16 @@ coding_tui_worker_priv_expand_prompt(tui_app_t*  app,
     if (expanded2) {
         free(expanded);
         expanded = expanded2;
+    }
+    /* user-wrap.md template wrapping: applies to the REAL user prompt only,
+     * after hook/@mention/skill expansion so the template sees final content
+     * (JeikCode UserWrapHook: last real user message only). */
+    {
+        char* wrapped = coding_user_wrap_apply(ws_copy, expanded ? expanded : "");
+        if (wrapped) {
+            free(expanded);
+            expanded = wrapped;
+        }
     }
     if (img_cnt > 0) {
         const char* img_ptrs[AI_VISION_MAX_IMAGES];

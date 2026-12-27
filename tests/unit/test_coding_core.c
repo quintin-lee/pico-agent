@@ -4,6 +4,7 @@
 #include "services/ai/model/provider.h"
 #include "services/ai/coding/context/coding_bg_proc.h"
 #include "services/ai/coding/context/coding_context.h"
+#include "services/ai/coding/context/coding_user_wrap.h"
 #include "services/ai/coding/hooks/coding_hooks.h"
 #include "services/ai/coding/context/coding_image.h"
 #include "services/ai/coding/mcp/coding_local_mcp.h"
@@ -517,6 +518,53 @@ main(void)
     assert(strstr(hier_prompt, "SUB_OVERRIDE_MARKER") != NULL);
     assert(strstr(hier_prompt, "SUB_DEFAULT_IGNORED") == NULL);
     free(hier_prompt);
+
+    /* 18b. user-wrap.md template wrapping (JeikCode UserWrapHook port):
+     *      project-level > global, {{input}} placeholder required, hot reload,
+     *      fail-open on missing/placeholder-less templates. */
+    {
+        char uw_file[600];
+        snprintf(uw_file, sizeof(uw_file), "%s/user-wrap.md", ws);
+
+        /* No template anywhere yet: input passes through verbatim. */
+        coding_user_wrap_cache_reset();
+        char* r0 = coding_user_wrap_apply(ws, "plain question");
+        assert(r0 && strcmp(r0, "plain question") == 0);
+        free(r0);
+
+        /* Project-level template with {{input}} placeholder. */
+        write_text(uw_file, "用户提问：【{{input}}】\n请谨慎回答。\n");
+        coding_user_wrap_cache_reset();
+        char* r1 = coding_user_wrap_apply(ws, "how to fix bugs");
+        assert(r1 && strstr(r1, "【how to fix bugs】") != NULL);
+        assert(strstr(r1, "请谨慎回答。") != NULL);
+        free(r1);
+
+        /* Hot reload: editing the template on disk is picked up next call. */
+        write_text(uw_file, "[WRAPPED {{input}}]");
+        char* r2 = coding_user_wrap_apply(ws, "hot reload check");
+        assert(r2 && strstr(r2, "[WRAPPED hot reload check]") != NULL);
+        free(r2);
+
+        /* Placeholder-less template fails open (input verbatim). */
+        write_text(uw_file, "no placeholder here at all\n");
+        char* r3 = coding_user_wrap_apply(ws, "verbatim check");
+        assert(r3 && strcmp(r3, "verbatim check") == 0);
+        free(r3);
+
+        /* Global fallback: remove project template, put one in PICO_AGENT_HOME. */
+        unlink(uw_file);
+        char g_uw[600];
+        snprintf(g_uw, sizeof(g_uw), "%s/user-wrap.md", fake_home);
+        write_text(g_uw, "G:{{input}}:E\n");
+        coding_user_wrap_cache_reset();
+        char* r4 = coding_user_wrap_apply(ws, "global check");
+        /* trailing newline of the template is trimmed (read_trimmed_cached semantics) */
+        assert(r4 && strcmp(r4, "G:global check:E") == 0);
+        free(r4);
+        unlink(g_uw);
+        coding_user_wrap_cache_reset();
+    }
 
     /* 19. Local SKILL.md discovery, L1 prompt, use_skill/list_skills, and $skill expansion */
     char sk_root[600];
