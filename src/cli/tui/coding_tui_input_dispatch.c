@@ -1,4 +1,5 @@
 #include "cli/tui/coding_tui_input_dispatch_priv.h"
+#include "cli/session/coding_session_notify.h"
 
 #include <pthread.h>
 #include <string.h>
@@ -411,6 +412,12 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
         break;
     case EV_MOUSE_LEFT_UP:
         tui_sel_on_mouse_up(app, ev->mouse_col, ev->mouse_row);
+        break;
+    case EV_FOCUS_IN:
+        pico_cli_notify_set_focus(1);
+        break;
+    case EV_FOCUS_OUT:
+        pico_cli_notify_set_focus(0);
         break;
     case EV_MOUSE_OTHER:
     case EV_UNKNOWN_SEQ:

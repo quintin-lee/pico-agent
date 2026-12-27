@@ -234,6 +234,14 @@ tui_decode_escape_seq(const char* buf, size_t len, tui_event_t* ev, bool flush_e
             seq[slen] = '\0';
             char final = buf[j];
 
+            /* DEC 1004 focus events: ESC[I = focus in, ESC[O = focus out.
+             * Fed to the smart turn notification focus gate (see
+             * coding_session_notify.c). */
+            if ((final == 'I' || final == 'O') && slen == 0) {
+                ev->kind = (final == 'I') ? EV_FOCUS_IN : EV_FOCUS_OUT;
+                return j + 1;
+            }
+
             if (final == 'Z' && slen == 0) {
                 ev->kind = EV_SHIFT_TAB;
             } else if ((final == 'u' && strcmp(seq, "13;2") == 0) ||

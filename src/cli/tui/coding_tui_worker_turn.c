@@ -1,4 +1,5 @@
 #include "cli/tui/coding_tui_worker_priv.h"
+#include "cli/session/coding_session_notify.h"
 #include "services/ai/coding/context/coding_user_wrap.h"
 
 #include <pthread.h>
@@ -340,11 +341,11 @@ coding_tui_worker_priv_finalize_turn(tui_app_t*                 app,
     }
     free(prompt_for_retry);
     int64_t dur_ms = (app->turn_started_ms > 0) ? (tui_monotonic_ms() - app->turn_started_ms) : 0;
-    bool    do_bell = (app->enable_bell && dur_ms >= 5000);
     char    notify_copy[512];
     char    sid_copy[64];
     char    last_msg_copy[513] = {0};
     int     last_tok_copy = app->last_tokens;
+    int     last_tool_calls_copy = app->last_tool_calls;
     snprintf(notify_copy, sizeof(notify_copy), "%s", app->notify_cmd);
     snprintf(sid_copy, sizeof(sid_copy), "%s", app->session_id);
     if (app->active_asst_acc.data && app->active_asst_acc.len > 0) {
@@ -365,9 +366,17 @@ coding_tui_worker_priv_finalize_turn(tui_app_t*                 app,
     app->dirty = true;
     pthread_mutex_unlock(&app->state_lock);
 
-    if (do_bell) {
-        ssize_t ignored_b = write(STDOUT_FILENO, "\x07", 1);
-        (void)ignored_b;
+    if (app->enable_bell) {
+        /* Smart turn-finished notification (JeikCode notify.rs port): terminal
+         * native protocol when the terminal is unfocused, bell fallback
+         * otherwise; gated on a 5s minimum turn duration. */
+        pico_cli_notify_turn_finished(
+            (long)dur_ms,
+            5000,
+            last_tool_calls_copy,
+            (long)last_tok_copy,
+            was_cancelled ? "cancelled" : (status->code == AI_RUNTIME_ERR_OK ? "ok" : "error"),
+            STDOUT_FILENO);
     }
     coding_hooks_run_stop(ws_copy,
                           sid_copy,

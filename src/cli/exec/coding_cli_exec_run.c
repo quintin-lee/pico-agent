@@ -2,6 +2,7 @@
 #include "cli/exec/coding_cli_exec_run_priv.h"
 #include "cli/config/coding_config.h"
 #include "cli/session/coding_session.h"
+#include "cli/session/coding_session_notify.h"
 
 #include "services/ai/coding/hooks/coding_hooks.h"
 #include "services/ai/coding/worktree/coding_worktree.h"
@@ -237,6 +238,15 @@ pico_cli_run_exec(int argc, char** argv)
                                   rc == 0 ? "turn_complete" : "turn_error",
                                   "exec",
                                   rc == 0 ? "Execution completed" : "Execution failed");
+    /* Smart turn-finished notification (JeikCode notify.rs port): terminal
+     * native protocol (Kitty/WezTerm/Ghostty/iTerm2) with bell fallback.
+     * exec runs are focus-unknown (no DEC 1004 feed); terminals suppress
+     * notifications for focused windows themselves. Gated on 5s minimum. */
+    if (has_tty && !opts.json_output) {
+        pico_cli_notify_turn_finished(
+            (long)stats.elapsed_ms, 5000, stats.tool_calls_count, (long)stats.total_tokens,
+            rc == 0 ? "ok" : "error", STDOUT_FILENO);
+    }
     if (cfg.notify_cmd[0]) {
         pico_cli_fire_notify(cfg.notify_cmd,
                              session_id,

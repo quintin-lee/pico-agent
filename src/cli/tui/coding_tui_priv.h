@@ -645,6 +645,8 @@ typedef enum {
     EV_MOUSE_OTHER,
     EV_PASTE_START,
     EV_PASTE_END,
+    EV_FOCUS_IN,
+    EV_FOCUS_OUT,
     EV_UNKNOWN_SEQ
 } tui_ev_kind_t;
 
