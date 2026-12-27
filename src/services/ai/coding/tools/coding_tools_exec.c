@@ -3,6 +3,7 @@
 #include "services/ai/coding/context/coding_image.h"
 #include "services/ai/coding/mcp/coding_local_mcp.h"
 #include "services/ai/coding/context/coding_outline.h"
+#include "services/ai/coding/context/coding_edit_history.h"
 #include "services/ai/coding/lsp/coding_lsp.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/coding/subagent/coding_subagent.h"
@@ -131,8 +132,10 @@ coding_tool_exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx
             free(orig_content);
             return ai_tool_json_error("target file does not exist for unified diff patch", 0);
         }
-        if (coding_diff_apply_unified_internal(
-                orig_content, patch, &updated, &updated_len, err_buf, sizeof(err_buf)) != 0) {
+        bool patched_rebased = false;
+        if (!coding_edit_history_apply_patch(resolved, orig_content, old_len, patch, &updated,
+                                             &updated_len, &patched_rebased, err_buf,
+                                             sizeof(err_buf))) {
             free(orig_content);
             return ai_tool_json_error(err_buf[0] ? err_buf : "patch failed", 0);
         }
@@ -170,6 +173,7 @@ coding_tool_exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx
             free(updated);
             return ai_tool_json_error("failed to write file atomically", 0);
         }
+        coding_edit_history_record(resolved, updated, updated_len);
     }
 
     const char* disp = make_relative_display(ctx->workspace_root, resolved);

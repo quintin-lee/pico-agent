@@ -1,3 +1,4 @@
+#include "services/ai/coding/context/coding_edit_history.h"
 #include "services/ai/coding/tools/coding_tools_diff_priv.h"
 #include "services/ai/coding/lsp/coding_lsp.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
@@ -33,56 +34,9 @@ typedef struct {
     int             added;
     int             removed;
     bool            failed;
+    bool            rebased;
     char            error[512];
 } codex_file_op_t;
-
-void
-coding_run_apply_patch_verify(const ai_tool_context_t* ctx,
-                       const char*              verify_cmd,
-                       int                      timeout_ms,
-                       csilk_json_t*            res)
-{
-    if (!ctx || !verify_cmd || !verify_cmd[0] || !res) {
-        return;
-    }
-    if (timeout_ms <= 0) {
-        timeout_ms = 60000;
-    }
-    if (timeout_ms > 180000) {
-        timeout_ms = 180000;
-    }
-    bool allow_net = coding_sandbox_get_default_network_access();
-    int64_t t0 = coding_rc_now_ms();
-    coding_shell_result_t sres;
-    coding_shell_run_ex(ctx->workspace_root,
-                        (const char* const*)ctx->extra_writable_dirs,
-                        ctx->extra_writable_dir_count,
-                        NULL,
-                        verify_cmd,
-                        ctx->sandbox_mode,
-                        allow_net,
-                        timeout_ms,
-                        ctx->cancel_token,
-                        NULL,
-                        NULL,
-                        &sres);
-    int64_t dt = coding_rc_now_ms() - t0;
-    bool ok = (!sres.timed_out && !sres.cancelled && sres.exit_code == 0);
-    csilk_json_t* vo = csilk_json_object();
-    csilk_json_add_string(vo, "command", verify_cmd);
-    csilk_json_add_bool(vo, "ok", ok);
-    csilk_json_add_number(vo, "exit_code", (double)sres.exit_code);
-    csilk_json_add_bool(vo, "timed_out", sres.timed_out);
-    csilk_json_add_bool(vo, "cancelled", sres.cancelled);
-    csilk_json_add_number(vo, "duration_ms", (double)dt);
-    csilk_json_add_string(vo, "stdout", sres.stdout_buf ? sres.stdout_buf : "");
-    csilk_json_add_string(vo, "stderr", sres.stderr_buf ? sres.stderr_buf : "");
-    if (sres.log_path[0]) {
-        csilk_json_add_string(vo, "log_path", sres.log_path);
-    }
-    coding_shell_result_free(&sres);
-    csilk_json_add_object(res, "verify", vo);
-}
 
 static void
 codex_ops_free(codex_file_op_t* ops, size_t count)
@@ -336,14 +290,11 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
                 return ai_tool_json_error(err_buf, 0);
             }
             char* body_text = coding_diff_join_lines(&op->body, op->body.count > 0, NULL);
-            int   prc = coding_diff_apply_unified_internal(op->orig_content,
-                                               body_text,
-                                               &op->new_content,
-                                               &op->new_len,
-                                               err_buf,
-                                               sizeof(err_buf));
+            bool  applied = coding_edit_history_apply_patch(
+                op->resolved, op->orig_content, orig_len, body_text, &op->new_content, &op->new_len,
+                &op->rebased, err_buf, sizeof(err_buf));
             free(body_text);
-            if (prc != 0) {
+            if (!applied) {
                 if (best_effort) {
                     op->failed = true;
                     snprintf(op->error, sizeof(op->error), "%s", err_buf[0] ? err_buf : "patch failed");
@@ -372,6 +323,7 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
     int           total_removed = 0;
     int           applied_count = 0;
     int           failed_count = 0;
+    int           rebased_count = 0;
     char          applied_resolved[16][PATH_MAX];
     size_t        applied_resolved_count = 0;
 
@@ -425,6 +377,7 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
                     codex_ops_free(ops, op_count);
                     return ai_tool_json_error(err_buf, 0);
                 }
+                coding_edit_history_record(dest, op->new_content, op->new_len);
                 if (op->has_move && strcmp(op->resolved, op->move_resolved) != 0) {
                     (void)unlink(op->resolved);
                 }
@@ -436,6 +389,9 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
         csilk_json_array_append(files_arr, csilk_json_string_new(disp));
         csilk_json_array_append(applied_arr, csilk_json_string_new(disp));
         applied_count++;
+        if (op->rebased) {
+            rebased_count++;
+        }
         total_added += op->added;
         total_removed += op->removed;
         if (op->diff && op->diff[0]) {
@@ -457,6 +413,9 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
     }
     if (best_effort) {
         csilk_json_add_bool(res, "best_effort", true);
+    }
+    if (rebased_count > 0) {
+        csilk_json_add_number(res, "rebased_files", (double)rebased_count);
     }
     csilk_json_add_array(res, "files", files_arr);
     csilk_json_add_array(res, "applied_files", applied_arr);
