@@ -19,6 +19,7 @@
 #include "services/ai/tools/mcp/mcp_config.h"
 #include "services/ai/tools/mcp/mcp_stdio_pool.h"
 #include "services/ai/tools/registry.h"
+#include "services/ai/tools/schema_sanitize.h"
 #include "services/ai/policy/policy.h"
 #include "services/ai/policy/risk.h"
 #include "services/ai/policy/permission.h"
@@ -146,12 +147,9 @@ mcp_bridge_merge_tools(csilk_db_pool_t* pool, int64_t user_id, size_t* out_count
             long-term and freed by mcp_bridge_free_merged. Avoids a double allocation of free-then-create-empty-object. */
         csilk_json_t* params = NULL;
         if (t->input_schema[0]) {
-            params = csilk_json_parse(t->input_schema);
-            if (!params || mcp_schema_has_external_ref(t->input_schema)) {
-                if (params) {
-                    csilk_json_free(params);
-                }
-                params = csilk_json_object(); /* Fall back to an empty schema on parse failure or external $ref */
+            params = ai_schema_sanitize_json(t->input_schema);
+            if (!params) {
+                params = csilk_json_object();
             }
         } else {
             params = csilk_json_object();
