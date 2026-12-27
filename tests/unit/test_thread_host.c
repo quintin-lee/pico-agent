@@ -5,6 +5,7 @@
 #include "cli/session/coding_session.h"
 #include "cli/session/coding_session_priv.h"
 #include "cli/session/coding_session_store.h"
+#include "services/ai/coding/context/coding_memories.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -137,7 +138,12 @@ main(void)
     assert(stat(h.desktop_dir, &dst) == 0 && (dst.st_mode & 0777) == 0700);
     char pfile[PATH_MAX + 32];
     snprintf(pfile, sizeof(pfile), "%s/projects.json", h.desktop_dir);
-    assert(stat(pfile, &dst) == 0 && (dst.st_mode & 0777) == 0600);
+    /* SQLite store is authoritative: no projects.json is written; the
+     * bootstrapped catalog lives in sessions.db instead. */
+    assert(access(pfile, F_OK) != 0);
+    csilk_json_t* proj_arr = pico_cli_store_catalog_projects_list();
+    assert(proj_arr != NULL && csilk_json_array_size(proj_arr) == 1);
+    csilk_json_free(proj_arr);
 
     /* 3. Session index cache reuse & invalidation */
     assert(h.cache_count == 1);
@@ -176,7 +182,14 @@ main(void)
     unsetenv("PICO_AGENT_REQUIREMENTS_FILE");
     destroy_test_host(&h);
 
-    /* 5. Corrupt JSON backup + warning & unknown version failure */
+    /* 5. Corrupt JSON backup + warning & unknown version failure. These run in
+     * DEGRADED mode: point the store DSN at an existing directory (SQLite
+     * cannot open a directory as a database) so the legacy JSON catalog path
+     * — including corrupt-file backup and version guards — is exercised. */
+    pico_cli_store_shutdown();
+    setenv("PICO_AGENT_CLI_SESSIONS_DSN", root, 1);
+    assert(!pico_cli_store_ready());
+
     char efile[PATH_MAX + 32];
     snprintf(efile, sizeof(efile), "%s/desktop/thread_entries.json", home);
     write_text(efile, "{not valid json");
@@ -193,6 +206,11 @@ main(void)
     init_test_host(&h, home, expect_sess);
     assert(th_catalog_load(&h) != 0);
     destroy_test_host(&h);
+
+    /* Restore the authoritative store. */
+    unsetenv("PICO_AGENT_CLI_SESSIONS_DSN");
+    pico_cli_store_shutdown();
+    assert(pico_cli_store_ready());
 
     /* 6. Rename persists and bumps ordering; delete removes row + aux files.
      * Cross-process write serialization is now handled by SQLite (WAL +
@@ -277,6 +295,81 @@ main(void)
     assert(th_skill_remove_safe(sk_root, "demo-skill", sk_err, sizeof(sk_err)) == 0);
     assert(access(sk_md, F_OK) != 0);
     assert(th_skill_remove_safe(sk_root, "demo-skill", sk_err, sizeof(sk_err)) == -2);
+
+    /* 9. One-time legacy JSON import for catalog + memories, with tombstones:
+     * after import the originals are kept and later file changes are ignored. */
+    char home2[PATH_MAX], desk2[PATH_MAX], mem2[PATH_MAX], proj2[PATH_MAX];
+    snprintf(home2, sizeof(home2), "%s/home2", root);
+    snprintf(desk2, sizeof(desk2), "%s/desktop", home2);
+    snprintf(mem2, sizeof(mem2), "%s/memories", home2);
+    snprintf(proj2, sizeof(proj2), "%s/proj2", root);
+    assert(mkdir(home2, 0700) == 0);
+    assert(mkdir(desk2, 0700) == 0);
+    assert(mkdir(mem2, 0700) == 0);
+    assert(mkdir(proj2, 0700) == 0);
+
+    char f2[PATH_MAX + 32], pj[PATH_MAX + 256];
+    snprintf(f2, sizeof(f2), "%s/projects.json", desk2);
+    snprintf(pj, sizeof(pj),
+             "{\"version\":1,\"projects\":[{\"id\":\"p1\",\"name\":\"P1\",\"path\":\"%s\","
+             "\"addedAt\":111,\"lastOpenedAt\":222,\"sortOrder\":0}]}",
+             proj2);
+    write_text(f2, pj);
+    snprintf(f2, sizeof(f2), "%s/thread_entries.json", desk2);
+    write_text(f2,
+               "{\"version\":1,\"entries\":{\"local/t9\":{\"connectionId\":\"local\","
+               "\"threadId\":\"t9\",\"pinned\":true,\"sectionId\":\"s9\",\"archived\":false,"
+               "\"sortOrder\":3}}}");
+    snprintf(f2, sizeof(f2), "%s/plugins.json", desk2);
+    write_text(f2,
+               "{\"version\":1,\"installed\":[{\"id\":\"code-reviewer\",\"enabled\":true,"
+               "\"installedAt\":333}]}");
+    snprintf(f2, sizeof(f2), "%s/memories.json", mem2);
+    write_text(f2,
+               "[{\"id\":\"mem_aa11bb22\",\"scope\":\"global\",\"category\":\"style\","
+               "\"content\":\"be terse\",\"pinned\":false,\"created_at\":444,\"updated_at\":555}]");
+
+    pico_cli_store_shutdown();
+    setenv("PICO_AGENT_HOME", home2, 1);
+    char dsn2[PATH_MAX + 16];
+    snprintf(dsn2, sizeof(dsn2), "%s/sessions2.db", root);
+    setenv("PICO_AGENT_CLI_SESSIONS_DSN", dsn2, 1);
+    assert(pico_cli_store_ready());
+
+    csilk_json_t* arr = pico_cli_store_catalog_projects_list();
+    assert(arr != NULL && csilk_json_array_size(arr) == 1);
+    const csilk_json_t* p0 = csilk_json_array_get(arr, 0);
+    assert(p0 != NULL);
+    assert(strcmp(csilk_json_get_string(p0, "id"), "p1") == 0);
+    assert(strcmp(csilk_json_get_string(p0, "path"), proj2) == 0);
+    csilk_json_free(arr);
+    arr = pico_cli_store_catalog_entries_list();
+    assert(arr != NULL && csilk_json_array_size(arr) == 1);
+    const csilk_json_t* e0 = csilk_json_array_get(arr, 0);
+    assert(e0 != NULL);
+    assert(strcmp(csilk_json_get_string(e0, "threadId"), "t9") == 0);
+    assert(csilk_json_as_bool(csilk_json_get(e0, "pinned"), false));
+    csilk_json_free(arr);
+    arr = pico_cli_store_catalog_plugins_list();
+    assert(arr != NULL && csilk_json_array_size(arr) == 1);
+    csilk_json_free(arr);
+
+    coding_memory_entry_t mems[4];
+    size_t mcnt = 0;
+    assert(coding_memories_list(NULL, true, mems, 4, &mcnt) == 0);
+    assert(mcnt == 1);
+    assert(strcmp(mems[0].id, "mem_aa11bb22") == 0);
+    assert(strcmp(mems[0].category, "style") == 0);
+
+    /* Tombstone: original files are kept, and changing them is never re-imported. */
+    snprintf(f2, sizeof(f2), "%s/projects.json", desk2);
+    assert(access(f2, F_OK) == 0);
+    pico_cli_store_shutdown();
+    write_text(f2, "{\"version\":1,\"projects\":[]}");
+    assert(pico_cli_store_ready());
+    arr = pico_cli_store_catalog_projects_list();
+    assert(arr != NULL && csilk_json_array_size(arr) == 1);
+    csilk_json_free(arr);
 
     char cmd[PATH_MAX + 32];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", root);

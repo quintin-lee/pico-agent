@@ -46,3 +46,32 @@ int pico_cli_store_insert_session_locked(csilk_db_pool_t*        pool,
 
 /* Append the session_saved rollout event for normal save/rename (not import). */
 void pico_cli_store_emit_saved_event(const pico_cli_session_meta_t* meta);
+
+/* ------------------------------------------------------------------ */
+/* Desktop catalog + memories (coding_session_store_catalog.c,         */
+/* coding_session_store_memories.c, coding_session_store_data_import.c) */
+/* ------------------------------------------------------------------ */
+
+/* One-time legacy JSON import for desktop catalog + memories files.
+ * Requires the store lock; called from open_locked after session/history import. */
+void pico_cli_store_catalog_import_locked(csilk_db_pool_t* pool);
+void pico_cli_store_memories_import_locked(csilk_db_pool_t* pool);
+
+/* cli_data_imports tombstone markers (coding_session_store_data_import.c).
+ * Require the store lock. */
+bool pico_cli_store_data_has_mark_locked(csilk_db_pool_t* pool, const char* marker);
+void pico_cli_store_data_set_mark_locked(csilk_db_pool_t* pool, const char* marker);
+
+/* Per-item catalog row inserts (coding_session_store_catalog.c), shared by
+ * the CRUD saves and the one-time JSON import. Caller owns the transaction. */
+int pico_cli_store_catalog_insert_project_item_locked(csilk_db_pool_t* pool,
+                                                      const csilk_json_t* it);
+int pico_cli_store_catalog_insert_entry_item_locked(csilk_db_pool_t* pool,
+                                                    const csilk_json_t* it);
+int pico_cli_store_catalog_insert_plugin_item_locked(csilk_db_pool_t* pool,
+                                                     const csilk_json_t* it);
+
+/* One memories row insert (coding_session_store_memories.c). Caller owns tx. */
+int pico_cli_store_memories_insert_item_locked(csilk_db_pool_t*   pool,
+                                               const coding_memory_entry_t* e,
+                                               const char*        content_norm);

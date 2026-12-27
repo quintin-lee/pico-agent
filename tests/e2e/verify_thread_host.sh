@@ -368,13 +368,15 @@ try:
         with open(req_path, "w", encoding="utf-8") as f:
             f.write('allowed_approval_policies = ["untrusted", "on-request"]\n')
             f.write('allowed_sandbox_modes = ["read-only"]\n')
-        ent_path = os.path.join(home, "desktop", "thread_entries.json")
-        with open(ent_path, "r+", encoding="utf-8") as f:
-            ed = json.load(f)
-            ed["entries"][f"local/{tid2}"]["approvalPolicy"] = "never"
-            f.seek(0)
-            json.dump(ed, f)
-            f.truncate()
+        # Persist the tightened approval policy through the SQLite catalog
+        # (the host is closed at this point, so there is no lock contention;
+        # thread_entries.json is no longer written under the store).
+        con = sqlite3.connect(db_path)
+        con.execute(
+            "UPDATE cli_catalog_entries SET has_approval = 1, approval = 'never' "
+            "WHERE connection_id = 'local' AND thread_id = ?", (tid2,))
+        con.commit()
+        con.close()
 
         req_env = make_env(home, cfg_path, {"PICO_AGENT_REQUIREMENTS_FILE": req_path})
         host2 = HostClient(req_env, ["--config", cfg_path])

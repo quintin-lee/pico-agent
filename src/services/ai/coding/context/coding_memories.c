@@ -1,13 +1,15 @@
 #include "services/ai/coding/context/coding_memories_priv.h"
 
+#include "cli/session/coding_session_store.h"
+
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
-static void
-mem_normalize_text(const char* src, char* dst, size_t cap)
+void
+coding_memories_priv_normalize_text(const char* src, char* dst, size_t cap)
 {
     if (!dst || cap == 0) {
         return;
@@ -114,14 +116,41 @@ coding_memories_save(const char* ws_root,
         snprintf(cat, sizeof(cat), "general");
     }
 
+    char norm_new[1024];
+    coding_memories_priv_normalize_text(trimmed, norm_new, sizeof(norm_new));
+
+    /* SQLite store is authoritative when available; the JSON document is the
+     * degraded fallback. Dedup/limit semantics live in the store module. */
+    if (pico_cli_store_ready()) {
+        coding_memory_entry_t e;
+        memset(&e, 0, sizeof(e));
+        snprintf(e.scope, sizeof(e.scope), "%s", eff_scope);
+        if (strcmp(eff_scope, "workspace") == 0) {
+            snprintf(e.workspace_root, sizeof(e.workspace_root), "%s", ws_key);
+        }
+        snprintf(e.category, sizeof(e.category), "%s", cat);
+        snprintf(e.content, sizeof(e.content), "%s", trimmed);
+        e.pinned = pinned;
+        int rc = pico_cli_store_memories_save(&e, norm_new, out_id, id_cap);
+        if (rc == 1) {
+            coding_memories_priv_set_err(
+                err_buf, err_cap,
+                "local memory limit reached (200 entries); forget old items first");
+            return -1;
+        }
+        if (rc != 0) {
+            coding_memories_priv_set_err(err_buf, err_cap, "failed to write memories store");
+            return -1;
+        }
+        return 0;
+    }
+
     char dir[PATH_MAX], file[PATH_MAX];
     if (!coding_memories_priv_get_store_path(dir, sizeof(dir), file, sizeof(file))) {
         coding_memories_priv_set_err(err_buf, err_cap, "failed to resolve PICO_AGENT_HOME");
         return -1;
     }
 
-    char norm_new[1024];
-    mem_normalize_text(trimmed, norm_new, sizeof(norm_new));
     int64_t now = (int64_t)time(NULL);
 
     coding_memories_priv_lock();
@@ -143,7 +172,7 @@ coding_memories_save(const char* ws_root,
                             strcmp(e.workspace_root, ws_key) == 0);
         if (!updated && same_bucket) {
             char norm_old[1024];
-            mem_normalize_text(e.content, norm_old, sizeof(norm_old));
+            coding_memories_priv_normalize_text(e.content, norm_old, sizeof(norm_old));
             if (strcmp(norm_old, norm_new) == 0) {
                 csilk_json_t* rep = csilk_json_object();
                 csilk_json_add_string(rep, "id", e.id);
@@ -211,6 +240,18 @@ coding_memories_delete(const char* id, char* err_buf, size_t err_cap)
         coding_memories_priv_set_err(err_buf, err_cap, "memory id is required");
         return -1;
     }
+    if (pico_cli_store_ready()) {
+        int rc = pico_cli_store_memories_delete(id);
+        if (rc == 1) {
+            coding_memories_priv_set_err(err_buf, err_cap, "memory id not found");
+            return -1;
+        }
+        if (rc != 0) {
+            coding_memories_priv_set_err(err_buf, err_cap, "failed to update memories store");
+            return -1;
+        }
+        return 0;
+    }
     char dir[PATH_MAX], file[PATH_MAX];
     if (!coding_memories_priv_get_store_path(dir, sizeof(dir), file, sizeof(file))) {
         coding_memories_priv_set_err(err_buf, err_cap, "failed to resolve PICO_AGENT_HOME");
@@ -256,13 +297,26 @@ coding_memories_clear(const char* ws_root,
     if (out_removed) {
         *out_removed = 0;
     }
+    char ws_key[PATH_MAX];
+    coding_memories_priv_canonical_ws_key(ws_root, ws_key, sizeof(ws_key));
+
+    if (pico_cli_store_ready()) {
+        size_t removed = 0;
+        if (pico_cli_store_memories_clear(ws_key, include_global, &removed) != 0) {
+            coding_memories_priv_set_err(err_buf, err_cap, "failed to clear memories store");
+            return -1;
+        }
+        if (out_removed) {
+            *out_removed = removed;
+        }
+        return 0;
+    }
+
     char dir[PATH_MAX], file[PATH_MAX];
     if (!coding_memories_priv_get_store_path(dir, sizeof(dir), file, sizeof(file))) {
         coding_memories_priv_set_err(err_buf, err_cap, "failed to resolve PICO_AGENT_HOME");
         return -1;
     }
-    char ws_key[PATH_MAX];
-    coding_memories_priv_canonical_ws_key(ws_root, ws_key, sizeof(ws_key));
 
     coding_memories_priv_lock();
     csilk_json_t* old = coding_memories_priv_load_doc_locked(file);

@@ -247,6 +247,15 @@ void          th_refresh_session_cache_locked(thread_host_t* h, bool force_all);
 void          th_invalidate_session_cache_locked(thread_host_t* h, const char* thread_id);
 csilk_json_t* th_project_to_json(const th_project_t* p);
 csilk_json_t* th_entry_to_json(const th_entry_t* e);
+
+/* thread_host_catalog_json.c: legacy JSON catalog handling (degraded mode
+ * when the SQLite store is unavailable) + shared per-item appliers. */
+void          th_catalog_apply_project_item(thread_host_t* h, const csilk_json_t* it);
+void          th_catalog_apply_entry_item(thread_host_t* h, const csilk_json_t* val);
+int           th_catalog_load_json_files(thread_host_t*    h,
+                                         const char*      proj_path,
+                                         const char*      ent_path,
+                                         bool*            out_need_bootstrap);
 void          th_handle_host_info(thread_host_t* h, const csilk_json_t* id_node);
 void          th_handle_project_list(thread_host_t* h, const csilk_json_t* id_node);
 void          th_handle_project_add(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);

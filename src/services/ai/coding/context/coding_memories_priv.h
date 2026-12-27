@@ -23,3 +23,5 @@ int           coding_memories_priv_save_doc_locked(const char*         dir_path,
                                                    const csilk_json_t* arr);
 void          coding_memories_priv_parse_entry(const csilk_json_t*    o,
                                                coding_memory_entry_t* out);
+/* Lowercase + collapse whitespace + trim (dedup key for the DB store). */
+void          coding_memories_priv_normalize_text(const char* src, char* dst, size_t cap);

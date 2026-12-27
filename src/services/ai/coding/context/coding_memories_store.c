@@ -1,6 +1,8 @@
 #include "services/ai/coding/context/coding_memories_priv.h"
 #include "services/ai/coding/worktree/coding_worktree.h"
 
+#include "cli/session/coding_session_store.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -228,12 +230,24 @@ coding_memories_list(const char*            ws_root,
     if (out_count) {
         *out_count = 0;
     }
+    char ws_key[PATH_MAX];
+    coding_memories_priv_canonical_ws_key(ws_root, ws_key, sizeof(ws_key));
+
+    /* SQLite store is authoritative when available (same ordering rules as
+     * the legacy qsort below); the JSON document is the degraded fallback. */
+    if (pico_cli_store_ready()) {
+        size_t n = 0;
+        (void)pico_cli_store_memories_list(ws_key, include_global, out_items, max_items, &n);
+        if (out_count) {
+            *out_count = n;
+        }
+        return 0;
+    }
+
     char dir[PATH_MAX], file[PATH_MAX];
     if (!coding_memories_priv_get_store_path(dir, sizeof(dir), file, sizeof(file))) {
         return 0;
     }
-    char ws_key[PATH_MAX];
-    coding_memories_priv_canonical_ws_key(ws_root, ws_key, sizeof(ws_key));
 
     coding_memories_priv_lock();
     csilk_json_t* arr = coding_memories_priv_load_doc_locked(file);

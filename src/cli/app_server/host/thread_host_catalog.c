@@ -2,6 +2,7 @@
 #include "cli/app_server/app_server_thread_ext_priv.h"
 #include "cli/config/coding_config_priv.h"
 #include "cli/session/coding_session_priv.h"
+#include "cli/session/coding_session_store.h"
 #include "services/ai/coding/worktree/coding_worktree.h"
 
 #include <dirent.h>
@@ -14,18 +15,6 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
-
-static int
-backup_corrupt_file(thread_host_t* h, const char* path, const char* label)
-{
-    char dst[PATH_MAX + 64];
-    snprintf(dst, sizeof(dst), "%s.corrupt-%lld", path, (long long)time(NULL));
-    (void)rename(path, dst);
-    char warn[PATH_MAX + 128];
-    snprintf(warn, sizeof(warn), "corrupt %s backed up to %s", label, dst);
-    th_add_warning(h, warn);
-    return 0;
-}
 
 static bool
 is_existing_dir(const char* raw_path, char* out_canon, size_t cap)
@@ -214,39 +203,70 @@ th_entry_to_json(const th_entry_t* e)
 int
 th_catalog_save_projects(thread_host_t* h)
 {
-    char path[PATH_MAX + 32];
-    snprintf(path, sizeof(path), "%s/projects.json", h->desktop_dir);
-    csilk_json_t* root = csilk_json_object();
-    csilk_json_add_int(root, "version", APP_HOST_CATALOG_VERSION);
     csilk_json_t* arr = csilk_json_array();
+    if (!arr) {
+        return -1;
+    }
     for (size_t i = 0; i < h->project_count; i++) {
         csilk_json_array_append(arr, th_project_to_json(&h->projects[i]));
     }
-    csilk_json_add_array(root, "projects", arr);
-    int rc = th_write_json_atomic(path, root);
-    csilk_json_free(root);
+    int rc;
+    if (pico_cli_store_ready()) {
+        /* SQLite store is authoritative: no projects.json is written. */
+        rc = pico_cli_store_catalog_save_projects(arr);
+    } else {
+        char path[PATH_MAX + 32];
+        snprintf(path, sizeof(path), "%s/projects.json", h->desktop_dir);
+        csilk_json_t* root = csilk_json_object();
+        csilk_json_add_int(root, "version", APP_HOST_CATALOG_VERSION);
+        csilk_json_add_array(root, "projects", arr);
+        rc = th_write_json_atomic(path, root);
+        csilk_json_free(root);
+    }
+    csilk_json_free(arr);
     return rc;
 }
 
 int
 th_catalog_save_entries(thread_host_t* h)
 {
-    char path[PATH_MAX + 32];
-    snprintf(path, sizeof(path), "%s/thread_entries.json", h->desktop_dir);
-    csilk_json_t* root = csilk_json_object();
-    csilk_json_add_int(root, "version", APP_HOST_CATALOG_VERSION);
-    csilk_json_t* map = csilk_json_object();
+    csilk_json_t* arr = csilk_json_array();
+    if (!arr) {
+        return -1;
+    }
     for (size_t i = 0; i < h->entry_count; i++) {
         if (strcmp(h->entries[i].connection_id, "local") != 0) {
             continue;
         }
-        char key[140];
-        snprintf(key, sizeof(key), "%s/%s", h->entries[i].connection_id, h->entries[i].thread_id);
-        csilk_json_add_object(map, key, th_entry_to_json(&h->entries[i]));
+        csilk_json_array_append(arr, th_entry_to_json(&h->entries[i]));
     }
-    csilk_json_add_object(root, "entries", map);
-    int rc = th_write_json_atomic(path, root);
-    csilk_json_free(root);
+    int rc;
+    if (pico_cli_store_ready()) {
+        /* SQLite store is authoritative: no thread_entries.json is written. */
+        rc = pico_cli_store_catalog_save_entries(arr);
+    } else {
+        char path[PATH_MAX + 32];
+        snprintf(path, sizeof(path), "%s/thread_entries.json", h->desktop_dir);
+        csilk_json_t* root = csilk_json_object();
+        csilk_json_add_int(root, "version", APP_HOST_CATALOG_VERSION);
+        csilk_json_t* map = csilk_json_object();
+        size_t n = csilk_json_array_size(arr);
+        for (size_t i = 0; i < n; i++) {
+            const csilk_json_t* it = csilk_json_array_get(arr, i);
+            const char* cid = it ? csilk_json_get_string(it, "connectionId") : NULL;
+            const char* tid = it ? csilk_json_get_string(it, "threadId") : NULL;
+            if (!cid || !tid) {
+                continue;
+            }
+            char key[140];
+            snprintf(key, sizeof(key), "%s/%s", cid, tid);
+            csilk_json_add_object(map, key, csilk_json_copy((csilk_json_t*)it));
+        }
+        csilk_json_add_object(root, "entries", map);
+        rc = th_write_json_atomic(path, root);
+        csilk_json_free(root);
+    }
+    csilk_json_free(arr);
     return rc;
 }
 
@@ -267,119 +287,29 @@ th_catalog_load(thread_host_t* h)
     snprintf(proj_path, sizeof(proj_path), "%s/projects.json", h->desktop_dir);
     snprintf(ent_path, sizeof(ent_path), "%s/thread_entries.json", h->desktop_dir);
 
-    bool need_bootstrap = (access(proj_path, F_OK) != 0);
-    if (!need_bootstrap) {
-        size_t len = 0;
-        char* raw = pico_cs_read_file_limited(proj_path, 4 * 1024 * 1024, &len, NULL);
-        csilk_json_t* doc = raw ? csilk_json_parse(raw) : NULL;
-        free(raw);
-        if (!doc || !csilk_json_is_object(doc)) {
-            csilk_json_free(doc);
-            backup_corrupt_file(h, proj_path, "projects.json");
-            (void)th_catalog_save_projects(h);
-        } else {
-            int ver = (int)csilk_json_as_int64(csilk_json_get(doc, "version"), -1);
-            if (ver != APP_HOST_CATALOG_VERSION) {
-                csilk_json_free(doc);
-                fprintf(stderr, "thread-host: unsupported projects.json version %d\n", ver);
-                return -1;
+    bool need_bootstrap = false;
+    if (pico_cli_store_ready()) {
+        /* SQLite store is authoritative: the catalog lives in sessions.db and
+         * no projects.json / thread_entries.json is read or written. */
+        need_bootstrap = (pico_cli_store_catalog_initialized() != 1);
+        csilk_json_t* proj_arr = pico_cli_store_catalog_projects_list();
+        if (proj_arr) {
+            size_t pn = csilk_json_array_size(proj_arr);
+            for (size_t i = 0; i < pn; i++) {
+                th_catalog_apply_project_item(h, csilk_json_array_get(proj_arr, i));
             }
-            const csilk_json_t* arr = csilk_json_get_array(doc, "projects");
-            if (arr && csilk_json_is_array(arr)) {
-                size_t n = csilk_json_array_size(arr);
-                for (size_t i = 0; i < n; i++) {
-                    const csilk_json_t* it = csilk_json_array_get(arr, i);
-                    const char* id = it ? csilk_json_get_string(it, "id") : NULL;
-                    const char* path = it ? csilk_json_get_string(it, "path") : NULL;
-                    const char* name = it ? csilk_json_get_string(it, "name") : NULL;
-                    if (!id || !path) {
-                        continue;
-                    }
-                    bool created = false;
-                    th_project_t* p = th_ensure_project_locked(h, path, name, &created);
-                    if (p && created) {
-                        snprintf(p->id, sizeof(p->id), "%s", id);
-                        p->added_at = csilk_json_as_int64(csilk_json_get(it, "addedAt"), p->added_at);
-                        p->last_opened_at = csilk_json_as_int64(csilk_json_get(it, "lastOpenedAt"), p->last_opened_at);
-                        p->sort_order = (int)csilk_json_as_int64(csilk_json_get(it, "sortOrder"), p->sort_order);
-                    }
-                }
-            }
-            csilk_json_free(doc);
+            csilk_json_free(proj_arr);
         }
-    }
-
-    if (access(ent_path, F_OK) == 0) {
-        size_t len = 0;
-        char* raw = pico_cs_read_file_limited(ent_path, 4 * 1024 * 1024, &len, NULL);
-        csilk_json_t* doc = raw ? csilk_json_parse(raw) : NULL;
-        free(raw);
-        if (!doc || !csilk_json_is_object(doc)) {
-            csilk_json_free(doc);
-            backup_corrupt_file(h, ent_path, "thread_entries.json");
-            (void)th_catalog_save_entries(h);
-        } else {
-            int ver = (int)csilk_json_as_int64(csilk_json_get(doc, "version"), -1);
-            if (ver != APP_HOST_CATALOG_VERSION) {
-                csilk_json_free(doc);
-                fprintf(stderr, "thread-host: unsupported thread_entries.json version %d\n", ver);
-                return -1;
+        csilk_json_t* ent_arr = pico_cli_store_catalog_entries_list();
+        if (ent_arr) {
+            size_t en = csilk_json_array_size(ent_arr);
+            for (size_t i = 0; i < en; i++) {
+                th_catalog_apply_entry_item(h, csilk_json_array_get(ent_arr, i));
             }
-            const csilk_json_t* map = csilk_json_get_object(doc, "entries");
-            if (map && csilk_json_is_object(map)) {
-                size_t mn = csilk_json_object_size(map);
-                for (size_t mi = 0; mi < mn; mi++) {
-                    const char* key = csilk_json_object_key(map, mi);
-                    const csilk_json_t* val = key ? csilk_json_get(map, key) : NULL;
-                    if (!val || !csilk_json_is_object(val)) {
-                        continue;
-                    }
-                    const char* cid = csilk_json_get_string(val, "connectionId");
-                    const char* tid = csilk_json_get_string(val, "threadId");
-                    if (!tid || !tid[0] || !cid || strcmp(cid, "local") != 0) {
-                        continue;
-                    }
-                    th_entry_t* e = th_upsert_entry_locked(h, tid);
-                    if (!e) {
-                        continue;
-                    }
-                    e->pinned = csilk_json_as_bool(csilk_json_get(val, "pinned"), false);
-                    const char* sid = csilk_json_get_string(val, "sectionId");
-                    if (sid && sid[0]) {
-                        e->has_section_id = true;
-                        snprintf(e->section_id, sizeof(e->section_id), "%s", sid);
-                    }
-                    e->archived = csilk_json_as_bool(csilk_json_get(val, "archived"), false);
-                    e->last_viewed_at = csilk_json_as_int64(csilk_json_get(val, "lastViewedAt"), 0);
-                    e->sort_order = (int)csilk_json_as_int64(csilk_json_get(val, "sortOrder"), 0);
-                    const char* sb_s = csilk_json_get_string(val, "sandboxMode");
-                    if (sb_s && sb_s[0]) {
-                        ai_sandbox_mode_t sb_v;
-                        if (th_parse_sandbox_strict(sb_s, &sb_v)) {
-                            e->has_sandbox = true;
-                            e->sandbox = sb_v;
-                        } else {
-                            char w[256];
-                            snprintf(w, sizeof(w), "invalid sandboxMode '%s' for thread %s ignored", sb_s, tid);
-                            th_add_warning(h, w);
-                        }
-                    }
-                    const char* ap_s = csilk_json_get_string(val, "approvalPolicy");
-                    if (ap_s && ap_s[0]) {
-                        ai_approval_policy_t ap_v;
-                        if (th_parse_approval_strict(ap_s, &ap_v)) {
-                            e->has_approval = true;
-                            e->approval = ap_v;
-                        } else {
-                            char w[256];
-                            snprintf(w, sizeof(w), "invalid approvalPolicy '%s' for thread %s ignored", ap_s, tid);
-                            th_add_warning(h, w);
-                        }
-                    }
-                }
-            }
-            csilk_json_free(doc);
+            csilk_json_free(ent_arr);
         }
+    } else if (th_catalog_load_json_files(h, proj_path, ent_path, &need_bootstrap) != 0) {
+        return -1;
     }
 
     th_refresh_session_cache_locked(h, true);
