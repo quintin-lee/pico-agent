@@ -113,7 +113,7 @@ pg_contains_ci(const char* hay, const char* needle)
     return hay && needle && strcasestr(hay, needle) != NULL;
 }
 
-static bool
+bool
 pg_is_sensitive_path(const char* path)
 {
     if (!path || !path[0]) {
@@ -406,10 +406,15 @@ ai_path_gate_assess(const char* workspace_root, const char* tool_name, const csi
         snprintf(ws_canon, sizeof(ws_canon), "%s", workspace_root);
     }
 
-    /* Sensitive read gate */
-    if (strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "view_image") == 0) {
+    /* Sensitive read gate: any Safe-level content-retrieval tool can exfiltrate
+     * a secret file to the model, so gate read_file/view_image plus the search
+     * and listing tools whose path argument may name a sensitive file. */
+    if (strcmp(tool_name, "read_file") == 0 || strcmp(tool_name, "view_image") == 0 ||
+        strcmp(tool_name, "search_files") == 0 || strcmp(tool_name, "list_dir") == 0 ||
+        strcmp(tool_name, "find_files") == 0 || strcmp(tool_name, "file_outline") == 0 ||
+        strcmp(tool_name, "lsp_query") == 0) {
         const char* path = csilk_json_get_string(args, "path");
-        if (path && pg_is_sensitive_path(path)) {
+        if (path && path[0] && pg_is_sensitive_path(path)) {
             res.type = AI_PATH_GATE_SENSITIVE_READ;
             res.risk = AI_RISK_HIGH;
             res.force_confirmation = true;

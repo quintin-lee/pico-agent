@@ -47,6 +47,25 @@ main(void)
         csilk_json_free(a);
     }
 
+    /* 1b. Content-retrieval tools (search/list/find) gate sensitive paths too:
+     *     they can exfiltrate a secret file to the model just like read_file. */
+    {
+        static const char* const k_tools[] = {"search_files", "list_dir", "find_files"};
+        for (size_t ti = 0; ti < sizeof(k_tools) / sizeof(k_tools[0]); ti++) {
+            csilk_json_t* a = args_with("path", "~/.ssh/id_rsa");
+            ai_path_gate_result_t r = ai_path_gate_assess(ws, k_tools[ti], a);
+            printf("[1b] %s sensitive: type=%d force=%d\n", k_tools[ti], r.type, r.force_confirmation);
+            assert(r.force_confirmation);
+            assert(r.type == AI_PATH_GATE_SENSITIVE_READ);
+            csilk_json_free(a);
+        }
+        /* A normal path under the search tools is not gated. */
+        csilk_json_t* b = args_with("path", "src");
+        ai_path_gate_result_t r2 = ai_path_gate_assess(ws, "search_files", b);
+        assert(!r2.force_confirmation);
+        csilk_json_free(b);
+    }
+
     /* 2. Non-sensitive write inside the workspace is auto-approved. */
     {
         csilk_json_t* a = args_with("path", "src/main.c");
@@ -119,6 +138,17 @@ main(void)
         printf("[6c] rm inside: type=%d force=%d\n", r3.type, r3.force_confirmation);
         assert(!r3.force_confirmation);
         csilk_json_free(c);
+
+        /* 6d. rm of a sensitive path inside the workspace still forces a prompt
+         *     (JeikCode decision matrix: sensitive target -> prompt EVERY time). */
+        char s[PATH_MAX];
+        snprintf(s, sizeof(s), "rm %s/.env", ws);
+        csilk_json_t* d = args_with("command", s);
+        ai_path_gate_result_t r4 = ai_path_gate_assess(ws, "shell_exec", d);
+        printf("[6d] rm sensitive inside: type=%d force=%d\n", r4.type, r4.force_confirmation);
+        assert(r4.force_confirmation);
+        assert(r4.type == AI_PATH_GATE_BASH_SENSITIVE);
+        csilk_json_free(d);
     }
 
     ai_path_gate_clear_grants();

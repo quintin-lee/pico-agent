@@ -13,6 +13,9 @@ extern "C" {
 /** True if canon_path is canon_base itself or lies strictly beneath it. */
 bool pg_path_under(const char* canon_path, const char* canon_base);
 
+/** True when the path/basename matches a sensitive/secret pattern. */
+bool pg_is_sensitive_path(const char* path);
+
 /**
  * Canonicalize a path that may not exist: realpath the longest existing prefix,
  * then append the remaining tail lexically. Returns false if nothing resolves.

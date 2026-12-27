@@ -24,6 +24,7 @@ typedef enum {
     AI_PATH_GATE_WRITE_ESCAPE,      /**< write path escapes workspace via '..' */
     AI_PATH_GATE_BASH_OUTSIDE,      /**< shell rm target outside workspace */
     AI_PATH_GATE_BASH_UNRESOLVED,   /**< shell rm target unresolvable (fail-closed) */
+    AI_PATH_GATE_BASH_SENSITIVE,    /**< shell rm target is a sensitive path (any location) */
 } ai_path_gate_type_t;
 
 typedef struct {

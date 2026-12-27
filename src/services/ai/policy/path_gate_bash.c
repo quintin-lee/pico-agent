@@ -115,6 +115,16 @@ pg_gate_bash(const char* ws_canon, const char* cmd, ai_path_gate_result_t* res)
             if (t[0] == '-') {
                 continue; /* flags like -r, -rf, --force */
             }
+            /* Sensitive target (any location): prompt EVERY time, never
+             * remembered — mirrors the write gate's sensitive rule. */
+            if (pg_is_sensitive_path(t)) {
+                res->type = AI_PATH_GATE_BASH_SENSITIVE;
+                res->risk = AI_RISK_CRITICAL;
+                res->force_confirmation = true;
+                snprintf(res->reason, sizeof(res->reason),
+                         "shell delete targets a sensitive/secret path: %.150s", t);
+                return true;
+            }
             bool   unresolved = false;
             bool outside = pg_bash_target_outside(ws_canon, base, base_absolute, t, &unresolved);
             if (unresolved) {
