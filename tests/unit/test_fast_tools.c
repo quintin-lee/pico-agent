@@ -919,14 +919,35 @@ test_p2a_apply_patch_verify_and_best_effort(const char* ws)
     assert(v_vf != NULL);
     assert(csilk_json_as_bool(csilk_json_get(v_vf, "ok"), true) == false);
     assert((int)db_get_int(v_vf, "exit_code") == 3);
+    assert(csilk_json_get_string(v_vf, "summary") != NULL &&
+           strstr(csilk_json_get_string(v_vf, "summary"), "FAIL") != NULL);
     csilk_json_free(j_vf);
     free(r_vf);
+
+    /* 2b. Oversized passing verify compacts stdout to head+tail */
+    char* r_big_ok = call_tool(
+        &ctx,
+        "apply_patch",
+        "{\"path\":\"edit.txt\",\"old_text\":\"hey\",\"new_text\":\"yo\","
+        "\"verify\":\"printf 'HEAD_MARK\\\\n'; yes '0123456789abcdef' | head -n 120; printf 'TAIL_MARK\\\\n'\"}");
+    csilk_json_t* j_big_ok = csilk_json_parse(r_big_ok);
+    const csilk_json_t* v_big_ok = csilk_json_get_object(j_big_ok, "verify");
+    assert(v_big_ok != NULL);
+    assert(csilk_json_as_bool(csilk_json_get(v_big_ok, "ok"), false) == true);
+    assert(csilk_json_as_bool(csilk_json_get(v_big_ok, "stdout_truncated"), false) == true);
+    assert(csilk_json_get_string(v_big_ok, "summary") != NULL &&
+           strstr(csilk_json_get_string(v_big_ok, "summary"), "PASS") != NULL);
+    const char* big_out = csilk_json_get_string(v_big_ok, "stdout");
+    assert(big_out && strstr(big_out, "HEAD_MARK") != NULL &&
+           strstr(big_out, "TAIL_MARK") != NULL && strlen(big_out) < 1200);
+    csilk_json_free(j_big_ok);
+    free(r_big_ok);
 
     /* 3. dry_run skips verify */
     char* r_dr = call_tool(
         &ctx,
         "apply_patch",
-        "{\"path\":\"edit.txt\",\"old_text\":\"hey\",\"new_text\":\"dry\","
+        "{\"path\":\"edit.txt\",\"old_text\":\"yo\",\"new_text\":\"dry\","
         "\"dry_run\":true,\"verify\":\"exit 9\"}");
     csilk_json_t* j_dr = csilk_json_parse(r_dr);
     assert(csilk_json_as_bool(csilk_json_get(j_dr, "ok"), false) == true);
