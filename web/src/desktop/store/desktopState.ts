@@ -31,6 +31,9 @@ export interface DesktopUiPrefs {
   preferredEditor?: string;
   turnPersonality?: 'pragmatic' | 'friendly' | 'terse';
   turnWebSearch?: boolean;
+  turnModel?: string;
+  turnProvider?: string;
+  turnEffort?: string;
   showSuggestions?: boolean;
   lastProjectId?: string;
   lastThreadKey?: string;

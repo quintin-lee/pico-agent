@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { extSource, formatSkillInsertion } from '../ext/extSource';
-import type { SkillMeta } from '../ext/extTypes';
+import type { ModelItem, SkillMeta } from '../ext/extTypes';
 import type {
   ConnectionCapabilities,
   PersonalityMode,
@@ -8,6 +8,8 @@ import type {
   TurnInputPart,
 } from '../model/types';
 import type { ComposerInsertReq } from '../store/desktopState';
+
+export const REASONING_EFFORTS = ['auto', 'minimal', 'low', 'medium', 'high'] as const;
 
 interface Props {
   threadKey: string;
@@ -19,11 +21,17 @@ interface Props {
   personality?: PersonalityMode;
   webSearch?: boolean;
   showSuggestions?: boolean;
+  models?: ModelItem[];
+  model?: string;
+  provider?: string;
+  reasoningEffort?: string;
   insertReq?: ComposerInsertReq | null;
   onInsertConsumed?: () => void;
   onPersonalityChange?: (p: PersonalityMode) => void;
   onWebSearchToggle?: () => void;
   onSuggestionsToggle?: () => void;
+  onModelChange?: (model: string, provider: string) => void;
+  onReasoningEffortChange?: (effort: string) => void;
   onSend: (input: TurnInputPart[]) => void;
   onSteer: (message: string) => void;
   onCancel: () => void;
@@ -39,11 +47,17 @@ export function ThreadComposer({
   personality = 'pragmatic',
   webSearch = false,
   showSuggestions = true,
+  models = [],
+  model = '',
+  provider = '',
+  reasoningEffort = 'auto',
   insertReq,
   onInsertConsumed,
   onPersonalityChange,
   onWebSearchToggle,
   onSuggestionsToggle,
+  onModelChange,
+  onReasoningEffortChange,
   onSend,
   onSteer,
   onCancel,
@@ -178,6 +192,40 @@ export function ThreadComposer({
           )}
           {isLocal && (
             <>
+              {models.length > 0 && (
+                <select
+                  className="ds-ext-select ds-ext-select-model"
+                  aria-label="Turn model"
+                  title="Model used for the next turn (TUI: /model)"
+                  value={model}
+                  disabled={disabled}
+                  onChange={(e) => {
+                    const picked = models.find((m) => `${m.provider}/${m.model}` === e.target.value);
+                    onModelChange?.(picked?.model ?? '', picked?.provider ?? '');
+                  }}
+                >
+                  <option value="">Default model</option>
+                  {models.map((m) => (
+                    <option key={`${m.provider}/${m.model}`} value={`${m.provider}/${m.model}`}>
+                      {m.provider === provider && m.model === model ? m.model : `${m.provider}: ${m.model}`}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <select
+                className="ds-ext-select ds-ext-select-effort"
+                aria-label="Reasoning effort"
+                title="Reasoning effort for the next turn (TUI: /effort)"
+                value={reasoningEffort}
+                disabled={disabled}
+                onChange={(e) => onReasoningEffortChange?.(e.target.value)}
+              >
+                {REASONING_EFFORTS.map((eff) => (
+                  <option key={eff} value={eff}>
+                    {eff === 'auto' ? 'Effort: auto' : `Effort: ${eff}`}
+                  </option>
+                ))}
+              </select>
               <select
                 className="ds-ext-select"
                 aria-label="Turn personality"

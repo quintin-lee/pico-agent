@@ -7,6 +7,7 @@ import { selectActiveThread } from '../store/selectors';
 import { ThreadComposer } from './ThreadComposer';
 import { ThreadHeader } from './ThreadHeader';
 import { ThreadTimeline } from './ThreadTimeline';
+import { useTurnModels } from './useTurnModels';
 
 interface Props {
   onOpenLogin: () => void;
@@ -60,6 +61,7 @@ export function ThreadWorkspace({ onOpenLogin, onToast }: Props) {
   const messages = state.messagesByThread[key] ?? [];
   const loading = state.loadingThreadKey === key;
   const error = state.errorsByThread[key];
+  const turnModels = useTurnModels(isLocal && localConn?.status === 'ready', isLocal ? thread.ref.threadId : null);
 
   if (!isLocal && remoteConn?.status === 'auth-required') {
     return (
@@ -214,11 +216,17 @@ export function ThreadWorkspace({ onOpenLogin, onToast }: Props) {
         personality={state.prefs.turnPersonality ?? 'pragmatic'}
         webSearch={Boolean(state.prefs.turnWebSearch)}
         showSuggestions={state.prefs.showSuggestions !== false}
+        models={turnModels.models}
+        model={state.prefs.turnModel ?? turnModels.defaultModel}
+        provider={state.prefs.turnProvider ?? turnModels.defaultProvider}
+        reasoningEffort={state.prefs.turnEffort ?? turnModels.reasoningEffort}
         insertReq={state.composerInsert}
         onInsertConsumed={() => dispatch({ type: 'composer/insert', req: null })}
         onPersonalityChange={(p) => dispatch({ type: 'ui/prefs', patch: { turnPersonality: p } })}
         onWebSearchToggle={() => dispatch({ type: 'ui/prefs', patch: { turnWebSearch: !state.prefs.turnWebSearch } })}
         onSuggestionsToggle={() => dispatch({ type: 'ui/prefs', patch: { showSuggestions: state.prefs.showSuggestions === false } })}
+        onModelChange={(model, provider) => dispatch({ type: 'ui/prefs', patch: { turnModel: model, turnProvider: provider } })}
+        onReasoningEffortChange={(effort) => dispatch({ type: 'ui/prefs', patch: { turnEffort: effort } })}
         onSend={(inp) =>
           void sendTurnToActive(
             inp,
@@ -226,6 +234,12 @@ export function ThreadWorkspace({ onOpenLogin, onToast }: Props) {
               ? {
                   personality: state.prefs.turnPersonality,
                   webSearch: typeof state.prefs.turnWebSearch === 'boolean' ? state.prefs.turnWebSearch : undefined,
+                  model: state.prefs.turnModel || undefined,
+                  provider: state.prefs.turnProvider || undefined,
+                  reasoningEffort:
+                    state.prefs.turnEffort && state.prefs.turnEffort !== 'auto'
+                      ? state.prefs.turnEffort
+                      : undefined,
                 }
               : undefined,
           )

@@ -28,6 +28,11 @@
 
 /* Edge drag handle: invisible 4px hit strip that turns into a visible accent
  * line while resizing. */
+.desktop-shell .ds-ext-select-effort,
+.desktop-shell .ds-ext-select-model {
+  max-width: 170px;
+}
+
 .desktop-shell .ds-sidebar-resizer {
   position: absolute;
   top: 0;

@@ -44,6 +44,10 @@ export function loadUiPrefs(): DesktopUiPrefs {
       turnPersonality: personality,
       turnWebSearch:
         typeof parsed.turnWebSearch === 'boolean' ? parsed.turnWebSearch : undefined,
+      turnModel: typeof parsed.turnModel === 'string' ? parsed.turnModel : undefined,
+      turnProvider: typeof parsed.turnProvider === 'string' ? parsed.turnProvider : undefined,
+      turnEffort:
+        typeof parsed.turnEffort === 'string' && parsed.turnEffort ? parsed.turnEffort : undefined,
       showSuggestions:
         typeof parsed.showSuggestions === 'boolean' ? parsed.showSuggestions : true,
       lastProjectId: typeof parsed.lastProjectId === 'string' ? parsed.lastProjectId : undefined,
