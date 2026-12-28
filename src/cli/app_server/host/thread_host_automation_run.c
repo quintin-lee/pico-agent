@@ -365,10 +365,7 @@ th_auto_run_execute(thread_host_t* h, const th_run_t* run)
         }
     }
     (void)th_automation_catalog_save_runs(h);
-    th_run_t running_snap;
-    memset(&running_snap, 0, sizeof(running_snap));
-    th_auto_str_copy(running_snap.id, sizeof(running_snap.id), run->id);
-    running_snap = *run;
+    th_run_t running_snap = *run;
     th_auto_str_copy(running_snap.status, sizeof(running_snap.status), "running");
     th_auto_str_copy(running_snap.thread_id, sizeof(running_snap.thread_id), thread_id);
     if (h->auto_run_count >= 64) {

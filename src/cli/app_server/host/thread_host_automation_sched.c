@@ -14,20 +14,24 @@
 static void th_scheduler_tick(thread_host_t* h);
 
 
+/* Collect orphan worktree removal targets under h->lock, then delete them
+ * with the lock released: coding_worktree_list / coding_worktree_remove
+ * each spawn a blocking git subprocess and must not run while holding the
+ * host lock, or every concurrent RPC would stall behind them. */
 static void
 th_scheduler_reap_orphan_worktrees(thread_host_t* h)
 {
-    (void)h;
-    /* Orphan automation-* worktrees are cleaned when their project is known;
-     * the reap is best-effort and only touches a known project path. */
-    for (size_t i = 0; i < h->automation_count; i++) {
+    char (*targets)[PATH_MAX] = malloc(sizeof *targets * 128);
+    char (*names)[128] = malloc(sizeof *names * 128);
+    size_t target_count = 0;
+    for (size_t i = 0; i < h->automation_count && target_count < 128; i++) {
         const th_automation_t* a = &h->automations[i];
         if (strcmp(a->worktree_mode, "dedicated") != 0 || !a->project_path[0]) {
             continue;
         }
         coding_worktree_info_t list[128];
         size_t n = coding_worktree_list(a->project_path, list, 128, NULL, NULL, 0);
-        for (size_t k = 0; k < n; k++) {
+        for (size_t k = 0; k < n && target_count < 128; k++) {
             if (strncmp(list[k].name, "automation-", 11) != 0) {
                 continue;
             }
@@ -39,11 +43,20 @@ th_scheduler_reap_orphan_worktrees(thread_host_t* h)
                     break;
                 }
             }
-            if (!referenced) {
-                (void)coding_worktree_remove(a->project_path, list[k].name, true, false, NULL, 0);
+            if (referenced) {
+                continue;
             }
+            memcpy(targets[target_count], a->project_path, PATH_MAX);
+            memcpy(names[target_count], list[k].name, sizeof(names[0]));
+            target_count++;
         }
     }
+    pthread_mutex_unlock(&h->lock);
+    for (size_t i = 0; i < target_count; i++) {
+        (void)coding_worktree_remove(targets[i], names[i], true, false, NULL, 0);
+    }
+    free(targets);
+    free(names);
 }
 
 static void
@@ -137,13 +150,22 @@ th_scheduler_tick(thread_host_t* h)
             }
             a->last_run_ms = now;
             (void)best;
-            size_t ridx = h->run_count < APP_HOST_MAX_RUNS ? h->run_count++ : APP_HOST_MAX_RUNS - 1;
+            size_t ridx = h->run_count < APP_HOST_MAX_RUNS ? h->run_count : APP_HOST_MAX_RUNS - 1;
             if (h->run_count == APP_HOST_MAX_RUNS) {
+                if (strcmp(h->runs[0].status, "running") == 0) {
+                    /* Oldest slot is still in use: drop this pending run
+                     * rather than evict a live entry (its worktree is
+                     * referenced by the reap scan). */
+                    pthread_mutex_unlock(&h->lock);
+                    found = false;
+                    break;
+                }
                 memmove(&h->runs[0], &h->runs[1],
                         (APP_HOST_MAX_RUNS - 1) * sizeof(th_run_t));
                 ridx = APP_HOST_MAX_RUNS - 1;
                 h->run_count = APP_HOST_MAX_RUNS;
             }
+            h->run_count = ridx + 1;
             th_run_t* r = &h->runs[ridx];
             memset(r, 0, sizeof(*r));
             th_auto_gen_id("run", r->id, sizeof(r->id));
@@ -188,9 +210,13 @@ void*
 th_scheduler_main(void* arg)
 {
     thread_host_t* h = (thread_host_t*)arg;
-    pthread_mutex_lock(&h->lock);
-    th_scheduler_reap_orphan_worktrees(h);
-    pthread_mutex_unlock(&h->lock);
+    /* Reap orphan worktrees: coding_worktree_list/remove spawn blocking git
+     * subprocesses, so run them without holding h->lock. */
+    {
+        int64_t now = th_automation_now_ms();
+        th_scheduler_reap_orphan_worktrees(h);
+        th_scheduler_mark_heartbeat(h, now);
+    }
     for (;;) {
         pthread_mutex_lock(&h->lock);
         if (h->shutdown_requested) {
@@ -286,19 +312,21 @@ th_scheduler_on_turn_done(thread_host_t* h, const char* thread_id, bool had_erro
                 (h->auto_run_count - ctx_idx - 1) * sizeof(th_auto_run_ctx_t));
     }
     h->auto_run_count--;
-    /* Worktree cleanup for successful dedicated runs. */
+    (void)th_automation_catalog_save_runs(h);
+    pthread_mutex_unlock(&h->lock);
+    /* Worktree cleanup for successful dedicated runs runs lock-free: the
+     * coding_worktree_remove git subprocess must not hold h->lock, and a
+     * concurrent scheduler reap already refuses to touch referenced or
+     * completed runs. */
     if (run_copy.worktree_name[0] && !had_error && have_auto &&
         auto_copy.worktree_auto_cleanup && !want_review && auto_copy.project_path[0]) {
         char errbuf[256] = {0};
         int rc = coding_worktree_remove(auto_copy.project_path, run_copy.worktree_name,
                                         true, false, errbuf, sizeof(errbuf));
         if (rc == 0) {
-            h->runs[run_idx].worktree_removed = true;
             run_copy.worktree_removed = true;
         }
     }
-    (void)th_automation_catalog_save_runs(h);
-    pthread_mutex_unlock(&h->lock);
     if (want_review && have_auto) {
         th_auto_enqueue_review(h, &auto_copy, &run_copy, run_copy.summary);
     }

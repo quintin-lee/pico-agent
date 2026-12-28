@@ -360,8 +360,15 @@ auto_handle_run_now(thread_host_t* h, const csilk_json_t* id_node, const csilk_j
     }
     if (h->run_count < APP_HOST_MAX_RUNS) {
         h->run_count++;
-    } else {
+    } else if (strcmp(h->runs[0].status, "running") != 0) {
+        /* Only evict the oldest record when it is a terminal state; a
+         * running entry must stay referenced so the scheduler reap never
+         * deletes its still-in-use dedicated worktree. */
         memmove(&h->runs[0], &h->runs[1], (APP_HOST_MAX_RUNS - 1) * sizeof(th_run_t));
+    } else {
+        pthread_mutex_unlock(&h->lock);
+        th_send_error(h, id_node, -32009, "run queue full");
+        return;
     }
     th_run_t* r = &h->runs[h->run_count - 1];
     memset(r, 0, sizeof(*r));
