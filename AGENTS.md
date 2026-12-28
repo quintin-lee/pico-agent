@@ -57,6 +57,7 @@ Single-binary C23 backend (`serve` / `cli` / `exec` / `app-server` / `runner` / 
   - Change-aware auto plan: `./scripts/vibe.sh auto` (`--dry-run`, `--base <ref>`, `--with-san`)
   - Arbitrary command: `./scripts/vibe.sh run --label <name> -- <cmd...>`
   - Logs are written to `/tmp/pico-vibe-logs/` (auto-pruned); pass `-v`/`--verbose` for full output.
+- **Release**: `./scripts/release.sh <version>` bumps CMake/CLI/desktop versions, promotes `CHANGELOG.md` `[Unreleased]` to the new version, verifies (guard + unit smoke + web), commits, and creates an annotated `v<version>` tag; `--dry-run` previews, `--skip-verify`/`--no-push` skip stages. CI (`desktop-release.yml`) builds signed desktop bundles automatically on `v*` tags.
 - **Backend build**: `./scripts/build.sh`
 - **Memory safety checks (when changing memory/concurrency/parsing core)**:
   - `PICO_SANITIZE=ON ./scripts/build.sh`
