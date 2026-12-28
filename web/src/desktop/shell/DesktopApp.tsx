@@ -5,6 +5,7 @@ import { SettingsModal } from '../../components/SettingsModal';
 import { ToastStack, type ToastItem, type ToastType } from '../../components/Toast';
 import { AutomationReviewInbox } from '../ext/AutomationReviewInbox';
 import { AutomationsView } from '../ext/AutomationsView';
+import { ThreadBoardView } from '../ext/ThreadBoardView';
 import { SettingsCenterView } from '../ext/SettingsCenterView';
 import { SkillsPluginsView } from '../ext/SkillsPluginsView';
 import { DesktopStoreProvider, useDesktopStore } from '../store/DesktopStoreProvider';
@@ -72,6 +73,8 @@ function DesktopShellInner() {
         <AutomationsView onToast={pushToast} />
       ) : state.activeView === 'automation-inbox' ? (
         <AutomationReviewInbox onToast={pushToast} />
+      ) : state.activeView === 'board' ? (
+        <ThreadBoardView onToast={pushToast} />
       ) : state.activeView === 'settings' ? (
         <SettingsCenterView
           theme={theme}

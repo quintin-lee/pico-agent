@@ -18,7 +18,7 @@ import type {
   ThreadRuntime,
 } from '../model/types';
 
-export type DesktopView = 'threads' | 'skills' | 'automations' | 'automation-inbox' | 'connections' | 'settings';
+export type DesktopView = 'threads' | 'skills' | 'automations' | 'automation-inbox' | 'board' | 'connections' | 'settings';
 export type RightPanelTab = 'diff' | 'worktrees' | 'checkpoints' | 'prs' | 'memories' | 'info';
 
 export interface DesktopUiPrefs {
