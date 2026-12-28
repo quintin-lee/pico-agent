@@ -1,5 +1,6 @@
 #include "services/ai/coding/context/coding_artifact.h"
 #include "services/ai/coding/context/coding_artifact_priv.h"
+#include "services/ai/coding/context/coding_artifact_watchdog.h"
 #include "services/ai/coding/compact/coding_compact.h"
 
 #include <dirent.h>
@@ -260,6 +261,9 @@ coding_artifact_store(int64_t      user_id,
     unsigned        tick = __atomic_fetch_add(&cleanup_counter, 1u, __ATOMIC_RELAXED);
     if ((tick & 31u) == 0) {
         coding_artifact_cleanup(user_id, session_id);
+        /* Global watchdog (JeikCode artifact_watchdog port): hourly-throttled
+         * lazy pass enforcing the global capacity ceiling. Best effort. */
+        (void)coding_artifact_watchdog_maybe_run();
     }
     return true;
 }
