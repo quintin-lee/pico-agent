@@ -20,6 +20,8 @@ typedef struct {
     int      env_blocker_hits;
     int      env_nudges;
     bool     budget_warned;
+    int      budget_soft_fired;  /* pressure-zone soft notices fired this segment */
+    bool     budget_final_fired; /* last-round hard landing notice fired          */
     uint64_t seen_hashes[LOOP_DUP_CALL_SLOTS];
     size_t   seen_count;
 } loop_segment_state_t;
@@ -32,6 +34,33 @@ typedef enum {
     LOOP_SEG_BUDGET,         /* global budget exhausted: timeout/token/cost/tool */
     LOOP_SEG_ERROR,          /* other terminal errors (e.g. OOM append) */
 } loop_segment_outcome_t;
+
+/* -------------------------------------------------------------------------- */
+/* Budget pressure notices (JeikCode RoundBudgetHook port)                    */
+/* -------------------------------------------------------------------------- */
+
+typedef enum {
+    LOOP_BUDGET_NOTICE_NONE = 0,
+    LOOP_BUDGET_NOTICE_ONE_SHOT, /* one-shot "N turns left" near cap/6        */
+    LOOP_BUDGET_NOTICE_SOFT,     /* pressure-zone "commit your work" reminder */
+    LOOP_BUDGET_NOTICE_FINAL     /* last-turn hard landing notice             */
+} loop_budget_notice_kind_t;
+
+/**
+ * @brief Plan (and render) the budget pressure notice for one completed turn.
+ *
+ * Pure decision seam (unit-testable without a model loop): mutates `seg`
+ * counters (budget_warned / budget_soft_fired) and writes the rendered notice
+ * text into `out` when a notice is due. Returns the notice kind.
+ *
+ * @param segment_cap total turns allowed in this segment (>= 6 to arm)
+ * @param next_local  turns completed so far in this segment (1-based)
+ */
+loop_budget_notice_kind_t loop_budget_plan_notice(int                       segment_cap,
+                                                  int                       next_local,
+                                                  loop_segment_state_t*     seg,
+                                                  char*                     out,
+                                                  size_t                    cap);
 
 typedef struct {
     loop_segment_outcome_t  outcome;

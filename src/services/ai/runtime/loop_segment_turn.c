@@ -239,19 +239,12 @@ loop_run_segment(csilk_db_pool_t*              pool,
         }
         ctx->stats.iterations_done++;
         int next_local = ctx->stats.iterations_done - segment_start_iterations;
-        if (ctx->enable_coding_tools && !seg->budget_warned && segment_cap >= 6 &&
-            !loop_is_cancelled(ctx->cancel_token)) {
-            int rem = segment_cap - next_local;
-            int warn_rem = segment_cap / 6;
-            if (warn_rem < 3) warn_rem = 3;
-            if (warn_rem > 6) warn_rem = 6;
-            if (rem == warn_rem) {
-                seg->budget_warned = true;
-                char bnotice[320];
-                snprintf(bnotice, sizeof(bnotice),
-                         "[Runtime notice] %d turns left (%d/%d). Stop exploring: apply minimal fix, "
-                         "run a fast check, and reply concisely.",
-                         rem, next_local, segment_cap);
+        if (ctx->enable_coding_tools && !loop_is_cancelled(ctx->cancel_token) &&
+            segment_cap >= 6) {
+            char bnotice[384];
+            loop_budget_notice_kind_t kind =
+                loop_budget_plan_notice(segment_cap, next_local, seg, bnotice, sizeof(bnotice));
+            if (kind != LOOP_BUDGET_NOTICE_NONE) {
                 (void)loop_append_user_notice(&env->msgs, &env->mc, bnotice);
             }
         }
@@ -268,4 +261,60 @@ loop_run_segment(csilk_db_pool_t*              pool,
     res.outcome = LOOP_SEG_SEGMENT_LIMIT;
     res.stop = AI_RUNTIME_LIMIT_STOP_MAX_ITERATIONS;
     return res;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Budget pressure notices (JeikCode RoundBudgetHook port)                    */
+/* -------------------------------------------------------------------------- */
+
+loop_budget_notice_kind_t
+loop_budget_plan_notice(int                    segment_cap,
+                        int                    next_local,
+                        loop_segment_state_t*  seg,
+                        char*                  out,
+                        size_t                 cap)
+{
+    if (!seg || !out || cap == 0 || segment_cap < 6 || next_local <= 0 ||
+        next_local >= segment_cap) {
+        return LOOP_BUDGET_NOTICE_NONE;
+    }
+    int rem = segment_cap - next_local;
+
+    /* One-shot "N turns left" notice near cap/6 (pre-existing behaviour). */
+    int warn_rem = segment_cap / 6;
+    if (warn_rem < 3) warn_rem = 3;
+    if (warn_rem > 6) warn_rem = 6;
+    if (!seg->budget_warned && rem == warn_rem) {
+        seg->budget_warned = true;
+        snprintf(out, cap,
+                 "[Runtime notice] %d turns left (%d/%d). Stop exploring: apply minimal fix, "
+                 "run a fast check, and reply concisely.",
+                 rem, next_local, segment_cap);
+        return LOOP_BUDGET_NOTICE_ONE_SHOT;
+    }
+
+    /* Escalating pressure inside the 70% zone: soft reminder every turn
+     * (bounded), hard FINAL notice on the last executing turn. */
+    int pressure_from = segment_cap * 7 / 10;
+    if (next_local >= pressure_from) {
+        if (next_local == segment_cap - 1) {
+            seg->budget_final_fired = true;
+            snprintf(out, cap,
+                     "[Runtime notice] FINAL turn (%d/%d). This is your last turn before "
+                     "the budget cutoff: finish the current fix, run one fast check, and "
+                     "reply with your final summary NOW. Do not start new exploration.",
+                     next_local, segment_cap);
+            return LOOP_BUDGET_NOTICE_FINAL;
+        }
+        if (seg->budget_soft_fired < 3) {
+            seg->budget_soft_fired++;
+            snprintf(out, cap,
+                     "[Runtime notice] Budget pressure: %d/%d turns used, %d left. Stop "
+                     "broad exploration; commit the work you are already confident about "
+                     "and only open new files to confirm a specific suspicion.",
+                     next_local, segment_cap, rem);
+            return LOOP_BUDGET_NOTICE_SOFT;
+        }
+    }
+    return LOOP_BUDGET_NOTICE_NONE;
 }
