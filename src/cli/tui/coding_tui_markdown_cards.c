@@ -1,4 +1,5 @@
 #include "cli/tui/coding_tui_priv.h"
+#include "cli/tui/coding_tui_banner_priv.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -29,6 +30,10 @@ tui_render_banner_card(vlines_t* vl, const tui_app_t* app, int max_cols)
     sb_append(&top, "─╮");
     vl_push_wrapped(vl, "", th->accent_bold, top.data ? top.data : "╭──╮", max_cols);
     sb_free(&top);
+
+    /* Logo block: spark strokes and stars in accent color, wordmark in bold
+     * text color; centered when the card is wide enough to fit it. */
+    tui_banner_push_logo(vl, th, inner);
 
     char model_buf[256];
     snprintf(model_buf,
