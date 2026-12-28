@@ -929,7 +929,8 @@ test_p2a_apply_patch_verify_and_best_effort(const char* ws)
         &ctx,
         "apply_patch",
         "{\"path\":\"edit.txt\",\"old_text\":\"hey\",\"new_text\":\"yo\","
-        "\"verify\":\"printf 'HEAD_MARK\\\\n'; yes '0123456789abcdef' | head -n 120; printf 'TAIL_MARK\\\\n'\"}");
+        "\"verify\":\"printf 'HEAD_MARK\\\\n'; i=0; while [ $i -lt 120 ]; do "
+        "printf '0123456789abcdef\\\\n'; i=$((i+1)); done; printf 'TAIL_MARK\\\\n'\"}");
     csilk_json_t* j_big_ok = csilk_json_parse(r_big_ok);
     const csilk_json_t* v_big_ok = csilk_json_get_object(j_big_ok, "verify");
     assert(v_big_ok != NULL);
@@ -1274,7 +1275,7 @@ test_output_sanitizer_failure_aware(void)
         ok_off += (size_t)snprintf(ok_log + ok_off, 64 * 1024 - ok_off,
                                    "[ %2d%%] Built target lib%d\n", i * 2, i);
     }
-    ok_off += (size_t)snprintf(ok_log + ok_off, 64 * 1024 - ok_off, "[100%] Built target app\nDone.\n");
+    ok_off += (size_t)snprintf(ok_log + ok_off, 64 * 1024 - ok_off, "[100%%] Built target app\nDone.\n");
     size_t ok_len = 0;
     char*  ok_out = coding_output_sanitize_failure(ok_log, ok_off, 4096, false, NULL, &ok_len);
     assert(ok_out != NULL);
