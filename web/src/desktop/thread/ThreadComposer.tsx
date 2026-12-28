@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { extSource, formatSkillInsertion } from '../ext/extSource';
-import type { ModelItem, SkillMeta } from '../ext/extTypes';
+import { ComposerSkillPicker } from './ComposerSkillPicker';
+import { ComposerTurnOptions } from './ComposerTurnOptions';
+import type { ModelItem } from '../ext/extTypes';
 import type {
   ConnectionCapabilities,
   PersonalityMode,
@@ -8,8 +9,6 @@ import type {
   TurnInputPart,
 } from '../model/types';
 import type { ComposerInsertReq } from '../store/desktopState';
-
-export const REASONING_EFFORTS = ['auto', 'minimal', 'low', 'medium', 'high'] as const;
 
 interface Props {
   threadKey: string;
@@ -65,20 +64,7 @@ export function ThreadComposer({
   const [text, setText] = useState('');
   const [imagePath, setImagePath] = useState('');
   const [showImageInput, setShowImageInput] = useState(false);
-  const [skillsOpen, setSkillsOpen] = useState(false);
-  const [skills, setSkills] = useState<SkillMeta[]>([]);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-
-  const toggleSkillsPicker = () => {
-    const next = !skillsOpen;
-    setSkillsOpen(next);
-    if (next && isLocal) {
-      void extSource
-        .listSkills(projectId ? { projectId } : undefined)
-        .then(setSkills)
-        .catch(() => setSkills([]));
-    }
-  };
 
   useEffect(() => {
     if (!insertReq || insertReq.threadKey !== threadKey) return;
@@ -153,110 +139,31 @@ export function ThreadComposer({
           >
             Attach image
           </button>
-          {isLocal && capabilities.skills && (
-            <div className="ds-skill-picker-wrap">
-              <button
-                type="button"
-                className="ds-btn"
-                disabled={disabled}
-                title="Insert a skill ($skill-name)"
-                onClick={toggleSkillsPicker}
-              >
-                $ Skills
-              </button>
-              {skillsOpen && (
-                <div className="ds-skill-popover">
-                  {skills.length === 0 ? (
-                    <div className="ds-muted ds-small">No skills found</div>
-                  ) : (
-                    skills.map((sk) => (
-                      <button
-                        key={`${sk.source}:${sk.name}`}
-                        type="button"
-                        className="ds-skill-pop-item"
-                        onClick={() => {
-                          const ins = formatSkillInsertion(sk);
-                          setText((prev) => (prev.trim() ? `${prev.trim()} ${ins}` : ins));
-                          setSkillsOpen(false);
-                          inputRef.current?.focus();
-                        }}
-                      >
-                        <strong>${sk.name}</strong>
-                        <span className="ds-muted ds-small ds-ellipsis">{sk.description}</span>
-                      </button>
-                    ))
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-          {isLocal && (
-            <>
-              {models.length > 0 && (
-                <select
-                  className="ds-ext-select ds-ext-select-model"
-                  aria-label="Turn model"
-                  title="Model used for the next turn (TUI: /model)"
-                  value={model}
-                  disabled={disabled}
-                  onChange={(e) => {
-                    const picked = models.find((m) => `${m.provider}/${m.model}` === e.target.value);
-                    onModelChange?.(picked?.model ?? '', picked?.provider ?? '');
-                  }}
-                >
-                  <option value="">Default model</option>
-                  {models.map((m) => (
-                    <option key={`${m.provider}/${m.model}`} value={`${m.provider}/${m.model}`}>
-                      {m.provider === provider && m.model === model ? m.model : `${m.provider}: ${m.model}`}
-                    </option>
-                  ))}
-                </select>
-              )}
-              <select
-                className="ds-ext-select ds-ext-select-effort"
-                aria-label="Reasoning effort"
-                title="Reasoning effort for the next turn (TUI: /effort)"
-                value={reasoningEffort}
-                disabled={disabled}
-                onChange={(e) => onReasoningEffortChange?.(e.target.value)}
-              >
-                {REASONING_EFFORTS.map((eff) => (
-                  <option key={eff} value={eff}>
-                    {eff === 'auto' ? 'Effort: auto' : `Effort: ${eff}`}
-                  </option>
-                ))}
-              </select>
-              <select
-                className="ds-ext-select"
-                aria-label="Turn personality"
-                value={personality}
-                disabled={disabled}
-                onChange={(e) => onPersonalityChange?.(e.target.value as PersonalityMode)}
-              >
-                <option value="pragmatic">Pragmatic</option>
-                <option value="friendly">Friendly</option>
-                <option value="terse">Terse</option>
-              </select>
-              <button
-                type="button"
-                className={`ds-pill-btn ${webSearch ? 'is-active' : ''}`}
-                disabled={disabled}
-                title="Toggle web search for turns"
-                onClick={() => onWebSearchToggle?.()}
-              >
-                Web
-              </button>
-              <button
-                type="button"
-                className={`ds-pill-btn ${showSuggestions ? 'is-active' : ''}`}
-                disabled={disabled}
-                title="Toggle proactive suggestions"
-                onClick={() => onSuggestionsToggle?.()}
-              >
-                Tips
-              </button>
-            </>
-          )}
+          <ComposerSkillPicker
+            projectId={projectId}
+            isLocal={isLocal}
+            disabled={disabled}
+            onInsert={(ins) => {
+              setText((prev) => (prev.trim() ? `${prev.trim()} ${ins}` : ins));
+              inputRef.current?.focus();
+            }}
+          />
+          <ComposerTurnOptions
+            isLocal={isLocal}
+            disabled={disabled}
+            models={models}
+            model={model}
+            provider={provider}
+            reasoningEffort={reasoningEffort}
+            personality={personality}
+            webSearch={webSearch}
+            showSuggestions={showSuggestions}
+            onModelChange={onModelChange}
+            onReasoningEffortChange={onReasoningEffortChange}
+            onPersonalityChange={onPersonalityChange}
+            onWebSearchToggle={onWebSearchToggle}
+            onSuggestionsToggle={onSuggestionsToggle}
+          />
         </div>
         <div className="ds-composer-right">
           {isRunning && (
