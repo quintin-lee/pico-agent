@@ -10,6 +10,8 @@ mod local_agent_tests;
 mod sidecar;
 mod system_bridge;
 mod tray;
+#[cfg(desktop)]
+mod updater;
 mod workspace;
 mod workspace_host_reap;
 mod workspace_host;
@@ -27,6 +29,7 @@ pub fn run() {
         .manage(local_agent::LocalAgentState::new())
         .manage(workspace_host::WorkspaceHostState::new())
         .manage(system_bridge::SystemBridge::new())
+        .manage(updater::PendingUpdate(std::sync::Mutex::new(None)))
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(url) = args
                 .iter()
@@ -43,6 +46,7 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             None,
         ))
+        .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
             auth::auth_store,
             auth::auth_load,
@@ -62,10 +66,20 @@ pub fn run() {
             workspace_host::workspace_host_stop,
             workspace_host::workspace_host_rpc,
             editor::list_available_editors,
-            editor::open_in_editor
+            editor::open_in_editor,
+            #[cfg(desktop)]
+            updater::check_for_update,
+            #[cfg(desktop)]
+            updater::install_update
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            #[cfg(desktop)]
+            {
+                app.handle()
+                    .plugin(tauri_plugin_updater::Builder::new().build())?;
+                updater::spawn_startup_check(handle.clone());
+            }
             let action_handle = handle.clone();
             let _ = app
                 .notification()

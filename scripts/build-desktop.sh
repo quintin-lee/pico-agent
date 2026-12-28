@@ -128,6 +128,19 @@ EOF
   exit 1
 fi
 
+# Updater artifacts are signed with a minisign keypair. The public key is
+# embedded in tauri.conf.json (plugins.updater.pubkey); bundling requires the
+# private key via TAURI_SIGNING_PRIVATE_KEY (and optionally
+# TAURI_SIGNING_PRIVATE_KEY_PASSWORD). Generate a keypair once with:
+#   cargo tauri signer generate -w ~/.tauri/pico-agent.key
+# then copy the printed pubkey into tauri.conf.json and export the key path
+# here. Without the key, Tauri skips updater signing and the bundle cannot be
+# published to the update channel.
+if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+  echo "Warning: TAURI_SIGNING_PRIVATE_KEY is not set; updater artifacts will NOT be signed." >&2
+  echo "         Releases built without a signature cannot be installed via the auto-update channel." >&2
+fi
+
 BUILD_ARGS=(build)
 if [[ -n "$BUNDLES" ]]; then
   BUILD_ARGS+=(--bundles "$BUNDLES")
