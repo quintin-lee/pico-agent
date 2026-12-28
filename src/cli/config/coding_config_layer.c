@@ -20,6 +20,7 @@ pico_cfg_is_known_config_key(const char* k)
         "effort", "service_tier", "fast_mode", "model_reasoning_summary", "reasoning_summary",
         "sandbox_mode", "sandbox", "approval_policy", "approval", "max_turns",
         "auto_continue", "max_segments", "task_timeout_sec", "task_token_budget", "task_cost_budget_usd",
+        "max_history_images", "max_history_image_mb",
         "context_window", "model_context_window", "thinking", "enable_thinking",
         "hide_agent_reasoning", "web_search", "web_search_mode", "auto_compact_pct",
         "bell", "tui", "tui_mouse_scroll", "tui_alt_screen", "tui_theme",
@@ -118,6 +119,20 @@ pico_cfg_validate_config_layer_strict(const csilk_json_t* obj,
     if (ttb && !pico_cfg_validate_task_token_budget_json(ttb)) {
         if (err_buf && err_cap > 0) {
             snprintf(err_buf, err_cap, "invalid task_token_budget (expected non-negative integer) in %s", src_path ? src_path : "<config>");
+        }
+        return -1;
+    }
+    const csilk_json_t* mhi = csilk_json_get(obj, "max_history_images");
+    if (mhi && !pico_cfg_validate_task_token_budget_json(mhi)) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "invalid max_history_images (expected non-negative integer) in %s", src_path ? src_path : "<config>");
+        }
+        return -1;
+    }
+    const csilk_json_t* mhimb = csilk_json_get(obj, "max_history_image_mb");
+    if (mhimb && !pico_cfg_validate_task_token_budget_json(mhimb)) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "invalid max_history_image_mb (expected non-negative integer) in %s", src_path ? src_path : "<config>");
         }
         return -1;
     }

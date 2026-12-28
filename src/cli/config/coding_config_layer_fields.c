@@ -130,6 +130,14 @@ coding_config_layer_priv_apply_fields(const csilk_json_t*   obj,
     if (ttb && pico_cfg_validate_task_token_budget_json(ttb)) {
         cfg->task_token_budget = (int)csilk_json_number_value(ttb);
     }
+    const csilk_json_t* mhi = csilk_json_get(obj, "max_history_images");
+    if (mhi && pico_cfg_validate_task_token_budget_json(mhi)) {
+        cfg->max_history_images = (size_t)csilk_json_number_value(mhi);
+    }
+    const csilk_json_t* mhimb = csilk_json_get(obj, "max_history_image_mb");
+    if (mhimb && pico_cfg_validate_task_token_budget_json(mhimb)) {
+        cfg->max_history_image_mb = (size_t)csilk_json_number_value(mhimb);
+    }
     const csilk_json_t* tcb = csilk_json_get(obj, "task_cost_budget_usd");
     if (tcb && pico_cfg_validate_task_cost_budget_usd_json(tcb)) {
         cfg->task_cost_budget_usd = csilk_json_number_value(tcb);

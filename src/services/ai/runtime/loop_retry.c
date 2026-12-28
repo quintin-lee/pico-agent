@@ -3,6 +3,7 @@
  * @brief AI Runtime cancellable retry loop, overflow compaction recovery, and global AIMD LLM concurrency gate.
  */
 #include "services/ai/runtime/loop_retry_priv.h"
+#include "services/ai/runtime/loop_image_budget.h"
 #include "services/ai/runtime/loop_internal.h"
 #include "services/ai/runtime/loop.h"
 #include "services/ai/coding/compact/coding_compact.h"
@@ -204,7 +205,21 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
 {
     volatile bool*          cancel_tok = ctx ? ctx->cancel_token : NULL;
     csilk_ai_chat_request_t full_req = *req;
-    int                     rc = loop_invoke_chat_gated(env, ai_inst, req, out_res, ext, cancel_tok);
+    /* Outbound image-budget projection (JeikCode image_budget port): trim the
+     * oldest base64 data-URL images from the OUTBOUND copy when the history
+     * exceeds the configured high-water lines. Zero rewrite while under the
+     * lines, so prefix caching stays intact. The request points at the live
+     * env message array, so this mutates what goes on the wire only when the
+     * budget is armed (default: unlimited = no-op). */
+    if (ctx && (ctx->limits.max_history_images > 0 || ctx->limits.max_history_image_mb > 0) &&
+        msgs_pptr && *msgs_pptr && mc_ptr) {
+        (void)loop_project_outbound_images(*msgs_pptr,
+                                           *mc_ptr,
+                                           ctx->limits.max_history_images,
+                                           ctx->limits.max_history_image_mb,
+                                           NULL);
+    }
+    int rc = loop_invoke_chat_gated(env, ai_inst, req, out_res, ext, cancel_tok);
     int                     overflow_attempts = 0;
     for (int attempt = 0; rc != 0 && attempt < max_retries; attempt++) {
         /* Any retry invalidates the Responses API incremental chain and falls back to full messages */

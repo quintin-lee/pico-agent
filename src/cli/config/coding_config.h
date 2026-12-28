@@ -58,6 +58,8 @@ typedef struct {
     int                   task_timeout_sec;
     int                   task_token_budget;
     double                task_cost_budget_usd;
+    size_t                max_history_images;   /* outbound image budget high-water count (0 = unlimited) */
+    size_t                max_history_image_mb; /* outbound image budget high-water decoded MB (0 = unlimited) */
     int                   context_window;
     bool                  has_thinking;
     bool                  enable_thinking;

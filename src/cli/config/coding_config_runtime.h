@@ -17,6 +17,8 @@ typedef struct {
     int    task_timeout_sec;
     int    task_token_budget;
     double task_cost_budget_usd;
+    size_t max_history_images;   /* outbound image budget: high-water count (0 = unlimited) */
+    size_t max_history_image_mb; /* outbound image budget: high-water decoded MB (0 = unlimited) */
 } pico_task_limits_cfg_t;
 
 pico_task_limits_cfg_t pico_coding_config_extract_task_limits(const pico_coding_config_t* cfg);
@@ -37,6 +39,7 @@ bool pico_cfg_validate_max_segments_json(const csilk_json_t* v);
 bool pico_cfg_validate_task_timeout_sec_json(const csilk_json_t* v);
 bool pico_cfg_validate_task_token_budget_json(const csilk_json_t* v);
 bool pico_cfg_validate_task_cost_budget_usd_json(const csilk_json_t* v);
+bool pico_cfg_parse_image_budget_str(const char* s, size_t* out);
 
 /* Shared strict full-string parsers for auto-continuation keys. */
 bool pico_cfg_parse_auto_continue_str(const char* s, bool* out);

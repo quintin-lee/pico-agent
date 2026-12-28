@@ -126,6 +126,19 @@ pico_cfg_parse_task_token_budget_str(const char* s, int* out)
 }
 
 bool
+pico_cfg_parse_image_budget_str(const char* s, size_t* out)
+{
+    int v = 0;
+    if (!parse_exact_str_int_range(s, 0, 1000000, &v) || v < 0) {
+        return false;
+    }
+    if (out) {
+        *out = (size_t)v;
+    }
+    return true;
+}
+
+bool
 pico_cfg_parse_task_cost_budget_usd_str(const char* s, double* out)
 {
     if (!s || !s[0]) {
@@ -161,6 +174,8 @@ pico_coding_config_extract_task_limits(const pico_coding_config_t* cfg)
     out.task_timeout_sec = cfg->task_timeout_sec;
     out.task_token_budget = cfg->task_token_budget;
     out.task_cost_budget_usd = cfg->task_cost_budget_usd;
+    out.max_history_images = cfg->max_history_images;
+    out.max_history_image_mb = cfg->max_history_image_mb;
     return out;
 }
 
@@ -245,6 +260,10 @@ pico_coding_config_apply_task_limits(ai_runtime_context_t*         rctx,
             : 0.0;
     rctx->limits.tool_budget =
         pico_coding_effective_tool_budget(max_turns, t->auto_continue, eff_segs);
+    /* Outbound image budget (JeikCode image_budget port): 0 = unlimited (the
+     * default, zero-rewrite projection). */
+    rctx->limits.max_history_images = t->max_history_images;
+    rctx->limits.max_history_image_mb = t->max_history_image_mb;
     rctx->limits_explicit = true;
 }
 

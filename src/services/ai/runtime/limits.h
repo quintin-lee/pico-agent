@@ -1,6 +1,7 @@
 #pragma once
 #include "services/ai/runtime/error.h"
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -14,6 +15,12 @@ typedef struct {
     int     token_budget;   /**< maximum cumulative token budget (0 means unlimited) */
     int     tool_budget;    /**< maximum cumulative tool executions (0 means unlimited) */
     double  cost_budget;    /**< maximum cumulative cost budget (0 means unlimited) */
+    /* Outbound image budget (JeikCode image_budget port): high-water red lines
+     * for base64 data-URL images accumulated in history. 0 = unlimited (the
+     * default, zero-rewrite). On breach the OUTBOUND copy is trimmed to the
+     * 50% low-water mark oldest-first; persisted history is untouched. */
+    size_t max_history_images; /**< high-water image count in the request (0 = unlimited) */
+    size_t max_history_image_mb; /**< high-water decoded megabytes (0 = unlimited) */
 } ai_runtime_limits_t;
 
 typedef struct {

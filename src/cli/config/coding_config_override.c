@@ -136,6 +136,22 @@ pico_coding_config_apply_override(pico_coding_config_t* cfg, const char* kv)
         cfg->task_token_budget = v;
         return 0;
     }
+    if (strcmp(key, "max_history_images") == 0) {
+        size_t v = 0;
+        if (!pico_cfg_parse_image_budget_str(val, &v)) {
+            return -1;
+        }
+        cfg->max_history_images = v;
+        return 0;
+    }
+    if (strcmp(key, "max_history_image_mb") == 0) {
+        size_t v = 0;
+        if (!pico_cfg_parse_image_budget_str(val, &v)) {
+            return -1;
+        }
+        cfg->max_history_image_mb = v;
+        return 0;
+    }
     if (strcmp(key, "task_cost_budget_usd") == 0) {
         double dv = 0.0;
         if (!pico_cfg_parse_task_cost_budget_usd_str(val, &dv)) {
