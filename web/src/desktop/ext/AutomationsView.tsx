@@ -150,7 +150,11 @@ export function AutomationsView({ onToast }: Props) {
   };
 
   const handleToggle = async (a: AutomationDef) => {
-    await saveForm(buildParams({ ...formFrom(a), enabled: !a.enabled }));
+    /* Toggle only the enabled flag. Params are rebuilt from the stored entry
+     * a (never from the in-flight form draft, which may be editing a
+     * different automation and would pollute this save). */
+    const f = formFrom(a);
+    await saveForm({ ...buildParams(f), enabled: !a.enabled });
   };
 
   const handleRemove = async (id: string) => {
