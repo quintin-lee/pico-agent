@@ -60,8 +60,16 @@ pub(crate) fn setup(app: &tauri::AppHandle) -> tauri::Result<()> {
                 focus_main_window_from_tray(&tray_app);
             }
         });
-    if let Some(icon) = app.default_window_icon().cloned() {
-        builder = builder.icon(icon);
+    // Prefer the dedicated monochrome tray silhouette (reads well at 16–22px
+    // on all platforms); fall back to the app icon if decoding fails.
+    match tauri::image::Image::from_bytes(include_bytes!("../icons/tray-22.png")) {
+        Ok(img) => builder = builder.icon(img),
+        Err(err) => {
+            tracing::warn!(?err, "failed to load tray icon; using window icon");
+            if let Some(icon) = app.default_window_icon().cloned() {
+                builder = builder.icon(icon);
+            }
+        }
     }
     builder.build(app)?;
     Ok(())
