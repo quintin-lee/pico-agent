@@ -93,7 +93,13 @@ export function ThreadTimeline({
   }, [messages.length, pendingApproval, pendingInput, pendingElicitation]);
 
   if (loading && messages.length === 0) {
-    return <div className="ds-timeline ds-state-center">Loading thread history...</div>;
+    return (
+      <div className="ds-timeline" role="status" aria-label="Loading thread history">
+        <div className="ds-skeleton-row" />
+        <div className="ds-skeleton-row" />
+        <div className="ds-skeleton-row" />
+      </div>
+    );
   }
 
   return (
