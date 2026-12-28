@@ -99,7 +99,14 @@ impl SystemBridge {
         else {
             return;
         };
-        let notif_id = self.next_id.fetch_add(1, Ordering::Relaxed).max(1);
+        // Persistent notifications get a stable id derived from the request so
+        // that a re-posted approval REPLACES the stale one on every platform
+        // (remove_active is a no-op on macOS/Windows, but id reuse is not).
+        let notif_id = if persistent {
+            Self::stable_notif_id(&request_id)
+        } else {
+            self.next_id.fetch_add(1, Ordering::Relaxed).max(1)
+        };
         let shown = app
             .notification()
             .builder()
@@ -123,6 +130,18 @@ impl SystemBridge {
             }
             map.insert(request_id, notif_id);
         }
+    }
+
+    /// Deterministic positive notification id for a request_id (FNV-1a over
+    /// the bytes; keeps ids stable across process restarts within a session).
+    fn stable_notif_id(request_id: &str) -> i32 {
+        let mut hash: u32 = 2_166_136_261;
+        for byte in request_id.bytes() {
+            hash ^= u32::from(byte);
+            hash = hash.wrapping_mul(16_777_619);
+        }
+        // Reserve 0 for "unset" and keep the value in the positive i32 range.
+        (hash & 0x7fff_ffff).max(1) as i32
     }
 
     /// Dismiss a tracked approval notification once its request is resolved.
@@ -188,5 +207,15 @@ mod tests {
     #[test]
     fn ignores_uninteresting_methods() {
         assert!(SystemBridge::classify("local_agent", "thread/updated", &json!({})).is_none());
+    }
+
+    #[test]
+    fn stable_notif_id_is_deterministic_and_positive() {
+        let a = SystemBridge::stable_notif_id("ap_123");
+        let b = SystemBridge::stable_notif_id("ap_123");
+        let c = SystemBridge::stable_notif_id("ap_124");
+        assert_eq!(a, b);
+        assert!(a > 0);
+        assert_ne!(a, c);
     }
 }
