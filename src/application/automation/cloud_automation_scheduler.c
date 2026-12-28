@@ -220,15 +220,19 @@ tick_once(void)
         if (provider) {
             snprintf(arg->provider_id, sizeof(arg->provider_id), "%s", provider);
         }
-        /* Dedupe on the scheduled slot (next_run_at was just recomputed from
-         * this fire), so a retry of the same slot is collapsed while a manual
-         * run at a different time still proceeds. */
+        /* Dedupe on the fired slot (the due next_run_at captured before the
+         * claim), so a retry of the same fire collapses while the next slot
+         * still proceeds. */
+        int64_t fired_slot = (int64_t)db_get_int(row, "fired_slot");
+        if (fired_slot <= 0) {
+            fired_slot = now;
+        }
         char dedupe[96];
         snprintf(dedupe,
                  sizeof(dedupe),
                  "cloud-automation:%s:%lld",
                  id ? id : "",
-                 (long long)(next > 0 ? next : now));
+                 (long long)fired_slot);
         mf_async_task_submit(pool,
                              user_id,
                              "cloud_automation",

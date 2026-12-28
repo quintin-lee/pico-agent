@@ -168,9 +168,23 @@ cloud_automation_repo_claim_one(csilk_db_pool_t* pool, int64_t now_ms)
         csilk_json_free(rows);
         return NULL;
     }
+    /* The slot being claimed (the due next_run_at) doubles as the dedupe
+     * key seed, so a retry of the same fire collapses while the next slot
+     * still runs. Capture it before the claim overwrites next_run_at. */
+    int64_t fired_slot = row ? db_get_int(row, "next_run_at") : 0;
+    if (fired_slot <= 0) {
+        fired_slot = now_ms;
+    }
+    /* Five placeholders, five bindings: last_run_at, next_run_at (sentinel),
+     * updated_at, then the WHERE clause id + due-guard. A missing binding here
+     * silently misaligns every subsequent parameter. */
     const csilk_db_param_t claim_params[] = {
-        db_param_i64(now_ms), db_param_i64(CLOUD_AUTOMATION_CLAIMED_SENTINEL_MS),
-        db_param_text(id), db_param_i64(now_ms), csilk_db_params_end()};
+        db_param_i64(now_ms),                          /* last_run_at */
+        db_param_i64(CLOUD_AUTOMATION_CLAIMED_SENTINEL_MS), /* next_run_at */
+        db_param_i64(now_ms),                          /* updated_at */
+        db_param_text(id),                             /* WHERE id=? */
+        db_param_i64(now_ms),                          /* AND next_run_at<=? */
+        csilk_db_params_end()};
     int rc = csilk_db_exec_param_typed(
         pool,
         "UPDATE cloud_automation SET last_run_at=?, next_run_at=?, updated_at=? "
@@ -201,6 +215,8 @@ cloud_automation_repo_claim_one(csilk_db_pool_t* pool, int64_t now_ms)
                 csilk_json_add_bool(out, k_row_map[k].key, csilk_json_as_bool(v, false));
             }
         }
+        /* Expose the claimed slot so the scheduler can dedupe on it. */
+        csilk_json_add_number(out, "fired_slot", (double)fired_slot);
     }
     csilk_json_free(rows);
     return out;
