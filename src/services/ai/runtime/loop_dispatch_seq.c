@@ -320,7 +320,7 @@ loop_dispatch_sequential_tools(csilk_db_pool_t*              pool,
             csilk_json_array_append(tc_record, rec);
         }
 
-        char* clamped = loop_clamp_tool_result_export(result_str);
+        char* clamped = loop_clamp_tool_result_for_tool(tc->name, result_str);
         char* isolated = ai_sanitize_untrusted_content(tc->name, clamped);
         free(clamped);
 

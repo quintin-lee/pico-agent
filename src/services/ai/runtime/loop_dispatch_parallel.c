@@ -412,7 +412,7 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
                 csilk_json_array_append(tc_record, rec);
             }
 
-            char* clamped = loop_clamp_tool_result_export(tasks[t].result_str);
+            char* clamped = loop_clamp_tool_result_for_tool(tasks[t].tool_name, tasks[t].result_str);
             char* isolated = ai_sanitize_untrusted_content(tasks[t].tool_name, clamped);
             free(clamped);
 

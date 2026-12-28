@@ -181,6 +181,9 @@ loop_segment_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
     copts.cancel_token = ctx->cancel_token;
 
     size_t      byte_th = (size_t)ctx_win * 3;
+    if (byte_th > 262144) {
+        byte_th = 262144; /* Cap at 256 KB so 400K-1M windows still micro-compact early */
+    }
     const char* env_th = getenv("PICO_AGENT_COMPACT_BYTES");
     if (env_th && env_th[0]) {
         long v = atol(env_th);
@@ -198,19 +201,22 @@ loop_segment_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
     /* Tier-1 mid-turn micro-compaction (cache-friendly, JeikCode-style).
      * Each segment runs at most ONE mid-turn stub pass: stubbing is cheap and
      * monotonic, but every pass still rewrites historical bytes and therefore
-     * re-breaks the provider prefix cache once. Bounding it to one pass per
-     * segment keeps short/normal turns purely append-only (perfect cache) and
-     * confines the single unavoidable cache break to the first soft-threshold
-     * crossing. The expensive Tier-2 full compaction stays gated on the hard
-     * threshold below, so it never fires mid-turn before the window is tight. */
-    int soft_pct = (pct_th > 20) ? (pct_th - 10) : 50;
+     * re-breaks the provider prefix cache once. Cap the soft token threshold
+     * at 128K so huge-window models do not wait until 700K tokens to trim old
+     * bulky tool outputs, and require >= 4KB per stubbed output so the single
+     * cache break pays for itself. */
+    int    soft_pct = (pct_th > 20) ? (pct_th - 10) : 50;
+    size_t soft_tok_th = (size_t)ctx_win * (size_t)soft_pct / 100;
+    if (soft_tok_th > 128000) {
+        soft_tok_th = 128000;
+    }
     if (seg->mid_turn_micro_done < 1 &&
-        (eff_tok >= (size_t)ctx_win * (size_t)soft_pct / 100 || total_bytes > byte_th)) {
+        (eff_tok >= soft_tok_th || total_bytes > byte_th)) {
         size_t bytes_saved = 0;
         size_t bytes_before = 0;
         size_t bytes_after = 0;
         size_t pruned = coding_compact_micro_ai_messages(
-            env->msgs, env->mc, 6, 2048, &bytes_saved, &bytes_before, &bytes_after);
+            env->msgs, env->mc, 6, 4096, &bytes_saved, &bytes_before, &bytes_after);
         if (pruned > 0) {
             seg->mid_turn_micro_done++;
             env->active_response_id[0] = '\0';

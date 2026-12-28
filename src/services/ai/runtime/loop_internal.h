@@ -33,8 +33,10 @@
 
 /** Maximum number of deduplication slots for same-argument tool calls within a single run */
 #define LOOP_DUP_CALL_SLOTS 256
-/** Max bytes of a single tool result entering the model context (only a prefix preview is kept beyond this) */
+/** Max bytes of a single tool result entering the model context for read/search/code tools */
 #define LOOP_TOOL_RESULT_MAX_BYTES 24576
+/** Tighter cap for shell/check/command outputs (head+tail preserves trailing errors) */
+#define LOOP_TOOL_RESULT_SHELL_MAX_BYTES 8192
 /** Total timeout of a single model HTTP call (including full streaming reception, default 5 minutes) */
 #define LOOP_AI_HTTP_TIMEOUT_MS 300000
 
@@ -168,8 +170,9 @@ void loop_notify_final_status(const ai_runtime_status_t*    status,
 /* loop_dispatch.c exports                                                       */
 /* -------------------------------------------------------------------------- */
 
-/* Tool result truncation (UTF-8 boundary safe + valid JSON) */
+/* Tool result truncation (UTF-8 boundary safe + valid JSON, head+tail preview) */
 char* loop_clamp_tool_result_export(const char* result);
+char* loop_clamp_tool_result_for_tool(const char* tool_name, const char* result);
 
 size_t loop_append_assistant_tool_message(csilk_ai_message_t**  msgs_ptr,
                                           size_t*               mc_ptr,
