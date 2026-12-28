@@ -1,5 +1,5 @@
 import { clearAuth, loadAuth, saveAuth, type AuthTokens } from '../auth/store';
-import type { ChatStreamEvent, Envelope, RunnerInfo } from './types';
+import type { ChatStreamEvent, CloudAutomationEvent, Envelope, RunnerInfo } from './types';
 
 const ENV_API_BASE = import.meta.env.VITE_API_BASE_URL;
 // "/" (or empty) means same-origin, e.g. behind the bundled nginx reverse proxy.
@@ -318,6 +318,82 @@ export async function* chatStream(
   const emit = function* (): Generator<ChatStreamEvent> {
     if (data.length > 0) {
       yield { event, data };
+    }
+    event = undefined;
+    data = '';
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl: number;
+      while ((nl = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, nl).replace(/\r$/, '');
+        buffer = buffer.slice(nl + 1);
+        if (line === '') {
+          yield* emit();
+        } else if (line.startsWith(':')) {
+          // SSE comment / heartbeat frame.
+          continue;
+        } else if (line.startsWith('event:')) {
+          event = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          data += (data ? '\n' : '') + line.slice(5).trimStart();
+        }
+      }
+    }
+    if (buffer.trim().startsWith('data:')) {
+      data += (data ? '\n' : '') + buffer.trim().slice(5).trimStart();
+    }
+    yield* emit();
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+/**
+ * Cloud-automation run event stream (SSE). EventSource cannot send an
+ * Authorization header, so we read the response body manually and yield
+ * parsed run lifecycle frames (run/started, run/finished, run/failed).
+ */
+export async function* cloudAutomationEvents(
+  signal?: AbortSignal,
+): AsyncGenerator<CloudAutomationEvent> {
+  const res = await fetch(`${getApiBaseUrl()}/api/ai/automations/events`, {
+    method: 'GET',
+    headers: authHeaders(),
+    signal,
+  });
+  if (!res.ok || !res.body) {
+    const fallbackText = await res.text().catch(() => '');
+    throw new ApiError(res.status, fallbackText || `events failed: HTTP ${res.status}`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let event: string | undefined;
+  let data = '';
+
+  const emit = function* (): Generator<CloudAutomationEvent> {
+    if (data.length > 0 && event) {
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(data) as Record<string, unknown>;
+      } catch {
+        parsed = {};
+      }
+      yield {
+        event,
+        automation_id: String(parsed.automation_id ?? ''),
+        session_id: typeof parsed.session_id === 'number' ? parsed.session_id : null,
+        error: typeof parsed.error === 'string' ? parsed.error : null,
+        started_at: typeof parsed.started_at === 'number' ? parsed.started_at : undefined,
+        finished_at: typeof parsed.finished_at === 'number' ? parsed.finished_at : undefined,
+      };
     }
     event = undefined;
     data = '';

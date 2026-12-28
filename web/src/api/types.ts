@@ -155,4 +155,15 @@ export interface ChatStreamEvent {
   data: string;
 }
 
+/** One cloud-automation run lifecycle event from the SSE stream. */
+export interface CloudAutomationEvent {
+  /** "run/started" | "run/finished" | "run/failed" */
+  event: string;
+  automation_id: string;
+  session_id?: number | null;
+  error?: string | null;
+  started_at?: number;
+  finished_at?: number;
+}
+
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'offline';

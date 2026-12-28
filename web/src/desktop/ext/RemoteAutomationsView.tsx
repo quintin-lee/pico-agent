@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   createCloudAutomation, deleteCloudAutomation, listCloudAutomations,
   runCloudAutomationNow, updateCloudAutomation, type CloudAutomation,
 } from '../../api/cloudAutomations';
+import { cloudAutomationEvents } from '../../api/client';
 import { REMOTE_CONNECTION_ID } from '../model/normalize';
 import { useDesktopStore } from '../store/DesktopStoreProvider';
 import {
@@ -44,6 +45,34 @@ export function RemoteAutomationsView({ onToast }: Props) {
   }, [signedIn, onToast]);
 
   useEffect(() => { void reload(); }, [reload]);
+
+  /* Live run-event stream: refresh the list when the server reports a run
+   * lifecycle event so last_run_at / run history stay current without a
+   * manual refresh. Best-effort; a dropped stream just falls back to manual
+   * refresh. */
+  const streamAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (!signedIn) return;
+    const ctrl = new AbortController();
+    streamAbortRef.current = ctrl;
+    let cancelled = false;
+    void (async () => {
+      try {
+        for await (const ev of cloudAutomationEvents(ctrl.signal)) {
+          if (cancelled) break;
+          if (ev.event === 'run/finished' || ev.event === 'run/failed') {
+            void reload();
+          }
+        }
+      } catch {
+        // Stream closed or auth expired; manual refresh remains available.
+      }
+    })();
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+    };
+  }, [signedIn, reload]);
 
   const handleSave = async () => {
     const err = validateCloudForm(form);
