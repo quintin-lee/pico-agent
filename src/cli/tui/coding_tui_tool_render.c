@@ -51,6 +51,8 @@ append_inline_summary_styled(sbuf_t* out, const tui_entry_t* e, const char* sum,
     if (e->shell_ok || (e->done && strncmp(sum, "exit ", 5) == 0)) {
         bool ok = e->shell_ok;
         const char* tail = strchr(sum, ' ');
+        sb_append(out, th->muted);
+        sb_append(out, " · ");
         sb_append(out, ok ? th->success : th->error_bold);
         sb_append_n(out, sum, tail ? (size_t)(tail - sum) : strlen(sum));
         sb_append(out, ANSI_RESET);
@@ -305,15 +307,25 @@ tui_render_tool_entry(const tui_app_t*   app,
         used_elbow = true;
     }
 
-    /* Successful shell commands preview their stdout head so the run output
-     * stays visible without expanding; failures keep the full-output path. */
-    const bool shell_preview = e->shell_ok && e->done && !e->is_err && e->output.len > 0;
+    /* Successful shell commands stay folded to one compact hint line so the
+     * transcript remains scannable; Ctrl+O reveals the full stdout. Failures
+     * keep the tail preview path (and expanded mode shows everything). */
+    const bool shell_collapsed = e->shell_ok && e->done && !e->is_err && e->output.len > 0;
 
     if (e->output.data && e->output.len > 0 &&
-        (expand || e->is_err || !e->done || e->always_preview || shell_preview)) {
+        (expand || e->is_err || !e->done || e->always_preview || shell_collapsed)) {
         const char* op = e->output.data;
         size_t      olen = e->output.len;
-        if ((e->always_preview || shell_preview) && !expand && !e->is_err && e->done) {
+        if (shell_collapsed && !expand) {
+            int  lines = count_lines_in_slice(op, olen);
+            char mmsg[96];
+            snprintf(mmsg,
+                     sizeof(mmsg),
+                     "... (%d %s hidden — Ctrl+O expand)",
+                     lines,
+                     lines == 1 ? "line" : "lines");
+            vl_push_wrapped(vl, "    ⎿  ", th->muted, mmsg, cols);
+        } else if (e->always_preview && !expand && !e->is_err && e->done) {
             int    max_head = 10;
             int    nl_seen = 0;
             size_t head_end = 0;

@@ -1012,6 +1012,58 @@ main(void)
         sb_free(&wapp->entries[idx].output);
         free(wapp->entries);
         free(wapp);
+
+        /* Successful shell output stays folded to a single hidden-lines hint
+         * until Ctrl+O expands it; the inline exit badge keeps a separator. */
+        tui_app_t* shapp = (tui_app_t*)calloc(1, sizeof(tui_app_t));
+        assert(shapp != NULL);
+        size_t sh_idx = tui_add_entry_locked(shapp, ENTRY_TOOL, "shell_exec", "");
+        tui_entry_t* she = &shapp->entries[sh_idx];
+        snprintf(she->args, sizeof(she->args), "$ git diff");
+        she->done = true;
+        she->elapsed_ms = 115;
+        she->shell_ok = true;
+        sb_append(&she->text, "exit 0 danger-full-access");
+        for (int li = 1; li <= 30; li++) {
+            sb_printf(&she->output, "diff line %02d\n", li);
+        }
+        vlines_t shvl = {0};
+        tui_render_build_transcript_lines_locked(shapp, &shvl, 140, false, false);
+        bool saw_shell_hdr = false, saw_shell_marker = false, saw_shell_line = false;
+        int  shell_lines = 0;
+        for (size_t i = 0; i < shvl.count; i++) {
+            const char* ln = shvl.items[i].text ? shvl.items[i].text : "";
+            if (strstr(ln, "Bash") != NULL) {
+                shell_lines++;
+                if (strstr(ln, "$ git diff") != NULL && strstr(ln, " · ") != NULL &&
+                    strstr(ln, "exit") != NULL && strstr(ln, "danger-full-access") != NULL) {
+                    saw_shell_hdr = true;
+                }
+            }
+            if (strstr(ln, "30 lines hidden") != NULL && strstr(ln, "Ctrl+O expand") != NULL) {
+                saw_shell_marker = true;
+                shell_lines++;
+            }
+            if (strstr(ln, "diff line 01") != NULL) {
+                saw_shell_line = true;
+            }
+        }
+        assert(saw_shell_hdr && saw_shell_marker && !saw_shell_line && shell_lines == 2);
+        vl_free(&shvl);
+        vlines_t shex = {0};
+        tui_render_build_transcript_lines_locked(shapp, &shex, 140, false, true);
+        bool saw_first = false, saw_last = false;
+        for (size_t i = 0; i < shex.count; i++) {
+            const char* ln = shex.items[i].text ? shex.items[i].text : "";
+            if (strstr(ln, "diff line 01") != NULL) saw_first = true;
+            if (strstr(ln, "diff line 30") != NULL) saw_last = true;
+        }
+        assert(saw_first && saw_last);
+        vl_free(&shex);
+        sb_free(&she->text);
+        sb_free(&she->output);
+        free(shapp->entries);
+        free(shapp);
     }
 
     /* 12. Mouse selection, SGR decoding, soft-wrap extraction, highlight & word bounds */
