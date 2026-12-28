@@ -3,6 +3,7 @@
  * @brief Single-segment agent loop execution.
  */
 #include "services/ai/runtime/loop_segment_internal.h"
+#include "services/ai/runtime/loop_timeout_policy.h"
 #include "services/ai/coding/compact/coding_compact.h"
 #include "services/ai/memory/memory_distill.h"
 #include "services/ai/memory/summary.h"
@@ -28,16 +29,23 @@ reset_seg_bridge(loop_stream_bridge_t* b)
 static int
 clamp_req_timeout_ms(const ai_runtime_context_t* ctx, const loop_exec_env_t* env, int64_t elapsed_ms)
 {
-    int timeout_ms = env->http_timeout_ms;
+    /* Unified stream-timeout policy (JeikCode timeouts.rs port): the request
+     * bound is the minimum of the adapter transport timeout, the tightest
+     * armed content-phase limit (ttft/streaming), and the remaining global
+     * execution budget. Content clocks bound the stream; the adapter enforces
+     * the resolved value via timeout_ms. */
+    loop_timeout_policy_t policy = loop_timeout_policy_production();
+    int64_t rem = 0;
     if (ctx->limits.timeout_ms > 0) {
-        int64_t rem = ctx->limits.timeout_ms - elapsed_ms;
+        rem = ctx->limits.timeout_ms - elapsed_ms;
         if (rem < 1) {
             rem = 1;
         }
-        if (rem < (int64_t)timeout_ms) {
-            timeout_ms = (int)rem;
-        }
     }
+    int64_t resolved =
+        loop_timeout_resolve_request_ms(&policy, env->http_timeout_ms, rem);
+    int timeout_ms = (resolved > 0 && resolved < (int64_t)INT32_MAX) ? (int)resolved
+                                                                     : env->http_timeout_ms;
     return timeout_ms;
 }
 
