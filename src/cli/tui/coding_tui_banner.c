@@ -46,7 +46,7 @@ tui_banner_push_logo(vlines_t* vl, const tui_theme_t* th, int inner)
         }
         sb_append(&ln, th->border);
         sb_append(&ln, " │" ANSI_RESET);
+        /* vl_push_owned takes ownership of the buffer: never sb_free() it. */
         vl_push_owned(vl, ln.data ? ln.data : strdup(""));
-        sb_free(&ln);
     }
 }
