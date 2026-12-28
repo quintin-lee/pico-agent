@@ -33,6 +33,7 @@ Single-binary C23 backend (`serve` / `cli` / `exec` / `app-server` / `runner` / 
     - 300–500 lines: reviewer must justify why not split (e.g., single FSM, protocol codec table).
     - > 500 lines: split into `*_internal.c` + `*_priv.h` + public header; isolate internal symbols.
   - TypeScript/TSX files: **soft warning at 250 lines**, **mandatory split at 400 lines**.
+  - Rust (`desktop/src-tauri/src/*.rs`): **soft warning at 300 lines**, **mandatory split at 500 lines**.
     - 250–400 lines: reviewer must justify (e.g., single page component, no reusable logic).
     - > 400 lines: extract hooks, stores, sub-components, or utility modules.
   - Rationale: C compilation-unit / symbol-visibility costs and TS hot-reload / type-inference performance both grow super-linearly with file size.
@@ -52,6 +53,7 @@ Single-binary C23 backend (`serve` / `cli` / `exec` / `app-server` / `runner` / 
   - Memory safety: `./scripts/vibe.sh sanitize <targets|smoke|main...>` (ASan/LSan/UBSan + auto-restore default build)
   - Frontend / Desktop: `./scripts/vibe.sh web` | `./scripts/vibe.sh desktop` (`--test` for `cargo test`)
   - File-size guard: `./scripts/vibe.sh guard` (`--all` to scan full repo, `--strict` to fail on soft warnings)
+  - Guard soft-warning policy is incremental by design: default mode scans only changed files (reports `SKIP` when the working tree is clean, never a misleading empty `PASS`); full-repo soft-warning debt is triaged via `guard --all` batches, while hard violations always fail.
   - Change-aware auto plan: `./scripts/vibe.sh auto` (`--dry-run`, `--base <ref>`, `--with-san`)
   - Arbitrary command: `./scripts/vibe.sh run --label <name> -- <cmd...>`
   - Logs are written to `/tmp/pico-vibe-logs/` (auto-pruned); pass `-v`/`--verbose` for full output.
