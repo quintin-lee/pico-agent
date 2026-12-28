@@ -127,6 +127,24 @@ cron_dow_matches(uint64_t mask, int tm_wday)
     return (mask & ((uint64_t)1 << tm_wday)) != 0;
 }
 
+static time_t
+cron_next_local_midnight(struct tm* d)
+{
+    /* Advance the calendar date by one day and normalize to local midnight.
+     * Adding 86400s to an absolute timestamp is wrong across DST
+     * transitions (the day can be 23 or 25 hours), so bump the date
+     * fields directly instead. */
+    struct tm nd = *d;
+    (void)nd.tm_isdst;
+    nd.tm_mday += 1;
+    nd.tm_hour = 0;
+    nd.tm_min = 0;
+    nd.tm_sec = 0;
+    nd.tm_isdst = -1;
+    /* mktime normalizes tm_mday overflow back into the next month/year. */
+    return mktime(&nd);
+}
+
 int64_t
 th_cron_next_after(const char* expr, int64_t after_ms, bool* ok)
 {
@@ -157,30 +175,14 @@ th_cron_next_after(const char* expr, int64_t after_ms, bool* ok)
             return 0;
         }
         if (!cron_dow_matches(masks[4], d.tm_wday) || !(masks[3] & ((uint64_t)1 << (d.tm_mon + 1)))) {
-            time_t next_day = base + (24 * 60 * 60);
-            struct tm nd;
-            if (!localtime_r(&next_day, &nd)) {
-                return 0;
-            }
-            nd.tm_hour = 0;
-            nd.tm_min = 0;
-            nd.tm_sec = 0;
-            base = mktime(&nd);
+            base = cron_next_local_midnight(&d);
             if (base == (time_t)-1) {
                 return 0;
             }
             continue;
         }
         if (!(masks[2] & ((uint64_t)1 << d.tm_mday))) {
-            time_t next_day = base + (24 * 60 * 60);
-            struct tm nd;
-            if (!localtime_r(&next_day, &nd)) {
-                return 0;
-            }
-            nd.tm_hour = 0;
-            nd.tm_min = 0;
-            nd.tm_sec = 0;
-            base = mktime(&nd);
+            base = cron_next_local_midnight(&d);
             if (base == (time_t)-1) {
                 return 0;
             }
@@ -210,15 +212,7 @@ th_cron_next_after(const char* expr, int64_t after_ms, bool* ok)
                 }
             }
         }
-        time_t next_day = base + (24 * 60 * 60);
-        struct tm nd;
-        if (!localtime_r(&next_day, &nd)) {
-            return 0;
-        }
-        nd.tm_hour = 0;
-        nd.tm_min = 0;
-        nd.tm_sec = 0;
-        base = mktime(&nd);
+        base = cron_next_local_midnight(&d);
         if (base == (time_t)-1) {
             return 0;
         }
