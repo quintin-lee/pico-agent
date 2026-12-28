@@ -249,9 +249,10 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
                 continue;
             }
             if (reg_tool && reg_tool->is_coding_tool) {
-                if (!ctx->enable_coding_tools || (!ctx->workspace_root[0] && !ctx->runner_id[0])) {
-                    tasks[t].result_str = strdup(
-                        "{\"error\":\"coding_tools_disabled\",\"reason\":\"no workspace or runner configured\"}");
+                if (ai_runtime_coding_tools_gate_blocked(ctx->enable_coding_tools,
+                                                         ctx->workspace_root,
+                                                         ctx->runner_id)) {
+                    tasks[t].result_str = ai_runtime_coding_tools_gate_error_json();
                     tasks[t].executed = false;
                     continue;
                 }

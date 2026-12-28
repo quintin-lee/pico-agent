@@ -288,7 +288,9 @@ loop_dispatch_mixed_tools(csilk_db_pool_t*              pool,
         const ai_tool_t* reg = ai_tool_find(name);
         bool is_psafe = is_net || (reg && reg->parallel_safe);
         if (reg && reg->is_coding_tool) {
-            if (!ctx->enable_coding_tools || (!ctx->workspace_root[0] && !ctx->runner_id[0])) {
+            if (ai_runtime_coding_tools_gate_blocked(ctx->enable_coding_tools,
+                                                     ctx->workspace_root,
+                                                     ctx->runner_id)) {
                 continue;
             }
             csilk_json_t* args = ai_tool_args_parse_or_repair(tool_calls[i].arguments, NULL);

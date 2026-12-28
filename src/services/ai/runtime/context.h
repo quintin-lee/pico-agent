@@ -90,6 +90,18 @@ typedef struct {
 void ai_runtime_context_init(ai_runtime_context_t* ctx);
 void ai_runtime_context_free(ai_runtime_context_t* ctx);
 
+/* Single source of truth for the remote/local coding-tools security gate:
+ * coding tools are only available in explicit local modes, i.e. when coding
+ * tools are enabled AND a workspace root or a paired runner is configured.
+ * Returns true when coding tool execution must be rejected. */
+bool ai_runtime_coding_tools_gate_blocked(bool                enable_coding_tools,
+                                          const char*         workspace_root,
+                                          const char*         runner_id);
+
+/* Heap-allocated structured JSON error for a blocked coding-tool call
+ * (owner frees); keeps the dispatcher and runtime loop rejections identical. */
+char* ai_runtime_coding_tools_gate_error_json(void);
+
 /* Compatible with the historical messages-building interface */
 csilk_json_t* ai_context_build_messages(const ai_config_t*  cfg,
                                         const csilk_json_t* history_messages,

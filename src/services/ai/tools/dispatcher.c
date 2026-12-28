@@ -11,6 +11,7 @@
 #include "services/ai/policy/policy.h"
 #include "services/ai/policy/permission.h"
 #include "services/ai/policy/audit.h"
+#include "services/ai/runtime/context.h"
 #include "services/ai/tools/tool_metrics.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -183,8 +184,9 @@ ai_tool_dispatch_parsed(const ai_tool_context_t* ctx,
         return unknown_res ? unknown_res : strdup("{\"error\":\"unknown tool\"}");
     }
 
-    if (tool->is_coding_tool && !ctx->workspace_root[0] && !ctx->runner_id[0]) {
-        return strdup("{\"error\":\"coding_tools_disabled: no local workspace or paired runner configured\"}");
+    if (tool->is_coding_tool &&
+        ai_runtime_coding_tools_gate_blocked(true, ctx->workspace_root, ctx->runner_id)) {
+        return ai_runtime_coding_tools_gate_error_json();
     }
 
     if (tool->internal_only && ctx->forbid_internal) {

@@ -48,9 +48,10 @@ execute_coding_tool_call(csilk_db_pool_t*              pool,
     *out_executed = 0;
     *out_success = 0;
 
-    if (!ctx->enable_coding_tools || (!ctx->workspace_root[0] && !ctx->runner_id[0])) {
-        return strdup("{\"error\":\"coding_tools_disabled\",\"reason\":\"no "
-                      "workspace or runner configured\"}");
+    if (ai_runtime_coding_tools_gate_blocked(ctx->enable_coding_tools,
+                                             ctx->workspace_root,
+                                             ctx->runner_id)) {
+        return ai_runtime_coding_tools_gate_error_json();
     }
     if (loop_dispatch_call_seen(seen_hashes, *seen_count, call_hash) &&
         !coding_tool_is_shell_exec_family(tc->name) &&

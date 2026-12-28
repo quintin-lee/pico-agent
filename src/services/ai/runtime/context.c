@@ -3,6 +3,25 @@
 #include <stdlib.h>
 #include <string.h>
 
+bool
+ai_runtime_coding_tools_gate_blocked(bool        enable_coding_tools,
+                                     const char* workspace_root,
+                                     const char* runner_id)
+{
+    if (!enable_coding_tools) {
+        return true;
+    }
+    return (!workspace_root || workspace_root[0] == '\0') &&
+           (!runner_id || runner_id[0] == '\0');
+}
+
+char*
+ai_runtime_coding_tools_gate_error_json(void)
+{
+    return strdup("{\"error\":\"coding_tools_disabled\",\"reason\":\"coding tools require an explicit "
+                  "local mode with a configured workspace root or paired runner\"}");
+}
+
 void
 ai_runtime_context_init(ai_runtime_context_t* ctx)
 {
