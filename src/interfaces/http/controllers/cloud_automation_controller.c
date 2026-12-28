@@ -117,17 +117,33 @@ api_cloud_automations_create(csilk_ctx_t* c)
     const char* provider = csilk_json_get_string(body, "provider");
     bool enabled = csilk_json_as_bool(csilk_json_get(body, "enabled"), true);
 
+    /* Copy every input out of the JSON body BEFORE freeing it: the repo binds
+     * these pointers synchronously, but a use-after-free here corrupts the
+     * stored row (observed as mojibake in the name column). */
+    char name_buf[CLOUD_AUTOMATION_NAME_MAX + 1];
+    char prompt_buf[CLOUD_AUTOMATION_PROMPT_MAX + 1];
+    char model_buf[128] = {0};
+    char provider_buf[64] = {0};
+    snprintf(name_buf, sizeof(name_buf), "%s", name);
+    snprintf(prompt_buf, sizeof(prompt_buf), "%s", prompt);
+    if (model && model[0]) {
+        snprintf(model_buf, sizeof(model_buf), "%s", model);
+    }
+    if (provider && provider[0]) {
+        snprintf(provider_buf, sizeof(provider_buf), "%s", provider);
+    }
+
     char id[64];
     snprintf(id, sizeof(id), "ca_%lld", (long long)now_ms());
     cloud_automation_def_t def = {
         .id = id,
         .user_id = user_id,
-        .name = name,
-        .prompt = prompt,
+        .name = name_buf,
+        .prompt = prompt_buf,
         .schedule_kind = kind,
         .schedule_expr = expr,
-        .model = (model && model[0]) ? model : NULL,
-        .provider = (provider && provider[0]) ? provider : NULL,
+        .model = model_buf[0] ? model_buf : NULL,
+        .provider = provider_buf[0] ? provider_buf : NULL,
         .enabled = enabled,
     };
     int64_t now = now_ms();
@@ -192,17 +208,45 @@ api_cloud_automations_update(csilk_ctx_t* c)
         respond_bad_request(c, "Invalid name or prompt");
         return;
     }
+    /* Snapshot merge inputs into local buffers before freeing the JSON: the
+     * repo binds these pointers synchronously, but freed-body pointers would
+     * otherwise corrupt the upserted row. */
+    char name_buf[CLOUD_AUTOMATION_NAME_MAX + 1] = {0};
+    char prompt_buf[CLOUD_AUTOMATION_PROMPT_MAX + 1] = {0};
+    char model_buf[128] = {0};
+    char provider_buf[64] = {0};
+    if (name && name[0]) {
+        snprintf(name_buf, sizeof(name_buf), "%s", name);
+    } else {
+        const char* n = csilk_json_get_string(existing, "name");
+        snprintf(name_buf, sizeof(name_buf), "%s", n ? n : "");
+    }
+    if (prompt && prompt[0]) {
+        snprintf(prompt_buf, sizeof(prompt_buf), "%s", prompt);
+    } else {
+        const char* p = csilk_json_get_string(existing, "prompt");
+        snprintf(prompt_buf, sizeof(prompt_buf), "%s", p ? p : "");
+    }
+    const char* body_model = csilk_json_get_string(body, "model");
+    const char* body_provider = csilk_json_get_string(body, "provider");
+    if (body_model && body_model[0]) {
+        snprintf(model_buf, sizeof(model_buf), "%s", body_model);
+    }
+    if (body_provider && body_provider[0]) {
+        snprintf(provider_buf, sizeof(provider_buf), "%s", body_provider);
+    }
+    bool enabled = csilk_json_as_bool(csilk_json_get(body, "enabled"),
+                                      csilk_json_as_bool(csilk_json_get(existing, "enabled"), true));
     cloud_automation_def_t def = {
         .id = id,
         .user_id = user_id,
-        .name = (name && name[0]) ? name : csilk_json_get_string(existing, "name"),
-        .prompt = (prompt && prompt[0]) ? prompt : csilk_json_get_string(existing, "prompt"),
+        .name = name_buf,
+        .prompt = prompt_buf,
         .schedule_kind = kind,
         .schedule_expr = expr,
-        .model = csilk_json_get_string(body, "model"),
-        .provider = csilk_json_get_string(body, "provider"),
-        .enabled = csilk_json_as_bool(csilk_json_get(body, "enabled"),
-                                      csilk_json_as_bool(csilk_json_get(existing, "enabled"), true)),
+        .model = model_buf[0] ? model_buf : NULL,
+        .provider = provider_buf[0] ? provider_buf : NULL,
+        .enabled = enabled,
     };
     int64_t now = now_ms();
     bool ok = false;
