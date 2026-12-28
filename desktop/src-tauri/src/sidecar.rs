@@ -61,6 +61,23 @@ pub(crate) fn find_backend_in_paths(path_var: &std::ffi::OsStr, exe: Option<&Pat
     None
 }
 
+/// Walk up from the executable's directory looking for `<ancestor>/build/pico-agent`.
+/// Relative to the *exe* instead of the process CWD: dev runs and launchers
+/// started from unrelated directories must still find the repo backend.
+pub(crate) fn find_backend_from_exe_ancestors(exe: &Path) -> Option<PathBuf> {
+    let mut base = exe.parent()?.to_path_buf();
+    for _ in 0..5 {
+        let candidate = base.join("build/pico-agent");
+        if candidate.is_file() {
+            return Some(std::fs::canonicalize(&candidate).unwrap_or(candidate));
+        }
+        if !base.pop() {
+            break;
+        }
+    }
+    None
+}
+
 pub(crate) fn resolve_pico_agent_binary() -> Result<PathBuf, String> {
     if let Ok(env_bin) = std::env::var("PICO_AGENT_BIN") {
         let pb = PathBuf::from(env_bin.trim());
@@ -73,17 +90,8 @@ pub(crate) fn resolve_pico_agent_binary() -> Result<PathBuf, String> {
         if let Some(found) = find_backend_next_to(exe) {
             return Ok(found);
         }
-    }
-    #[cfg(debug_assertions)]
-    for rel in [
-        "build/pico-agent",
-        "../build/pico-agent",
-        "../../build/pico-agent",
-        "../../../build/pico-agent",
-    ] {
-        let pb = PathBuf::from(rel);
-        if pb.is_file() {
-            return std::fs::canonicalize(pb).or(Ok(PathBuf::from(rel)));
+        if let Some(found) = find_backend_from_exe_ancestors(exe) {
+            return Ok(found);
         }
     }
     if let Some(path_var) = std::env::var_os("PATH") {

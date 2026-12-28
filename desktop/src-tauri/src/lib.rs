@@ -1,5 +1,8 @@
 mod auth;
 mod deep_link;
+#[path = "sidecar_tests.rs"]
+#[cfg(test)]
+mod sidecar_tests;
 mod editor;
 mod local_agent;
 #[path = "local_agent_cmd.rs"]
