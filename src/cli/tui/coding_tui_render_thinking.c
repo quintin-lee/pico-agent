@@ -16,8 +16,11 @@
 #include <string.h>
 
 /* Display-width budget for the single-line preview; the body is rewrapped to
- * the real column width at render time, the preview only needs a cut. */
+ * the real column width at render time, the preview only needs a cut. The
+ * actual budget is the smaller of this and the live terminal column width
+ * minus the prefix, so long thinking never hard-wraps in the terminal. */
 #define THINK_PREVIEW_MAX_COLS 200
+#define THINK_PREVIEW_PREFIX_COLS 4
 
 static bool
 tui_thinking_is_active(const tui_app_t* app, size_t idx)
@@ -98,17 +101,29 @@ tui_render_thinking_block(vlines_t*     vl,
         vl_push_wrapped_cont(vl, "  ⌘ ", "     ", th->muted, src, cols);
     } else {
         /* Folded: one muted preview line + fold hint when truncated.
-         * The caller (show_think gate) already ensures we only render
-         * thinking blocks when the user has them visible. */
-        char preview[THINK_PREVIEW_MAX_COLS + 4];
-        tui_thinking_preview(src, src_len, THINK_PREVIEW_MAX_COLS, preview, sizeof(preview));
+         * Budget to the real terminal width minus the prefix so the line
+         * never hard-wraps (hard wraps break selection/copy geometry). */
+        int budget = cols - THINK_PREVIEW_PREFIX_COLS;
+        if (budget > THINK_PREVIEW_MAX_COLS) {
+            budget = THINK_PREVIEW_MAX_COLS;
+        }
+        if (budget < 1) {
+            budget = 1;
+        }
+        char* preview = (char*)malloc((size_t)budget + 1);
+        if (!preview) {
+            sb_free(&san);
+            return;
+        }
+        tui_thinking_preview(src, src_len, budget, preview, (size_t)budget + 1);
         bool truncated = strlen(preview) < src_len;
         sbuf_t pl = {0};
         sb_printf(&pl, "%s  ⌘ %s%s", th->muted, preview, truncated ? " …" : "");
         sb_append(&pl, ANSI_RESET);
         vl_push_owned(vl, pl.data ? pl.data : strdup(""));
         pl.data = NULL; /* owned by vl now */
-        sb_free(&pl); /* frees NULL */
+        sb_free(&pl);
+        free(preview);
     }
     sb_free(&san);
 }

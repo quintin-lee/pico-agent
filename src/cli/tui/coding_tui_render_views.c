@@ -372,8 +372,7 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
                 } else if (prev_block != 3) {
                     vl_ensure_blank_sep(vl);
                 }
-                tui_render_thinking_block(vl, e, app, i, cols,
-                                           expand || show_think, th);
+                tui_render_thinking_block(vl, e, app, i, cols, expand, th);
                 prev_block = 3;
             }
             break;
