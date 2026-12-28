@@ -3,5 +3,13 @@
   "identifier": "default",
   "description": "Minimal permissions for pico-agent desktop",
   "windows": ["main"],
-  "permissions": ["core:default", "deep-link:default"]
+  "permissions": [
+    "core:default",
+    "core:tray:default",
+    "deep-link:default",
+    "notification:default",
+    "autostart:allow-enable",
+    "autostart:allow-disable",
+    "autostart:allow-is-enabled"
+  ]
 }

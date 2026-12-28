@@ -3,7 +3,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 use crate::sidecar::{
     json_rpc_id_as_u64, resolve_pico_agent_binary, validate_approval_policy, validate_sandbox_mode,
@@ -69,21 +69,7 @@ impl LocalAgentState {
             drop(stdin);
         }
         if let Some(mut child) = child {
-            let mut exited = false;
-            for _ in 0..30 {
-                match child.try_wait() {
-                    Ok(Some(_)) => {
-                        exited = true;
-                        break;
-                    }
-                    Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                    Err(_) => break,
-                }
-            }
-            if !exited {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+            crate::workspace_host_reap::terminate_child(&mut child, Duration::from_millis(1_500));
         }
     }
 
@@ -150,6 +136,9 @@ pub(crate) fn handle_app_server_line(
         }
     }
     if val.get("method").is_some() {
+        if let Some(state) = app.try_state::<crate::system_bridge::SystemBridge>() {
+            state.handle(app, "local_agent", &val);
+        }
         let _ = app.emit("local-agent-event", val);
     }
 }
@@ -339,22 +328,7 @@ pub(crate) fn local_agent_start_sync(
                 }
             }
             if let Some(mut c) = child_to_reap {
-                let deadline = Instant::now() + Duration::from_secs(2);
-                let mut exited = false;
-                while Instant::now() < deadline {
-                    match c.try_wait() {
-                        Ok(Some(_)) => {
-                            exited = true;
-                            break;
-                        }
-                        Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-                        Err(_) => break,
-                    }
-                }
-                if !exited {
-                    let _ = c.kill();
-                    let _ = c.wait();
-                }
+                crate::workspace_host_reap::terminate_child(&mut c, Duration::from_secs(2));
             }
             if let Ok(mut map) = pending_clone.lock() {
                 for (_, w) in map.drain() {

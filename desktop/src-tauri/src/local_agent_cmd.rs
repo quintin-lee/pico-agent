@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
+use tauri::Manager;
 
 use crate::local_agent::{
     send_rpc_inner, local_agent_start_sync, LocalAgentState, LocalAgentStatus,
@@ -65,18 +66,35 @@ pub(crate) async fn local_agent_stop(
 
 #[tauri::command]
 pub(crate) async fn local_agent_rpc(
+    app: tauri::AppHandle,
     state: tauri::State<'_, LocalAgentState>,
     method: String,
     params: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     let state_arc = Arc::clone(&state.inner);
     tauri::async_runtime::spawn_blocking(move || {
+        let rpc_params = params.unwrap_or_else(|| serde_json::json!({}));
         let (req_gen, res) = send_rpc_inner(
             &state_arc,
             &method,
-            params.unwrap_or_else(|| serde_json::json!({})),
+            rpc_params.clone(),
             Duration::from_secs(30),
         )?;
+        // Resolving an approval/elicitation dismisses its native notification.
+        if matches!(
+            method.as_str(),
+            "approval/respond" | "input/respond" | "elicitation/respond"
+        ) {
+            if let Some(request_id) = rpc_params
+                .get("request_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                if let Some(bridge) = app.try_state::<crate::system_bridge::SystemBridge>() {
+                    bridge.clear(&app, request_id);
+                }
+            }
+        }
         if method == "workspace/set"
             || method == "config/update"
             || (method == "worktree/create"

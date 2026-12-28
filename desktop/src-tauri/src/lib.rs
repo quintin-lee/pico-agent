@@ -8,11 +8,16 @@ mod local_agent_cmd;
 #[cfg(test)]
 mod local_agent_tests;
 mod sidecar;
+mod system_bridge;
+mod tray;
 mod workspace;
+mod workspace_host_reap;
 mod workspace_host;
 
 use tauri::Manager;
+use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_deep_link::DeepLinkExt;
+use tauri_plugin_notification::NotificationExt;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -21,6 +26,7 @@ pub fn run() {
         .manage(auth::StorageBackend::new())
         .manage(local_agent::LocalAgentState::new())
         .manage(workspace_host::WorkspaceHostState::new())
+        .manage(system_bridge::SystemBridge::new())
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(url) = args
                 .iter()
@@ -32,6 +38,11 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
         .invoke_handler(tauri::generate_handler![
             auth::auth_store,
             auth::auth_load,
@@ -55,6 +66,11 @@ pub fn run() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            let action_handle = handle.clone();
+            let _ = app
+                .notification()
+                .on_action(move |_action| tray::focus_main_window_from_tray(&action_handle));
+            tray::setup(&handle)?;
             for arg in std::env::args().skip(1) {
                 if deep_link::has_pico_scheme(&arg) {
                     deep_link::handle_deep_link(&handle, &arg);

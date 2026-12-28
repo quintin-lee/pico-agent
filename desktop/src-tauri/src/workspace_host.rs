@@ -3,7 +3,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 use crate::sidecar::{json_rpc_id_as_u64, resolve_pico_agent_binary};
 
@@ -74,22 +74,10 @@ impl WorkspaceHostState {
             drop(stdin);
         }
         if let Some(mut child) = child {
-            let deadline = Instant::now() + Duration::from_millis(HOST_STOP_TIMEOUT_MS);
-            let mut exited = false;
-            while Instant::now() < deadline {
-                match child.try_wait() {
-                    Ok(Some(_)) => {
-                        exited = true;
-                        break;
-                    }
-                    Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                    Err(_) => break,
-                }
-            }
-            if !exited {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+            crate::workspace_host_reap::terminate_child(
+                &mut child,
+                Duration::from_millis(HOST_STOP_TIMEOUT_MS),
+            );
         }
     }
 
@@ -290,6 +278,11 @@ pub(crate) async fn workspace_host_start(
                 let reader = BufReader::new(stdout);
                 for line in reader.lines().map_while(Result::ok) {
                     if let Some(notif) = route_host_line(&pending_clone, &line) {
+                        if let Some(bridge) =
+                            app_clone.try_state::<crate::system_bridge::SystemBridge>()
+                        {
+                            bridge.handle(&app_clone, "workspace_host", &notif);
+                        }
                         let _ = app_clone.emit("workspace-host-event", notif);
                     }
                 }
@@ -303,29 +296,17 @@ pub(crate) async fn workspace_host_start(
                     }
                 }
                 if let Some(mut c) = child_to_reap {
-                    let deadline = Instant::now() + Duration::from_secs(2);
-                    let mut exited = false;
-                    while Instant::now() < deadline {
-                        match c.try_wait() {
-                            Ok(Some(_)) => {
-                                exited = true;
-                                break;
-                            }
-                            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-                            Err(_) => break,
-                        }
-                    }
-                    if !exited {
-                        let _ = c.kill();
-                        let _ = c.wait();
-                    }
+                    crate::workspace_host_reap::terminate_child(&mut c, Duration::from_secs(2));
                 }
                 drain_pending_with_error(&pending_clone, "workspace host exited");
                 if is_current {
-                    let _ = app_clone.emit(
-                        "workspace-host-event",
-                        serde_json::json!({ "method": "host/exited", "params": {} }),
-                    );
+                    let exited = serde_json::json!({ "method": "host/exited", "params": {} });
+                    if let Some(bridge) =
+                        app_clone.try_state::<crate::system_bridge::SystemBridge>()
+                    {
+                        bridge.handle(&app_clone, "workspace_host", &exited);
+                    }
+                    let _ = app_clone.emit("workspace-host-event", exited);
                 }
             });
 
@@ -417,18 +398,30 @@ pub(crate) async fn workspace_host_stop(
 
 #[tauri::command]
 pub(crate) async fn workspace_host_rpc(
+    app: tauri::AppHandle,
     state: tauri::State<'_, WorkspaceHostState>,
     method: String,
     params: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     let state_arc = Arc::clone(&state.inner);
     tauri::async_runtime::spawn_blocking(move || {
-        let (_, res) = send_host_rpc_inner(
-            &state_arc,
-            &method,
-            params.unwrap_or_else(|| serde_json::json!({})),
-            HOST_RPC_TIMEOUT,
-        )?;
+        let rpc_params = params.unwrap_or_else(|| serde_json::json!({}));
+        let (_, res) = send_host_rpc_inner(&state_arc, &method, rpc_params.clone(), HOST_RPC_TIMEOUT)?;
+        // Resolving an approval/elicitation dismisses its native notification.
+        if matches!(
+            method.as_str(),
+            "approval/respond" | "input/respond" | "elicitation/respond"
+        ) {
+            if let Some(request_id) = rpc_params
+                .get("request_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                if let Some(bridge) = app.try_state::<crate::system_bridge::SystemBridge>() {
+                    bridge.clear(&app, request_id);
+                }
+            }
+        }
         Ok(res)
     })
     .await
