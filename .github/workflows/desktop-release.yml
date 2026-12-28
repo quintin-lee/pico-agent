@@ -176,7 +176,9 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'pico-agent v__VERSION__'
           releaseBody: 'Cross-platform desktop installers for pico-agent.'
-          releaseDraft: true
+          # Publish directly: v0.1.0 needed a manual `gh release edit --draft=false`
+          # flip before the updater channel could serve latest.json.
+          releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
 
