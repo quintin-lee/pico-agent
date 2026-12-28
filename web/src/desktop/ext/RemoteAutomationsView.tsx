@@ -1,95 +1,112 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  createCloudAutomation, deleteCloudAutomation, listCloudAutomations,
+  runCloudAutomationNow, updateCloudAutomation, type CloudAutomation,
+} from '../../api/cloudAutomations';
 import { REMOTE_CONNECTION_ID } from '../model/normalize';
 import { useDesktopStore } from '../store/DesktopStoreProvider';
 import {
-  cronExprValid, genRemoteAutomationId, MIN_INTERVAL_MS,
-  type RemoteAutomationDef,
-} from './remoteAutomation';
+  cloudFormFrom, cloudNextRunLabel, cloudScheduleLabel, CloudRunHistory,
+  EMPTY_CLOUD_FORM, validateCloudForm, type CloudFormState,
+} from './cloudAutomationForm';
 
 interface Props {
   onToast: (type: 'info' | 'success' | 'error', text: string) => void;
 }
 
-interface FormState {
-  id: string;
-  name: string;
-  prompt: string;
-  kind: 'interval' | 'cron';
-  expr: string;
-  model: string;
-  enabled: boolean;
-}
-
-const EMPTY_FORM: FormState = {
-  id: '', name: '', prompt: '', kind: 'interval', expr: '3600000', model: '', enabled: true,
-};
-
-function formFrom(a: RemoteAutomationDef): FormState {
-  return {
-    id: a.id, name: a.name, prompt: a.prompt, kind: a.kind, expr: a.expr,
-    model: a.model ?? '', enabled: a.enabled,
-  };
-}
-
-function scheduleLabel(a: RemoteAutomationDef): string {
-  if (a.kind === 'interval') return `every ${Math.round(Number(a.expr) / 60_000)}m`;
-  return `cron ${a.expr} (UTC)`;
-}
-
+/**
+ * Cloud automations are now owned by the serve backend (see
+ * src/application/automation/cloud_automation_scheduler.c): the server ticks
+ * and runs them even when no browser is open. This view is a thin CRUD surface
+ * over /api/ai/automations; the legacy browser ticker is gone.
+ */
 export function RemoteAutomationsView({ onToast }: Props) {
-  const { state, remoteAutomations } = useDesktopStore();
-  const { store, commit, runNow } = remoteAutomations;
+  const { state } = useDesktopStore();
   const remoteStatus = state.connections[REMOTE_CONNECTION_ID]?.status;
   const signedIn = remoteStatus === 'ready' || remoteStatus === 'connecting';
 
-  const [form, setForm] = useState<FormState>(EMPTY_FORM);
-  const patch = useCallback((p: Partial<FormState>) => setForm((f) => ({ ...f, ...p })), []);
+  const [defs, setDefs] = useState<CloudAutomation[]>([]);
+  const [historyFor, setHistoryFor] = useState<string>('');
+  const [form, setForm] = useState<CloudFormState>(EMPTY_CLOUD_FORM);
+  const [busy, setBusy] = useState(false);
+  const patch = useCallback(
+    (p: Partial<CloudFormState>) => setForm((f) => ({ ...f, ...p })),
+    [],
+  );
 
-  const handleSave = () => {
-    if (!form.name.trim() || !form.prompt.trim()) {
-      onToast('error', 'Name and prompt are required');
+  const reload = useCallback(async () => {
+    if (!signedIn) return;
+    try {
+      setDefs(await listCloudAutomations());
+    } catch (e) {
+      onToast('error', e instanceof Error ? e.message : 'Failed to load cloud automations');
+    }
+  }, [signedIn, onToast]);
+
+  useEffect(() => { void reload(); }, [reload]);
+
+  const handleSave = async () => {
+    const err = validateCloudForm(form);
+    if (err) {
+      onToast('error', err);
       return;
     }
-    if (form.kind === 'interval') {
-      const ms = Number(form.expr);
-      if (!Number.isFinite(ms) || ms < MIN_INTERVAL_MS) {
-        onToast('error', `Interval must be at least ${MIN_INTERVAL_MS / 60_000} minute(s) in ms`);
-        return;
+    setBusy(true);
+    try {
+      const input = {
+        name: form.name.trim(),
+        prompt: form.prompt.trim(),
+        schedule: { kind: form.kind, expr: form.expr.trim() },
+        model: form.model.trim() || undefined,
+        enabled: form.enabled,
+      };
+      if (form.id) {
+        await updateCloudAutomation(form.id, input);
+        onToast('success', `Updated ${input.name}`);
+      } else {
+        await createCloudAutomation(input);
+        onToast('success', `Created ${input.name}`);
       }
-    } else if (!cronExprValid(form.expr)) {
-      onToast('error', 'Cron needs 5 fields, e.g. "0 9 * * 1-5"');
-      return;
+      setForm(EMPTY_CLOUD_FORM);
+      await reload();
+    } catch (e) {
+      onToast('error', e instanceof Error ? e.message : 'Save failed');
+    } finally {
+      setBusy(false);
     }
-    const defs = store.defs.slice();
-    const existing = defs.findIndex((d) => d.id === form.id);
-    const def: RemoteAutomationDef = {
-      ...(existing >= 0
-        ? defs[existing]
-        : { id: genRemoteAutomationId(), createdAt: Date.now(), lastRunAt: 0 }),
-      name: form.name.trim(),
-      prompt: form.prompt.trim(),
-      kind: form.kind,
-      expr: form.expr.trim(),
-      model: form.model.trim() || undefined,
-      enabled: form.enabled,
-    };
-    if (existing >= 0) defs[existing] = def;
-    else defs.push(def);
-    commit({ defs, runs: store.runs });
-    setForm(EMPTY_FORM);
-    onToast('success', `Saved ${def.name}`);
   };
 
-  const handleToggle = (a: RemoteAutomationDef) => {
-    commit({
-      defs: store.defs.map((d) => (d.id === a.id ? { ...d, enabled: !d.enabled } : d)),
-      runs: store.runs,
-    });
+  const handleToggle = async (a: CloudAutomation) => {
+    try {
+      await updateCloudAutomation(a.id, {
+        name: a.name, prompt: a.prompt,
+        schedule: { kind: a.schedule_kind, expr: a.schedule_expr },
+        enabled: !a.enabled,
+      });
+      await reload();
+    } catch (e) {
+      onToast('error', e instanceof Error ? e.message : 'Toggle failed');
+    }
   };
 
-  const handleRemove = (id: string) => {
-    commit({ defs: store.defs.filter((d) => d.id !== id), runs: store.runs });
-    if (form.id === id) setForm(EMPTY_FORM);
+  const handleRemove = async (id: string) => {
+    try {
+      await deleteCloudAutomation(id);
+      if (form.id === id) setForm(EMPTY_CLOUD_FORM);
+      if (historyFor === id) setHistoryFor('');
+      await reload();
+    } catch (e) {
+      onToast('error', e instanceof Error ? e.message : 'Delete failed');
+    }
+  };
+
+  const handleRunNow = async (id: string) => {
+    try {
+      await runCloudAutomationNow(id);
+      onToast('info', 'Run queued on the server');
+    } catch (e) {
+      onToast('error', e instanceof Error ? e.message : 'Run failed');
+    }
   };
 
   return (
@@ -98,43 +115,53 @@ export function RemoteAutomationsView({ onToast }: Props) {
         <div>
           <h2>Cloud automations</h2>
           <p className="ds-muted">
-            Server-side runs over the remote serve connection — each run creates a
-            remote chat session synced to every client.
-            {!signedIn && <span className="ds-badge">sign in to activate</span>}
+            Scheduled and executed by the server — each run creates a chat session
+            synced to every client, even while no browser is open.
+            {!signedIn && <span className="ds-badge">sign in to manage</span>}
           </p>
+        </div>
+        <div className="ds-ext-head-actions">
+          <button type="button" className="ds-btn" disabled={!signedIn} onClick={() => void reload()}>
+            Refresh
+          </button>
         </div>
       </header>
 
       {!signedIn && (
         <p className="ds-muted ds-small">
-          Connect a remote server under Connections; runs only fire while signed in.
+          Connect a remote server under Connections; the server runs definitions
+          independently of this page.
         </p>
       )}
 
       <div className="ds-list-stack">
-        {store.defs.length === 0 && <p className="ds-muted ds-small">No cloud automations yet.</p>}
-        {store.defs.map((a) => (
+        {defs.length === 0 && <p className="ds-muted ds-small">No cloud automations yet.</p>}
+        {defs.map((a) => (
           <div key={a.id} className="ds-mem-item">
             <div className="ds-badge-row">
               <strong>{a.name}</strong>
-              <span className="ds-badge">{scheduleLabel(a)}</span>
+              <span className="ds-badge">{cloudScheduleLabel(a)}</span>
+              <span className={`ds-badge ${a.enabled ? '' : 'ds-error-text'}`}>
+                {cloudNextRunLabel(a)}
+              </span>
               {!a.enabled && <span className="ds-badge">disabled</span>}
-              {a.lastRunAt > 0 && (
+              {a.last_run_at > 0 && (
                 <span className="ds-muted ds-small">
-                  last run {new Date(a.lastRunAt).toLocaleString()}
+                  last run {new Date(a.last_run_at).toLocaleString()}
                 </span>
               )}
             </div>
             <div className="ds-mem-content">{a.prompt}</div>
             <div className="ds-card-actions">
-              <button type="button" className="ds-mini-btn" onClick={() => setForm(formFrom(a))}>Edit</button>
-              <button type="button" className="ds-mini-btn" disabled={!signedIn} onClick={() => runNow(a.id)}>
+              <button type="button" className="ds-mini-btn" onClick={() => setForm(cloudFormFrom(a))}>Edit</button>
+              <button type="button" className="ds-mini-btn" disabled={!signedIn} onClick={() => void handleRunNow(a.id)}>
                 Run now
               </button>
-              <button type="button" className="ds-mini-btn" onClick={() => handleToggle(a)}>
+              <button type="button" className="ds-mini-btn" onClick={() => setHistoryFor(a.id)}>History</button>
+              <button type="button" className="ds-mini-btn" onClick={() => void handleToggle(a)}>
                 {a.enabled ? 'Disable' : 'Enable'}
               </button>
-              <button type="button" className="ds-mini-btn" onClick={() => handleRemove(a.id)}>Delete</button>
+              <button type="button" className="ds-mini-btn" onClick={() => void handleRemove(a.id)}>Delete</button>
             </div>
           </div>
         ))}
@@ -146,7 +173,7 @@ export function RemoteAutomationsView({ onToast }: Props) {
           <input className="ds-ext-input" placeholder="name" value={form.name} onChange={(e) => patch({ name: e.target.value })} />
           <select className="ds-ext-select" value={form.kind} onChange={(e) => patch({ kind: e.target.value as 'interval' | 'cron' })}>
             <option value="interval">interval (ms)</option>
-            <option value="cron">cron (5 fields, UTC)</option>
+            <option value="cron">cron (5 fields, server tz)</option>
           </select>
         </div>
         <div className="ds-ext-form-row">
@@ -160,25 +187,19 @@ export function RemoteAutomationsView({ onToast }: Props) {
             <input type="checkbox" checked={form.enabled} onChange={(e) => patch({ enabled: e.target.checked })} />
             enabled
           </label>
-          <button type="button" className="ds-btn ds-btn-primary" onClick={handleSave}>Save</button>
+          <button type="button" className="ds-btn ds-btn-primary" disabled={busy} onClick={() => void handleSave()}>
+            {form.id ? 'Update' : 'Create'}
+          </button>
         </div>
       </section>
 
-      <section className="ds-list-stack">
-        <h3>Run history ({store.runs.length})</h3>
-        {store.runs.length === 0 && <p className="ds-muted ds-small">No runs yet.</p>}
-        {store.runs.slice(0, 20).map((r, i) => (
-          <div key={`${r.automationId}-${r.startedAt}-${i}`} className="ds-mem-item">
-            <div className="ds-badge-row">
-              <span className={`ds-badge ${r.status === 'failed' ? 'ds-error-text' : ''}`}>{r.status}</span>
-              <strong>{r.automationName}</strong>
-              <span className="ds-muted ds-small">{new Date(r.startedAt).toLocaleString()}</span>
-              {r.sessionId > 0 && <span className="ds-badge">session #{r.sessionId}</span>}
-            </div>
-            {r.error && <div className="ds-error-text ds-small">{r.error}</div>}
-          </div>
-        ))}
-      </section>
+      {historyFor && (
+        <CloudRunHistory
+          key={historyFor}
+          automationId={historyFor}
+          onError={(msg) => onToast('error', msg)}
+        />
+      )}
     </main>
   );
 }
