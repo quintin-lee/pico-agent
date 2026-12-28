@@ -249,6 +249,9 @@ export function DesktopSidebar({
         <button type="button" className={`ds-nav-btn ${state.activeView === 'automations' ? 'is-active' : ''}`} onClick={() => dispatch({ type: 'ui/view', view: 'automations' })}>
           Automations
         </button>
+        <button type="button" className={`ds-nav-btn ${state.activeView === 'automation-inbox' ? 'is-active' : ''}`} onClick={() => dispatch({ type: 'ui/view', view: 'automation-inbox' })}>
+          Inbox
+        </button>
         <button type="button" className={`ds-nav-btn ${state.activeView === 'connections' ? 'is-active' : ''}`} onClick={() => dispatch({ type: 'ui/view', view: 'connections' })}>
           Connections ({localConn?.status}/{remoteConn?.status})
         </button>

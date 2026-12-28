@@ -3,6 +3,7 @@ import { applyTheme, loadTheme, type ThemeMode } from '../../platform';
 import { Login } from '../../auth/Login';
 import { SettingsModal } from '../../components/SettingsModal';
 import { ToastStack, type ToastItem, type ToastType } from '../../components/Toast';
+import { AutomationReviewInbox } from '../ext/AutomationReviewInbox';
 import { AutomationsView } from '../ext/AutomationsView';
 import { SettingsCenterView } from '../ext/SettingsCenterView';
 import { SkillsPluginsView } from '../ext/SkillsPluginsView';
@@ -69,6 +70,8 @@ function DesktopShellInner() {
         <SkillsPluginsView onToast={pushToast} />
       ) : state.activeView === 'automations' ? (
         <AutomationsView onToast={pushToast} />
+      ) : state.activeView === 'automation-inbox' ? (
+        <AutomationReviewInbox onToast={pushToast} />
       ) : state.activeView === 'settings' ? (
         <SettingsCenterView
           theme={theme}
