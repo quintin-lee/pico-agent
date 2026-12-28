@@ -1,135 +1,26 @@
-export interface ToolCallItem {
-  id: string;
-  name: string;
-  arguments: string;
-  result?: string;
-  output?: string;
-  diff?: string;
-  diffPath?: string;
-  status?: 'running' | 'done';
-}
+/**
+ * Tool-call display formatting: argument summaries, result analysis, timing
+ * and explore grouping. Pure functions shared by the timeline renderers.
+ *
+ * Split from the original single file: types + metadata table live in
+ * toolDisplayCore.ts, result analysis in toolResultAnalysis.ts.
+ */
+import {
+  clip, getToolMeta, num, parseObj, str,
+  type ExploreCounts, type GroupedToolEntry, type ToolCallItem,
+} from './toolDisplayCore';
+import { analyzeToolResult } from './toolResultAnalysis';
 
-export type ToolCategory =
-  | 'explore' | 'edit' | 'exec' | 'check' | 'web'
-  | 'agent' | 'plan' | 'memory' | 'mcp' | 'other';
-
-export interface CheckResultRow {
-  name: string;
-  passed: boolean;
-  skipped?: boolean;
-  timedOut?: boolean;
-  cancelled?: boolean;
-  exitCode?: number;
-  durationMs?: number;
-  output?: string;
-}
-
-export interface WebSearchResultRow {
-  title: string;
-  url: string;
-  snippet?: string;
-}
-
-export interface ToolResultAnalysis {
-  isError: boolean;
-  summary: string;
-  diffStats?: { added: number; removed: number };
-  checks?: CheckResultRow[];
-  webResults?: WebSearchResultRow[];
-  errorMessage?: string;
-  durationMs?: number;
-}
-
-export interface ExploreCounts {
-  read: number; list: number; search: number; find: number; outline: number;
-}
-
-export type GroupedToolEntry<T extends ToolCallItem> =
-  | { kind: 'single'; item: T; analysis: ToolResultAnalysis }
-  | {
-      kind: 'explore-group';
-      id: string;
-      items: Array<{ item: T; analysis: ToolResultAnalysis }>;
-      counts: ExploreCounts;
-      runningCount: number;
-      activeItem?: T;
-      totalDurationMs?: number;
-    };
-
-const TOOL_VERBS: Record<string, { verb: string; category: ToolCategory }> = {
-  read_file: { verb: 'Read', category: 'explore' },
-  list_dir: { verb: 'List', category: 'explore' },
-  search_files: { verb: 'Search', category: 'explore' },
-  find_files: { verb: 'Find', category: 'explore' },
-  file_outline: { verb: 'Outline', category: 'explore' },
-  apply_patch: { verb: 'Edit', category: 'edit' },
-  shell_exec: { verb: 'Bash', category: 'exec' },
-  shell_command: { verb: 'Bash', category: 'exec' },
-  exec_command: { verb: 'Bash', category: 'exec' },
-  shell_start: { verb: 'Bash (bg)', category: 'exec' },
-  shell_poll: { verb: 'Terminal', category: 'exec' },
-  write_stdin: { verb: 'Terminal', category: 'exec' },
-  shell_stop: { verb: 'Stop', category: 'exec' },
-  '!shell': { verb: 'Shell', category: 'exec' },
-  run_checks: { verb: 'Checks', category: 'check' },
-  view_image: { verb: 'Image', category: 'other' },
-  web_search: { verb: 'WebSearch', category: 'web' },
-  fetch_webpage: { verb: 'Fetch', category: 'web' },
-  update_plan: { verb: 'Plan', category: 'plan' },
-  request_user_input: { verb: 'AskUser', category: 'plan' },
-  delegate_task: { verb: 'Agent', category: 'agent' },
-  spawn_agent: { verb: 'Agent', category: 'agent' },
-  send_to_agent: { verb: 'SendAgent', category: 'agent' },
-  send_input: { verb: 'SendAgent', category: 'agent' },
-  wait_agent: { verb: 'WaitAgent', category: 'agent' },
-  wait: { verb: 'WaitAgent', category: 'agent' },
-  resume_agent: { verb: 'ResumeAgent', category: 'agent' },
-  list_agents: { verb: 'Agents', category: 'agent' },
-  close_agent: { verb: 'CloseAgent', category: 'agent' },
-  spawn_agents_on_csv: { verb: 'BatchAgents', category: 'agent' },
-  save_memory: { verb: 'SaveMemory', category: 'memory' },
-  list_memories: { verb: 'Memories', category: 'memory' },
-  forget_memory: { verb: 'ForgetMemory', category: 'memory' },
-  list_mcp_resources: { verb: 'MCP List', category: 'mcp' },
-  list_mcp_resource_templates: { verb: 'MCP List', category: 'mcp' },
-  read_mcp_resource: { verb: 'MCP Read', category: 'mcp' },
-};
-
-export function getToolMeta(name: string): { verb: string; category: ToolCategory } {
-  const mapped = TOOL_VERBS[name];
-  if (mapped) return mapped;
-  if (name.startsWith('mcp__')) {
-    const rest = name.slice(5);
-    const idx = rest.indexOf('__');
-    if (idx > 0 && idx + 2 < rest.length) {
-      return { verb: `MCP ${rest.slice(0, idx)}/${rest.slice(idx + 2)}`, category: 'mcp' };
-    }
-    return { verb: name, category: 'mcp' };
-  }
-  return { verb: name || 'Tool', category: 'other' };
-}
-
-function parseObj(raw?: string): Record<string, unknown> | null {
-  if (!raw) return null;
-  const t = raw.trim();
-  if (!t || t[0] !== '{') return null;
-  try {
-    const v = JSON.parse(t);
-    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
-
-const str = (o: Record<string, unknown>, k: string) =>
-  typeof o[k] === 'string' ? (o[k] as string) : '';
-const num = (o: Record<string, unknown>, k: string) =>
-  typeof o[k] === 'number' && Number.isFinite(o[k]) ? (o[k] as number) : undefined;
-const clip = (s: string, n = 72) => {
-  const c = s.replace(/\s+/g, ' ').trim();
-  return c.length > n ? `${c.slice(0, n - 1)}…` : c;
-};
-export const safeHttpUrl = (u: string) => /^https?:\/\//i.test(u.trim());
+/* Facade re-exports keep existing consumers (ToolCallList, shellExec) on a
+ * single import path while the implementation lives in the two split units. */
+export {
+  getToolMeta,
+  safeHttpUrl,
+  type CheckResultRow,
+  type ToolCallItem,
+  type ToolResultAnalysis,
+} from './toolDisplayCore';
+export { analyzeToolResult } from './toolResultAnalysis';
 
 export function formatDurationMs(ms?: number): string {
   if (ms === undefined || !Number.isFinite(ms) || ms < 0) return '';
@@ -209,67 +100,6 @@ export function formatToolArgsSummary(name: string, rawArgs?: string): string {
     if (v) return clip(v, 64);
   }
   return '';
-}
-
-export function analyzeToolResult(name: string, rawResult?: string): ToolResultAnalysis {
-  if (!rawResult) return { isError: false, summary: '' };
-  const o = parseObj(rawResult);
-  if (!o) return { isError: false, summary: `${rawResult.length} B` };
-  const dur = num(o, 'duration_ms');
-  const errS = str(o, 'error');
-  if (errS) {
-    const extra = str(o, 'reason') || str(o, 'feedback') || str(o, 'message');
-    const msg = extra ? `${errS}: ${extra}` : errS;
-    return { isError: true, summary: clip(msg, 56), errorMessage: msg, durationMs: dur };
-  }
-  const explicitFail = o.ok === false || o.is_error === true;
-  if (name === 'read_file') {
-    return { isError: explicitFail, summary: `${num(o, 'start_line') ?? 1}-${num(o, 'end_line') ?? 0} of ${num(o, 'total_lines') ?? 0}`, durationMs: dur };
-  }
-  if (name === 'list_dir') return { isError: explicitFail, summary: `${Array.isArray(o.entries) ? o.entries.length : 0} entries`, durationMs: dur };
-  if (name === 'find_files') return { isError: explicitFail, summary: `${Array.isArray(o.files) ? o.files.length : 0} files`, durationMs: dur };
-  if (name === 'search_files') return { isError: explicitFail, summary: `${Array.isArray(o.matches) ? o.matches.length : 0} matches`, durationMs: dur };
-  if (name === 'apply_patch') {
-    const add = num(o, 'lines_added') ?? 0, rem = num(o, 'lines_removed') ?? 0;
-    return { isError: explicitFail, summary: o.deleted ? 'deleted' : `+${add} -${rem}`, diffStats: o.deleted ? undefined : { added: add, removed: rem }, durationMs: dur };
-  }
-  if (name === 'run_checks') {
-    const p = num(o, 'passed') ?? 0, f = num(o, 'failed') ?? 0, sk = num(o, 'skipped') ?? 0;
-    const rawList = Array.isArray(o.results) ? o.results : [];
-    const checks: CheckResultRow[] = rawList.filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object')).map((r) => ({
-      name: str(r, 'name') || 'check',
-      passed: r.passed === true,
-      skipped: r.skipped === true,
-      timedOut: r.timed_out === true,
-      cancelled: r.cancelled === true,
-      exitCode: num(r, 'exit_code'),
-      durationMs: num(r, 'duration_ms'),
-      output: str(r, 'stderr') || str(r, 'stdout') || undefined,
-    }));
-    const bad = explicitFail || f > 0 || o.cancelled === true;
-    return { isError: bad, summary: `${p} pass${f > 0 ? `, ${f} fail` : ''}${sk > 0 ? `, ${sk} skip` : ''}`, checks, durationMs: dur };
-  }
-  if (name === 'shell_exec' || name === 'shell_command') {
-    const ec = num(o, 'exit_code') ?? 0, to = o.timed_out === true, cn = o.cancelled === true;
-    const bad = explicitFail || to || cn || ec !== 0;
-    const msg = `exit ${ec}${to ? ' (timed out)' : ''}${cn ? ' (cancelled)' : ''}`;
-    return { isError: bad, summary: msg, errorMessage: bad ? (str(o, 'stderr') || msg) : undefined, durationMs: dur };
-  }
-  if (name === 'web_search') {
-    const list = Array.isArray(o.results) ? o.results : [];
-    const webResults: WebSearchResultRow[] = list.filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object')).map((r) => ({
-      title: str(r, 'title') || str(r, 'url') || '(untitled)',
-      url: str(r, 'url'),
-      snippet: str(r, 'snippet') || undefined,
-    }));
-    return { isError: explicitFail, summary: `${webResults.length} results`, webResults, durationMs: dur };
-  }
-  if (name === 'fetch_webpage') return { isError: explicitFail, summary: `${str(o, 'content').length} chars`, durationMs: dur };
-  if (explicitFail) {
-    const msg = str(o, 'message') || str(o, 'reason') || 'Tool failed';
-    return { isError: true, summary: clip(msg, 56), errorMessage: msg, durationMs: dur };
-  }
-  return { isError: false, summary: '', durationMs: dur };
 }
 
 export function formatExploreSummary(c: ExploreCounts, runningCount: number): string {
