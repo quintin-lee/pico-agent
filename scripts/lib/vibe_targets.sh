@@ -282,12 +282,21 @@ vibe_check_guard() {
         [[ -n "$f" ]] && files+=("$f")
       done < <(find "$ROOT/web/src" \( -name '*.ts' -o -name '*.tsx' \) 2>/dev/null | sed "s|^$ROOT/||" | sort)
     fi
+    if [[ -d "$ROOT/desktop/src-tauri/src" ]]; then
+      while IFS= read -r f; do
+        [[ -n "$f" ]] && files+=("$f")
+      done < <(find "$ROOT/desktop/src-tauri/src" -name '*.rs' 2>/dev/null | sed "s|^$ROOT/||" | sort)
+    fi
   elif [[ "$#" -gt 0 ]]; then
     files=("$@")
   else
     vibe_collect_changed_files ""
     if [[ "${#VIBE_AUTO_FILES[@]}" -gt 0 ]]; then
       files=("${VIBE_AUTO_FILES[@]}")
+    else
+      # No changed files to scan: report SKIP instead of a misleading empty PASS.
+      printf 'SKIP guard (no changed files to check; use --all for a full scan)\n'
+      return 0
     fi
   fi
 
@@ -303,6 +312,8 @@ vibe_check_guard() {
         soft=300; hard=500 ;;
       web/src/*.ts|web/src/*.tsx)
         soft=250; hard=400 ;;
+      desktop/src-tauri/src/*.rs)
+        soft=300; hard=500 ;;
       *)
         continue ;;
     esac
