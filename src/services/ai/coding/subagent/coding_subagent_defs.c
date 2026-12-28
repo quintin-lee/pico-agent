@@ -54,6 +54,7 @@ init_builtin_defs(coding_subagent_def_t* builtins, size_t* out_count)
     builtins[n].mode = AI_SANDBOX_READ_ONLY;
     builtins[n].has_mode = true;
     builtins[n].max_turns = CODING_SUBAGENT_DEFAULT_MAX_TURNS;
+    snprintf(builtins[n].reasoning_effort, sizeof(builtins[n].reasoning_effort), "low");
     snprintf(builtins[n].tools,
              sizeof(builtins[n].tools),
              "read_file,list_dir,find_files,search_files,file_outline,lsp_query,view_image,list_mcp_resources,list_mcp_resource_templates,read_mcp_resource");
