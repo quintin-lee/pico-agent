@@ -63,6 +63,9 @@ main(void)
     assert(root != NULL);
 
     char home[PATH_MAX], proj[PATH_MAX], proj_link[PATH_MAX], outside_sess[PATH_MAX];
+    /* mkdtemp() guarantees ~24 chars; bound the format-width analysis so the
+     * test build stays warning-free under -Wformat-truncation. */
+    root[24] = '\0';
     snprintf(home, sizeof(home), "%s/home", root);
     snprintf(proj, sizeof(proj), "%s/real-proj", root);
     snprintf(proj_link, sizeof(proj_link), "%s/link-proj", root);
