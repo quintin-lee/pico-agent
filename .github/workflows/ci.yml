@@ -44,7 +44,9 @@ jobs:
         env:
           ASAN_OPTIONS: ${{ matrix.asan_options }}
           UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
-        run: bash tests/e2e/verify_tui.sh
+        run: |
+          bash tests/e2e/verify_tui.sh
+          bash tests/e2e/verify_ai_units.sh
 
   web:
     runs-on: ubuntu-24.04
