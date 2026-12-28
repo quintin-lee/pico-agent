@@ -141,6 +141,21 @@ if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
   echo "         Releases built without a signature cannot be installed via the auto-update channel." >&2
 fi
 
+# linuxdeploy (used for AppImage bundling) loads its appimage plugin from PATH
+# as `linuxdeploy-plugin-appimage`. Tauri caches the plugin AppImage under
+# ~/.cache/tauri but does not put it on PATH; expose it when the distro's
+# linuxdeploy is present but the plugin is missing.
+if command -v linuxdeploy >/dev/null 2>&1 && ! command -v linuxdeploy-plugin-appimage >/dev/null 2>&1; then
+  cached_plugin="$(find "$HOME/.cache/tauri" -name 'linuxdeploy-plugin-appimage*.AppImage' -type f 2>/dev/null | head -n1)"
+  if [[ -n "$cached_plugin" ]]; then
+    shim_dir="$(mktemp -d)"
+    cp "$cached_plugin" "$shim_dir/linuxdeploy-plugin-appimage"
+    chmod +x "$shim_dir/linuxdeploy-plugin-appimage"
+    export PATH="$shim_dir:$PATH"
+    echo "Info: exposed cached linuxdeploy-plugin-appimage to PATH ($cached_plugin)" >&2
+  fi
+fi
+
 BUILD_ARGS=(build)
 if [[ -n "$BUNDLES" ]]; then
   BUILD_ARGS+=(--bundles "$BUNDLES")
