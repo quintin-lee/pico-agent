@@ -2,11 +2,11 @@
  * @file coding_tui_render_thinking.c
  * @brief Thinking-block rendering for the TUI transcript.
  *
- * Renders each ENTRY_THINKING entry as a styled "Thinking" header line plus a
- * collapsed one-line preview when outputs are folded (Ctrl+O toggles), or the
- * full wrapped body when expanded. The header carries a live "streaming"
- * marker while the active thinking entry is still receiving chunks, and a
- * char count so long folds stay scannable.
+ * Renders each ENTRY_THINKING entry as a collapsed one-line preview under a
+ * shared "◆ Reasoning" header (the header itself is emitted by the caller in
+ * coding_tui_render_views.c), or the full dim wrapped body when expanded
+ * (Ctrl+O toggles). A live streaming marker tracks the active thinking entry,
+ * and the fold preview carries a char count so long folds stay scannable.
  */
 
 #include "cli/tui/coding_tui_priv.h"
@@ -83,47 +83,62 @@ tui_render_thinking_block(vlines_t*     vl,
         return;
     }
 
-    /* Header line: "⌘ Thinking · N chars" (+ streaming marker when live). */
     bool active = tui_thinking_is_active(app, idx);
-    sbuf_t hl = {0};
-    size_t chars = tui_count_utf8_chars(src, src_len);
-    sb_printf(&hl, "%s⌘ Thinking · %zu chars%s", th->muted, chars, ANSI_RESET);
-    if (active) {
-        sb_append(&hl, ANSI_DIM "⋯" ANSI_RESET);
-    }
-    vl_push_owned(vl, hl.data ? hl.data : strdup(""));
-    hl.data = NULL; /* owned by vl now */
-    sb_free(&hl); /* frees NULL, resets struct */
-
 
     if (expand) {
-        /* Expanded: full wrapped body under a continuation gutter. */
+        /* Expanded: full dim body under the shared reasoning gutter; a live
+         * tail marker tracks the still-streaming block. */
         vl_push_wrapped_cont(vl, "  ⌘ ", "     ", th->muted, src, cols);
-    } else {
-        /* Folded: one muted preview line + fold hint when truncated.
-         * Budget to the real terminal width minus the prefix so the line
-         * never hard-wraps (hard wraps break selection/copy geometry). */
-        int budget = cols - THINK_PREVIEW_PREFIX_COLS;
-        if (budget > THINK_PREVIEW_MAX_COLS) {
-            budget = THINK_PREVIEW_MAX_COLS;
+        if (active) {
+            sbuf_t tail = {0};
+            sb_printf(&tail, "%s%s⋯%s", th->muted, ANSI_DIM, ANSI_RESET);
+            vl_push_owned(vl, tail.data ? tail.data : strdup(""));
+            sb_free(&tail);
         }
-        if (budget < 1) {
-            budget = 1;
-        }
-        char* preview = (char*)malloc((size_t)budget + 1);
-        if (!preview) {
-            sb_free(&san);
-            return;
-        }
-        tui_thinking_preview(src, src_len, budget, preview, (size_t)budget + 1);
-        bool truncated = strlen(preview) < src_len;
-        sbuf_t pl = {0};
-        sb_printf(&pl, "%s  ⌘ %s%s", th->muted, preview, truncated ? " …" : "");
-        sb_append(&pl, ANSI_RESET);
-        vl_push_owned(vl, pl.data ? pl.data : strdup(""));
-        pl.data = NULL; /* owned by vl now */
-        sb_free(&pl);
-        free(preview);
+        sb_free(&san);
+        return;
     }
+
+    /* Folded: one dim preview line with a char-count badge, plus a fold hint
+     * when truncated. Budget to the real terminal width minus the prefix so
+     * the line never hard-wraps (hard wraps break selection/copy geometry). */
+    int budget = cols - THINK_PREVIEW_PREFIX_COLS;
+    if (budget > THINK_PREVIEW_MAX_COLS) {
+        budget = THINK_PREVIEW_MAX_COLS;
+    }
+    if (budget < 1) {
+        budget = 1;
+    }
+    char* preview = (char*)malloc((size_t)budget + 1);
+    if (!preview) {
+        sb_free(&san);
+        return;
+    }
+    tui_thinking_preview(src, src_len, budget, preview, (size_t)budget + 1);
+    bool truncated = strlen(preview) < src_len;
+    size_t chars   = tui_count_utf8_chars(src, src_len);
+    sbuf_t pl = {0};
+    if (active) {
+        sb_printf(&pl,
+                  "%s  ⌘ %s%s%s  ·  %zu chars%s",
+                  th->muted,
+                  ANSI_DIM,
+                  preview,
+                  truncated ? " …" : "",
+                  chars,
+                  ANSI_RESET);
+    } else {
+        sb_printf(&pl,
+                  "%s  ⌘ %s%s  ·  %zu chars%s",
+                  th->muted,
+                  preview,
+                  truncated ? " …" : "",
+                  chars,
+                  ANSI_RESET);
+    }
+    vl_push_owned(vl, pl.data ? pl.data : strdup(""));
+    pl.data = NULL; /* owned by vl now */
+    sb_free(&pl);
+    free(preview);
     sb_free(&san);
 }

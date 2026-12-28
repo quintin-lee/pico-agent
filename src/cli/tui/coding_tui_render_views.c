@@ -372,8 +372,13 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
                 } else if (prev_block != 3) {
                     vl_ensure_blank_sep(vl);
                 }
+                /* Shared reasoning header across consecutive thinking blocks
+                 * so back-to-back folds do not repeat "⌘ Thinking" per entry. */
+                if (prev_block != 6) {
+                    vl_push_wrapped(vl, "", th->muted, "◆ Reasoning", cols);
+                }
                 tui_render_thinking_block(vl, e, app, i, cols, expand, th);
-                prev_block = 3;
+                prev_block = 6;
             }
             break;
         case ENTRY_TOOL: {
