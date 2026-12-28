@@ -86,7 +86,69 @@ tui_on_thinking_chunk(const char* chunk, void* udata)
         app->has_active_think = true;
     }
     sb_append(&app->entries[app->active_think_idx].text, chunk);
-    snprintf(app->active_status_text, sizeof(app->active_status_text), "Thinking");
+    /* Live status line: show a tail fragment only while thinking is visible
+     * (Ctrl+T on); otherwise keep the static label so hidden thinking never
+     * leaks into the status bar. */
+    if (app->show_thinking) {
+        const char* data = app->entries[app->active_think_idx].text.data;
+        size_t      dlen = app->entries[app->active_think_idx].text.len;
+        const char* frag = "";
+        char        cut[48];
+        if (data && dlen > 0) {
+            /* Use the final non-empty line of the thinking text (bounded
+             * scan of the last 128 bytes, UTF-8 boundary aligned). */
+            size_t lo = dlen > 128 ? dlen - 128 : 0;
+            while (lo < dlen && ((unsigned char)data[lo] & 0xC0) == 0x80) {
+                lo++;
+            }
+            const char* nl = data + dlen;
+            while (nl > data + lo) {
+                nl--;
+                if (*nl == '\n') {
+                    bool empty = true;
+                    for (const char* q = nl + 1; q < data + dlen; q++) {
+                        if (*q != ' ' && *q != '\t' && *q != '\r') {
+                            empty = false;
+                            break;
+                        }
+                    }
+                    if (!empty) {
+                        nl++;
+                        break;
+                    }
+                }
+            }
+            if (nl >= data + dlen) {
+                nl = data + lo;
+            }
+            while (*nl == ' ' || *nl == '\t') {
+                nl++;
+            }
+            const char* lim = data + dlen;
+            size_t off = 0, w = 0;
+            while (nl + off < lim) {
+                int    cw = 0;
+                size_t nx = utf8_next_char(nl, (size_t)(lim - nl), off, &cw);
+                if (nx <= off) {
+                    break;
+                }
+                if (w > 0 && w + cw > 32) {
+                    break;
+                }
+                w += cw;
+                off = nx;
+            }
+            memcpy(cut, nl, off);
+            cut[off] = '\0';
+            tui_utf8_trim_incomplete_tail(cut);
+            frag = cut[0] ? cut : "";
+        }
+        snprintf(app->active_status_text, sizeof(app->active_status_text),
+                 "Thinking: %s", frag[0] ? frag : "…");
+    } else {
+        /* Thinking is toggled off (Ctrl+T): static label only, no content. */
+        snprintf(app->active_status_text, sizeof(app->active_status_text), "Thinking");
+    }
     app->dirty = true;
     pthread_mutex_unlock(&app->state_lock);
     tui_wake(app);

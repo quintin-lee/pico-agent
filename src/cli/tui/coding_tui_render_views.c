@@ -372,7 +372,8 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
                 } else if (prev_block != 3) {
                     vl_ensure_blank_sep(vl);
                 }
-                vl_push_wrapped_cont(vl, "  · thinking: ", "    ", th->muted, e->text.data, cols);
+                tui_render_thinking_block(vl, e, app, i, cols,
+                                           expand || show_think, th);
                 prev_block = 3;
             }
             break;
