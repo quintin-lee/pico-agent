@@ -12,6 +12,7 @@
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
+  position: relative;
   border-right: 1px solid var(--border);
   background: var(--surface);
   min-width: 200px;
@@ -23,6 +24,23 @@
   min-width: 40px;
   align-items: center;
   padding-top: 10px;
+}
+
+/* Edge drag handle: invisible 4px hit strip that turns into a visible accent
+ * line while resizing. */
+.desktop-shell .ds-sidebar-resizer {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  width: 4px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 5;
+}
+
+.desktop-shell .ds-sidebar-resizer:hover,
+.desktop-shell .ds-sidebar-resizer:active {
+  background: var(--accent-soft, rgba(79, 70, 229, 0.35));
 }
 
 .desktop-shell .ds-sidebar-top {
@@ -224,7 +242,7 @@
   margin-top: 14px;
   padding: 8px;
   border-radius: 6px;
-  border: 1px solid #d97706;
+  border: 1px solid var(--warning);
   background: rgba(217, 119, 6, 0.08);
   font-size: 11px;
 }
@@ -239,14 +257,14 @@
   height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: #9ca3af;
+  background: var(--text-muted);
 }
 
-.desktop-shell .ds-rt-running { background: #3b82f6; }
+.desktop-shell .ds-rt-running { background: var(--accent); }
 .desktop-shell .ds-rt-waiting-approval,
-.desktop-shell .ds-rt-waiting-input { background: #f59e0b; }
-.desktop-shell .ds-rt-error { background: #ef4444; }
-.desktop-shell .ds-rt-idle { background: #10b981; }
+.desktop-shell .ds-rt-waiting-input { background: var(--warning); }
+.desktop-shell .ds-rt-error { background: var(--danger); }
+.desktop-shell .ds-rt-idle { background: var(--success); }
 
 .desktop-shell .ds-btn,
 .desktop-shell .ds-icon-btn,
@@ -280,8 +298,8 @@
 }
 
 .desktop-shell .ds-btn-danger {
-  border-color: #ef4444;
-  color: #ef4444;
+  border-color: var(--danger);
+  color: var(--danger);
 }
 
 .desktop-shell .ds-modal-backdrop {
@@ -302,4 +320,106 @@
   max-height: 90vh;
   overflow-y: auto;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.3);
+  animation: ds-modal-in 120ms ease-out;
+}
+
+@keyframes ds-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Unified slim scrollbars for the desktop shell: the stock Windows scrollbar
+ * is too wide and bright for the dark theme. */
+.desktop-shell * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.desktop-shell ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.desktop-shell ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.desktop-shell ::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+
+.desktop-shell ::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Keyboard reachability for clickable rows (the desktop app is Tab-heavy). */
+.desktop-shell .ds-thread-row:focus-visible,
+.desktop-shell .ds-nav-btn:focus-visible,
+.desktop-shell .ds-btn:focus-visible,
+.desktop-shell .ds-icon-btn:focus-visible,
+.desktop-shell .ds-mini-btn:focus-visible,
+.desktop-shell .ds-title-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* View switches fade in gently; opacity+translate only to avoid reflow. */
+.desktop-shell .ds-main {
+  animation: ds-view-in 120ms ease;
+}
+
+@keyframes ds-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-shell .ds-modal,
+  .desktop-shell .ds-main {
+    animation: none;
+  }
+}
+
+/* History-loading skeleton: mirrors the .ds-msg rhythm to avoid first-paint
+ * layout shift. */
+.desktop-shell .ds-skeleton-row {
+  height: 52px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: linear-gradient(
+    90deg,
+    var(--surface) 25%,
+    var(--bg-hover) 50%,
+    var(--surface) 75%
+  );
+  background-size: 200% 100%;
+  animation: ds-skeleton-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes ds-skeleton-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-shell .ds-skeleton-row {
+    animation: none;
+  }
 }

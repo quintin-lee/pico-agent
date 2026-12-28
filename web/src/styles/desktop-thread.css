@@ -98,7 +98,7 @@
   padding: 10px 14px;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--bg-elevated);
 }
 
 .desktop-shell .ds-msg-user {
@@ -172,7 +172,7 @@
 }
 
 .desktop-shell .ds-input-card {
-  border: 1px solid #f59e0b;
+  border: 1px solid var(--warning);
   border-radius: 8px;
   padding: 12px;
   background: rgba(245, 158, 11, 0.06);
@@ -216,13 +216,13 @@
   gap: 10px;
   padding: 10px 12px;
   border-radius: 6px;
-  border: 1px solid #ef4444;
+  border: 1px solid var(--danger);
   background: rgba(239, 68, 68, 0.08);
-  color: #ef4444;
+  color: var(--danger);
 }
 
 .desktop-shell .ds-error-text {
-  color: #ef4444;
+  color: var(--danger);
   font-size: 12px;
   margin-top: 4px;
 }
@@ -248,7 +248,8 @@
 .desktop-shell .ds-composer-input {
   width: 100%;
   resize: vertical;
-  min-height: 60px;
+  min-height: 88px;
+  max-height: 40vh;
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid var(--border);
