@@ -86,6 +86,31 @@ export function DesktopSidebar({
       style={{ width: `${state.prefs.sidebarWidth}px` }}
       aria-label="Workspace sidebar"
     >
+      <div
+        className="ds-sidebar-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize sidebar"
+        onMouseDown={(e) => {
+          e.preventDefault();
+          const startX = e.clientX;
+          const startW = state.prefs.sidebarWidth;
+          const onMove = (ev: MouseEvent) => {
+            const next = Math.min(420, Math.max(200, startW + ev.clientX - startX));
+            dispatch({ type: 'ui/prefs', patch: { sidebarWidth: next } });
+          };
+          const onUp = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+            document.body.style.cursor = '';
+            document.body.style.userSelect = '';
+          };
+          document.body.style.cursor = 'col-resize';
+          document.body.style.userSelect = 'none';
+          window.addEventListener('mousemove', onMove);
+          window.addEventListener('mouseup', onUp);
+        }}
+      />
       <div className="ds-sidebar-top">
         <div className="ds-brand-row">
           <span className="ds-brand">pico-agent</span>
