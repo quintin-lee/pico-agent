@@ -7,76 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- **CI**: gate unix-only editor checks and pin csilk v2.0.4 for CI builds.
-- **Memory safety**: `thread_host` catalog save double-freed the JSON document
-  attached via `csilk_json_add_array`/`add_object` ownership transfer
-  (heap-use-after-free, ASan-confirmed); items are now deep-copied before
-  attach (`thread_host_catalog.c`).
-- **Desktop chat contract**: `turn/start` now sends `reasoning_effort`
-  (snake_case) matching the app-server parser — the camelCase key was
-  silently dropped, so per-turn effort never took effect.
-- **Web design tokens**: defined the missing `--surface` token that 13
-  desktop CSS rules referenced, restoring panel/surface layering in both
-  themes.
-- **TUI**: folded thinking bodies now fit the terminal width (no hard
-  wraps that break selection geometry); shell exit summaries no longer
-  duplicate between the header badge and the error elbow.
-- **Scripts**: `vibe.sh guard` reports `SKIP` instead of a misleading empty
-  `PASS` when there are no changed files to scan; updater signing-key
-  auto-discovery now refuses encrypted minisign keys and exposes the cached
-  linuxdeploy AppImage plugin during desktop bundling.
-
-### Changed
-
-- **Desktop composer**: per-turn model and reasoning-effort pickers are now
-  available (parity with the TUI `/model` and `/effort`), loaded from
-  `workspace/models/list` + `workspace/config/read` and persisted across
-  restarts.
-- **Tool call rendering (web + TUI)**: shell-family tool calls render as
-  terminal cards — `$ command` line, separated stdout/stderr panels, colored
-  `exit N` badges, sandbox backend and hint surfacing, and live
-  `tool/output` streaming with sticky auto-follow on web.
-- **TUI thinking blocks**: consecutive folds share one `◆ Reasoning` header
-  with an inline char-count badge; thinking mode is enabled by default.
-- **Security**: manual-size `strcpy` calls replaced with bounded `snprintf`
-  copies so `_FORTIFY_SOURCE` checks apply; the remote/local coding-tools
-  gate is unified into a single shared helper with one rejection contract.
-- **File-size governance**: five 500-line boundary translation units
-  pre-split into internal units (`sse_async`, `coding_sandbox_path`,
-  `coding_tui_mermaid_canvas`, `local_agent.rs`, etc.); guard now enforces
-  Rust size thresholds (soft 300 / hard 500).
-
-### Added
-
-- **Desktop shell**: draggable sidebar resizer with persisted width, view
-  transition animations, slim scrollbars, `:focus-visible` outlines, modal
-  enter animation with `prefers-reduced-motion` support, and a shimmer
-  skeleton for history loading.
-- **Desktop assistant output**: streaming typing indicator, auto-expanding
-  reasoning panel, and per-message copy/model footer.
-- **Cloud automations**: server-side scheduled automations via the remote
-  serve pipeline, parallel board for active threads/subagents, and a
-  unified review inbox.
-- **Docs**: `AGENTS.md` documents the incremental guard policy and Rust size
-  thresholds.
-
-### Tests
-
-- Direct unit tests for AES-256-GCM/TOTP envelope/SSRF guards
-  (`test_security_core`), the unified coding-tools gate
-  (`test_coding_gate`), tool-output streaming reducer and shell-exec
-  parsing (vitest).
-- ASan/LSan/UBSan smoke suite green; `verify_tui`, `verify_app_server`,
-  `verify_runner`, `verify_thread_host*` suites pass.
-
 ## [0.1.0] - 2026-12-28
 
 First tagged release: a self-hosted, local-first general-purpose AI agent
 runtime in a single C23 binary (`serve` / `cli` / `exec` / `app-server` /
 `runner` / `mcp-server`) with a React 19 web client and a Tauri v2 desktop
-shell. 392 commits over six days (2026-12-22 → 2026-12-28).
+shell. 399 commits over six days (2026-12-22 → 2026-12-28).
+
+### Release Highlights (post-first-tag polish)
+
+- **Docs & tooling**: `CHANGELOG.md`, `CONTRIBUTING.md`, documentation index
+  (`docs/README.md`), testing guide (`docs/development/testing.md`), CLI and
+  configuration reference pages; `scripts/release.sh` release helper; README
+  split into overview + `docs/` pages.
+- **Memory safety**: `thread_host` catalog save double-free fixed
+  (ASan-confirmed heap-use-after-free); direct unit tests added for
+  AES-256-GCM/TOTP/SSRF guards and the unified coding-tools gate.
+- **Desktop parity with TUI**: per-turn model and reasoning-effort pickers
+  (with the `reasoning_effort` snake_case contract fix), shell tool calls
+  rendered as terminal cards with live output streaming, assistant output
+  streaming indicators, and shell polish (draggable sidebar resizer,
+  theme-token colors, skeleton loading, motion-safe animations).
+- **TUI**: thinking blocks share one reasoning header with char-count
+  badges and terminal-width-safe folds; shell tools show colored exit
+  badges and stdout previews; thinking mode enabled by default.
+- **Security & structure**: bounded `snprintf` replaces manual-size `strcpy`
+  (activating `_FORTIFY_SOURCE`); five 500-line boundary files pre-split;
+  guard enforces Rust size thresholds and reports `SKIP` on empty scans.
+- **CI**: Linux sidecar built on ubuntu-24.04 for the C23 toolchain; csilk
+  v2.0.4 pinned; updater signing-key handling hardened.
 
 ### Added — Runtime & Agent Core
 
