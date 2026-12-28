@@ -148,78 +148,65 @@ cloud_automation_repo_claim_one(csilk_db_pool_t* pool, int64_t now_ms)
     if (!pool) {
         return NULL;
     }
-    /* Pick the earliest due row, then claim it with a conditional UPDATE so
-     * concurrent workers cannot both win. The sentinel next_run_at keeps the
-     * row out of the due set until the caller sets the real value. */
-    char select_sql[640];
-    snprintf(select_sql, sizeof(select_sql),
-             "SELECT %s FROM cloud_automation WHERE enabled=1 AND next_run_at>0 "
-             "AND next_run_at<=? ORDER BY next_run_at ASC LIMIT 1",
+    /* Atomic claim in a single UPDATE ... RETURNING: the WHERE due-guard makes
+     * exactly one racing instance win (the loser's UPDATE matches zero rows and
+     * RETURNING yields nothing), so multi-replica deployments never double-fire
+     * the same slot. The sentinel next_run_at keeps the row out of the due set
+     * until the caller computes the real fire time. */
+    char claim_sql[1024];
+    snprintf(claim_sql,
+             sizeof(claim_sql),
+             "UPDATE cloud_automation SET last_run_at=?, next_run_at=?, updated_at=? "
+             "WHERE id = (SELECT id FROM cloud_automation WHERE enabled=1 AND next_run_at>0 "
+             "AND next_run_at<=? ORDER BY next_run_at ASC LIMIT 1) "
+             "AND next_run_at<=? RETURNING %s",
              k_def_select_cols);
-    const csilk_db_param_t select_params[] = {db_param_i64(now_ms), csilk_db_params_end()};
-    csilk_json_t* rows = csilk_db_query_param_json_typed(pool, select_sql, select_params);
+    const csilk_db_param_t claim_params[] = {
+        db_param_i64(now_ms),                             /* last_run_at */
+        db_param_i64(CLOUD_AUTOMATION_CLAIMED_SENTINEL_MS), /* next_run_at */
+        db_param_i64(now_ms),                             /* updated_at */
+        db_param_i64(now_ms),                             /* subquery due guard */
+        db_param_i64(now_ms),                             /* outer due guard */
+        csilk_db_params_end()};
+    csilk_json_t* rows = csilk_db_query_param_json_typed(pool, claim_sql, claim_params);
     if (!rows || csilk_json_array_size(rows) == 0) {
+        /* No due row, or another instance won the race. */
         if (rows) {
             csilk_json_free(rows);
         }
         return NULL;
     }
     const csilk_json_t* row = csilk_json_array_get(rows, 0);
-    const char* id = row ? csilk_json_get_string(row, "id") : NULL;
-    if (!id) {
-        csilk_json_free(rows);
-        return NULL;
+    csilk_json_t* out = csilk_json_object();
+    static const struct {
+        const char* key;
+        int kind;
+    } k_row_map[] = {
+        {"id", 0},          {"user_id", 1},   {"name", 0},
+        {"prompt", 0},      {"schedule_kind", 0}, {"schedule_expr", 0},
+        {"tz", 0},          {"model", 0},       {"provider", 0},  {"enabled", 2},
+        {"last_run_at", 1}, {"next_run_at", 1},
+    };
+    for (size_t k = 0; k < sizeof(k_row_map) / sizeof(k_row_map[0]); k++) {
+        const csilk_json_t* v = csilk_json_get(row, k_row_map[k].key);
+        if (!v) {
+            continue;
+        }
+        if (k_row_map[k].kind == 0 && csilk_json_is_string(v)) {
+            csilk_json_add_string(out, k_row_map[k].key, csilk_json_get_string(row, k_row_map[k].key));
+        } else if (k_row_map[k].kind == 1 && csilk_json_is_number(v)) {
+            csilk_json_add_number(out, k_row_map[k].key, csilk_json_get_number(row, k_row_map[k].key));
+        } else if (k_row_map[k].kind == 2) {
+            csilk_json_add_bool(out, k_row_map[k].key, csilk_json_as_bool(v, false));
+        }
     }
-    /* The slot being claimed (the due next_run_at) doubles as the dedupe
-     * key seed, so a retry of the same fire collapses while the next slot
-     * still runs. Capture it before the claim overwrites next_run_at. */
-    int64_t fired_slot = row ? db_get_int(row, "next_run_at") : 0;
+    /* The claimed slot equals last_run_at (just stamped with now_ms); expose it
+     * so the scheduler can dedupe on the fire time. */
+    int64_t fired_slot = db_get_int(row, "last_run_at");
     if (fired_slot <= 0) {
         fired_slot = now_ms;
     }
-    /* Five placeholders, five bindings: last_run_at, next_run_at (sentinel),
-     * updated_at, then the WHERE clause id + due-guard. A missing binding here
-     * silently misaligns every subsequent parameter. */
-    const csilk_db_param_t claim_params[] = {
-        db_param_i64(now_ms),                          /* last_run_at */
-        db_param_i64(CLOUD_AUTOMATION_CLAIMED_SENTINEL_MS), /* next_run_at */
-        db_param_i64(now_ms),                          /* updated_at */
-        db_param_text(id),                             /* WHERE id=? */
-        db_param_i64(now_ms),                          /* AND next_run_at<=? */
-        csilk_db_params_end()};
-    int rc = csilk_db_exec_param_typed(
-        pool,
-        "UPDATE cloud_automation SET last_run_at=?, next_run_at=?, updated_at=? "
-        "WHERE id=? AND next_run_at<=?",
-        claim_params);
-    csilk_json_t* out = NULL;
-    if (rc == 0) {
-        out = csilk_json_object();
-        static const struct {
-            const char* key;
-            int kind;
-        } k_row_map[] = {
-            {"id", 0},          {"user_id", 1},   {"name", 0},
-            {"prompt", 0},      {"schedule_kind", 0}, {"schedule_expr", 0},
-            {"tz", 0},          {"model", 0},       {"provider", 0},  {"enabled", 2},
-            {"last_run_at", 1}, {"next_run_at", 1},
-        };
-        for (size_t k = 0; k < sizeof(k_row_map) / sizeof(k_row_map[0]); k++) {
-            const csilk_json_t* v = csilk_json_get(row, k_row_map[k].key);
-            if (!v) {
-                continue;
-            }
-            if (k_row_map[k].kind == 0 && csilk_json_is_string(v)) {
-                csilk_json_add_string(out, k_row_map[k].key, csilk_json_get_string(row, k_row_map[k].key));
-            } else if (k_row_map[k].kind == 1 && csilk_json_is_number(v)) {
-                csilk_json_add_number(out, k_row_map[k].key, csilk_json_get_number(row, k_row_map[k].key));
-            } else if (k_row_map[k].kind == 2) {
-                csilk_json_add_bool(out, k_row_map[k].key, csilk_json_as_bool(v, false));
-            }
-        }
-        /* Expose the claimed slot so the scheduler can dedupe on it. */
-        csilk_json_add_number(out, "fired_slot", (double)fired_slot);
-    }
+    csilk_json_add_number(out, "fired_slot", (double)fired_slot);
     csilk_json_free(rows);
     return out;
 }
