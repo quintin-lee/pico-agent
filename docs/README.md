@@ -20,6 +20,11 @@ release history in [../CHANGELOG.md](../CHANGELOG.md).
 
 ## Key Documents
 
+### Desktop
+
+- [deploy/desktop-release.md](deploy/desktop-release.md) — release pipeline,
+  updater signing key lifecycle, and the platform support policy
+
 ### Automations (Phase 4)
 
 - [architecture/automations.md](architecture/automations.md) — thread-host scheduler,
