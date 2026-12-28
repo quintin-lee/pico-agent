@@ -199,6 +199,7 @@ handle_initialize(thread_host_t* h, const csilk_json_t* id_node)
     csilk_json_add_bool(caps, "memories", true);
     csilk_json_add_bool(caps, "settings", true);
     csilk_json_add_bool(caps, "suggestions", true);
+    csilk_json_add_bool(caps, "automations", true);
     csilk_json_add_bool(caps, "personality", true);
     csilk_json_add_bool(caps, "webSearch", true);
     csilk_json_add_object(res, "capabilities", caps);

@@ -5,10 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #include <sys/stat.h>
 #include <time.h>
-
-#define AUTO_PENDING_GRACE_MS 5000
 
 int64_t
 th_automation_now_ms(void)
@@ -23,7 +22,8 @@ th_auto_gen_id(const char* prefix, char* dst, size_t cap)
 {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
-    static unsigned seq = 0;
+    /* Written by the scheduler, RPC and worker threads concurrently. */
+    static _Atomic unsigned seq = 0;
     seq++;
     unsigned r = (unsigned)(ts.tv_nsec >> 8) ^ (unsigned)ts.tv_sec;
     snprintf(dst, cap, "%s_%lld_%04x_%u", prefix,

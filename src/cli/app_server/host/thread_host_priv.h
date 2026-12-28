@@ -286,6 +286,13 @@ typedef struct thread_host_s {
 
 /* thread_host.c */
 int64_t       th_now_ms(void);
+/**
+ * @brief Append a host-level warning. The caller must hold h->lock on every
+ *        path where the host is running (RPC dispatch, scheduler tick, worker
+ *        callbacks). Catalog load paths run single-threaded before the
+ *        scheduler starts and are the only lock-free callers; do not add new
+ *        ones, or the warning list races with host_info readers.
+ */
 void          th_add_warning(thread_host_t* h, const char* msg);
 void          th_send_notification(thread_host_t* h, const char* method, csilk_json_t* params);
 void          th_send_result(thread_host_t* h, const csilk_json_t* id_node, csilk_json_t* result);
