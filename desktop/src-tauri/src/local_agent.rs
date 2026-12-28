@@ -5,12 +5,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
+use crate::jsonrpc_route::{route_jsonrpc_line, RpcWaiter};
 use crate::sidecar::{
-    json_rpc_id_as_u64, resolve_pico_agent_binary, validate_approval_policy, validate_sandbox_mode,
+    resolve_pico_agent_binary, validate_approval_policy, validate_sandbox_mode,
 };
 use crate::workspace::validate_workspace_dir_inner;
-
-pub(crate) type RpcWaiter = Arc<(Mutex<Option<Result<serde_json::Value, String>>>, Condvar)>;
 
 pub(crate) struct LocalAgentInner {
     pub(crate) child: Option<Child>,
@@ -106,40 +105,14 @@ pub(crate) fn handle_app_server_line(
     pending: &Arc<Mutex<HashMap<u64, RpcWaiter>>>,
     line: &str,
 ) {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-        return;
-    };
-    if let Some(id_num) = val.get("id").and_then(json_rpc_id_as_u64) {
-        if val.get("result").is_some() || val.get("error").is_some() {
-            let waiter = pending.lock().ok().and_then(|mut map| map.remove(&id_num));
-            if let Some(w) = waiter {
-                let outcome = if let Some(err) = val.get("error") {
-                    let msg = err
-                        .get("message")
-                        .and_then(|m| m.as_str())
-                        .unwrap_or("JSON-RPC error")
-                        .to_string();
-                    Err(msg)
-                } else {
-                    Ok(val.get("result").cloned().unwrap_or(serde_json::Value::Null))
-                };
-                if let Ok(mut slot) = w.0.lock() {
-                    *slot = Some(outcome);
-                }
-                w.1.notify_all();
+    match route_jsonrpc_line(pending, line) {
+        crate::jsonrpc_route::RoutedLine::Notification(val) => {
+            if let Some(state) = app.try_state::<crate::system_bridge::SystemBridge>() {
+                state.handle(app, "local_agent", &val);
             }
-            return;
+            let _ = app.emit("local-agent-event", val);
         }
-    }
-    if val.get("method").is_some() {
-        if let Some(state) = app.try_state::<crate::system_bridge::SystemBridge>() {
-            state.handle(app, "local_agent", &val);
-        }
-        let _ = app.emit("local-agent-event", val);
+        crate::jsonrpc_route::RoutedLine::Response | crate::jsonrpc_route::RoutedLine::Ignored => {}
     }
 }
 

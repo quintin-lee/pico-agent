@@ -5,15 +5,14 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
-use crate::sidecar::{json_rpc_id_as_u64, resolve_pico_agent_binary};
+use crate::jsonrpc_route::RpcWaiter;
+use crate::sidecar::resolve_pico_agent_binary;
 
 /// Exceeds the C thread host's 5-second worker shutdown window so workers
 /// can flush session files and exit cleanly before SIGKILL fallback.
 pub(crate) const HOST_STOP_TIMEOUT_MS: u64 = 7_000;
 const HOST_CTRL_TIMEOUT: Duration = Duration::from_secs(15);
 const HOST_RPC_TIMEOUT: Duration = Duration::from_secs(30);
-
-type RpcWaiter = Arc<(Mutex<Option<Result<serde_json::Value, String>>>, Condvar)>;
 
 struct WorkspaceHostInner {
     child: Option<Child>,
@@ -112,37 +111,10 @@ fn route_host_line(
     pending: &Arc<Mutex<HashMap<u64, RpcWaiter>>>,
     line: &str,
 ) -> Option<serde_json::Value> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return None;
+    match crate::jsonrpc_route::route_jsonrpc_line(pending, line) {
+        crate::jsonrpc_route::RoutedLine::Notification(v) => Some(v),
+        crate::jsonrpc_route::RoutedLine::Response | crate::jsonrpc_route::RoutedLine::Ignored => None,
     }
-    let val = serde_json::from_str::<serde_json::Value>(trimmed).ok()?;
-    if let Some(id_num) = val.get("id").and_then(json_rpc_id_as_u64) {
-        if val.get("result").is_some() || val.get("error").is_some() {
-            let waiter = pending.lock().ok().and_then(|mut map| map.remove(&id_num));
-            if let Some(w) = waiter {
-                let outcome = if let Some(err) = val.get("error") {
-                    let msg = err
-                        .get("message")
-                        .and_then(|m| m.as_str())
-                        .unwrap_or("JSON-RPC error")
-                        .to_string();
-                    Err(msg)
-                } else {
-                    Ok(val.get("result").cloned().unwrap_or(serde_json::Value::Null))
-                };
-                if let Ok(mut slot) = w.0.lock() {
-                    *slot = Some(outcome);
-                }
-                w.1.notify_all();
-            }
-            return None;
-        }
-    }
-    if val.get("method").is_some() {
-        return Some(val);
-    }
-    None
 }
 
 fn send_host_rpc_inner(

@@ -4,6 +4,7 @@ mod deep_link;
 #[cfg(test)]
 mod sidecar_tests;
 mod editor;
+mod jsonrpc_route;
 mod local_agent;
 #[path = "local_agent_cmd.rs"]
 mod local_agent_cmd;
