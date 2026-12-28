@@ -7,7 +7,9 @@
 #include "services/ai/tools/registry.h"
 #include "services/ai/tools/tool_router.h"
 #include "services/ai/coding/mcp/coding_local_mcp.h"
+#include "services/ai/coding/context/coding_context_priv.h"
 #include "services/ai/coding/context/coding_skills.h"
+#include "services/ai/coding/lsp/coding_lsp.h"
 #include "services/ai/coding/subagent/coding_subagent.h"
 #include <stdlib.h>
 #include <string.h>
@@ -78,6 +80,16 @@ is_main_agent_only_tool(const char* name)
 }
 
 static bool
+is_memory_mgmt_tool(const char* name)
+{
+    if (!name) {
+        return false;
+    }
+    return strcmp(name, "save_memory") == 0 || strcmp(name, "list_memories") == 0 ||
+           strcmp(name, "forget_memory") == 0;
+}
+
+static bool
 loop_has_enabled_local_mcp(const ai_runtime_context_t* ctx, const loop_exec_env_t* env)
 {
     if (env && env->local_mcp_tool_count > 0) {
@@ -109,10 +121,15 @@ loop_filter_coding_tools(const ai_runtime_context_t* ctx, loop_exec_env_t* env)
         eff_max_depth = 1;
     }
 
+    bool mem_enabled = true;
+    coding_context_priv_get_memories_config(&mem_enabled, NULL);
     bool hide_mcp_res = !loop_has_enabled_local_mcp(ctx, env);
     bool hide_apply_patch = (ctx->plan_mode || ctx->sandbox_mode == AI_SANDBOX_READ_ONLY);
+    bool hide_lsp = !coding_lsp_is_enabled();
+    bool hide_mem = !mem_enabled;
     bool need_filter = (ctx->subagent_depth > 0) || (ctx->allowed_tools[0] != '\0') ||
-                       (ctx->disallowed_tools[0] != '\0') || hide_mcp_res || hide_apply_patch;
+                       (ctx->disallowed_tools[0] != '\0') || hide_mcp_res || hide_apply_patch ||
+                       hide_lsp || hide_mem;
     if (!need_filter) {
         return;
     }
@@ -137,6 +154,12 @@ loop_filter_coding_tools(const ai_runtime_context_t* ctx, loop_exec_env_t* env)
         bool explicitly_allowed =
             (ctx->allowed_tools[0] != '\0' && csv_contains_tool_name(ctx->allowed_tools, nm));
         if (hide_apply_patch && strcmp(nm, "apply_patch") == 0 && !explicitly_allowed) {
+            continue;
+        }
+        if (hide_lsp && strcmp(nm, "lsp_query") == 0 && !explicitly_allowed) {
+            continue;
+        }
+        if (hide_mem && is_memory_mgmt_tool(nm) && !explicitly_allowed) {
             continue;
         }
         if (hide_mcp_res && is_mcp_resource_tool(nm) && !explicitly_allowed) {
