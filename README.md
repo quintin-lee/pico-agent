@@ -41,7 +41,8 @@ pico-agent/
 ├── desktop/src-tauri/     # Tauri v2 desktop shell (shares web/dist)
 ├── config/                # ai.json and ai_tool_routing.sample.json
 ├── sql/migrations/sqlite/ # SQLite migrations (consolidated V001__baseline.sql)
-├── scripts/               # build.sh, run.sh, build-desktop.sh, rebase_sqlite_baseline.sh
+├── scripts/               # build.sh, run.sh, build-desktop.sh, vibe.sh, release.sh, rebase_sqlite_baseline.sh
+├── docs/                  # Architecture, design, deploy, protocol schemas, dev guides (see docs/README.md)
 └── tests/                 # Common helpers, unit, PTY, CLI, app-server, runner, and E2E verification suites
 ```
 
@@ -234,6 +235,17 @@ Or run the helper script (outputs `build/pico-agent` and copies `config/` and `s
 JWT_SECRET='your-strong-random-secret' ./scripts/run.sh
 ```
 
+For the everyday development loop (build + unit tests + E2E suites +
+sanitizers + file-size guard, with compact output) prefer the quiet
+wrapper:
+
+```bash
+./scripts/vibe.sh auto            # change-aware: builds and runs affected tests
+./scripts/vibe.sh unit compact    # named C unit tests
+./scripts/vibe.sh test tui        # E2E verification suites
+./scripts/vibe.sh sanitize smoke  # ASan/LSan/UBSan (auto-restores default build)
+```
+
 Verify the server is running:
 
 ```bash
@@ -381,3 +393,13 @@ UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 ./tests/e2e/verify_tui.sh
 # Restore a normal build: PICO_SANITIZE=OFF ./scripts/build.sh
 ```
+
+---
+
+## Project Documents
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) — development workflow, conventions, commit format, and releasing
+- [docs/README.md](docs/README.md) — documentation index (architecture, design, deploy, protocol schemas)
+- [docs/development/testing.md](docs/development/testing.md) — testing matrix and sanitizer workflow
+- [CHANGELOG.md](CHANGELOG.md) — release history (Keep a Changelog format)
+- [AGENTS.md](AGENTS.md) — engineering constraints enforced on AI-assisted changes
