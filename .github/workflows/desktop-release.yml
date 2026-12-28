@@ -22,7 +22,9 @@ jobs:
         include:
           - platform: macos-latest
             args: ''
-          - platform: ubuntu-22.04
+          # ubuntu-24.04 (GCC 13) matches the main CI: csilk v2.0.4 needs C23
+          # (bool / atomic_load_ptr), which the 22.04 toolchain (GCC 11) lacks.
+          - platform: ubuntu-24.04
             # Bundle the backend binary as an app sidecar (see sidecar-bundle.conf.json);
             # the "Build backend sidecar" step below stages binaries/pico-agent-sidecar-<triple>.
             args: --config sidecar-bundle.conf.json
@@ -35,7 +37,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Linux system dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'ubuntu-24.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -67,7 +69,7 @@ jobs:
       # build/pico-agent as binaries/pico-agent-sidecar-<triple> so the Ubuntu
       # bundle can spawn the local app-server sidecar (see sidecar-bundle.conf.json).
       - name: Build backend sidecar (ubuntu)
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'ubuntu-24.04'
         run: |
           set -euo pipefail
           sudo apt-get update
