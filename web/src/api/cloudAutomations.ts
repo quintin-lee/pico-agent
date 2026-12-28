@@ -19,6 +19,8 @@ export interface CloudAutomation {
   prompt: string;
   schedule_kind: CloudScheduleKind;
   schedule_expr: string;
+  /** IANA timezone for cron evaluation; "system" = server-local. */
+  tz?: string;
   model?: string | null;
   provider?: string | null;
   enabled: boolean;
@@ -41,7 +43,7 @@ export interface CloudAutomationRun {
 export interface CloudAutomationInput {
   name: string;
   prompt: string;
-  schedule: { kind: CloudScheduleKind; expr: string };
+  schedule: { kind: CloudScheduleKind; expr: string; tz?: string };
   model?: string;
   provider?: string;
   enabled?: boolean;

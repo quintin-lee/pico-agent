@@ -38,6 +38,8 @@ parse_schedule(const csilk_json_t* body,
                size_t              kind_cap,
                char*               expr_out,
                size_t              expr_cap,
+               char*               tz_out,
+               size_t              tz_cap,
                const char**        err_out)
 {
     const csilk_json_t* sch = csilk_json_get(body, "schedule");
@@ -55,12 +57,18 @@ parse_schedule(const csilk_json_t* body,
         *err_out = "schedule.kind must be interval or cron";
         return -1;
     }
-    if (!pico_schedule_expr_valid(kind, expr, "system", now_ms())) {
+    const char* tz = csilk_json_get_string(sch, "tz");
+    if (tz && tz[0] && strlen(tz) < 64 && !pico_tz_valid(tz)) {
+        *err_out = "unknown schedule timezone";
+        return -1;
+    }
+    if (!pico_schedule_expr_valid(kind, expr, (tz && tz[0]) ? tz : "system", now_ms())) {
         *err_out = "invalid schedule expression";
         return -1;
     }
     snprintf(kind_out, kind_cap, "%s", kind);
     snprintf(expr_out, expr_cap, "%s", expr);
+    snprintf(tz_out, tz_cap, "%s", (tz && tz[0]) ? tz : "system");
     return 0;
 }
 
@@ -107,8 +115,9 @@ api_cloud_automations_create(csilk_ctx_t* c)
     }
     char kind[16] = {0};
     char expr[128] = {0};
+    char tz_buf[64] = "system";
     const char* err = NULL;
-    if (parse_schedule(body, kind, sizeof(kind), expr, sizeof(expr), &err) != 0) {
+    if (parse_schedule(body, kind, sizeof(kind), expr, sizeof(expr), tz_buf, sizeof(tz_buf), &err) != 0) {
         csilk_json_free(body);
         respond_bad_request(c, err);
         return;
@@ -142,13 +151,14 @@ api_cloud_automations_create(csilk_ctx_t* c)
         .prompt = prompt_buf,
         .schedule_kind = kind,
         .schedule_expr = expr,
+        .tz = tz_buf,
         .model = model_buf[0] ? model_buf : NULL,
         .provider = provider_buf[0] ? provider_buf : NULL,
         .enabled = enabled,
     };
     int64_t now = now_ms();
     bool ok = false;
-    int64_t next = pico_schedule_next_after(kind, expr, "system", now, &ok);
+    int64_t next = pico_schedule_next_after(kind, expr, tz_buf, now, &ok);
     if (!ok) {
         next = 0;
     }
@@ -191,11 +201,16 @@ api_cloud_automations_update(csilk_ctx_t* c)
     const char* prompt = csilk_json_get_string(body, "prompt");
     char kind[16] = {0};
     char expr[128] = {0};
+    char tz_buf[64] = "system";
     snprintf(kind, sizeof(kind), "%s", csilk_json_get_string(existing, "schedule_kind"));
     snprintf(expr, sizeof(expr), "%s", csilk_json_get_string(existing, "schedule_expr"));
+    {
+        const char* stored_tz = csilk_json_get_string(existing, "tz");
+        snprintf(tz_buf, sizeof(tz_buf), "%s", (stored_tz && stored_tz[0]) ? stored_tz : "system");
+    }
     const char* err = NULL;
     if (csilk_json_get(body, "schedule") &&
-        parse_schedule(body, kind, sizeof(kind), expr, sizeof(expr), &err) != 0) {
+        parse_schedule(body, kind, sizeof(kind), expr, sizeof(expr), tz_buf, sizeof(tz_buf), &err) != 0) {
         csilk_json_free(body);
         csilk_json_free(existing);
         respond_bad_request(c, err);
@@ -244,13 +259,14 @@ api_cloud_automations_update(csilk_ctx_t* c)
         .prompt = prompt_buf,
         .schedule_kind = kind,
         .schedule_expr = expr,
+        .tz = tz_buf,
         .model = model_buf[0] ? model_buf : NULL,
         .provider = provider_buf[0] ? provider_buf : NULL,
         .enabled = enabled,
     };
     int64_t now = now_ms();
     bool ok = false;
-    int64_t next = pico_schedule_next_after(kind, expr, "system", now, &ok);
+    int64_t next = pico_schedule_next_after(kind, expr, tz_buf, now, &ok);
     if (!ok) {
         next = 0;
     }

@@ -10,17 +10,20 @@ export interface CloudFormState {
   prompt: string;
   kind: 'interval' | 'cron';
   expr: string;
+  /** IANA timezone for cron; empty string = server-local ("system"). */
+  tz: string;
   model: string;
   enabled: boolean;
 }
 
 export const EMPTY_CLOUD_FORM: CloudFormState = {
-  id: '', name: '', prompt: '', kind: 'interval', expr: '3600000', model: '', enabled: true,
+  id: '', name: '', prompt: '', kind: 'interval', expr: '3600000', tz: '', model: '', enabled: true,
 };
 
 export function cloudFormFrom(a: CloudAutomation): CloudFormState {
   return {
     id: a.id, name: a.name, prompt: a.prompt, kind: a.schedule_kind, expr: a.schedule_expr,
+    tz: a.tz && a.tz !== 'system' ? a.tz : '',
     model: a.model ?? '', enabled: Boolean(a.enabled),
   };
 }
@@ -29,7 +32,8 @@ export function cloudScheduleLabel(a: CloudAutomation): string {
   if (a.schedule_kind === 'interval') {
     return `every ${Math.round(Number(a.schedule_expr) / 60_000)}m`;
   }
-  return `cron ${a.schedule_expr} (server tz)`;
+  const tz = a.tz && a.tz !== 'system' ? `, ${a.tz}` : ' (server tz)';
+  return `cron ${a.schedule_expr}${tz}`;
 }
 
 export function cloudNextRunLabel(a: CloudAutomation): string {

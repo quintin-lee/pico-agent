@@ -25,6 +25,7 @@ cloud_automation_repo_upsert(csilk_db_pool_t* pool,
         db_param_text(def->prompt),
         db_param_text(def->schedule_kind),
         db_param_text(def->schedule_expr),
+        db_param_nullable_text(def->tz),
         def->model ? db_param_text(def->model) : db_param_null(),
         def->provider ? db_param_text(def->provider) : db_param_null(),
         db_param_i64(def->enabled ? 1 : 0),
@@ -35,12 +36,13 @@ cloud_automation_repo_upsert(csilk_db_pool_t* pool,
     int rc = csilk_db_exec_param_typed(
         pool,
         "INSERT INTO cloud_automation (id, user_id, name, prompt, schedule_kind, "
-        "schedule_expr, model, provider, enabled, last_run_at, next_run_at, "
-        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?) "
+        "schedule_expr, tz, model, provider, enabled, last_run_at, next_run_at, "
+        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?) "
         "ON CONFLICT(id) DO UPDATE SET name=excluded.name, prompt=excluded.prompt, "
         "schedule_kind=excluded.schedule_kind, schedule_expr=excluded.schedule_expr, "
-        "model=excluded.model, provider=excluded.provider, enabled=excluded.enabled, "
-        "next_run_at=excluded.next_run_at, updated_at=excluded.updated_at",
+        "tz=excluded.tz, model=excluded.model, provider=excluded.provider, "
+        "enabled=excluded.enabled, next_run_at=excluded.next_run_at, "
+        "updated_at=excluded.updated_at",
         params);
     return rc == 0 ? 0 : -1;
 }
@@ -83,7 +85,7 @@ cloud_automation_repo_set_enabled(csilk_db_pool_t* pool,
 }
 
 static const char* k_def_select_cols =
-    "id, user_id, name, prompt, schedule_kind, schedule_expr, model, provider, "
+    "id, user_id, name, prompt, schedule_kind, schedule_expr, tz, model, provider, "
     "enabled, last_run_at, next_run_at, created_at, updated_at";
 
 csilk_json_t*
@@ -106,7 +108,7 @@ cloud_automation_repo_get(csilk_db_pool_t* pool, int64_t user_id, const char* id
         /* Rebuild a standalone object: array_get returns a borrowed pointer. */
         const csilk_json_t* src = csilk_json_array_get(rows, 0);
         static const char* k_keys[] = {"id", "user_id", "name", "prompt", "schedule_kind",
-                                       "schedule_expr", "model", "provider", "enabled",
+                                       "schedule_expr", "tz", "model", "provider", "enabled",
                                        "last_run_at", "next_run_at", "created_at", "updated_at"};
         out = csilk_json_object();
         for (size_t k = 0; k < sizeof(k_keys) / sizeof(k_keys[0]); k++) {
@@ -199,7 +201,7 @@ cloud_automation_repo_claim_one(csilk_db_pool_t* pool, int64_t now_ms)
         } k_row_map[] = {
             {"id", 0},          {"user_id", 1},   {"name", 0},
             {"prompt", 0},      {"schedule_kind", 0}, {"schedule_expr", 0},
-            {"model", 0},       {"provider", 0},  {"enabled", 2},
+            {"tz", 0},          {"model", 0},       {"provider", 0},  {"enabled", 2},
             {"last_run_at", 1}, {"next_run_at", 1},
         };
         for (size_t k = 0; k < sizeof(k_row_map) / sizeof(k_row_map[0]); k++) {

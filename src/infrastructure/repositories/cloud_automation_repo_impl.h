@@ -23,6 +23,7 @@ typedef struct {
     const char* prompt;
     const char* schedule_kind; /* interval | cron */
     const char* schedule_expr;
+    const char* tz;            /* IANA timezone; NULL/"system" = server-local */
     const char* model;         /* nullable */
     const char* provider;      /* nullable */
     bool        enabled;

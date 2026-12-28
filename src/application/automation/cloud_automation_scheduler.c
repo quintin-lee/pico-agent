@@ -170,10 +170,10 @@ cloud_automation_run_task(csilk_db_pool_t* pool,
 /* -------------------------------------------------------------------------- */
 
 static int64_t
-compute_next(const char* kind, const char* expr, int64_t after_ms)
+compute_next(const char* kind, const char* expr, const char* tz, int64_t after_ms)
 {
     bool ok = false;
-    int64_t next = pico_schedule_next_after(kind, expr, "system", after_ms, &ok);
+    int64_t next = pico_schedule_next_after(kind, expr, tz, after_ms, &ok);
     return ok ? next : 0;
 }
 
@@ -193,12 +193,13 @@ tick_once(void)
         const char* id = csilk_json_get_string(row, "id");
         const char* kind = csilk_json_get_string(row, "schedule_kind");
         const char* expr = csilk_json_get_string(row, "schedule_expr");
+        const char* tz = csilk_json_get_string(row, "tz");
         int64_t user_id = db_get_int(row, "user_id");
         const char* prompt = csilk_json_get_string(row, "prompt");
         const char* model = csilk_json_get_string(row, "model");
         const char* provider = csilk_json_get_string(row, "provider");
 
-        int64_t next = (kind && expr) ? compute_next(kind, expr, now) : 0;
+        int64_t next = (kind && expr) ? compute_next(kind, expr, tz, now) : 0;
         if (next > 0) {
             cloud_automation_repo_set_next_run(pool, id, next);
         } else {

@@ -56,7 +56,11 @@ export function RemoteAutomationsView({ onToast }: Props) {
       const input = {
         name: form.name.trim(),
         prompt: form.prompt.trim(),
-        schedule: { kind: form.kind, expr: form.expr.trim() },
+        schedule: {
+          kind: form.kind,
+          expr: form.expr.trim(),
+          ...(form.kind === 'cron' && form.tz.trim() ? { tz: form.tz.trim() } : {}),
+        },
         model: form.model.trim() || undefined,
         enabled: form.enabled,
       };
@@ -80,7 +84,10 @@ export function RemoteAutomationsView({ onToast }: Props) {
     try {
       await updateCloudAutomation(a.id, {
         name: a.name, prompt: a.prompt,
-        schedule: { kind: a.schedule_kind, expr: a.schedule_expr },
+        schedule: {
+          kind: a.schedule_kind, expr: a.schedule_expr,
+          ...(a.tz && a.tz !== 'system' ? { tz: a.tz } : {}),
+        },
         enabled: !a.enabled,
       });
       await reload();
@@ -178,6 +185,9 @@ export function RemoteAutomationsView({ onToast }: Props) {
         </div>
         <div className="ds-ext-form-row">
           <input className="ds-ext-input" placeholder="schedule expr" value={form.expr} onChange={(e) => patch({ expr: e.target.value })} />
+          {form.kind === 'cron' && (
+            <input className="ds-ext-input" placeholder="timezone (e.g. Asia/Shanghai, blank = server)" value={form.tz} onChange={(e) => patch({ tz: e.target.value })} />
+          )}
           <input className="ds-ext-input" placeholder="model (optional)" value={form.model} onChange={(e) => patch({ model: e.target.value })} />
         </div>
         <textarea className="ds-ext-textarea ds-mem-textarea" rows={3} placeholder="prompt executed on the server each run"

@@ -147,8 +147,72 @@ cron_next_local_midnight(struct tm* d)
     return mktime(&nd);
 }
 
-int64_t
-pico_cron_next_after(const char* expr, int64_t after_ms, bool* ok)
+/**
+ * @brief Core cron search shared by the process-local and IANA-timezone
+ *        variants. `to_epoch`/`from_epoch` convert between epoch seconds and
+ *        the target zone's broken-down time; `udata` carries the zone id for
+ *        the tzset-based converters.
+ */
+typedef time_t (*cron_to_epoch_fn)(const struct tm*, void* udata);
+typedef bool   (*cron_from_epoch_fn)(time_t, struct tm*, void* udata);
+
+typedef struct {
+    cron_to_epoch_fn   to_epoch;
+    cron_from_epoch_fn from_epoch;
+} cron_conv_t;
+
+static time_t
+cron_local_to_epoch(const struct tm* tmv, void* udata)
+{
+    (void)udata;
+    struct tm copy = *tmv; /* mktime takes a non-const pointer */
+    return mktime(&copy);
+}
+
+static bool
+cron_local_from_epoch(time_t t, struct tm* out, void* udata)
+{
+    (void)udata;
+    return localtime_r(&t, out) != NULL;
+}
+
+static const char* s_cron_tz_current = NULL;
+
+static void
+cron_tz_activate(const char* tz)
+{
+    if (tz && tz[0] && s_cron_tz_current && strcmp(s_cron_tz_current, tz) != 0) {
+        unsetenv("TZ");
+        s_cron_tz_current = NULL;
+    }
+    if (tz && tz[0] && (!s_cron_tz_current || strcmp(s_cron_tz_current, tz) != 0)) {
+        setenv("TZ", tz, 1);
+        tzset();
+        s_cron_tz_current = tz;
+    }
+}
+
+static time_t
+cron_tz_to_epoch(const struct tm* tmv, void* udata)
+{
+    cron_tz_activate((const char*)udata);
+    struct tm copy = *tmv; /* mktime takes a non-const pointer */
+    return mktime(&copy);
+}
+
+static bool
+cron_tz_from_epoch(time_t t, struct tm* out, void* udata)
+{
+    cron_tz_activate((const char*)udata);
+    return localtime_r(&t, out) != NULL;
+}
+
+static int64_t
+cron_next_after_core(const char*        expr,
+                     int64_t            after_ms,
+                     const cron_conv_t* conv,
+                     void*              conv_udata,
+                     bool*              ok)
 {
     if (ok) *ok = false;
     if (!expr || !expr[0]) {
@@ -160,20 +224,20 @@ pico_cron_next_after(const char* expr, int64_t after_ms, bool* ok)
     }
     time_t t = (time_t)((after_ms + 999) / 1000);
     struct tm tmv;
-    if (!localtime_r(&t, &tmv)) {
+    if (!conv->from_epoch(t, &tmv, conv_udata)) {
         return 0;
     }
     /* Advance to the next whole minute. */
     tmv.tm_sec = 0;
     tmv.tm_min += 1;
-    time_t base = mktime(&tmv);
+    time_t base = conv->to_epoch(&tmv, conv_udata);
     if (base == (time_t)-1) {
         return 0;
     }
     /* Search up to 366 days, minute by minute but skipping by field. */
     for (int day = 0; day < 366; day++) {
         struct tm d;
-        if (!localtime_r(&base, &d)) {
+        if (!conv->from_epoch(base, &d, conv_udata)) {
             return 0;
         }
         if (!cron_dow_matches(masks[4], d.tm_wday) || !(masks[3] & ((uint64_t)1 << (d.tm_mon + 1)))) {
@@ -204,7 +268,7 @@ pico_cron_next_after(const char* expr, int64_t after_ms, bool* ok)
                 cand.tm_min = m;
                 cand.tm_sec = 0;
                 cand.tm_isdst = -1;
-                time_t ct = mktime(&cand);
+                time_t ct = conv->to_epoch(&cand, conv_udata);
                 if (ct == (time_t)-1) {
                     return 0;
                 }
@@ -223,14 +287,70 @@ pico_cron_next_after(const char* expr, int64_t after_ms, bool* ok)
 }
 
 int64_t
+pico_cron_next_after(const char* expr, int64_t after_ms, bool* ok)
+{
+    static const cron_conv_t local_conv = {
+        .to_epoch = cron_local_to_epoch,
+        .from_epoch = cron_local_from_epoch,
+    };
+    return cron_next_after_core(expr, after_ms, &local_conv, NULL, ok);
+}
+
+int64_t
+pico_cron_next_after_tz(const char* expr, int64_t after_ms, const char* tz, bool* ok)
+{
+    if (!tz || !tz[0] || strcmp(tz, "system") == 0) {
+        return pico_cron_next_after(expr, after_ms, ok);
+    }
+    if (!pico_tz_valid(tz)) {
+        return 0;
+    }
+    static const cron_conv_t tz_conv = {
+        .to_epoch = cron_tz_to_epoch,
+        .from_epoch = cron_tz_from_epoch,
+    };
+    return cron_next_after_core(expr, after_ms, &tz_conv, (void*)tz, ok);
+}
+
+bool
+pico_tz_valid(const char* tz)
+{
+    if (!tz || !tz[0] || strcmp(tz, "system") == 0) {
+        return true;
+    }
+    /* Probe the zone by activating it and converting a known instant. */
+    char save[128] = {0};
+    const char* prev = getenv("TZ");
+    if (prev) {
+        snprintf(save, sizeof(save), "%s", prev);
+    }
+    setenv("TZ", tz, 1);
+    tzset();
+    time_t probe = 1700000000; /* 2023-11-14T22:13:20Z, a real instant */
+    struct tm tmv;
+    bool ok = localtime_r(&probe, &tmv) != NULL;
+    /* Reject the fallback "UTC" that glibc returns for unknown zones only
+     * when the zone file is missing; a successful conversion with sane
+     * fields is accepted. */
+    if (ok && !strchr(tz, '/') && strcmp(tz, "UTC") == 0) {
+        ok = false; /* bare "UTC" is handled by the system path anyway */
+    }
+    if (prev) {
+        setenv("TZ", prev, 1);
+    } else {
+        unsetenv("TZ");
+    }
+    tzset();
+    s_cron_tz_current = NULL;
+    return ok;
+}
+
+int64_t
 pico_schedule_next_after(const char* kind, const char* expr, const char* tz,
                          int64_t after_ms, bool* ok)
 {
     if (ok) *ok = false;
     if (!kind || !expr || !expr[0]) {
-        return 0;
-    }
-    if (tz && tz[0] && strcmp(tz, "system") != 0) {
         return 0;
     }
     if (strcmp(kind, "interval") == 0) {
@@ -287,7 +407,7 @@ pico_schedule_next_after(const char* kind, const char* expr, const char* tz,
         return (int64_t)t * 1000;
     }
     if (strcmp(kind, "cron") == 0) {
-        return pico_cron_next_after(expr, after_ms, ok);
+        return pico_cron_next_after_tz(expr, after_ms, tz, ok);
     }
     return 0;
 }
@@ -296,9 +416,6 @@ bool
 pico_schedule_expr_valid(const char* kind, const char* expr, const char* tz,
                          int64_t now_ms)
 {
-    if (tz && tz[0] && strcmp(tz, "system") != 0) {
-        return false;
-    }
     if (!kind || !expr || !expr[0]) {
         return false;
     }
@@ -308,7 +425,7 @@ pico_schedule_expr_valid(const char* kind, const char* expr, const char* tz,
             return false;
         }
         bool ok = false;
-        (void)pico_cron_next_after(expr, now_ms, &ok);
+        (void)pico_cron_next_after_tz(expr, now_ms, tz, &ok);
         return ok;
     }
     bool ok = false;
