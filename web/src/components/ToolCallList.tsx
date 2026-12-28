@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formatPrettyJson } from '../chat/chatUtils';
 import { DiffViewer } from '../coding/components/DiffViewer';
 import {
@@ -83,6 +83,15 @@ function ShellExecBody({
 }
 
 function ShellExecStreamBody({ info }: { info: NonNullable<ReturnType<typeof parseShellExec>> }) {
+  const outRef = useRef<HTMLPreElement | null>(null);
+  /* Auto-follow the live stream: stick to the bottom while streaming, but
+   * never yank the viewport back if the user scrolled up to read history. */
+  useEffect(() => {
+    const el = outRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    if (nearBottom) el.scrollTop = el.scrollHeight;
+  }, [info.output]);
   return (
     <div className="tc-shell">
       {info.command && (
@@ -92,7 +101,9 @@ function ShellExecStreamBody({ info }: { info: NonNullable<ReturnType<typeof par
         </div>
       )}
       {info.output && (
-        <pre className="terminal-output tc-shell-out tc-shell-out-stream">{info.output}</pre>
+        <pre ref={outRef} className="terminal-output tc-shell-out tc-shell-out-stream">
+          {info.output}
+        </pre>
       )}
       {info.exitCode !== undefined && (
         <div className={`tc-shell-status${info.exitCode === 0 ? '' : ' err'}`}>

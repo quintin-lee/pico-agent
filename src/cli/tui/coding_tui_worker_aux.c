@@ -57,6 +57,7 @@ tui_shell_worker(void* arg)
         tui_entry_t* e = &app->entries[app->active_shell_entry_idx];
         e->done = true;
         e->is_err = (sres.exit_code != 0 || sres.timed_out || sres.cancelled);
+        e->shell_ok = !e->is_err; /* reuse the inline exit badge + stdout preview */
         if (e->started_ms > 0) {
             e->elapsed_ms = tui_monotonic_ms() - e->started_ms;
             if (e->elapsed_ms < 0) {
@@ -69,6 +70,16 @@ tui_shell_worker(void* arg)
                   sres.exit_code,
                   sres.timed_out ? " (timed out)" : "",
                   sres.cancelled ? " (cancelled)" : "");
+        /* Keep the final stdout tail when the live stream filled the output
+         * buffer (streaming and final buffers can diverge on truncation). */
+        if (sres.stdout_buf && sres.stdout_buf[0]) {
+            size_t sl = strlen(sres.stdout_buf);
+            if (sl > TUI_TOOL_OUT_LIMIT) {
+                sl = TUI_TOOL_OUT_LIMIT;
+            }
+            sb_clear(&e->output);
+            sb_append_n(&e->output, sres.stdout_buf, sl);
+        }
     }
     app->turn_running = false;
     app->shell_mode = false;

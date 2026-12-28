@@ -300,12 +300,9 @@ tui_render_tool_entry(const tui_app_t*   app,
     tui_render_tool_entry_header(app, vl, e, cols, expand, th);
     bool used_elbow = false;
 
-    if (e->done && e->is_err && e->text.data && e->text.len > 0) {
-        const bool header_badge = e->shell_ok || strncmp((const char*)e->text.data, "exit ", 5) == 0;
-        if (!header_badge) {
-            vl_push_wrapped_cont(vl, "    ⎿  ", "       ", th->error, e->text.data, cols);
-            used_elbow = true;
-        }
+    if (e->done && e->is_err && e->text.data && e->text.len > 0 && !e->shell_ok) {
+        vl_push_wrapped_cont(vl, "    ⎿  ", "       ", th->error, e->text.data, cols);
+        used_elbow = true;
     }
 
     /* Successful shell commands preview their stdout head so the run output
