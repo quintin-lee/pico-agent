@@ -201,7 +201,9 @@ export class LocalHostSource implements ThreadSource {
     };
     if (opts?.model) params.model = opts.model;
     if (opts?.provider) params.provider = opts.provider;
-    if (opts?.reasoningEffort) params.reasoningEffort = opts.reasoningEffort;
+    /* app-server turn/start parses snake_case reasoning_effort (see
+     * app_server_turn.c); sending camelCase silently dropped the setting. */
+    if (opts?.reasoningEffort) params.reasoning_effort = opts.reasoningEffort;
     if (opts?.personality) params.personality = opts.personality;
     if (typeof opts?.webSearch === 'boolean') params.webSearch = opts.webSearch;
     await hostRpc('turn/start', params);
