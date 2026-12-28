@@ -87,7 +87,7 @@ jobs:
           DEPS_ROOT="$RUNNER_TEMP/pico-deps"
           INSTALL_PREFIX="$RUNNER_TEMP/pico-prefix"
           mkdir -p "$DEPS_ROOT"
-          git clone --depth 1 --branch v2.0.3 https://github.com/csilk-dev/csilk.git "$DEPS_ROOT/csilk"
+          git clone --depth 1 --branch v2.0.4 https://github.com/csilk-dev/csilk.git "$DEPS_ROOT/csilk"
           git clone --depth 1 --branch v2.1.1 https://github.com/csilk-dev/csilk-ai.git "$DEPS_ROOT/csilk-ai"
           git clone https://github.com/csilk-dev/cmod.git "$DEPS_ROOT/cmod"
           git -C "$DEPS_ROOT/cmod" checkout --detach 4a4f28b727b6b36460e973342e9cfe82c58c27c6

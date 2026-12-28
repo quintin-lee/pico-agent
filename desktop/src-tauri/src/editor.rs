@@ -1,5 +1,4 @@
 use serde::Serialize;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -35,10 +34,18 @@ fn find_spec(id: &str) -> Option<&'static EditorSpec> {
     EDITOR_ALLOWLIST.iter().find(|s| s.id == id)
 }
 
+/// Windows has no POSIX mode bits: any regular file in PATH is launchable.
+#[cfg(unix)]
 fn is_executable_file(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p)
         .map(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
         .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(p: &Path) -> bool {
+    std::fs::metadata(p).map(|m| m.is_file()).unwrap_or(false)
 }
 
 fn resolve_in_path(bin: &str) -> Option<PathBuf> {
