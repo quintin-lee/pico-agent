@@ -15,6 +15,7 @@
   --bg-surface: #f2f4f8;
   --bg-elevated: #ffffff;
   --bg-hover: #eaedf5;
+  --surface: #f2f4f8;
   --text: #111827;
   --text-muted: #6b7280;
   --border: #e5e7eb;
@@ -43,6 +44,7 @@
     --bg-surface: #1b202c;
     --bg-elevated: #1c212e;
     --bg-hover: #252b3b;
+    --surface: #1b202c;
     --text: #e8ecf4;
     --text-muted: #939db0;
     --border: #262c3a;
@@ -71,6 +73,7 @@
   --bg-surface: #1b202c;
   --bg-elevated: #1c212e;
   --bg-hover: #252b3b;
+  --surface: #1b202c;
   --text: #e8ecf4;
   --text-muted: #939db0;
   --border: #262c3a;
