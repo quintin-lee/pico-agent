@@ -88,6 +88,25 @@ pub fn run() {
             let _ = app
                 .notification()
                 .on_action(move |_action| tray::focus_main_window_from_tray(&action_handle));
+            // macOS gates notifications behind a one-time system prompt; ask
+            // early (at startup) so the first approval/update notification is
+            // not silently dropped while the user is elsewhere. Desktop
+            // platforms resolve this as Granted without prompting.
+            #[cfg(target_os = "macos")]
+            {
+                let perm_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    use tauri_plugin_notification::NotificationExt;
+                    match perm_handle.notification().request_permission() {
+                        Ok(state) => {
+                            tracing::info!(?state, "macOS notification permission resolved");
+                        }
+                        Err(err) => {
+                            tracing::warn!(?err, "failed to request macOS notification permission");
+                        }
+                    }
+                });
+            }
             tray::setup(&handle)?;
             for arg in std::env::args().skip(1) {
                 if deep_link::has_pico_scheme(&arg) {
