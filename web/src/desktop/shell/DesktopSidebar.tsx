@@ -6,14 +6,12 @@ import { selectFilteredProjectGroups } from '../store/selectors';
 
 interface Props {
   searchInputRef: RefObject<HTMLInputElement | null>;
-  onOpenLegacy: () => void;
   onOpenLogin: () => void;
   onToast: (type: 'info' | 'success' | 'error', text: string) => void;
 }
 
 export function DesktopSidebar({
   searchInputRef,
-  onOpenLegacy,
   onOpenLogin,
   onToast,
 }: Props) {
@@ -256,9 +254,6 @@ export function DesktopSidebar({
         </button>
         <button type="button" className={`ds-nav-btn ${state.activeView === 'settings' ? 'is-active' : ''}`} onClick={() => dispatch({ type: 'ui/view', view: 'settings' })}>
           Settings
-        </button>
-        <button type="button" className="ds-nav-btn ds-legacy-btn" onClick={onOpenLegacy}>
-          Legacy Workspace
         </button>
       </footer>
     </aside>

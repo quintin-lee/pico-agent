@@ -5,10 +5,9 @@ import { useDesktopStore } from '../store/DesktopStoreProvider';
 interface Props {
   onOpenLogin: () => void;
   onOpenSettings: () => void;
-  onOpenLegacy: () => void;
 }
 
-export function SidebarStubPages({ onOpenLogin, onOpenSettings, onOpenLegacy }: Props) {
+export function SidebarStubPages({ onOpenLogin, onOpenSettings }: Props) {
   const { state, dispatch, startHost, refreshRemote } = useDesktopStore();
   const localConn = state.connections[LOCAL_CONNECTION_ID];
   const remoteConn = state.connections[REMOTE_CONNECTION_ID];
@@ -76,10 +75,7 @@ export function SidebarStubPages({ onOpenLogin, onOpenSettings, onOpenLegacy }: 
   return (
     <main className="ds-main ds-stub-page">
       <h2>Workspace</h2>
-      <p className="ds-muted">This view is not available here. You can access existing tools from Legacy Workspace.</p>
-      <button type="button" className="ds-btn" onClick={onOpenLegacy}>
-        Open Legacy Workspace
-      </button>
+      <p className="ds-muted">This view is not available here.</p>
     </main>
   );
 }

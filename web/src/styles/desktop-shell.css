@@ -175,12 +175,6 @@
   color: var(--text);
 }
 
-.desktop-shell .ds-legacy-btn {
-  margin-top: 4px;
-  border-top: 1px solid var(--border);
-  padding-top: 8px;
-}
-
 .desktop-shell .ds-right-panel {
   display: flex;
   flex-direction: column;

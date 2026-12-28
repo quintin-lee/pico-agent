@@ -250,6 +250,3 @@ export function DevicePanel({ onCurrentDeviceRevoked, onToast }: DevicePanelProp
     </div>
   );
 }
-
-/** Legacy alias kept for compatibility. */
-export const DeviceShare = DevicePanel;
