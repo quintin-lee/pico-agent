@@ -1,8 +1,11 @@
-import { useState, type RefObject } from 'react';
+import { type RefObject } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { LOCAL_CONNECTION_ID, REMOTE_CONNECTION_ID, threadKey } from '../model/normalize';
 import { useDesktopStore } from '../store/DesktopStoreProvider';
 import { selectFilteredProjectGroups } from '../store/selectors';
+import { SIDEBAR_NAV } from './sidebarNav';
+import { SidebarProjectGroup } from './SidebarProjectGroup';
+import { SidebarResizer } from './SidebarResizer';
 
 interface Props {
   searchInputRef: RefObject<HTMLInputElement | null>;
@@ -10,22 +13,11 @@ interface Props {
   onToast: (type: 'info' | 'success' | 'error', text: string) => void;
 }
 
-export function DesktopSidebar({
-  searchInputRef,
-  onOpenLogin,
-  onToast,
-}: Props) {
+export function DesktopSidebar({ searchInputRef, onOpenLogin, onToast }: Props) {
   const {
-    state,
-    dispatch,
-    localSource,
-    remoteSource,
-    selectThread,
-    createThreadInProject,
-    refreshLocal,
+    state, dispatch, localSource, remoteSource,
+    selectThread, createThreadInProject, refreshLocal,
   } = useDesktopStore();
-  const [renamingProjId, setRenamingProjId] = useState<string | null>(null);
-  const [projDraft, setProjDraft] = useState('');
 
   const groups = selectFilteredProjectGroups(state);
   const localConn = state.connections[LOCAL_CONNECTION_ID];
@@ -86,31 +78,7 @@ export function DesktopSidebar({
       style={{ width: `${state.prefs.sidebarWidth}px` }}
       aria-label="Workspace sidebar"
     >
-      <div
-        className="ds-sidebar-resizer"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize sidebar"
-        onMouseDown={(e) => {
-          e.preventDefault();
-          const startX = e.clientX;
-          const startW = state.prefs.sidebarWidth;
-          const onMove = (ev: MouseEvent) => {
-            const next = Math.min(420, Math.max(200, startW + ev.clientX - startX));
-            dispatch({ type: 'ui/prefs', patch: { sidebarWidth: next } });
-          };
-          const onUp = () => {
-            window.removeEventListener('mousemove', onMove);
-            window.removeEventListener('mouseup', onUp);
-            document.body.style.cursor = '';
-            document.body.style.userSelect = '';
-          };
-          document.body.style.cursor = 'col-resize';
-          document.body.style.userSelect = 'none';
-          window.addEventListener('mousemove', onMove);
-          window.addEventListener('mouseup', onUp);
-        }}
-      />
+      <SidebarResizer width={state.prefs.sidebarWidth} dispatch={dispatch} />
       <div className="ds-sidebar-top">
         <div className="ds-brand-row">
           <span className="ds-brand">pico-agent</span>
@@ -148,147 +116,41 @@ export function DesktopSidebar({
 
       <div className="ds-sidebar-scroll">
         {groups.map(({ project, threads }) => (
-          <section key={project.id} className="ds-proj-group">
-            <div className="ds-proj-head">
-              {renamingProjId === project.id ? (
-                <input
-                  className="ds-title-input"
-                  value={projDraft}
-                  autoFocus
-                  onChange={(e) => setProjDraft(e.target.value)}
-                  onBlur={() => setRenamingProjId(null)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') setRenamingProjId(null);
-                    if (e.key === 'Enter' && projDraft.trim()) {
-                      void localSource.renameProject(project.id, projDraft.trim()).then((p) => {
-                        dispatch({ type: 'projects/upsert', project: p });
-                      });
-                      setRenamingProjId(null);
-                    }
-                  }}
-                />
-              ) : (
-                <span
-                  className="ds-proj-name"
-                  title={project.path || 'Remote serve sessions'}
-                  onDoubleClick={() => {
-                    if (project.kind === 'local') {
-                      setProjDraft(project.name);
-                      setRenamingProjId(project.id);
-                    }
-                  }}
-                >
-                  {project.name}
-                </span>
-              )}
-              <div className="ds-proj-head-btns">
-                {project.kind === 'remote-serve' && remoteConn?.status === 'auth-required' && (
-                  <button type="button" className="ds-mini-btn" onClick={onOpenLogin}>Sign in</button>
-                )}
-                <button
-                  type="button"
-                  className="ds-mini-btn"
-                  title="New thread"
-                  disabled={project.kind === 'local' ? localConn?.status !== 'ready' : remoteConn?.status === 'auth-required'}
-                  onClick={() => void createThreadInProject(project.id)}
-                >
-                  +
-                </button>
-                {project.kind === 'local' && (
-                  <button
-                    type="button"
-                    className="ds-mini-btn"
-                    title="New thread in new worktree"
-                    disabled={localConn?.status !== 'ready'}
-                    onClick={() =>
-                      void createThreadInProject(project.id, { createWorktree: true }).catch((err) =>
-                        onToast('error', err instanceof Error ? err.message : 'Worktree thread failed'),
-                      )
-                    }
-                  >
-                    wt
-                  </button>
-                )}
-                {project.kind === 'local' && (
-                  <button
-                    type="button"
-                    className="ds-mini-btn"
-                    title="Unregister project"
-                    onClick={() => void handleRemoveProject(project.id)}
-                  >
-                    &times;
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {threads.length === 0 ? (
-              <div className="ds-empty-row">No threads</div>
-            ) : (
-              threads.map((t) => {
-                const k = threadKey(t.ref);
-                const selected = state.selectedThreadKey === k && state.activeView === 'threads';
-                return (
-                  <div
-                    key={k}
-                    className={`ds-thread-row ${selected ? 'is-active' : ''}`}
-                    onClick={() => void selectThread(t)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => { if (e.key === 'Enter') void selectThread(t); }}
-                  >
-                    <span className={`ds-rt-dot ds-rt-${t.runtime}`} aria-label={t.runtime} />
-                    <div className="ds-thread-row-text">
-                      <div className="ds-thread-row-title">
-                        {t.pinned ? '★ ' : ''}{t.worktreePath ? '[wt] ' : ''}{t.title}
-                      </div>
-                      {(t.gitBranch || t.model) && (
-                        <div className="ds-thread-row-sub">
-                          {[t.gitBranch, t.model].filter(Boolean).join(' · ')}
-                        </div>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      className="ds-mini-btn ds-row-del"
-                      title="Delete thread"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleDeleteThread(t.ref.connectionId, t.ref.threadId);
-                      }}
-                    >
-                      &times;
-                    </button>
-                  </div>
-                );
-              })
-            )}
-          </section>
+          <SidebarProjectGroup
+            key={project.id}
+            project={project}
+            threads={threads}
+            selectedThreadKey={state.selectedThreadKey}
+            activeView={state.activeView}
+            showArchived={state.showArchived}
+            localReady={localConn?.status === 'ready'}
+            remoteAuthRequired={remoteConn?.status === 'auth-required'}
+            onOpenLogin={onOpenLogin}
+            onSelectThread={(t) => void selectThread(t)}
+            onCreateThread={(id, opts) => createThreadInProject(id, opts)}
+            onRemoveProject={(id) => void handleRemoveProject(id)}
+            onDeleteThread={(connId, tid) => void handleDeleteThread(connId, tid)}
+            onRenameProject={(id, name) => {
+              void localSource.renameProject(id, name).then((p) => {
+                dispatch({ type: 'projects/upsert', project: p });
+              });
+            }}
+            onError={(msg) => onToast('error', msg)}
+          />
         ))}
       </div>
 
       <footer className="ds-sidebar-footer">
-        <button type="button" className={`ds-nav-btn ${state.activeView === 'skills' ? 'is-active' : ''}`} onClick={() => dispatch({ type: 'ui/view', view: 'skills' })}>
-          Skills &amp; Plugins
-        </button>
-        <button type="button" className={`ds-nav-btn ${state.activeView === 'automations' ? 'is-active' : ''}`} onClick={() => dispatch({ type: 'ui/view', view: 'automations' })}>
-          Automations
-        </button>
-        <button type="button" className={`ds-nav-btn ${state.activeView === 'automation-inbox' ? 'is-active' : ''}`} onClick={() => dispatch({ type: 'ui/view', view: 'automation-inbox' })}>
-          Inbox
-        </button>
-        <button type="button" className={`ds-nav-btn ${state.activeView === 'board' ? 'is-active' : ''}`} onClick={() => dispatch({ type: 'ui/view', view: 'board' })}>
-          Board
-        </button>
-        <button type="button" className={`ds-nav-btn ${state.activeView === 'remote-automations' ? 'is-active' : ''}`} onClick={() => dispatch({ type: 'ui/view', view: 'remote-automations' })}>
-          Cloud runs
-        </button>
-        <button type="button" className={`ds-nav-btn ${state.activeView === 'connections' ? 'is-active' : ''}`} onClick={() => dispatch({ type: 'ui/view', view: 'connections' })}>
-          Connections ({localConn?.status}/{remoteConn?.status})
-        </button>
-        <button type="button" className={`ds-nav-btn ${state.activeView === 'settings' ? 'is-active' : ''}`} onClick={() => dispatch({ type: 'ui/view', view: 'settings' })}>
-          Settings
-        </button>
+        {SIDEBAR_NAV.map((entry) => (
+          <button
+            key={entry.view}
+            type="button"
+            className={`ds-nav-btn ${state.activeView === entry.view ? 'is-active' : ''}`}
+            onClick={() => dispatch({ type: 'ui/view', view: entry.view })}
+          >
+            {entry.label(localConn?.status, remoteConn?.status)}
+          </button>
+        ))}
       </footer>
     </aside>
   );
