@@ -88,7 +88,7 @@ ai_usecase_test_connection(const csilk_json_t*  body,
                 snprintf(key_buf, sizeof(key_buf), "%s", old_p->api_key);
             }
         } else {
-            strcpy(key_buf, "dummy");
+            snprintf(key_buf, sizeof(key_buf), "dummy");
         }
     }
 
@@ -244,7 +244,7 @@ ai_usecase_fetch_models(const csilk_json_t*  body,
                 key_buf[_copy_len] = '\0';
             }
         } else {
-            strcpy(key_buf, "dummy");
+            snprintf(key_buf, sizeof(key_buf), "dummy");
         }
     }
 

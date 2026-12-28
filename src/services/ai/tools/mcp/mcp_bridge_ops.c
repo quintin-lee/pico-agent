@@ -25,8 +25,10 @@ mcp_bridge_priv_copy_builtin_tools(csilk_ai_tool_t*       merged,
             free(bdesc);
             return -1;
         }
-        strcpy(bname, builtin[i].function.name ? builtin[i].function.name : "");
-        strcpy(bdesc, builtin[i].function.description ? builtin[i].function.description : "");
+        snprintf(bname, strlen(builtin[i].function.name ? builtin[i].function.name : "") + 1, "%s",
+                 builtin[i].function.name ? builtin[i].function.name : "");
+        snprintf(bdesc, strlen(builtin[i].function.description ? builtin[i].function.description : "") + 1, "%s",
+                 builtin[i].function.description ? builtin[i].function.description : "");
         /* csilk_json_copy returns NULL for immutable JSON (u.ival non-NULL, u.raw NULL)
             due to the !v->u.raw check, causing the LLM to receive no schema.
             Use serialize->parse deep copy instead to guarantee parameters_json is always available. */

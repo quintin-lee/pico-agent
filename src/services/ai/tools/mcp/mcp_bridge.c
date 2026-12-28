@@ -130,7 +130,7 @@ mcp_bridge_merge_tools(csilk_db_pool_t* pool, int64_t user_id, size_t* out_count
         if (!qn) {
             goto oom;
         }
-        strcpy(qn, llm_name);
+        snprintf(qn, strlen(llm_name) + 1, "%s", llm_name);
 
         char* desc = (char*)calloc(1, MF_MCP_TOOL_DESC_MAX);
         if (!desc) {

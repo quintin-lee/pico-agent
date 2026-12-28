@@ -104,7 +104,7 @@ auto_skills_json_to_csv(const csilk_json_t* params, char* dst, size_t cap)
     const char* flat = csilk_json_get_string(params, "skills");
     if (flat && flat[0]) {
         if (strlen(flat) + 1 > cap) return false;
-        strcpy(dst, flat);
+        snprintf(dst, cap, "%s", flat);
     }
     return true;
 }
