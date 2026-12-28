@@ -137,12 +137,25 @@ fi
 # here. Without the key, `tauri build` hard-fails AFTER all bundles are
 # produced ("A public key has been found, but no private key"), so fall back
 # to TAURI_PRIVATE_KEY_FILE or the default key location automatically.
+# NOTE: the key file may be minisign-ENCRYPTED (header line contains
+# "rsign encrypted secret key"); in that case TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+# is required and we must NOT auto-discover the file (Tauri would otherwise
+# prompt interactively and fail with "Wrong password for that key").
+key_is_encrypted() { head -n1 "$1" 2>/dev/null | grep -q 'rsign encrypted secret key'; }
 if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" && -n "${TAURI_PRIVATE_KEY_FILE:-}" && -f "${TAURI_PRIVATE_KEY_FILE}" ]]; then
+  if key_is_encrypted "$TAURI_PRIVATE_KEY_FILE" && [[ -z "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]]; then
+    echo "Error: $TAURI_PRIVATE_KEY_FILE is encrypted but TAURI_SIGNING_PRIVATE_KEY_PASSWORD is not set." >&2
+    exit 1
+  fi
   export TAURI_SIGNING_PRIVATE_KEY="$(cat "$TAURI_PRIVATE_KEY_FILE")"
 fi
 if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
   for default_key in "$HOME/.tauri/pico-agent.key" "$HOME/.tauri/pico-agent.key.pem"; do
     if [[ -f "$default_key" ]]; then
+      if key_is_encrypted "$default_key" && [[ -z "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]]; then
+        echo "Warning: $default_key is encrypted; skipping auto-discovery (set TAURI_SIGNING_PRIVATE_KEY_PASSWORD)." >&2
+        continue
+      fi
       export TAURI_SIGNING_PRIVATE_KEY="$(cat "$default_key")"
       echo "Info: using updater signing key from $default_key" >&2
       break
