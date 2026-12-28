@@ -77,6 +77,12 @@ run_interactive_with_opts(cli_opts_t* opts)
         }
     }
 
+    /* Thinking is ON by default; users opt out via config (thinking=false)
+     * or the /thinking toggle. A config value still wins when present. */
+    if (!opts->has_thinking && !cfg.has_thinking) {
+        opts->enable_thinking = true;
+    }
+
     if (!opts->plain && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
         pico_tui_options_t tui_opts = {
             .workspace_root = ws_real,

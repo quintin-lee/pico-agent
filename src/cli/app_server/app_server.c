@@ -236,6 +236,11 @@ pico_app_server_run(int argc, char** argv)
     coding_exec_policy_set_rules(srv.coding_cfg.exec_rules, srv.coding_cfg.exec_rule_count);
     coding_shell_env_policy_set(&srv.coding_cfg.env_policy);
     coding_hooks_set(&srv.coding_cfg.hooks);
+    /* Thinking is ON by default; config (thinking=false) still overrides. */
+    if (!srv.coding_cfg.has_thinking) {
+        srv.coding_cfg.has_thinking = true;
+        srv.coding_cfg.enable_thinking = true;
+    }
     if (srv.coding_cfg.has_hooks_enabled) {
         coding_hooks_set_enabled(srv.coding_cfg.hooks_enabled);
     }

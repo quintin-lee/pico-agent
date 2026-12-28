@@ -1000,12 +1000,16 @@ def main() -> int:
             s.wait_for("─┼─", timeout=8, start_pos=p)
             s.wait_for("ctx ", timeout=5, start_pos=p)
             assert "╭─" in s.raw.decode("utf-8", errors="replace"), "Missing rounded welcome card"
+            # Thinking is ON by default: the marker is visible right away.
             pre_think = strip_ansi(s.text_since(p))
-            assert "[thinking " not in pre_think, "Thinking placeholder should be hidden when toggled off"
-            assert "THINK_MARKER_STEP1" not in pre_think, "Thinking content leaked while toggled off"
+            assert "THINK_MARKER_STEP1" in pre_think, "Thinking default-ON should show marker immediately"
             p_think = s.mark()
-            s.write(b"\x14")  # Ctrl+T toggle thinking on
-            s.wait_for("THINK_MARKER_STEP1", timeout=5, start_pos=p_think)
+            s.write(b"\x14")  # Ctrl+T toggle thinking OFF
+            time.sleep(0.3)
+            post_think = strip_ansi(s.text_since(p_think))
+            assert "THINK_MARKER_STEP1" not in post_think, "Thinking content leaked while toggled off"
+            s.write(b"\x14")  # Ctrl+T toggle thinking back ON
+            time.sleep(0.3)
             n_frames = check_sync_frames(s.raw.decode("utf-8", errors="replace"), 24, 80)
             assert n_frames >= 2, f"Expected sync frames, got {n_frames}"
             s.write(b"/exit\r")
