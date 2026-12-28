@@ -89,4 +89,32 @@ describe('desktopReducer', () => {
     const archGroups = selectFilteredProjectGroups(s);
     expect(archGroups.find((g) => g.project.id === 'p1')?.threads.map((t) => t.ref.threadId)).toEqual(['2']);
   });
+
+  it('accumulates toolOutput chunks onto the matching running tool call', () => {
+    let s = createInitialDesktopState('http://localhost:8080');
+    const key = 'local:t2';
+    s = desktopReducer(s, { type: 'messages/toolCall', key, id: 'sh1', name: 'shell_exec', args: '{"command":"make test"}' });
+    s = desktopReducer(s, { type: 'messages/toolOutput', key, id: 'sh1', chunk: 'line1\n' });
+    s = desktopReducer(s, { type: 'messages/toolOutput', key, id: 'sh1', chunk: 'line2\n' });
+    const calls = s.messagesByThread[key][0].toolCalls ?? [];
+    expect(calls).toHaveLength(1);
+    expect(calls[0].output).toBe('line1\nline2\n');
+    expect(calls[0].status).toBe('running');
+
+    /* Result flips the call to done while keeping accumulated output. */
+    s = desktopReducer(s, { type: 'messages/toolResult', key, id: 'sh1', name: 'shell_exec', result: '{"exit_code":0}' });
+    const done = s.messagesByThread[key][0].toolCalls ?? [];
+    expect(done[0].status).toBe('done');
+    expect(done[0].output).toBe('line1\nline2\n');
+
+    /* Chunks for an unknown id are ignored (no phantom tool call). */
+    const before = s.messagesByThread[key];
+    s = desktopReducer(s, { type: 'messages/toolOutput', key, id: 'nope', chunk: 'x' });
+    expect(s.messagesByThread[key]).toBe(before);
+
+    /* Without a tool call in flight, toolOutput is a no-op. */
+    let empty = createInitialDesktopState('http://localhost:8080');
+    empty = desktopReducer(empty, { type: 'messages/toolOutput', key: 'local:t3', id: '', chunk: 'x' });
+    expect(empty.messagesByThread['local:t3']).toBeUndefined();
+  });
 });
