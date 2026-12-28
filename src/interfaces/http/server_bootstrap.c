@@ -25,10 +25,12 @@
 #include "interfaces/http/controllers/ai_memory_controller.h"
 #include "interfaces/http/controllers/ai_trace_controller.h"
 #include "interfaces/http/controllers/auth_controller.h"
+#include "interfaces/http/controllers/cloud_automation_controller.h"
 #include "interfaces/http/controllers/mcp_server_controller.h"
 #include "interfaces/http/controllers/runner_controller.h"
 #include "interfaces/http/controllers/skill_controller.h"
 #include "interfaces/http/controllers/task_controller.h"
+#include "application/automation/cloud_automation_scheduler.h"
 #include "services/ai/runner/runner_broker.h"
 
 #include "csilk/app/app.h"
@@ -181,6 +183,10 @@ pico_server_create(const pico_server_options_t* opts,
         goto fail;
     }
     task_ready = true;
+    if (cloud_automation_scheduler_start(pool) != 0) {
+        set_err(err_buf, err_cap, "Failed to start cloud automation scheduler");
+        goto fail;
+    }
     runner_broker_init();
     runner_broker_set_max_concurrent_polls(16);
     if (runner_controller_init(8) != 0) {
@@ -234,6 +240,7 @@ pico_server_create(const pico_server_options_t* opts,
 
     register_auth_routes(app);
     register_ai_routes(app);
+    register_cloud_automation_routes(app);
     register_ai_memory_routes(app);
     register_ai_mcp_routes(app);
     register_ai_trace_routes(app);
@@ -260,6 +267,7 @@ pico_server_create(const pico_server_options_t* opts,
     return 0;
 
 fail:
+    cloud_automation_scheduler_stop();
     if (runner_ready) {
         runner_broker_shutdown();
         runner_controller_shutdown();
@@ -304,6 +312,7 @@ pico_server_stop(pico_server_t* srv)
     if (!srv || !srv->app) {
         return;
     }
+    cloud_automation_scheduler_stop();
     mf_sse_async_request_stop();
     runner_broker_shutdown();
     csilk_server_t* server = csilk_app_server(srv->app);
@@ -318,6 +327,7 @@ pico_server_destroy(pico_server_t* srv)
     if (!srv) {
         return;
     }
+    cloud_automation_scheduler_stop();
     mf_sse_async_pool_shutdown();
     runner_broker_shutdown();
     runner_controller_shutdown();

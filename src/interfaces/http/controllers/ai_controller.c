@@ -397,4 +397,7 @@ register_ai_routes(csilk_app_t* app)
                        NULL,
                        "Run AI workflow (SSE)",
                        "Streaming workflow execution");
+    /* Cloud automations live under /api/ai/automations; they are registered
+     * by register_cloud_automation_routes() in server bootstrap so the JWT
+     * group middleware covers them. */
 }
