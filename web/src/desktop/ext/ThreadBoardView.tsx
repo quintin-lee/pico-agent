@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SubagentInfo } from '../../coding/localAgentTypes';
-import { localAgentRpc } from '../../coding/localAgent';
+import { listenLocalAgentEvents, localAgentRpc } from '../../coding/localAgent';
 import { LOCAL_CONNECTION_ID, threadKey } from '../model/normalize';
 import { useDesktopStore } from '../store/DesktopStoreProvider';
 import {
@@ -18,8 +18,10 @@ const FILTERS: { id: BoardFilter; label: string }[] = [
   { id: 'all', label: 'All active' },
 ];
 
-/** Poll cadence while any subagent is still running (ms). */
+/** Poll cadence fallback while subagents run but no events arrived (ms). */
 const SUBAGENT_POLL_MS = 3_000;
+/** Debounce window for event-driven refreshes (ms). */
+const SUBAGENT_REFRESH_DEBOUNCE_MS = 250;
 
 export function ThreadBoardView({ onToast }: Props) {
   const { state, localSource, selectThread } = useDesktopStore();
@@ -52,12 +54,44 @@ export function ThreadBoardView({ onToast }: Props) {
     void refreshSubagents();
   }, [refreshSubagents]);
 
-  /* Keep polling only while subagents are actually in flight. */
+  /* Safety net: if subagents are in flight but no `subagent/event` arrived
+   * recently (dropped events, engine not emitting), keep a slow poll going. */
   useEffect(() => {
     if (!subagents.some((s) => s.running)) return;
     const timer = window.setInterval(() => void refreshSubagents(), SUBAGENT_POLL_MS);
     return () => window.clearInterval(timer);
   }, [subagents, refreshSubagents]);
+
+  /* Primary freshness path: the app-server pushes `subagent/event` through the
+   * local-agent channel on every spawn/status change; debounce-burst those
+   * into a single list refresh. The timer below is only a safety net for
+   * dropped events (same 3s cadence, but it stops when nothing is running). */
+  const refreshTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    let unsub: (() => void) | undefined;
+    let disposed = false;
+    void listenLocalAgentEvents((ev) => {
+      if (ev.method !== 'subagent/event') return;
+      if (refreshTimerRef.current !== undefined) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
+      refreshTimerRef.current = window.setTimeout(() => {
+        refreshTimerRef.current = undefined;
+        void refreshSubagents();
+      }, SUBAGENT_REFRESH_DEBOUNCE_MS);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unsub = fn;
+    });
+    return () => {
+      disposed = true;
+      unsub?.();
+      if (refreshTimerRef.current !== undefined) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = undefined;
+      }
+    };
+  }, [refreshSubagents]);
 
   const openThread = (threadId: string) => {
     const key = threadKey({ connectionId: LOCAL_CONNECTION_ID, threadId });
