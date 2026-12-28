@@ -232,7 +232,10 @@ th_catalog_save_projects(thread_host_t* h)
         snprintf(path, sizeof(path), "%s/projects.json", h->desktop_dir);
         csilk_json_t* root = csilk_json_object();
         csilk_json_add_int(root, "version", APP_HOST_CATALOG_VERSION);
-        csilk_json_add_array(root, "projects", arr);
+        /* Deep-copy arr into root: csilk_json_add_array rebinds (and later
+         * csilk_json_free(root) frees) the added child, so freeing `arr`
+         * separately below would double-free the shared yyjson doc. */
+        csilk_json_add_array(root, "projects", csilk_json_copy(arr));
         rc = th_write_json_atomic(path, root);
         csilk_json_free(root);
     }
@@ -275,7 +278,10 @@ th_catalog_save_entries(thread_host_t* h)
             snprintf(key, sizeof(key), "%s/%s", cid, tid);
             csilk_json_add_object(map, key, csilk_json_copy((csilk_json_t*)it));
         }
-        csilk_json_add_object(root, "entries", map);
+        /* Deep-copy map: same ownership contract as th_catalog_save_projects
+         * — the added child is freed with root, so never free it again. */
+        csilk_json_add_object(root, "entries", csilk_json_copy(map));
+        csilk_json_free(map);
         rc = th_write_json_atomic(path, root);
         csilk_json_free(root);
     }
