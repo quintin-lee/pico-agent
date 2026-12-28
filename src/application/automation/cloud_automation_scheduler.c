@@ -220,8 +220,15 @@ tick_once(void)
         if (provider) {
             snprintf(arg->provider_id, sizeof(arg->provider_id), "%s", provider);
         }
+        /* Dedupe on the scheduled slot (next_run_at was just recomputed from
+         * this fire), so a retry of the same slot is collapsed while a manual
+         * run at a different time still proceeds. */
         char dedupe[96];
-        snprintf(dedupe, sizeof(dedupe), "cloud-automation:%s:%lld", id ? id : "", (long long)now);
+        snprintf(dedupe,
+                 sizeof(dedupe),
+                 "cloud-automation:%s:%lld",
+                 id ? id : "",
+                 (long long)(next > 0 ? next : now));
         mf_async_task_submit(pool,
                              user_id,
                              "cloud_automation",
