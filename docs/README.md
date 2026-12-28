@@ -8,6 +8,8 @@ release history in [../CHANGELOG.md](../CHANGELOG.md).
 
 | Path | Contents |
 |---|---|
+| [cli.md](cli.md) | Full CLI subcommand reference, HTTP API endpoints, examples, and the Runner trust model |
+| [configuration.md](configuration.md) | Environment variables, configuration files, auto-continuation, and SQLite migrations |
 | [architecture/](architecture/) | System-level architecture documents (data models, security boundaries, subsystem contracts) |
 | [design/](design/) | Feature design documents (UX flows, interaction contracts) |
 | [deploy/](deploy/) | Deployment and operations guides |
