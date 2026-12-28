@@ -122,6 +122,8 @@ pico_cli_run_config(int argc, char** argv)
         else if (strcmp(key, "task_timeout_sec") == 0) printf("%d\n", cfg.task_timeout_sec > 0 ? cfg.task_timeout_sec : 0);
         else if (strcmp(key, "task_token_budget") == 0) printf("%d\n", cfg.task_token_budget > 0 ? cfg.task_token_budget : 0);
         else if (strcmp(key, "task_cost_budget_usd") == 0) printf("%g\n", cfg.task_cost_budget_usd > 0.0 ? cfg.task_cost_budget_usd : 0.0);
+        else if (strcmp(key, "max_history_images") == 0) printf("%zu\n", cfg.max_history_images);
+        else if (strcmp(key, "max_history_image_mb") == 0) printf("%zu\n", cfg.max_history_image_mb);
         else if (strcmp(key, "context_window") == 0) printf("%d\n", cfg.context_window > 0 ? cfg.context_window : 128000);
         else if (strcmp(key, "auto_compact_pct") == 0) printf("%d\n", cfg.auto_compact_pct == 0 ? 80 : (cfg.auto_compact_pct < 0 ? 0 : cfg.auto_compact_pct));
         else if (strcmp(key, "env_policy") == 0 || strcmp(key, "shell_environment_policy") == 0) printf("%s\n", ai_env_policy_mode_to_string(cfg.env_policy.mode));
@@ -236,6 +238,8 @@ pico_cli_run_config(int argc, char** argv)
         csilk_json_add_int(o, "task_timeout_sec", cfg.task_timeout_sec > 0 ? cfg.task_timeout_sec : 0);
         csilk_json_add_int(o, "task_token_budget", cfg.task_token_budget > 0 ? cfg.task_token_budget : 0);
         csilk_json_add_number(o, "task_cost_budget_usd", cfg.task_cost_budget_usd > 0.0 ? cfg.task_cost_budget_usd : 0.0);
+        csilk_json_add_int(o, "max_history_images", (int64_t)cfg.max_history_images);
+        csilk_json_add_int(o, "max_history_image_mb", (int64_t)cfg.max_history_image_mb);
         csilk_json_add_int(o, "context_window", cfg.context_window > 0 ? cfg.context_window : 128000);
         csilk_json_add_int(o, "exec_policy_rules", (int64_t)cfg.exec_rule_count);
         csilk_json_add_string(o, "trust_level", cfg.workspace_trust_level[0] ? cfg.workspace_trust_level : "unset");
@@ -291,6 +295,8 @@ pico_cli_run_config(int argc, char** argv)
     printf("  task_timeout_sec:  %d\n", cfg.task_timeout_sec > 0 ? cfg.task_timeout_sec : 0);
     printf("  task_token_budget: %d\n", cfg.task_token_budget > 0 ? cfg.task_token_budget : 0);
     printf("  task_cost_usd:     %g\n", cfg.task_cost_budget_usd > 0.0 ? cfg.task_cost_budget_usd : 0.0);
+    printf("  hist_images:       %zu\n", cfg.max_history_images);
+    printf("  hist_image_mb:     %zu\n", cfg.max_history_image_mb);
     printf("  context_window:    %d\n", cfg.context_window > 0 ? cfg.context_window : 128000);
     printf("  exec_policy_rules: %zu\n", cfg.exec_rule_count);
     printf("  trust_level:       %s\n", cfg.workspace_trust_level[0] ? cfg.workspace_trust_level : "unset");
