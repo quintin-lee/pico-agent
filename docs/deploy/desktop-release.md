@@ -62,7 +62,45 @@ Key handling rules:
 
 1. `gh release view v<version> --json assets` — all bundles present with `.sig`
    sidecars and `latest.json`.
-2. Download `latest.json`, verify `version`, `pub_date`, and that every
-   platform key has both `url` and `signature`.
+2. `./tests/e2e/verify_updater_channel.sh` — fetches `latest.json`, validates
+   the version/pub_date/platform keys, and confirms every `.sig` sidecar is
+   reachable. Run this before announcing a release.
 3. Install one artifact per OS and confirm the app starts and the tray icon
    appears (Linux AppImage under Xvfb is enough for CI-style smoke).
+
+## Rollback / downgrade rehearsal (P3-13)
+
+The Tauri updater is forward-only by design: `latest.json` always advertises
+one version, and clients will not downgrade on their own. Rehearse the two
+recovery paths before the first production update ships:
+
+### Path A — bad release pulled quickly
+
+1. Publish a corrective release `v<version+1>` (or re-tag) with fixed
+   artifacts; `latest.json` then points at the fixed build and every client
+   updates forward again. Verify with `verify_updater_channel.sh`.
+2. If the bad release must disappear entirely, delete the GitHub release and
+   tag; clients that already updated keep the bad build (see Path B).
+
+### Path B — client stuck on a bad build
+
+1. Users install the previous good artifact manually (deb/rpm/msi/dmg from
+   the prior release; installers replace binaries in place, configs and
+   session data under `~/.local/share/com.picoagent.desktop` survive).
+2. Confirm the app reports the older version in Settings, then re-run
+   `verify_updater_channel.sh` against the *newer* release so the channel
+   guides the client forward again.
+3. For signed-update paranoia: verify a bundle's `.sig` against the embedded
+   pubkey with `cosign verify-blob`-equivalent minisign tooling before
+   installing manually.
+
+### Rehearsal drill (do once per minor version)
+
+```bash
+# 1. Install vN on a scratch profile.
+PICO_AGENT_HOME=/tmp/pico-rehearsal-home ./pico-agent_N.AppImage
+# 2. Let the updater offer vN+1 (or trigger Check for updates from the tray).
+# 3. Confirm restart lands on vN+1 and the tray/notifications still work.
+# 4. Reinstall vN manually; confirm forward-update to vN+1 works again.
+# 5. Record the outcome in docs/tasks/ so the next release skips guesswork.
+```
