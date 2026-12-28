@@ -2,6 +2,11 @@ mod auth;
 mod deep_link;
 mod editor;
 mod local_agent;
+#[path = "local_agent_cmd.rs"]
+mod local_agent_cmd;
+#[path = "local_agent_tests.rs"]
+#[cfg(test)]
+mod local_agent_tests;
 mod sidecar;
 mod workspace;
 mod workspace_host;
@@ -36,11 +41,11 @@ pub fn run() {
             auth::get_desktop_info,
             workspace::validate_workspace_dir,
             workspace::pick_workspace_dir,
-            local_agent::local_agent_status,
-            local_agent::local_agent_start,
-            local_agent::local_agent_stop,
-            local_agent::local_agent_rpc,
-            local_agent::local_agent_respond,
+            local_agent_cmd::local_agent_status,
+            local_agent_cmd::local_agent_start,
+            local_agent_cmd::local_agent_stop,
+            local_agent_cmd::local_agent_rpc,
+            local_agent_cmd::local_agent_respond,
             workspace_host::workspace_host_status,
             workspace_host::workspace_host_start,
             workspace_host::workspace_host_stop,

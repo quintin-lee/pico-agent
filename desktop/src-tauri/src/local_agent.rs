@@ -10,23 +10,23 @@ use crate::sidecar::{
 };
 use crate::workspace::validate_workspace_dir_inner;
 
-type RpcWaiter = Arc<(Mutex<Option<Result<serde_json::Value, String>>>, Condvar)>;
+pub(crate) type RpcWaiter = Arc<(Mutex<Option<Result<serde_json::Value, String>>>, Condvar)>;
 
-struct LocalAgentInner {
-    child: Option<Child>,
-    stdin: Option<ChildStdin>,
-    binary_path: String,
-    cwd: String,
-    sandbox_mode: String,
-    approval_policy: String,
-    next_id: u64,
-    generation: u64,
-    pending: Arc<Mutex<HashMap<u64, RpcWaiter>>>,
+pub(crate) struct LocalAgentInner {
+    pub(crate) child: Option<Child>,
+    pub(crate) stdin: Option<ChildStdin>,
+    pub(crate) binary_path: String,
+    pub(crate) cwd: String,
+    pub(crate) sandbox_mode: String,
+    pub(crate) approval_policy: String,
+    pub(crate) next_id: u64,
+    pub(crate) generation: u64,
+    pub(crate) pending: Arc<Mutex<HashMap<u64, RpcWaiter>>>,
 }
 
 pub(crate) struct LocalAgentState {
-    inner: Arc<Mutex<LocalAgentInner>>,
-    lifecycle: Arc<Mutex<()>>,
+    pub(crate) inner: Arc<Mutex<LocalAgentInner>>,
+    pub(crate) lifecycle: Arc<Mutex<()>>,
 }
 
 impl LocalAgentState {
@@ -47,7 +47,7 @@ impl LocalAgentState {
         }
     }
 
-    fn detach_for_stop(inner: &mut LocalAgentInner) -> (Option<ChildStdin>, Option<Child>) {
+    pub(crate) fn detach_for_stop(inner: &mut LocalAgentInner) -> (Option<ChildStdin>, Option<Child>) {
         inner.generation = inner.generation.wrapping_add(1);
         let stdin = inner.stdin.take();
         let child = inner.child.take();
@@ -62,7 +62,7 @@ impl LocalAgentState {
         (stdin, child)
     }
 
-    fn terminate_detached(stdin: Option<ChildStdin>, child: Option<Child>) {
+    pub(crate) fn terminate_detached(stdin: Option<ChildStdin>, child: Option<Child>) {
         if let Some(mut stdin) = stdin {
             let _ = writeln!(stdin, r#"{{"jsonrpc":"2.0","id":0,"method":"shutdown"}}"#);
             let _ = stdin.flush();
@@ -108,14 +108,14 @@ impl Drop for LocalAgentState {
 
 #[derive(serde::Serialize)]
 pub(crate) struct LocalAgentStatus {
-    running: bool,
-    binary_path: String,
-    cwd: String,
-    sandbox_mode: String,
-    approval_policy: String,
+    pub(crate) running: bool,
+    pub(crate) binary_path: String,
+    pub(crate) cwd: String,
+    pub(crate) sandbox_mode: String,
+    pub(crate) approval_policy: String,
 }
 
-fn handle_app_server_line(
+pub(crate) fn handle_app_server_line(
     app: &tauri::AppHandle,
     pending: &Arc<Mutex<HashMap<u64, RpcWaiter>>>,
     line: &str,
@@ -154,7 +154,7 @@ fn handle_app_server_line(
     }
 }
 
-fn send_rpc_inner(
+pub(crate) fn send_rpc_inner(
     state_arc: &Arc<Mutex<LocalAgentInner>>,
     method: &str,
     params: serde_json::Value,
@@ -211,44 +211,7 @@ fn send_rpc_inner(
     Ok((req_gen, val))
 }
 
-#[tauri::command]
-pub(crate) fn local_agent_status(state: tauri::State<'_, LocalAgentState>) -> LocalAgentStatus {
-    let Ok(inner) = state.inner.lock() else {
-        return LocalAgentStatus {
-            running: false,
-            binary_path: String::new(),
-            cwd: String::new(),
-            sandbox_mode: "workspace-write".to_string(),
-            approval_policy: "on-request".to_string(),
-        };
-    };
-    LocalAgentStatus {
-        running: inner.child.is_some(),
-        binary_path: inner.binary_path.clone(),
-        cwd: inner.cwd.clone(),
-        sandbox_mode: inner.sandbox_mode.clone(),
-        approval_policy: inner.approval_policy.clone(),
-    }
-}
-
-#[tauri::command]
-pub(crate) async fn local_agent_start(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, LocalAgentState>,
-    cwd: Option<String>,
-    sandbox: Option<String>,
-    approval: Option<String>,
-) -> Result<serde_json::Value, String> {
-    let state_arc = Arc::clone(&state.inner);
-    let lifecycle_arc = Arc::clone(&state.lifecycle);
-    tauri::async_runtime::spawn_blocking(move || {
-        local_agent_start_sync(app, state_arc, lifecycle_arc, cwd, sandbox, approval)
-    })
-    .await
-    .map_err(|e| format!("Failed to join start task: {e}"))?
-}
-
-fn local_agent_start_sync(
+pub(crate) fn local_agent_start_sync(
     app: tauri::AppHandle,
     state_arc: Arc<Mutex<LocalAgentInner>>,
     lifecycle_arc: Arc<Mutex<()>>,
@@ -451,221 +414,4 @@ fn local_agent_start_sync(
         }
     }
     Ok(init_res)
-}
-
-#[tauri::command]
-pub(crate) async fn local_agent_stop(
-    state: tauri::State<'_, LocalAgentState>,
-) -> Result<(), String> {
-    let state_arc = Arc::clone(&state.inner);
-    let lifecycle_arc = Arc::clone(&state.lifecycle);
-    tauri::async_runtime::spawn_blocking(move || {
-        let _life = lifecycle_arc.lock().map_err(|_| "lifecycle lock poisoned".to_string())?;
-        let detached = {
-            let mut inner = state_arc
-                .lock()
-                .map_err(|_| "state lock poisoned".to_string())?;
-            LocalAgentState::detach_for_stop(&mut inner)
-        };
-        LocalAgentState::terminate_detached(detached.0, detached.1);
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Failed to join stop task: {e}"))?
-}
-
-#[tauri::command]
-pub(crate) async fn local_agent_rpc(
-    state: tauri::State<'_, LocalAgentState>,
-    method: String,
-    params: Option<serde_json::Value>,
-) -> Result<serde_json::Value, String> {
-    let state_arc = Arc::clone(&state.inner);
-    tauri::async_runtime::spawn_blocking(move || {
-        let (req_gen, res) = send_rpc_inner(
-            &state_arc,
-            &method,
-            params.unwrap_or_else(|| serde_json::json!({})),
-            Duration::from_secs(30),
-        )?;
-        if method == "workspace/set"
-            || method == "config/update"
-            || (method == "worktree/create"
-                && res
-                    .get("switched")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false))
-        {
-            if let Ok(mut inner) = state_arc.lock() {
-                if inner.generation == req_gen {
-                    if let Some(ws) = res.get("workspace_root").and_then(|v| v.as_str()) {
-                        inner.cwd = ws.to_string();
-                    }
-                    if let Some(sb) = res.get("sandbox_mode").and_then(|v| v.as_str()) {
-                        inner.sandbox_mode = sb.to_string();
-                    }
-                    if let Some(ap) = res.get("approval_policy").and_then(|v| v.as_str()) {
-                        inner.approval_policy = ap.to_string();
-                    }
-                }
-            }
-        }
-        Ok(res)
-    })
-    .await
-    .map_err(|e| format!("Failed to join rpc task: {e}"))?
-}
-
-#[tauri::command]
-pub(crate) async fn local_agent_respond(
-    state: tauri::State<'_, LocalAgentState>,
-    id: serde_json::Value,
-    result: Option<serde_json::Value>,
-    error: Option<serde_json::Value>,
-) -> Result<(), String> {
-    let state_arc = Arc::clone(&state.inner);
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut inner = state_arc
-            .lock()
-            .map_err(|_| "local agent state lock poisoned".to_string())?;
-        let stdin = inner
-            .stdin
-            .as_mut()
-            .ok_or_else(|| "local agent is not running".to_string())?;
-        let mut msg = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-        });
-        if let Some(err) = error {
-            msg["error"] = err;
-        } else {
-            msg["result"] = result.unwrap_or_else(|| serde_json::json!({}));
-        }
-        let line = serde_json::to_string(&msg).map_err(|e| e.to_string())?;
-        writeln!(stdin, "{line}")
-            .and_then(|_| stdin.flush())
-            .map_err(|e| format!("failed to write JSON-RPC response: {e}"))
-    })
-    .await
-    .map_err(|e| format!("Failed to join respond task: {e}"))?
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::sidecar::{
-        find_backend_in_paths, find_backend_next_to, json_rpc_id_as_u64, validate_approval_policy,
-        validate_sandbox_mode,
-    };
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    fn temp_test_dir(name: &str) -> PathBuf {
-        static COUNTER: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "pico-agent-local-agent-{}-{}-{}",
-            name,
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::SeqCst)
-        ));
-        std::fs::create_dir_all(&dir).expect("create temp test dir");
-        dir
-    }
-
-    #[test]
-    fn prefers_bundled_sidecar_next_to_executable() {
-        let dir = temp_test_dir("sidecar-prefer");
-        let exe = dir.join("pico-agent-desktop");
-        std::fs::write(&exe, b"gui").unwrap();
-        std::fs::write(dir.join("pico-agent"), b"plain").unwrap();
-        let sidecar = dir.join("pico-agent-sidecar");
-        std::fs::write(&sidecar, b"backend").unwrap();
-        assert_eq!(find_backend_next_to(&exe), Some(sidecar.clone()));
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn finds_plain_backend_name_next_to_executable() {
-        let dir = temp_test_dir("plain-name");
-        let exe = dir.join("pico-agent-desktop");
-        std::fs::write(&exe, b"gui").unwrap();
-        let plain = dir.join("pico-agent");
-        std::fs::write(&plain, b"backend").unwrap();
-        assert_eq!(find_backend_next_to(&exe), Some(plain));
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn never_resolves_to_the_executable_itself() {
-        let dir = temp_test_dir("self-skip");
-        let exe = dir.join("pico-agent");
-        std::fs::write(&exe, b"gui-named-like-backend").unwrap();
-        assert_eq!(find_backend_next_to(&exe), None);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn validates_allowed_sandbox_modes() {
-        assert_eq!(validate_sandbox_mode("read-only"), Ok("read-only"));
-        assert_eq!(
-            validate_sandbox_mode("workspace-write"),
-            Ok("workspace-write")
-        );
-        assert_eq!(
-            validate_sandbox_mode("danger-full-access"),
-            Ok("danger-full-access")
-        );
-        assert!(validate_sandbox_mode("").is_err());
-        assert!(validate_sandbox_mode("none").is_err());
-        assert!(validate_sandbox_mode("read-only --danger").is_err());
-    }
-
-    #[test]
-    fn validates_allowed_approval_policies() {
-        assert_eq!(validate_approval_policy("untrusted"), Ok("untrusted"));
-        assert_eq!(validate_approval_policy("on-failure"), Ok("on-failure"));
-        assert_eq!(validate_approval_policy("on-request"), Ok("on-request"));
-        assert_eq!(validate_approval_policy("never"), Ok("never"));
-        assert!(validate_approval_policy("").is_err());
-        assert!(validate_approval_policy("auto").is_err());
-        assert!(validate_approval_policy("never;rm -rf /").is_err());
-    }
-
-    #[test]
-    fn parses_json_rpc_numeric_ids() {
-        assert_eq!(json_rpc_id_as_u64(&serde_json::json!(1)), Some(1));
-        assert_eq!(json_rpc_id_as_u64(&serde_json::json!(1.0)), Some(1));
-        assert_eq!(json_rpc_id_as_u64(&serde_json::json!(0.0)), Some(0));
-        assert_eq!(json_rpc_id_as_u64(&serde_json::json!(1.5)), None);
-        assert_eq!(json_rpc_id_as_u64(&serde_json::json!(-1)), None);
-        assert_eq!(json_rpc_id_as_u64(&serde_json::json!(-1.0)), None);
-        assert_eq!(json_rpc_id_as_u64(&serde_json::json!("1")), None);
-        assert_eq!(json_rpc_id_as_u64(&serde_json::Value::Null), None);
-    }
-
-    #[test]
-    fn path_lookup_skips_current_executable() {
-        let dir1 = temp_test_dir("path-self-1");
-        let dir2 = temp_test_dir("path-self-2");
-        let bin_name = if cfg!(windows) {
-            "pico-agent.exe"
-        } else {
-            "pico-agent"
-        };
-        let self_exe = dir1.join(bin_name);
-        let real_backend = dir2.join(bin_name);
-        std::fs::write(&self_exe, b"gui").unwrap();
-        std::fs::write(&real_backend, b"backend").unwrap();
-
-        let only_self = std::env::join_paths([&dir1]).unwrap();
-        assert_eq!(find_backend_in_paths(&only_self, Some(&self_exe)), None);
-
-        let both = std::env::join_paths([&dir1, &dir2]).unwrap();
-        assert_eq!(
-            find_backend_in_paths(&both, Some(&self_exe)),
-            Some(real_backend)
-        );
-
-        std::fs::remove_dir_all(&dir1).ok();
-        std::fs::remove_dir_all(&dir2).ok();
-    }
 }

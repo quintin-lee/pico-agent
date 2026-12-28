@@ -14,7 +14,7 @@
 #define TM_MAX_EDGES      128u
 #define TM_MAX_GROUPS     16u
 
-/* ── Result helpers (coding_tui_mermaid_canvas.c) ─────────────────────── */
+/* ── Result helpers (coding_tui_mermaid_result.c) ─────────────────────── */
 
 bool tm_push_line(tui_mermaid_result_t* out, const char* ansi_line, int max_cols);
 bool tm_push_plain(tui_mermaid_result_t* out, const char* plain, const char* color, int max_cols);
