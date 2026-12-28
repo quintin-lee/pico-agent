@@ -95,6 +95,8 @@ export interface ThreadToolCall {
   name: string;
   arguments: string;
   result?: string;
+  /** Live streaming output chunks while a shell/background tool runs. */
+  output?: string;
   status: 'running' | 'done' | 'error';
 }
 

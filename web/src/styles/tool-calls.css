@@ -325,3 +325,73 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* Shell execution terminal-style rendering */
+.tc-shell {
+  display: grid;
+  gap: 6px;
+}
+
+.tc-shell-cmd {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+}
+
+.tc-shell-prompt {
+  color: var(--success);
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.tc-shell-cmd-text {
+  color: var(--code-text);
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.tc-shell-out {
+  margin: 0;
+}
+
+.tc-shell-out-stream {
+  max-height: 360px;
+}
+
+.tc-shell-err {
+  margin: 0;
+  border: 1px solid var(--danger);
+}
+
+.tc-shell-status {
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.tc-shell-status.err {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.tc-shell-sandbox {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.tc-shell-hint {
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: var(--warning-soft, rgba(217, 119, 6, 0.08));
+  color: var(--warning, #d97706);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

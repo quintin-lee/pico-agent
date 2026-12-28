@@ -180,6 +180,7 @@ export function normalizeRemoteMessage(m: Message): ThreadMessage {
         name: t.name,
         arguments: t.arguments,
         result: t.result,
+        output: t.output,
         status: t.status ?? 'done',
       }))
     : undefined;

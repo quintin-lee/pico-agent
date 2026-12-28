@@ -145,6 +145,13 @@ export function DesktopStoreProvider({ children }: { children: ReactNode }) {
         name: String(p.name || 'tool'),
         result: typeof p.result === 'string' ? p.result : JSON.stringify(p.result ?? {}),
       });
+    } else if (ev.method === 'tool/output' && typeof p.chunk === 'string') {
+      dispatch({
+        type: 'messages/toolOutput',
+        key,
+        id: String(p.tool_call_id || p.call_id || p.id || ''),
+        chunk: p.chunk,
+      });
     } else if (ev.method === 'approval/request' && typeof p.request_id === 'string') {
       dispatch({
         type: 'approval/set',

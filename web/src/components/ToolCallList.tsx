@@ -13,6 +13,7 @@ import {
   type ToolCallItem,
   type ToolResultAnalysis,
 } from '../utils/toolDisplay';
+import { parseShellExec, shellExitLabel } from '../utils/shellExec';
 
 interface ToolCallListProps {
   tools: ToolCallItem[];
@@ -47,6 +48,61 @@ function ChecksList({ checks }: { checks: CheckResultRow[] }) {
   );
 }
 
+function ShellExecBody({
+  info,
+  hasStructured,
+}: {
+  info: NonNullable<ReturnType<typeof parseShellExec>>;
+  hasStructured: boolean;
+}) {
+  const exitLabel = shellExitLabel(info);
+  const failed = info.exitCode !== undefined && info.exitCode !== 0;
+  return (
+    <div className="tc-shell">
+      {info.command && (
+        <div className="tc-shell-cmd">
+          <span className="tc-shell-prompt">$</span>
+          <code className="tc-shell-cmd-text">{info.command}</code>
+        </div>
+      )}
+      {!hasStructured && info.stdout !== undefined && info.stdout !== '' && (
+        <pre className="terminal-output tc-shell-out">{info.stdout}</pre>
+      )}
+      {info.stderr !== undefined && info.stderr !== '' && (
+        <pre className="terminal-output tc-shell-err">{info.stderr}</pre>
+      )}
+      {info.hint && <div className="tc-shell-hint">{info.hint}</div>}
+      {(exitLabel || info.timedOut || info.cancelled) && (
+        <div className={`tc-shell-status${failed || info.timedOut || info.cancelled ? ' err' : ''}`}>
+          {exitLabel}
+          {info.sandboxBackend && <span className="tc-shell-sandbox"> · {info.sandboxBackend}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ShellExecStreamBody({ info }: { info: NonNullable<ReturnType<typeof parseShellExec>> }) {
+  return (
+    <div className="tc-shell">
+      {info.command && (
+        <div className="tc-shell-cmd">
+          <span className="tc-shell-prompt">$</span>
+          <code className="tc-shell-cmd-text">{info.command}</code>
+        </div>
+      )}
+      {info.output && (
+        <pre className="terminal-output tc-shell-out tc-shell-out-stream">{info.output}</pre>
+      )}
+      {info.exitCode !== undefined && (
+        <div className={`tc-shell-status${info.exitCode === 0 ? '' : ' err'}`}>
+          {shellExitLabel(info)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ToolCallRow({
   item,
   analysis,
@@ -56,6 +112,7 @@ function ToolCallRow({
 }) {
   const running = item.status === 'running';
   const meta = getToolMeta(item.name);
+  const shell = parseShellExec(item.name, item.arguments, item.result, item.output);
   const argSummary = formatToolArgsSummary(item.name, item.arguments);
   const durMs = recordToolTiming(item.id, item.status, analysis.durationMs);
   const durText = formatDurationMs(durMs);
@@ -94,6 +151,7 @@ function ToolCallRow({
         {analysis.isError && analysis.errorMessage && (
           <div className="tc-err-banner">{analysis.errorMessage}</div>
         )}
+        {shell && (running ? <ShellExecStreamBody info={shell} /> : <ShellExecBody info={shell} hasStructured={hasStructured} />)}
         {hasChecks && <ChecksList checks={analysis.checks!} />}
         {hasWeb && (
           <ul className="tc-web-list">
@@ -112,7 +170,7 @@ function ToolCallRow({
           </ul>
         )}
         {item.diff && <DiffViewer diff={item.diff} title={item.diffPath || 'Diff'} />}
-        {item.output && <pre className="terminal-output">{item.output}</pre>}
+        {item.output && !shell && <pre className="terminal-output">{item.output}</pre>}
 
         {(hasArgs || item.result !== undefined) &&
           (hasStructured ? (

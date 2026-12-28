@@ -191,6 +191,21 @@ export function desktopReducer(state: DesktopState, action: DesktopAction): Desk
       else calls.push({ id: action.id || `tr_${calls.length}`, name: action.name, arguments: '', result: action.result, status: 'done' });
       return { ...state, messagesByThread: { ...state.messagesByThread, [action.key]: [...base.slice(0, -1), { ...last, toolCalls: calls }] } };
     }
+    case 'messages/toolOutput': {
+      const prev = state.messagesByThread[action.key] ?? [];
+      if (prev.length === 0) return state;
+      const last = prev[prev.length - 1];
+      const calls = [...(last.toolCalls ?? [])];
+      let idx = calls.findIndex((c) => c.id === action.id);
+      if (idx === -1 && !action.id) {
+        for (let i = calls.length - 1; i >= 0; i -= 1) {
+          if (calls[i].status === 'running') { idx = i; break; }
+        }
+      }
+      if (idx === -1) return state;
+      calls[idx] = { ...calls[idx], output: (calls[idx].output || '') + action.chunk };
+      return { ...state, messagesByThread: { ...state.messagesByThread, [action.key]: [...prev.slice(0, -1), { ...last, toolCalls: calls }] } };
+    }
     case 'messages/finishTurn': {
       const prev = state.messagesByThread[action.key] ?? [];
       const nextMsgs = prev.map((m) => (m.streaming ? { ...m, streaming: false } : m));

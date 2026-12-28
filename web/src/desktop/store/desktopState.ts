@@ -131,6 +131,7 @@ export type DesktopAction =
   | { type: 'messages/appendDelta'; key: string; kind: 'delta' | 'thinking'; text: string }
   | { type: 'messages/toolCall'; key: string; id: string; name: string; args: string }
   | { type: 'messages/toolResult'; key: string; id: string; name: string; result: string }
+  | { type: 'messages/toolOutput'; key: string; id: string; chunk: string }
   | { type: 'messages/finishTurn'; key: string; runtime?: ThreadRuntime }
   | { type: 'messages/mergeDelta'; key: string; messages: ThreadMessage[] }
   | { type: 'approval/set'; key: string; req: PendingApproval | null }
