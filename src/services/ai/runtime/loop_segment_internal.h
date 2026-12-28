@@ -17,6 +17,10 @@ typedef struct {
     int      consecutive_same_err;
     int      consecutive_all_err_turns;
     int      doom_nudges;
+    int      consecutive_readonly_turns;
+    int      explore_nudges;
+    int      consecutive_patch_fails;
+    int      patch_fail_nudges;
     int      env_blocker_hits;
     int      env_nudges;
     bool     budget_warned;

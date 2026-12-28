@@ -329,6 +329,28 @@ loop_segment_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
     }
 }
 
+static bool
+loop_tool_is_progress_action(const char* name)
+{
+    if (!name || !name[0]) {
+        return false;
+    }
+    return strcmp(name, "apply_patch") == 0 ||
+           strcmp(name, "shell_exec") == 0 ||
+           strcmp(name, "shell_command") == 0 ||
+           strcmp(name, "exec_command") == 0 ||
+           strcmp(name, "run_checks") == 0 ||
+           strcmp(name, "delegate_task") == 0 ||
+           strcmp(name, "spawn_agent") == 0 ||
+           strcmp(name, "wait_agent") == 0 ||
+           strcmp(name, "wait") == 0 ||
+           strcmp(name, "request_user_input") == 0 ||
+           strcmp(name, "write_stdin") == 0 ||
+           strcmp(name, "shell_start") == 0 ||
+           strcmp(name, "shell_poll") == 0 ||
+           strcmp(name, "shell_stop") == 0;
+}
+
 void
 loop_segment_handle_post_tool_nudges(ai_runtime_context_t* ctx,
                                      loop_exec_env_t*      env,
@@ -342,7 +364,9 @@ loop_segment_handle_post_tool_nudges(ai_runtime_context_t* ctx,
         return;
     }
     size_t err_cnt = 0;
+    bool   saw_patch = false;
     bool   saw_patch_ok = false;
+    bool   saw_progress = false;
     bool   saw_env_blocker = false;
     for (size_t k = mc_before; k < env->mc; k++) {
         if (loop_tool_result_is_error(env->msgs[k].content)) {
@@ -353,16 +377,64 @@ loop_segment_handle_post_tool_nudges(ai_runtime_context_t* ctx,
         }
     }
     for (size_t ci = 0; ci < n_calls; ci++) {
-        if (env->msgs[asst_idx].tool_calls[ci].name &&
-            strcmp(env->msgs[asst_idx].tool_calls[ci].name, "apply_patch") == 0 &&
-            err_cnt == 0) {
-            saw_patch_ok = true;
+        const char* cname = env->msgs[asst_idx].tool_calls[ci].name;
+        const char* ctid = env->msgs[asst_idx].tool_calls[ci].id;
+        if (loop_tool_is_progress_action(cname)) {
+            saw_progress = true;
+        }
+        if (cname && strcmp(cname, "apply_patch") == 0) {
+            saw_patch = true;
+            bool patch_err = (err_cnt > 0);
+            if (ctid && ctid[0]) {
+                for (size_t k = mc_before; k < env->mc; k++) {
+                    if (env->msgs[k].tool_call_id &&
+                        strcmp(env->msgs[k].tool_call_id, ctid) == 0) {
+                        patch_err = loop_tool_result_is_error(env->msgs[k].content);
+                        break;
+                    }
+                }
+            }
+            if (!patch_err) {
+                saw_patch_ok = true;
+            }
         }
     }
     if (saw_patch_ok) {
         seg->env_blocker_hits = 0;
-    } else if (saw_env_blocker) {
-        seg->env_blocker_hits++;
+        seg->consecutive_patch_fails = 0;
+    } else {
+        if (saw_env_blocker) {
+            seg->env_blocker_hits++;
+        }
+        if (saw_patch) {
+            seg->consecutive_patch_fails++;
+        }
+    }
+    if (saw_progress) {
+        seg->consecutive_readonly_turns = 0;
+    } else {
+        seg->consecutive_readonly_turns++;
+    }
+    if (seg->consecutive_patch_fails >= 2 && seg->patch_fail_nudges < 2) {
+        seg->patch_fail_nudges++;
+        seg->consecutive_patch_fails = 0;
+        (void)loop_append_user_notice(
+            &env->msgs,
+            &env->mc,
+            "[Runtime notice] Repeated apply_patch failures. Re-read the exact target line "
+            "range first, then retry with a smaller unique match.");
+    }
+    if (ctx->enable_coding_tools && !ctx->plan_mode &&
+        ctx->sandbox_mode != AI_SANDBOX_READ_ONLY &&
+        seg->consecutive_readonly_turns >= 8 && seg->explore_nudges < 2) {
+        seg->explore_nudges++;
+        seg->consecutive_readonly_turns = 0;
+        (void)loop_append_user_notice(
+            &env->msgs,
+            &env->mc,
+            "[Runtime notice] 8 consecutive read-only turns without editing or running checks. "
+            "Consolidate what you found and apply the minimal fix (with verify) or report any "
+            "blocker concisely.");
     }
     if (seg->env_blocker_hits >= 3 && seg->env_nudges < 2) {
         seg->env_nudges++;
