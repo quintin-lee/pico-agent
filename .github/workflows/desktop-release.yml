@@ -13,9 +13,11 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   build-tauri:
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -107,3 +109,57 @@ jobs:
             desktop/src-tauri/target/release/bundle/**/*.msi
             desktop/src-tauri/target/release/bundle/**/*.exe
           if-no-files-found: warn
+
+      # Verify the published updater channel right after tauri-action uploads:
+      # latest.json must carry every platform key with a signature, and each
+      # .sig sidecar must be reachable. Catches a missing signing key or a
+      # malformed manifest before users can hit the auto-update path.
+      - name: Verify updater channel
+        env:
+          RELEASE_TAG: v__VERSION__
+        run: |
+          set -euo pipefail
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
+          curl -fsSL "${BASE}/latest.json" -o latest.json
+          python3 - <<'PY'
+          import json, sys
+          data = json.load(open('latest.json'))
+          assert data.get('version'), 'latest.json missing version'
+          assert data.get('pub_date'), 'latest.json missing pub_date'
+          platforms = data.get('platforms') or {}
+          assert platforms, 'latest.json has no platforms'
+          for key, entry in platforms.items():
+              assert entry.get('url'), f'{key}: missing url'
+              assert entry.get('signature'), f'{key}: missing signature'
+          print(f'latest.json OK: {len(platforms)} signed platform entries')
+          PY
+          FAIL=0
+          for url in $(python3 -c "import json;[print(e['url']) for e in json.load(open('latest.json'))['platforms'].values()]"); do
+            name="$(basename "$url")"
+            if ! curl -fsIL "${url}.sig" -o /dev/null; then
+              echo "::error::missing signature sidecar for ${name}"
+              FAIL=1
+            fi
+          done
+          exit $FAIL
+
+  # macOS runners are occasionally cancelled by infrastructure hiccups (seen
+  # twice during the v0.1.0 line). Re-run just the failed jobs once so a
+  # transient cancel does not leave the release incomplete.
+  retry-failed:
+    needs: build-tauri
+    if: failure()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Re-run failed jobs (single attempt)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          echo "Re-running failed jobs of run ${RUN_ID}..."
+          gh run rerun "$RUN_ID" --failed
+          # Wait for the rerun to settle; exit non-zero only if it still fails.
+          gh run watch "$RUN_ID" --exit-status --interval 30 --compact || {\n            echo "::error::Release build still failing after one automatic retry"
+            exit 1
+          }
