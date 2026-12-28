@@ -164,6 +164,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || 'http://localhost:8080' }}
+          # Updater signing key (minisign private key content, stored as repo
+          # secret). Without it tauri-action still bundles, but the updater
+          # artifacts get no .sig and latest.json cannot be published.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: desktop/src-tauri
           tagName: v__VERSION__
