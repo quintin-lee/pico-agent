@@ -50,8 +50,8 @@ auto_validate_skills(const char* project_path, const char* skills, char* err, si
         snprintf(err, cap, "out of memory");
         return false;
     }
-    coding_skill_meta_t items[256];
-    size_t n = coding_skills_discover(project_path, items, 256);
+    coding_skill_meta_t items[CODING_SKILL_DISCOVER_MAX];
+    size_t n = coding_skills_discover(project_path, items, CODING_SKILL_DISCOVER_MAX);
     bool ok = true;
     char* save = NULL;
     for (char* tok = strtok_r(copy, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {

@@ -15,6 +15,7 @@
 #include "services/ai/coding/context/coding_prompts.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/coding/context/coding_skills.h"
+#include "services/ai/coding/context/coding_skills_priv.h"
 #include "services/ai/coding/subagent/coding_subagent.h"
 #include "services/ai/coding/context/coding_types.h"
 #include "services/ai/model/vision.h"
@@ -136,8 +137,8 @@ pico_cli_run_doctor(int argc, char** argv)
     char   instr_files[16][PATH_MAX];
     size_t instr_cnt = coding_discover_instruction_files(ws_real, instr_files, 16);
 
-    coding_skill_meta_t skills[64];
-    size_t              skill_cnt = coding_skills_discover(ws_real, skills, 64);
+    coding_skill_meta_t skills[CODING_SKILL_MAX_DISCOVER];
+    size_t              skill_cnt = coding_skills_discover(ws_real, skills, CODING_SKILL_MAX_DISCOVER);
 
     coding_prompt_meta_t prompts[64];
     size_t               prompt_cnt = coding_prompts_discover(ws_real, prompts, 64);

@@ -272,8 +272,8 @@ coding_cli_repl_priv_handle_cmd(coding_cli_repl_priv_state_t* st, const char* li
         printf("Forked current session into %s\n", st->session_id);
         return CODING_CLI_REPL_CMD_HANDLED;
     } else if (strcmp(line, "/skills") == 0) {
-        coding_skill_meta_t sk[32];
-        size_t              cnt = coding_skills_discover(st->ws_real, sk, 32);
+        coding_skill_meta_t sk[CODING_SKILL_DISCOVER_MAX];
+        size_t              cnt = coding_skills_discover(st->ws_real, sk, CODING_SKILL_DISCOVER_MAX);
         if (cnt == 0) {
             printf("No local SKILL.md entries found.\n");
         } else {

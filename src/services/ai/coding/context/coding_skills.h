@@ -8,6 +8,10 @@
 extern "C" {
 #endif
 
+/* Public discovery cap so every caller sizes its buffer from one constant;
+ * coding_skills_prompt.c mirrors it privately via coding_skills_priv.h. */
+#define CODING_SKILL_DISCOVER_MAX 256
+
 typedef struct {
     char name[128];
     char description[512];
@@ -25,7 +29,10 @@ typedef struct {
  *        2. <workspace_root>/.pico-agent/skills
  *        3. <pico_home>/skills
  *        4. $HOME/.agents/skills
- *        First definition found for a given skill name wins.
+ *        First definition found for a given skill name wins. When the result
+ *        fills the buffer, lower-precedence entries are dropped silently;
+ *        user-facing list commands should compare the count against the
+ *        buffer size to warn about truncation.
  */
 size_t coding_skills_discover(const char*          workspace_root,
                               coding_skill_meta_t* out,

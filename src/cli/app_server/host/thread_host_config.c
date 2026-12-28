@@ -463,8 +463,8 @@ th_handle_doctor_run(thread_host_t* h, const csilk_json_t* id_node, const csilk_
         cfg->provider[0] ? cfg->provider : NULL, peff, sizeof(peff), meff, sizeof(meff), pwarn, sizeof(pwarn));
     char inst_paths[34][PATH_MAX];
     size_t inst_cnt = has_proj ? coding_discover_instruction_files(t.cwd, inst_paths, 34) : 0;
-    coding_skill_meta_t skills[64];
-    size_t skill_cnt = coding_skills_discover(has_proj ? t.cwd : NULL, skills, 64);
+    coding_skill_meta_t skills[CODING_SKILL_DISCOVER_MAX];
+    size_t skill_cnt = coding_skills_discover(has_proj ? t.cwd : NULL, skills, CODING_SKILL_DISCOVER_MAX);
     coding_prompt_meta_t prompts[64];
     size_t prompt_cnt = coding_prompts_discover(has_proj ? t.cwd : NULL, prompts, 64);
     coding_local_mcp_server_info_t mcps[32];

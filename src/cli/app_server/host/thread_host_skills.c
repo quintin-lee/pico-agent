@@ -301,8 +301,8 @@ th_handle_skills_list(thread_host_t* h, const csilk_json_t* id_node, const csilk
         th_send_error(h, id_node, -32602, err);
         return;
     }
-    coding_skill_meta_t items[128];
-    size_t cnt = coding_skills_discover(has_proj ? t.cwd : NULL, items, 128);
+    coding_skill_meta_t items[CODING_SKILL_DISCOVER_MAX];
+    size_t cnt = coding_skills_discover(has_proj ? t.cwd : NULL, items, CODING_SKILL_DISCOVER_MAX);
     csilk_json_t* arr = csilk_json_array();
     for (size_t i = 0; i < cnt; i++) {
         csilk_json_array_append(arr, skill_meta_to_json(h, has_proj ? t.proj_path : NULL, &items[i]));

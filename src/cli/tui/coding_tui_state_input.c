@@ -181,8 +181,8 @@ tui_update_popup(tui_app_t* app, int* out_indices, int* out_count)
     }
     char sk_query[128] = {0};
     if (tui_detect_dollar_token(app, NULL, NULL, sk_query, sizeof(sk_query))) {
-        coding_skill_meta_t skills[64];
-        size_t              sn = coding_skills_discover(app->workspace_root, skills, 64);
+        coding_skill_meta_t skills[CODING_SKILL_DISCOVER_MAX];
+        size_t              sn = coding_skills_discover(app->workspace_root, skills, CODING_SKILL_DISCOVER_MAX);
         int                 scnt = 0;
         for (size_t i = 0; i < sn && scnt < TUI_MAX_POPUP_ITEMS; i++) {
             if (!sk_query[0] || strcasestr(skills[i].name, sk_query) != NULL) {

@@ -15,13 +15,13 @@ coding_tui_slash_ops_priv_handle_session(tui_app_t* app, const char* line)
     if (strcmp(line, "/status") == 0 || strcmp(line, "/stats") == 0 || strcmp(line, "/cost") == 0) {
         char                           ws_copy[PATH_MAX];
         char                           inst_paths[34][PATH_MAX];
-        coding_skill_meta_t            sk_tmp[64];
+        coding_skill_meta_t            sk_tmp[CODING_SKILL_DISCOVER_MAX];
         coding_local_mcp_server_info_t mcp_tmp[32];
         pthread_mutex_lock(&app->state_lock);
         snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
         pthread_mutex_unlock(&app->state_lock);
         size_t inst_cnt = coding_discover_instruction_files(ws_copy, inst_paths, 34);
-        size_t sk_cnt = coding_skills_discover(ws_copy, sk_tmp, 64);
+        size_t sk_cnt = coding_skills_discover(ws_copy, sk_tmp, CODING_SKILL_DISCOVER_MAX);
         coding_prompt_meta_t pr_tmp[64];
         size_t pr_cnt = coding_prompts_discover(ws_copy, pr_tmp, 64);
         size_t mcp_cnt = coding_local_mcp_list_servers(ws_copy, mcp_tmp, 32);

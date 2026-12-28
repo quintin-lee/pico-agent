@@ -1,4 +1,5 @@
 #include "services/ai/coding/context/coding_skills.h"
+#include "services/ai/coding/context/coding_skills_priv.h"
 #include "services/ai/tools/skill_tool.h"
 #include "services/ai/tools/registry.h"
 #include "services/ai/tools/tool_helpers.h"
@@ -207,8 +208,8 @@ exec_list_skills(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csil
         return strdup("{\"error\":\"invalid context\"}");
     }
     if (!ctx->pool && ctx->workspace_root[0]) {
-        coding_skill_meta_t items[64];
-        size_t              cnt = coding_skills_discover(ctx->workspace_root, items, 64);
+        coding_skill_meta_t items[CODING_SKILL_MAX_DISCOVER];
+        size_t              cnt = coding_skills_discover(ctx->workspace_root, items, CODING_SKILL_MAX_DISCOVER);
         csilk_json_t*       arr = csilk_json_array();
         for (size_t i = 0; i < cnt; i++) {
             csilk_json_t* o = csilk_json_object();

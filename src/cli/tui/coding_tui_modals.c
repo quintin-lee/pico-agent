@@ -303,8 +303,8 @@ tui_modal_open_skills(tui_app_t* app)
     snprintf(ws_copy, sizeof(ws_copy), "%s", app->workspace_root);
     pthread_mutex_unlock(&app->state_lock);
 
-    coding_skill_meta_t items[64];
-    size_t              cnt = coding_skills_discover(ws_copy, items, 64);
+    coding_skill_meta_t items[CODING_SKILL_DISCOVER_MAX];
+    size_t              cnt = coding_skills_discover(ws_copy, items, CODING_SKILL_DISCOVER_MAX);
     if (cnt == 0) {
         tui_add_system_msg(app, "No local SKILL.md entries found (add .agents/skills/<name>/SKILL.md).");
         return;

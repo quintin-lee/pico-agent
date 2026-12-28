@@ -267,8 +267,8 @@ app_srv_handle_skills_list(app_server_t* srv, const csilk_json_t* id_node)
     snprintf(ws_copy, sizeof(ws_copy), "%s", srv->workspace_root);
     pthread_mutex_unlock(&srv->state_lock);
 
-    coding_skill_meta_t items[64];
-    size_t              cnt = coding_skills_discover(ws_copy, items, 64);
+    coding_skill_meta_t items[CODING_SKILL_DISCOVER_MAX];
+    size_t              cnt = coding_skills_discover(ws_copy, items, CODING_SKILL_DISCOVER_MAX);
     csilk_json_t*       arr = csilk_json_array();
     for (size_t i = 0; i < cnt; i++) {
         csilk_json_t* o = csilk_json_object();

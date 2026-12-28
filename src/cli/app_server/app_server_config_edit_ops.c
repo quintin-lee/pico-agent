@@ -84,8 +84,8 @@ app_srv_handle_doctor_run(app_server_t* srv, const csilk_json_t* id_node)
         prov[0] ? prov : NULL, peff, sizeof(peff), meff, sizeof(meff), pwarn, sizeof(pwarn));
     char inst_paths[34][PATH_MAX];
     size_t inst_cnt = coding_discover_instruction_files(ws, inst_paths, 34);
-    coding_skill_meta_t skills[64];
-    size_t skill_cnt = coding_skills_discover(ws, skills, 64);
+    coding_skill_meta_t skills[CODING_SKILL_DISCOVER_MAX];
+    size_t skill_cnt = coding_skills_discover(ws, skills, CODING_SKILL_DISCOVER_MAX);
     coding_prompt_meta_t prompts[64];
     size_t prompt_cnt = coding_prompts_discover(ws, prompts, 64);
     coding_local_mcp_server_info_t mcps[32];
