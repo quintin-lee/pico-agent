@@ -49,6 +49,7 @@ area you changed:
 | Desktop `app-server` JSON-RPC | `verify_app_server.sh` |
 | Desktop sidecar resolution & thread-host handshake | `verify_desktop_sidecar.sh` |
 | Updater channel integrity (latest.json + .sig) | `verify_updater_channel.sh` |
+| Cloud (server-side) automation scheduler | `verify_cloud_automations.sh` |
 | Thread host catalog / repo / ext | `verify_thread_host*.sh` |
 | Runner broker & integration | `verify_runner.sh` |
 | Auto-continuation, LSP | `verify_auto_continue*.sh`, `verify_lsp.sh` |
