@@ -35,6 +35,8 @@ release history in [../CHANGELOG.md](../CHANGELOG.md).
 
 ### Design Specs & Plans (superpowers/)
 
+- [specs/2026-12-28-cloud-automation-scheduler-rfc.md](superpowers/specs/2026-12-28-cloud-automation-scheduler-rfc.md) — server-side automation scheduler RFC (Phase 2, draft)
+- [design/2026-12-28-cloud-automation-scheduler-rfc.md](design/2026-12-28-cloud-automation-scheduler-rfc.md) — server-side automation scheduler RFC (Phase 2, draft)
 - [specs/2026-12-25-codex-desktop-shell-thread-host-design.md](superpowers/specs/2026-12-25-codex-desktop-shell-thread-host-design.md) — desktop shell thread-host architecture (Phases 1–3)
 - [specs/2026-12-24-segmented-auto-continuation-design.md](superpowers/specs/2026-12-24-segmented-auto-continuation-design.md) — segmented auto-continuation runtime
 - [specs/2026-12-22-tui-native-selection-design.md](superpowers/specs/2026-12-22-tui-native-selection-design.md) — TUI native drag selection
