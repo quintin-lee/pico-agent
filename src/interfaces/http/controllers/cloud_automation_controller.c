@@ -13,6 +13,7 @@
 #include "common/response.h"
 #include "common/schedule_cron.h"
 #include "infrastructure/repositories/cloud_automation_repo_impl.h"
+#include "interfaces/http/controllers/cloud_automation_events_sse.h"
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -399,4 +400,11 @@ register_cloud_automation_routes(csilk_app_t* app)
                       NULL,
                       "List cloud automation runs",
                       "Paged run history for one automation");
+    csilk_app_get_ext(app,
+                      "/api/ai/automations/events",
+                      api_cloud_automations_events_sse,
+                      NULL,
+                      NULL,
+                      "Cloud automation events (SSE)",
+                      "Streams run lifecycle events for the current user");
 }

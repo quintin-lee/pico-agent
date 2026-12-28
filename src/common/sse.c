@@ -23,6 +23,12 @@ mf_sse_init(csilk_ctx_t* c)
     csilk_ctx_set_header(c, "Content-Type", "text/event-stream");
     csilk_ctx_set_header(c, "Cache-Control", "no-cache");
     csilk_ctx_set_header(c, "X-Accel-Buffering", "no");
+    /* Mark the connection as SSE so csilk keeps it alive past the handler
+     * return (post-response skips the keep-alive read restart for is_sse
+     * connections) and the terminal chunk does not close the stream while an
+     * async worker is still producing frames. Without this the worker's
+     * frames are dispatched to an already-closed connection. */
+    csilk_ctx_set_sse(c, 1);
 
     mf_enc_ctx_t* enc = mf_enc_ctx_get(c);
     if (enc) {

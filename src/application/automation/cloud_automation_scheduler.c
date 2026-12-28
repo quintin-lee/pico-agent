@@ -12,6 +12,7 @@
 #include "application/automation/cloud_automation_scheduler.h"
 
 #include "application/ai/config_provider.h"
+#include "application/automation/cloud_automation_events.h"
 #include "application/task/async_task_manager.h"
 #include "common/schedule_cron.h"
 #include "domain/ai/rules.h"
@@ -68,6 +69,39 @@ cloud_run_arg_free(void* raw)
 }
 
 /**
+ * Publish a run lifecycle event on the process-local bus. Failures are silent:
+ * the bus is best-effort and clients also poll /runs for history.
+ */
+static void
+publish_run_event(int64_t user_id,
+                  const char* automation_id,
+                  const char* topic,
+                  int64_t session_id,
+                  const char* error,
+                  int64_t started_ms,
+                  int64_t finished_ms)
+{
+    csilk_json_t* j = csilk_json_object();
+    csilk_json_add_string(j, "automation_id", automation_id ? automation_id : "");
+    if (session_id > 0) {
+        csilk_json_add_number(j, "session_id", (double)session_id);
+    } else {
+        csilk_json_add_null(j, "session_id");
+    }
+    if (error && error[0]) {
+        csilk_json_add_string(j, "error", error);
+    }
+    csilk_json_add_number(j, "started_at", (double)started_ms);
+    if (finished_ms > 0) {
+        csilk_json_add_number(j, "finished_at", (double)finished_ms);
+    }
+    char* s = csilk_json_serialize(j, NULL);
+    cloud_automation_events_publish(user_id, topic, s ? s : "{}");
+    free(s);
+    csilk_json_free(j);
+}
+
+/**
  * Execute one automation run headlessly: create a titled chat session, persist
  * the user message, run the unified AI runtime synchronously (assistant reply
  * is persisted by the runtime when session_id > 0), and record the run row.
@@ -108,11 +142,13 @@ cloud_automation_run_task(csilk_db_pool_t* pool,
         snprintf(err_buf, err_cap, "Failed to create automation session");
         cloud_automation_run_repo_insert(pool, a->automation_id, a->user_id, 0, "failed",
                                          err_buf, started, now_ms());
+        publish_run_event(a->user_id, a->automation_id, "run/failed", 0, err_buf, started, now_ms());
         return -1;
     }
 
     /* 2. Persist the user prompt. */
     mf_ai_message_insert(pool, sid, "user", a->prompt, a->model, NULL, NULL);
+    publish_run_event(a->user_id, a->automation_id, "run/started", sid, NULL, started, 0);
 
     /* 3. Headless runtime execution (assistant reply persisted by runtime). */
     ai_runtime_context_t rctx;
@@ -151,6 +187,7 @@ cloud_automation_run_task(csilk_db_pool_t* pool,
     if (ok) {
         cloud_automation_run_repo_insert(pool, a->automation_id, a->user_id, sid, "done",
                                          NULL, started, now_ms());
+        publish_run_event(a->user_id, a->automation_id, "run/finished", sid, NULL, started, now_ms());
         if (out_result_json) {
             csilk_json_t* j = csilk_json_object();
             csilk_json_add_number(j, "session_id", (double)sid);
@@ -162,6 +199,7 @@ cloud_automation_run_task(csilk_db_pool_t* pool,
     snprintf(err_buf, err_cap, "Runtime error %d", (int)res.status.code);
     cloud_automation_run_repo_insert(pool, a->automation_id, a->user_id, sid, "failed",
                                      err_buf, started, now_ms());
+    publish_run_event(a->user_id, a->automation_id, "run/failed", sid, err_buf, started, now_ms());
     return -1;
 }
 
