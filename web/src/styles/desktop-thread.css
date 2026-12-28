@@ -126,9 +126,45 @@
   color: var(--text-muted);
 }
 
-.desktop-shell .ds-thinking pre {
+.desktop-shell .ds-thinking summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.desktop-shell .ds-thinking-body {
   white-space: pre-wrap;
+  word-break: break-word;
   margin: 4px 0 0;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.desktop-shell .ds-msg-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.desktop-shell .ds-msg-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.desktop-shell .ds-msg-action-btn {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.desktop-shell .ds-msg-action-btn:hover {
+  color: var(--text);
+  background: var(--bg-hover, rgba(128, 128, 128, 0.1));
 }
 
 .desktop-shell .ds-interaction-box {

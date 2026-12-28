@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { copyText } from '../../platform';
 import { Markdown } from '../../chat/Markdown';
 import { ApprovalCard } from '../../coding/components/ApprovalCard';
 import { ToolCallList } from '../../components/ToolCallList';
@@ -20,6 +21,55 @@ interface Props {
   onApproval: (decision: 'deny' | 'allow_once' | 'allow_session', feedback?: string) => void;
   onInputSubmit: (answers: Record<string, string>, cancelled: boolean) => void;
   onElicitationSubmit: (action: 'accept' | 'decline' | 'cancel', content?: unknown) => void;
+}
+
+function AssistantMessageBody({ m }: { m: ThreadMessage }) {
+  const [copied, setCopied] = useState(false);
+  const thinking = m.thinkingContent?.trim();
+
+  async function onCopy() {
+    const ok = await copyText(m.content);
+    if (ok) {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    }
+  }
+
+  return (
+    <>
+      {thinking && (
+        <details className="ds-thinking" open={Boolean(m.streaming && !m.content)}>
+          <summary>
+            {m.streaming && !m.content ? 'Thinking…' : `Reasoning${m.model ? ` · ${m.model}` : ''}`}
+          </summary>
+          <div className="ds-thinking-body">{m.thinkingContent}</div>
+        </details>
+      )}
+      {m.content ? (
+        <>
+          <Markdown content={m.content} />
+          {!m.streaming && (
+            <div className="ds-msg-footer">
+              {m.model && <span className="ds-msg-meta">{m.model}</span>}
+              <button
+                type="button"
+                className="ds-msg-action-btn"
+                onClick={() => void onCopy()}
+              >
+                {copied ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+          )}
+        </>
+      ) : m.streaming ? (
+        <div className="typing-indicator" aria-label="Generating">
+          <span />
+          <span />
+          <span />
+        </div>
+      ) : null}
+    </>
+  );
 }
 
 export function ThreadTimeline({
@@ -54,12 +104,6 @@ export function ThreadTimeline({
       {messages.map((m) => (
         <article key={m.id} className={`ds-msg ds-msg-${m.role}`}>
           <div className="ds-msg-role">{m.role}</div>
-          {m.thinkingContent && (
-            <details className="ds-thinking">
-              <summary>Thinking</summary>
-              <pre>{m.thinkingContent}</pre>
-            </details>
-          )}
           {m.toolCalls && m.toolCalls.length > 0 && (
             <ToolCallList
               tools={m.toolCalls.map((tc) => ({
@@ -68,12 +112,10 @@ export function ThreadTimeline({
               }))}
             />
           )}
-          {m.content && (
-            m.role === 'assistant' ? (
-              <Markdown content={m.content} />
-            ) : (
-              <div className="ds-msg-text">{m.content}</div>
-            )
+          {m.role === 'assistant' ? (
+            (m.content || m.thinkingContent || m.streaming) && <AssistantMessageBody m={m} />
+          ) : (
+            m.content && <div className="ds-msg-text">{m.content}</div>
           )}
         </article>
       ))}
