@@ -134,8 +134,21 @@ fi
 # TAURI_SIGNING_PRIVATE_KEY_PASSWORD). Generate a keypair once with:
 #   cargo tauri signer generate -w ~/.tauri/pico-agent.key
 # then copy the printed pubkey into tauri.conf.json and export the key path
-# here. Without the key, Tauri skips updater signing and the bundle cannot be
-# published to the update channel.
+# here. Without the key, `tauri build` hard-fails AFTER all bundles are
+# produced ("A public key has been found, but no private key"), so fall back
+# to TAURI_PRIVATE_KEY_FILE or the default key location automatically.
+if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" && -n "${TAURI_PRIVATE_KEY_FILE:-}" && -f "${TAURI_PRIVATE_KEY_FILE}" ]]; then
+  export TAURI_SIGNING_PRIVATE_KEY="$(cat "$TAURI_PRIVATE_KEY_FILE")"
+fi
+if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+  for default_key in "$HOME/.tauri/pico-agent.key" "$HOME/.tauri/pico-agent.key.pem"; do
+    if [[ -f "$default_key" ]]; then
+      export TAURI_SIGNING_PRIVATE_KEY="$(cat "$default_key")"
+      echo "Info: using updater signing key from $default_key" >&2
+      break
+    fi
+  done
+fi
 if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
   echo "Warning: TAURI_SIGNING_PRIVATE_KEY is not set; updater artifacts will NOT be signed." >&2
   echo "         Releases built without a signature cannot be installed via the auto-update channel." >&2
