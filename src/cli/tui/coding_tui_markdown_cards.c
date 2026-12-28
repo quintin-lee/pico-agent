@@ -10,83 +10,94 @@ void
 tui_render_banner_card(vlines_t* vl, const tui_app_t* app, int max_cols)
 {
     const tui_theme_t* th = tui_theme_for_app(app);
-    int                inner = max_cols > 6 ? max_cols - 4 : 10;
-    if (inner > 74) {
-        inner = 74;
+    int                inner = 1;
+    if (max_cols > 10) {
+        inner = max_cols - 6;
+    } else if (max_cols > 4) {
+        inner = max_cols - 4;
+    }
+    if (inner > 92) {
+        inner = 92;
     }
 
     char title_line[160];
     snprintf(title_line, sizeof(title_line), " Welcome to pico-agent TUI ");
-    int tw = utf8_display_width(title_line, strlen(title_line));
-    if (tw > inner) {
-        tw = inner;
+    char sess_tag[160] = {0};
+    if (app->session_id[0]) {
+        snprintf(sess_tag, sizeof(sess_tag), " %s ", app->session_id);
     }
+    int sess_w = sess_tag[0] ? utf8_display_width(sess_tag, strlen(sess_tag)) : 0;
     sbuf_t top = {0};
+    sb_append(&top, th->accent_bold);
     sb_append(&top, "╭─");
     int tprinted = sb_append_clipped(&top, title_line, inner);
-    for (int k = tprinted; k < inner; k++) {
-        sb_append(&top, "─");
+    sb_append(&top, ANSI_RESET);
+    if (sess_w > 0 && tprinted + sess_w + 1 <= inner) {
+        sb_append(&top, th->border_dim);
+        for (int k = tprinted; k < inner - sess_w; k++) {
+            sb_append(&top, "─");
+        }
+        sb_append(&top, ANSI_RESET);
+        sb_append(&top, th->muted);
+        sb_append(&top, sess_tag);
+        sb_append(&top, ANSI_RESET);
+    } else {
+        sb_append(&top, th->border_dim);
+        for (int k = tprinted; k < inner; k++) {
+            sb_append(&top, "─");
+        }
+        sb_append(&top, ANSI_RESET);
     }
-    sb_append(&top, "─╮");
-    vl_push_wrapped(vl, "", th->accent_bold, top.data ? top.data : "╭──╮", max_cols);
-    sb_free(&top);
-
-    /* Logo block: spark strokes and stars in accent color, wordmark in bold
-     * text color; centered when the card is wide enough to fit it. */
-    tui_banner_push_logo(vl, th, inner);
+    sb_append(&top, th->accent_bold);
+    sb_append(&top, "─╮" ANSI_RESET);
+    /* vl_push_owned takes ownership of the buffer: never sb_free() it. */
+    vl_push_owned(vl, top.data ? top.data : strdup("╭──╮"));
 
     char model_buf[256];
     snprintf(model_buf,
              sizeof(model_buf),
-             "model: %s%s%s%s%s",
+             "%s%s%s%s%s",
              app->provider[0] ? app->provider : "default",
              app->model[0] ? "/" : "",
              app->model[0] ? app->model : "",
              app->reasoning_effort[0] ? "  effort: " : "",
              app->reasoning_effort[0] ? app->reasoning_effort : "");
 
+    char short_ws[PATH_MAX];
+    tui_banner_shorten_home(app->workspace_root, short_ws, sizeof(short_ws));
     char dir_buf[PATH_MAX + 160];
     if (app->git_branch[0]) {
         char dtag[24] = {0};
         if (app->git_dirty_count > 0) {
             snprintf(dtag, sizeof(dtag), "*%d", app->git_dirty_count);
         }
-        snprintf(dir_buf, sizeof(dir_buf), "dir:   %s (git:%s%s)", app->workspace_root, app->git_branch, dtag);
+        snprintf(dir_buf, sizeof(dir_buf), "%s (git:%s%s)", short_ws, app->git_branch, dtag);
     } else {
-        snprintf(dir_buf, sizeof(dir_buf), "dir:   %s", app->workspace_root);
+        snprintf(dir_buf, sizeof(dir_buf), "%s", short_ws);
     }
 
-    char mode_buf[256];
+    char        mode_buf[256];
+    char        mode_compact_buf[192];
     const char* wmode = app->enable_web_search ? ai_web_search_get_mode() : "off";
-    snprintf(mode_buf,
-             sizeof(mode_buf),
-             "mode:  %s/%s · approval: %s · web: %s · session: %s",
-             ai_sandbox_mode_to_string(app->sandbox),
-             tui_sandbox_backend_label(app),
-             ai_approval_policy_to_string(app->approval),
-             (wmode && wmode[0]) ? wmode : "live",
-             app->session_id);
+    const char* wmode_s = (wmode && wmode[0]) ? wmode : "live";
+    const char* sbox_s = ai_sandbox_mode_to_string(app->sandbox);
+    const char* back_s = tui_sandbox_backend_label(app);
+    const char* appr_s = ai_approval_policy_to_string(app->approval);
+    snprintf(mode_buf, sizeof(mode_buf), "%s/%s · %s · web: %s", sbox_s, back_s, appr_s, wmode_s);
+    snprintf(mode_compact_buf, sizeof(mode_compact_buf), "%s/%s · web: %s", sbox_s, back_s, wmode_s);
 
-    const char* rows_txt[4] = {
-        model_buf,
-        dir_buf,
-        mode_buf,
-        "tips:  Shift+Tab mode · @file · !cmd · /search · /fetch · /tools",
+    char perm_buf[192];
+    snprintf(perm_buf, sizeof(perm_buf), "%s · session: %s", appr_s, app->session_id);
+
+    tui_banner_info_t info = {
+        .model = model_buf,
+        .dir = dir_buf,
+        .mode = mode_buf,
+        .mode_compact = mode_compact_buf,
+        .perm = perm_buf,
+        .tips = "Shift+Tab · @file · !cmd · /search · /fetch · /tools",
     };
-    for (int r = 0; r < 4; r++) {
-        sbuf_t ln = {0};
-        sb_append(&ln, th->border);
-        sb_append(&ln, "│ " ANSI_RESET);
-        sb_append(&ln, r == 3 ? th->muted : th->text);
-        int w = sb_append_clipped(&ln, rows_txt[r], inner);
-        sb_append(&ln, ANSI_RESET);
-        for (int sp = w; sp < inner; sp++) {
-            sb_append_n(&ln, " ", 1);
-        }
-        sb_append(&ln, th->border);
-        sb_append(&ln, " │" ANSI_RESET);
-        vl_push_owned(vl, ln.data ? ln.data : strdup(""));
-    }
+    tui_banner_push_body(vl, th, inner, &info);
 
     sbuf_t bot = {0};
     sb_append(&bot, "╰─");

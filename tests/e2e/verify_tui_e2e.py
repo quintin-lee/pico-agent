@@ -1840,6 +1840,8 @@ def main() -> int:
             state.set_scenario("web_tools_check")
             s = PtySession([bin_path, "cli", "--cwd", ws, "--auto"], env, rows=24, cols=100)
             s.wait_for("Welcome to pico-agent TUI", timeout=5)
+            # Wait for the bottom banner row so the full frame is buffered before asserting mode text.
+            s.wait_for("tips:", timeout=5)
             init26 = strip_ansi(s.raw.decode("utf-8", errors="replace"))
             assert "web: live" in init26, f"Expected 'web: live' in banner: {init26[:600]!r}"
             assert "[web]" in init26, f"Expected '[web]' in header: {init26[:600]!r}"
