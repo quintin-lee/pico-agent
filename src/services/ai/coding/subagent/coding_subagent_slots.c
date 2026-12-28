@@ -1,6 +1,5 @@
 #include "services/ai/coding/subagent/coding_subagent_priv.h"
 
-#include "cli/config/coding_config.h"
 #include "services/ai/runtime/context.h"
 #include "services/ai/runtime/loop.h"
 
