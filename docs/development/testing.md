@@ -47,6 +47,7 @@ area you changed:
 | Fast tools (outline / patch / checks) | `verify_fast_tools.sh` |
 | Codex parity / gap tracking / wire format | `verify_codex_*.sh` |
 | Desktop `app-server` JSON-RPC | `verify_app_server.sh` |
+| Desktop sidecar resolution & thread-host handshake | `verify_desktop_sidecar.sh` |
 | Thread host catalog / repo / ext | `verify_thread_host*.sh` |
 | Runner broker & integration | `verify_runner.sh` |
 | Auto-continuation, LSP | `verify_auto_continue*.sh`, `verify_lsp.sh` |
