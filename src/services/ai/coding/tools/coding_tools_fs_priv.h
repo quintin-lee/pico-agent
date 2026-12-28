@@ -16,3 +16,9 @@ char* coding_tools_fs_priv_exec_read_file_indentation(const char*         worksp
                                                       int64_t             start_line_fallback,
                                                       int64_t             limit_fallback,
                                                       const csilk_json_t* ind_obj);
+
+char* coding_tools_fs_priv_exec_read_file_batch(const ai_tool_context_t* ctx,
+                                                const csilk_json_t*      paths_arr,
+                                                int64_t                  start_line,
+                                                int64_t                  end_line,
+                                                int64_t                  limit_arg);

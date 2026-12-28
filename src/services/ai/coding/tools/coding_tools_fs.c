@@ -179,11 +179,9 @@ char*
 coding_tool_exec_read_file(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args)
 {
     (void)tool;
-    const char* rel_path = csilk_json_get_string(args, "path");
-    const char* mode = csilk_json_get_string(args, "mode");
-    if (!rel_path || !rel_path[0]) {
-        return ai_tool_json_error("path is required", 0);
-    }
+    const char*         rel_path = csilk_json_get_string(args, "path");
+    const csilk_json_t* paths_arr = csilk_json_get_array(args, "paths");
+    const char*         mode = csilk_json_get_string(args, "mode");
     int64_t start_line = db_get_int(args, "start_line");
     int64_t end_line = db_get_int(args, "end_line");
     int64_t limit_arg = db_get_int(args, "limit");
@@ -193,6 +191,29 @@ coding_tool_exec_read_file(const ai_tool_t* tool, const ai_tool_context_t* ctx, 
     }
     if (end_line < start_line && limit_arg > 0) {
         end_line = start_line + limit_arg - 1;
+    }
+
+    if (paths_arr && csilk_json_is_array(paths_arr) && csilk_json_array_size(paths_arr) > 0) {
+        if (csilk_json_array_size(paths_arr) == 1 && (!rel_path || !rel_path[0])) {
+            const csilk_json_t* only = csilk_json_array_get(paths_arr, 0);
+            const char*         only_p = only ? csilk_json_string_value(only) : NULL;
+            const csilk_json_t* r_arr = csilk_json_get_array(args, "ranges");
+            if (only_p && only_p[0] &&
+                ((r_arr && csilk_json_is_array(r_arr) && csilk_json_array_size(r_arr) > 0) ||
+                 (mode && strcasecmp(mode, "indentation") == 0))) {
+                rel_path = only_p;
+            } else {
+                return coding_tools_fs_priv_exec_read_file_batch(
+                    ctx, paths_arr, start_line, end_line, limit_arg);
+            }
+        } else {
+            return coding_tools_fs_priv_exec_read_file_batch(
+                ctx, paths_arr, start_line, end_line, limit_arg);
+        }
+    }
+
+    if (!rel_path || !rel_path[0]) {
+        return ai_tool_json_error("path or paths is required", 0);
     }
 
     char resolved[PATH_MAX];

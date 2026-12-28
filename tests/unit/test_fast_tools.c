@@ -1286,6 +1286,89 @@ test_output_sanitizer_failure_aware(void)
     printf("[PASS] output sanitizer (failure-aware fold + verbatim error tail)\n");
 }
 
+static void
+test_read_file_batch(const char* ws)
+{
+    char f1[512], f2[512], fbig[512];
+    snprintf(f1, sizeof(f1), "%s/b1.txt", ws);
+    snprintf(f2, sizeof(f2), "%s/b2.txt", ws);
+    snprintf(fbig, sizeof(fbig), "%s/bbig.txt", ws);
+    write_text(f1, "alpha1\nalpha2\nalpha3\n");
+    write_text(f2, "beta1\nbeta2\n");
+
+    char* big = (char*)malloc(30000);
+    assert(big != NULL);
+    memset(big, 'x', 29998);
+    for (int i = 99; i < 29998; i += 100) {
+        big[i] = '\n';
+    }
+    big[29998] = '\n';
+    big[29999] = '\0';
+    write_text(fbig, big);
+    free(big);
+
+    ai_tool_context_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    snprintf(ctx.workspace_root, sizeof(ctx.workspace_root), "%s", ws);
+    ctx.sandbox_mode = AI_SANDBOX_READ_ONLY;
+
+    /* 1. Multi-file batch read with best-effort missing & traversal errors */
+    char* r = call_tool(
+        &ctx,
+        "read_file",
+        "{\"paths\":[\"b1.txt\",\"b2.txt\",\"missing.txt\",\"../etc/passwd\"],\"limit\":2}");
+    csilk_json_t* j = csilk_json_parse(r);
+    assert(j != NULL);
+    assert(strcmp(csilk_json_get_string(j, "mode"), "batch") == 0);
+    assert((int)db_get_int(j, "file_count") == 4);
+    assert(csilk_json_as_bool(csilk_json_get(j, "truncated"), false) == true);
+    const csilk_json_t* files = csilk_json_get_array(j, "files");
+    assert(files && csilk_json_array_size(files) == 4);
+
+    const csilk_json_t* e0 = csilk_json_array_get(files, 0);
+    assert(strcmp(csilk_json_get_string(e0, "path"), "b1.txt") == 0);
+    assert(csilk_json_as_bool(csilk_json_get(e0, "truncated"), false) == true);
+    assert((int)db_get_int(e0, "next_start_line") == 3);
+    assert(strstr(csilk_json_get_string(e0, "content"), "1: alpha1") != NULL);
+    assert(strstr(csilk_json_get_string(e0, "content"), "alpha3") == NULL);
+
+    const csilk_json_t* e1 = csilk_json_array_get(files, 1);
+    assert(strcmp(csilk_json_get_string(e1, "path"), "b2.txt") == 0);
+    assert(csilk_json_as_bool(csilk_json_get(e1, "truncated"), true) == false);
+    assert(strstr(csilk_json_get_string(e1, "content"), "2: beta2") != NULL);
+
+    const csilk_json_t* e2 = csilk_json_array_get(files, 2);
+    assert(csilk_json_get_string(e2, "error") != NULL);
+    const csilk_json_t* e3 = csilk_json_array_get(files, 3);
+    assert(csilk_json_get_string(e3, "error") != NULL);
+    csilk_json_free(j);
+    free(r);
+
+    /* 2. Batch byte budget truncates oversized reads cleanly */
+    char* r2 = call_tool(&ctx, "read_file", "{\"paths\":[\"bbig.txt\",\"b1.txt\"]}");
+    csilk_json_t* j2 = csilk_json_parse(r2);
+    assert(j2 != NULL);
+    assert(csilk_json_as_bool(csilk_json_get(j2, "truncated"), false) == true);
+    const csilk_json_t* files2 = csilk_json_get_array(j2, "files");
+    assert(files2 && csilk_json_array_size(files2) == 2);
+    assert(csilk_json_as_bool(csilk_json_get(csilk_json_array_get(files2, 0), "truncated"), false) == true);
+    assert(strlen(csilk_json_get_string(csilk_json_array_get(files2, 0), "content")) <= 21000);
+    assert(csilk_json_as_bool(csilk_json_get(csilk_json_array_get(files2, 1), "truncated"), false) == true);
+    csilk_json_free(j2);
+    free(r2);
+
+    /* 3. Single-element paths + ranges falls through to range reader */
+    char* r3 = call_tool(&ctx, "read_file", "{\"paths\":[\"b1.txt\"],\"ranges\":[[2,3]]}");
+    csilk_json_t* j3 = csilk_json_parse(r3);
+    assert(j3 != NULL);
+    assert(strcmp(csilk_json_get_string(j3, "mode"), "ranges") == 0);
+    assert(strstr(csilk_json_get_string(j3, "content"), "2: alpha2") != NULL);
+    csilk_json_free(j3);
+    free(r3);
+
+    printf("[PASS] test_read_file_batch\n");
+}
+
 int
 main(void)
 {
@@ -1311,6 +1394,7 @@ main(void)
     test_p0_shell_parallel_dispatch(ws);
     test_p0_prompt_hygiene(ws);
     test_p1a_file_outline_and_ranges(ws);
+    test_read_file_batch(ws);
     test_p1b_run_checks(ws);
     test_p2a_apply_patch_verify_and_best_effort(ws);
     test_p2b_subagent_discipline(ws);

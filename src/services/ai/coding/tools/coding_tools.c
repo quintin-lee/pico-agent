@@ -77,25 +77,35 @@ ai_tool_coding_register_all(void)
 {
     {
         csilk_json_t* s = ai_schema_create_object();
-        ai_schema_add_prop(s, "path", "string", "File path");
-        ai_schema_add_prop(s, "start_line", "integer", "1-based start (def 1)");
-        ai_schema_add_prop(s, "end_line", "integer", "1-based end (def +600, max 2000)");
-        ai_schema_add_prop(s, "limit", "integer", "Max lines (def 600, max 2000)");
+        ai_schema_add_prop(s, "path", "string", "File");
+        {
+            csilk_json_t* rprops = csilk_json_get(s, "properties");
+            csilk_json_t* paths_prop = csilk_json_object();
+            csilk_json_add_string(paths_prop, "type", "array");
+            csilk_json_add_string(paths_prop, "description", "1..12 paths");
+            csilk_json_t* path_item = csilk_json_object();
+            csilk_json_add_string(path_item, "type", "string");
+            csilk_json_add_object(paths_prop, "items", path_item);
+            csilk_json_add_object(rprops, "paths", paths_prop);
+        }
+        ai_schema_add_prop(s, "start_line", "integer", "Start (def 1)");
+        ai_schema_add_prop(s, "end_line", "integer", "End (+600,<=2000)");
+        ai_schema_add_prop(s, "limit", "integer", "Max lines (def 600)");
         static const char* const k_read_modes[] = {"slice", "indentation"};
-        ai_schema_add_prop_enum(s, "mode", "Read mode", k_read_modes, 2);
+        ai_schema_add_prop_enum(s, "mode", "Mode", k_read_modes, 2);
         {
             csilk_json_t* rprops = csilk_json_get(s, "properties");
             csilk_json_t* ind_s = ai_schema_create_object();
-            ai_schema_add_prop(ind_s, "anchor_line", "integer", "Anchor line");
-            ai_schema_add_prop(ind_s, "max_levels", "integer", "Levels (0=all)");
+            ai_schema_add_prop(ind_s, "anchor_line", "integer", "Anchor");
+            ai_schema_add_prop(ind_s, "max_levels", "integer", "Levels");
             ai_schema_add_prop(ind_s, "include_siblings", "boolean", "Siblings");
-            ai_schema_add_prop(ind_s, "include_header", "boolean", "Leading docs (def true)");
-            ai_schema_add_prop(ind_s, "max_lines", "integer", "Max lines (def 200)");
+            ai_schema_add_prop(ind_s, "include_header", "boolean", "Docs (def true)");
+            ai_schema_add_prop(ind_s, "max_lines", "integer", "Max (def 200)");
             csilk_json_add_object(rprops, "indentation", ind_s);
 
             csilk_json_t* ranges_prop = csilk_json_object();
             csilk_json_add_string(ranges_prop, "type", "array");
-            csilk_json_add_string(ranges_prop, "description", "[start,end] slices (max 16)");
+            csilk_json_add_string(ranges_prop, "description", "[s,e] (<=16)");
             csilk_json_t* pair_schema = csilk_json_object();
             csilk_json_add_string(pair_schema, "type", "array");
             csilk_json_t* pair_item = csilk_json_object();
@@ -104,12 +114,9 @@ ai_tool_coding_register_all(void)
             csilk_json_add_object(ranges_prop, "items", pair_schema);
             csilk_json_add_object(rprops, "ranges", ranges_prop);
         }
-        ai_schema_add_required(s, "path");
         ai_tool_t t = {
             .name = "read_file",
-            .description =
-                "Read numbered lines or multi-range slices via `ranges`. "
-                "When `truncated` is true, call again with `start_line` = `next_start_line` to continue.",
+            .description = "Read lines (path or batch paths) or ranges; resume via next_start_line.",
             .parameters_schema = s,
             .permission = AI_PERM_READ,
             .risk = AI_RISK_READ_ONLY,
