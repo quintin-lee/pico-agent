@@ -183,13 +183,16 @@ pico_app_server_run(int argc, char** argv)
     srv.sandbox = has_sb ? sandbox : (srv.coding_cfg.has_sandbox ? srv.coding_cfg.sandbox : sandbox);
     srv.approval = has_ap ? approval : (srv.coding_cfg.has_approval ? srv.coding_cfg.approval : approval);
     srv.enable_web_search = srv.coding_cfg.has_web_search ? srv.coding_cfg.web_search : false;
-    if (!app_srv_startup_enforce_requirements(srv_ptr, has_sb, has_ap, err_buf, sizeof(err_buf))) {
-        goto startup_fail;
-    }
+    /* Declared before the first `goto startup_fail` so the cleanup label never
+     * sees these locals with indeterminate values (jumping over an initializer
+     * skips it, leaving the object uninitialized). */
     int                         listen_fd = -1;
     int                         client_fd = -1;
     const char*                 unix_sock_path = NULL;
     FILE*                       in_fp = stdin;
+    if (!app_srv_startup_enforce_requirements(srv_ptr, has_sb, has_ap, err_buf, sizeof(err_buf))) {
+        goto startup_fail;
+    }
     pico_undo_stack_init(&srv.undo_stack);
     for (size_t i = 0; i < srv.coding_cfg.extra_writable_dir_count && srv.extra_writable_dir_count < AI_MAX_EXTRA_WRITABLE_DIRS; i++) {
         snprintf(srv.extra_writable_dirs[srv.extra_writable_dir_count++], PATH_MAX, "%s", srv.coding_cfg.extra_writable_dirs[i]);
