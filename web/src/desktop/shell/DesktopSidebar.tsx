@@ -255,6 +255,9 @@ export function DesktopSidebar({
         <button type="button" className={`ds-nav-btn ${state.activeView === 'board' ? 'is-active' : ''}`} onClick={() => dispatch({ type: 'ui/view', view: 'board' })}>
           Board
         </button>
+        <button type="button" className={`ds-nav-btn ${state.activeView === 'remote-automations' ? 'is-active' : ''}`} onClick={() => dispatch({ type: 'ui/view', view: 'remote-automations' })}>
+          Cloud runs
+        </button>
         <button type="button" className={`ds-nav-btn ${state.activeView === 'connections' ? 'is-active' : ''}`} onClick={() => dispatch({ type: 'ui/view', view: 'connections' })}>
           Connections ({localConn?.status}/{remoteConn?.status})
         </button>
