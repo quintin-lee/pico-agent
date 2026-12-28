@@ -46,6 +46,21 @@ append_inline_summary_styled(sbuf_t* out, const tui_entry_t* e, const char* sum,
     if (!sum || !sum[0] || max_w <= 4) {
         return;
     }
+    /* Shell-family exit badge: color exit 0 green, failures red, with the
+     * (timed out)/(cancelled)/(truncated) flags kept muted. */
+    if (e->shell_ok || (e->done && strncmp(sum, "exit ", 5) == 0)) {
+        bool ok = e->shell_ok;
+        const char* tail = strchr(sum, ' ');
+        sb_append(out, ok ? th->success : th->error_bold);
+        sb_append_n(out, sum, tail ? (size_t)(tail - sum) : strlen(sum));
+        sb_append(out, ANSI_RESET);
+        if (tail && tail[0]) {
+            sb_append(out, th->muted);
+            sb_append(out, tail);
+            sb_append(out, ANSI_RESET);
+        }
+        return;
+    }
     if (strcmp(e->title, "apply_patch") == 0 && sum[0] == '+') {
         const char* sp = strchr(sum, ' ');
         if (sp && sp[1] == '-') {
@@ -286,15 +301,22 @@ tui_render_tool_entry(const tui_app_t*   app,
     bool used_elbow = false;
 
     if (e->done && e->is_err && e->text.data && e->text.len > 0) {
-        vl_push_wrapped_cont(vl, "    ⎿  ", "       ", th->error, e->text.data, cols);
-        used_elbow = true;
+        const bool header_badge = e->shell_ok || strncmp((const char*)e->text.data, "exit ", 5) == 0;
+        if (!header_badge) {
+            vl_push_wrapped_cont(vl, "    ⎿  ", "       ", th->error, e->text.data, cols);
+            used_elbow = true;
+        }
     }
 
+    /* Successful shell commands preview their stdout head so the run output
+     * stays visible without expanding; failures keep the full-output path. */
+    const bool shell_preview = e->shell_ok && e->done && !e->is_err && e->output.len > 0;
+
     if (e->output.data && e->output.len > 0 &&
-        (expand || e->is_err || !e->done || e->always_preview)) {
+        (expand || e->is_err || !e->done || e->always_preview || shell_preview)) {
         const char* op = e->output.data;
         size_t      olen = e->output.len;
-        if (e->always_preview && !expand && !e->is_err && e->done) {
+        if ((e->always_preview || shell_preview) && !expand && !e->is_err && e->done) {
             int    max_head = 10;
             int    nl_seen = 0;
             size_t head_end = 0;

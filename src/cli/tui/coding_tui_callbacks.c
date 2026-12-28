@@ -1,5 +1,7 @@
 #include "cli/tui/coding_tui_priv.h"
 
+#include "common/db.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -241,6 +243,32 @@ tui_on_tool_result(const char* id, const char* name, const char* result_json, vo
                         elen = TUI_TOOL_OUT_LIMIT;
                     }
                     sb_append_n(&e->output, err_out, elen);
+                }
+            }
+            csilk_json_free(rj);
+        }
+        /* Shell-family tools: keep stdout visible as a head/tail preview and
+         * tag the entry so the renderer can color the exit badge inline. */
+        if (name && (strcmp(name, "shell_exec") == 0 || strcmp(name, "shell_command") == 0 ||
+                     strcmp(name, "exec_command") == 0) &&
+            result_json && result_json[0]) {
+            csilk_json_t* rj = csilk_json_parse(result_json);
+            if (rj && csilk_json_is_object(rj)) {
+                const char* sb_backend = csilk_json_get_string(rj, "sandbox_backend");
+                e->shell_ok = !is_err && (db_get_int(rj, "exit_code") == 0);
+                if (e->output.len == 0) {
+                    const char* out_str = csilk_json_get_string(rj, "stdout");
+                    if (out_str && out_str[0]) {
+                        size_t ol = strlen(out_str);
+                        if (ol > TUI_TOOL_OUT_LIMIT) {
+                            ol = TUI_TOOL_OUT_LIMIT;
+                        }
+                        sb_append_n(&e->output, out_str, ol);
+                    }
+                }
+                if (sb_backend && sb_backend[0] && e->text.len > 0) {
+                    sb_append(&e->text, " ");
+                    sb_append(&e->text, sb_backend);
                 }
             }
             csilk_json_free(rj);

@@ -114,6 +114,7 @@ typedef struct {
     bool         done;
     bool         is_err;
     bool         always_preview;
+    bool         shell_ok;          /* shell-family tool exited 0 (inline exit badge + stdout head preview) */
     int64_t      started_ms;
     int64_t      elapsed_ms;
     int          render_line_start;
