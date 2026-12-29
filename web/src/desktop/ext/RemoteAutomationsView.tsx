@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getApiBaseUrl } from '../../api/client';
 import {
   createCloudAutomation, deleteCloudAutomation, listCloudAutomations,
   runCloudAutomationNow, updateCloudAutomation, type CloudAutomation,
@@ -6,6 +7,7 @@ import {
 import { cloudAutomationEvents } from '../../api/client';
 import { REMOTE_CONNECTION_ID } from '../model/normalize';
 import { useDesktopStore } from '../store/DesktopStoreProvider';
+import { clearLegacyStore, loadLegacyStore } from './remoteAutomation';
 import {
   cloudFormFrom, cloudNextRunLabel, cloudScheduleLabel, CloudRunHistory,
   EMPTY_CLOUD_FORM, validateCloudForm, type CloudFormState,
@@ -30,6 +32,9 @@ export function RemoteAutomationsView({ onToast }: Props) {
   const [historyFor, setHistoryFor] = useState<string>('');
   const [form, setForm] = useState<CloudFormState>(EMPTY_CLOUD_FORM);
   const [busy, setBusy] = useState(false);
+  /* Legacy localStorage definitions from the removed browser ticker; offered
+   * for one-time re-creation on the server, then the stale key is dropped. */
+  const [legacyDefs, setLegacyDefs] = useState(() => loadLegacyStore(getApiBaseUrl()).defs);
   const patch = useCallback(
     (p: Partial<CloudFormState>) => setForm((f) => ({ ...f, ...p })),
     [],
@@ -145,6 +150,32 @@ export function RemoteAutomationsView({ onToast }: Props) {
     }
   };
 
+  const handleMigrateLegacy = async (legacyId: string) => {
+    const legacy = legacyDefs.find((d) => d.id === legacyId);
+    if (!legacy) return;
+    try {
+      await createCloudAutomation({
+        name: legacy.name,
+        prompt: legacy.prompt,
+        schedule: { kind: legacy.kind, expr: legacy.expr },
+        model: legacy.model || undefined,
+        enabled: legacy.enabled,
+      });
+      const next = legacyDefs.filter((d) => d.id !== legacyId);
+      setLegacyDefs(next);
+      if (next.length === 0) clearLegacyStore(getApiBaseUrl());
+      onToast('success', `Migrated ${legacy.name} to the server`);
+      await reload();
+    } catch (e) {
+      onToast('error', e instanceof Error ? e.message : 'Migration failed');
+    }
+  };
+
+  const handleDismissLegacy = () => {
+    setLegacyDefs([]);
+    clearLegacyStore(getApiBaseUrl());
+  };
+
   return (
     <main className="ds-main ds-ext-page">
       <header className="ds-ext-head">
@@ -171,6 +202,33 @@ export function RemoteAutomationsView({ onToast }: Props) {
       )}
 
       <div className="ds-list-stack">
+        {legacyDefs.length > 0 && signedIn && (
+          <div className="ds-mem-item">
+            <div className="ds-badge-row">
+              <strong>Legacy browser automations</strong>
+              <span className="ds-badge">local only</span>
+            </div>
+            <div className="ds-mem-content ds-small">
+              These definitions were scheduled by this browser before the server-side
+              scheduler existed. Recreate them on the server to keep running even when
+              no tab is open.
+            </div>
+            {legacyDefs.map((d) => (
+              <div key={d.id} className="ds-card-actions">
+                <span className="ds-small">{d.name}</span>
+                <button type="button" className="ds-mini-btn" disabled={busy}
+                  onClick={() => void handleMigrateLegacy(d.id)}>
+                  Migrate to server
+                </button>
+              </div>
+            ))}
+            <div className="ds-card-actions">
+              <button type="button" className="ds-mini-btn" onClick={handleDismissLegacy}>
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
         {defs.length === 0 && <p className="ds-muted ds-small">No cloud automations yet.</p>}
         {defs.map((a) => (
           <div key={a.id} className="ds-mem-item">

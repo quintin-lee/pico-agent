@@ -17,7 +17,6 @@ import type { HostEventPayload } from '../sources/hostBridge';
 import { loadUiPrefs, saveUiPrefs } from './desktopPrefs';
 import { reduceHostEvent } from './hostEventReducer';
 import { createRemoteSourceCallbacks } from './remoteSourceCallbacks';
-import { useRemoteAutomationBridge, type RemoteAutomationsApi } from './remoteAutomationBridge';
 import {
   createInitialDesktopState,
   desktopReducer,
@@ -46,8 +45,6 @@ export interface DesktopContextValue {
   cancelActiveTurn: () => Promise<void>;
   bumpRepoRefresh: () => void;
   insertIntoComposer: (text: string) => void;
-  /** Cloud automation store + mutators owned by the shared engine host. */
-  remoteAutomations: RemoteAutomationsApi;
 }
 
 const DesktopContext = createContext<DesktopContextValue | null>(null);
@@ -217,15 +214,13 @@ export function DesktopStoreProvider({ children }: { children: ReactNode }) {
     else await remoteSource.cancelTurn(t.ref.threadId);
   }, [localSource, remoteSource]);
 
-  const remoteAutomations = useRemoteAutomationBridge();
-
   const value = useMemo<DesktopContextValue>(() => ({
     state, dispatch, localSource, remoteSource, startHost, refreshLocal, refreshRemote,
     selectThread, createThreadInProject, sendTurnToActive, cancelActiveTurn,
-    bumpRepoRefresh, insertIntoComposer, remoteAutomations,
+    bumpRepoRefresh, insertIntoComposer,
   }), [state, localSource, remoteSource, startHost, refreshLocal, refreshRemote,
     selectThread, createThreadInProject, sendTurnToActive, cancelActiveTurn,
-    bumpRepoRefresh, insertIntoComposer, remoteAutomations]);
+    bumpRepoRefresh, insertIntoComposer]);
 
   return <DesktopContext.Provider value={value}>{children}</DesktopContext.Provider>;
 }

@@ -10,7 +10,6 @@ import { ThreadBoardView } from '../ext/ThreadBoardView';
 import { SettingsCenterView } from '../ext/SettingsCenterView';
 import { SkillsPluginsView } from '../ext/SkillsPluginsView';
 import { DesktopStoreProvider, useDesktopStore } from '../store/DesktopStoreProvider';
-import { RemoteAutomationBridge } from '../store/remoteAutomationBridge';
 import { ThreadWorkspace } from '../thread/ThreadWorkspace';
 import { ContextPanel } from './ContextPanel';
 import { DesktopSidebar } from './DesktopSidebar';
@@ -139,10 +138,8 @@ function DesktopShellInner() {
 
 export function DesktopApp() {
   return (
-    <RemoteAutomationBridge>
-      <DesktopStoreProvider>
-        <DesktopShellInner />
-      </DesktopStoreProvider>
-    </RemoteAutomationBridge>
+    <DesktopStoreProvider>
+      <DesktopShellInner />
+    </DesktopStoreProvider>
   );
 }

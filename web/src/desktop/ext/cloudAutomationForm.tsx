@@ -2,7 +2,9 @@ import { useCallback, useState } from 'react';
 import {
   listCloudAutomationRuns, type CloudAutomation, type CloudAutomationRun,
 } from '../../api/cloudAutomations';
-import { cronExprValid, MIN_INTERVAL_MS } from './remoteAutomation';
+import { cronExprValid } from '../../api/cronExpr';
+
+export const MIN_INTERVAL_MS = 60_000;
 
 export interface CloudFormState {
   id: string;

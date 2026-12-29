@@ -5,9 +5,9 @@ import { api } from './client';
  *
  * Backed by the serve routes under /api/ai/automations (see
  * src/interfaces/http/controllers/cloud_automation_controller.c). The server
- * owns scheduling now; the old browser-side ticker in
- * desktop/ext/remoteAutomation.ts is only a fallback for unauthenticated or
- * offline states and no longer writes definitions.
+ * owns all scheduling; the old browser-side ticker was removed and its
+ * localStorage payloads are only read once by the migration prompt in
+ * desktop/ext/RemoteAutomationsView.tsx.
  */
 
 export type CloudScheduleKind = 'interval' | 'cron';
