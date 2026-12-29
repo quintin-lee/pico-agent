@@ -48,8 +48,21 @@ int           th_auto_start_turn(thread_host_t* h, const char* thread_id, const 
                                  char* err, size_t err_cap);
 char*         th_auto_extract_last_summary(const char* session_id, size_t cap);
 const th_automation_t* th_auto_find_automation_locked(const thread_host_t* h, const char* id);
+
+/* Shared RPC helpers between the automation RPC translation units. */
+bool          th_auto_is_valid_id(const char* id);
+const th_automation_t* th_auto_find_locked(const thread_host_t* h, const char* id);
 void          th_auto_handle_review_list(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
 void          th_auto_handle_review_resolve(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
 void          th_auto_handle_template_list(thread_host_t* h, const csilk_json_t* id_node);
 void          th_auto_handle_template_save(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
 void          th_auto_handle_template_fork(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
+
+/* thread_host_automations_rpc.c: workspace/automation definition RPCs. */
+void          th_auto_handle_list(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
+void          th_auto_handle_save(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
+
+/* thread_host_automation_run_rpc.c: workspace/automation run RPCs. */
+void          th_auto_handle_remove(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
+void          th_auto_handle_run_now(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
+void          th_auto_handle_run_list(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
