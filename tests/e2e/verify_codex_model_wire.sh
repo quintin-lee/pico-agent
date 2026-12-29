@@ -7,15 +7,21 @@ cd "$ROOT"
 # shellcheck source=tests/common/unit_test_helper.sh
 source "$ROOT/tests/common/unit_test_helper.sh"
 
-echo "[1/3] Compiling tests/unit/test_codex_model_wire.c..."
+echo "[1/4] Compiling tests/unit/test_codex_model_wire.c..."
 TEST_BIN="/tmp/pico-test-codex-model-wire"
 pico_build_unit_test "$ROOT/tests/unit/test_codex_model_wire.c" "$TEST_BIN"
 
-echo "[2/3] Running test_codex_model_wire..."
+echo "[2/4] Running test_codex_model_wire..."
 "$TEST_BIN"
 rm -f "$TEST_BIN"
 
-echo "[3/3] E2E CLI & app-server checks for model wire options..."
+echo "[3/4] Running test_provider_pure_units (driver resolution / URL build)..."
+PROV_BIN="/tmp/pico-test-provider-pure"
+pico_build_unit_test "$ROOT/tests/unit/test_provider_pure_units.c" "$PROV_BIN"
+"$PROV_BIN"
+rm -f "$PROV_BIN"
+
+echo "[4/4] E2E CLI & app-server checks for model wire options..."
 TMPDIR_E2E="$(mktemp -d /tmp/pico-wire-e2e-XXXXXX)"
 trap 'rm -rf "$TMPDIR_E2E"' EXIT
 mkdir -p "$TMPDIR_E2E/home" "$TMPDIR_E2E/ws"

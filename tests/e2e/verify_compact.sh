@@ -7,17 +7,23 @@ cd "$ROOT"
 # shellcheck source=tests/common/unit_test_helper.sh
 source "$ROOT/tests/common/unit_test_helper.sh"
 
-echo "[1/3] Compiling tests/unit/test_compact.c..."
+echo "[1/4] Compiling tests/unit/test_compact.c..."
 TEST_BIN="/tmp/pico-test-compact"
 pico_build_unit_test "$ROOT/tests/unit/test_compact.c" "$TEST_BIN"
 
-echo "[2/3] Running test_compact..."
+echo "[2/4] Running test_compact..."
 "$TEST_BIN"
 rm -f "$TEST_BIN"
 
-echo "[3/3] Running test_compact_pure_units (token/window/slicing pure functions)..."
+echo "[3/4] Running test_compact_pure_units (token/window/slicing pure functions)..."
 PURE_BIN="/tmp/pico-test-compact-pure"
 pico_build_unit_test "$ROOT/tests/unit/test_compact_pure_units.c" "$PURE_BIN"
 "$PURE_BIN"
 rm -f "$PURE_BIN"
+
+echo "[4/4] Running test_compact_split_units (split-point decision)..."
+SPLIT_BIN="/tmp/pico-test-compact-split"
+pico_build_unit_test "$ROOT/tests/unit/test_compact_split_units.c" "$SPLIT_BIN"
+"$SPLIT_BIN"
+rm -f "$SPLIT_BIN"
 echo "Compact verification PASSED."
