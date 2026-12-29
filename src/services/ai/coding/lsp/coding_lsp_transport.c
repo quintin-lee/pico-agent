@@ -263,9 +263,17 @@ coding_lsp_read_json_status(coding_lsp_client_t* c, int64_t deadline_ms,
         size_t avail = c->rtail - c->rhead;
         const char* base = c->rbuf + c->rhead;
         const char* sep = NULL;
-        for (size_t i = 0; i + 3 < avail; i++) {
-            if (base[i] == '\r' && base[i + 1] == '\n' && base[i + 2] == '\r' && base[i + 3] == '\n') {
+        size_t sep_len = 0;
+        for (size_t i = 0; i + 1 < avail; i++) {
+            if (base[i] == '\r' && base[i + 1] == '\n' && i + 3 < avail &&
+                base[i + 2] == '\r' && base[i + 3] == '\n') {
                 sep = base + i;
+                sep_len = 4;
+                break;
+            }
+            if (base[i] == '\n' && base[i + 1] == '\n') {
+                sep = base + i;
+                sep_len = 2;
                 break;
             }
         }
@@ -275,7 +283,7 @@ coding_lsp_read_json_status(coding_lsp_client_t* c, int64_t deadline_ms,
                 if (err && err_cap) snprintf(err, err_cap, "invalid lsp Content-Length header");
                 return NULL;
             }
-            hdr_total = hlen + 4;
+            hdr_total = hlen + sep_len;
             break;
         }
         if (avail > 8192) {
