@@ -220,6 +220,8 @@ vibe_detect_changed_targets() {
         VIBE_AUTO_BUILD=1; vibe_add_auto_test thread_host; vibe_add_auto_test app_server ;;
       src/cli/app_server/*)
         VIBE_AUTO_BUILD=1; vibe_add_auto_test app_server; vibe_add_auto_test codex_app_v2 ;;
+      src/infrastructure/config/secret.c|src/interfaces/http/server_bootstrap.c)
+        VIBE_AUTO_BUILD=1; vibe_add_auto_test security_audit ;;
       src/*|CMakeLists.txt|cmake/*)
         VIBE_AUTO_BUILD=1; vibe_add_auto_test coding_core ;;
       tests/unit/test_cli_vibe.c|tests/e2e/verify_tui_e2e.py)
