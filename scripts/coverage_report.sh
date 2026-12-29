@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Run all unit test suites against the coverage-instrumented build and print
+# the lowest-coverage hotspots. Usage: scripts/coverage_report.sh
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+CB="$(grep '^CSILK_BUILD_DIR:' build/CMakeCache.txt | cut -d= -f2)"
+CAB="$(grep '^CSILK_AI_BUILD_DIR:' build/CMakeCache.txt | cut -d= -f2)"
+CM="$(grep '^CMODEL_BUILD_DIR:' build/CMakeCache.txt | cut -d= -f2)"
+CSR="$(grep '^CSILK_ROOT:' build/CMakeCache.txt | cut -d= -f2)"
+CAR="$(grep '^CSILK_AI_ROOT:' build/CMakeCache.txt | cut -d= -f2)"
+CMR="$(grep '^CMODEL_ROOT:' build/CMakeCache.txt | cut -d= -f2)"
+
+COV_DIR="${COV_DIR:-$ROOT/build-cov}"
+if [[ ! -d "$COV_DIR" ]]; then
+  echo "coverage build dir not found: $COV_DIR (see README for setup)" >&2
+  exit 1
+fi
+cd "$COV_DIR"
+find . -name "*.gcda" -delete 2>/dev/null || true
+
+OBJS=$(find CMakeFiles/pico-agent.dir/src -name '*.o' ! -name 'main.c.o')
+LIBS="-Wl,--start-group $CB/libcsilk-base.a $CB/libcsilk-db.a $CB/libcsilk-http.a \
+$CB/libcsilk-app.a $CB/libcsilk-middleware.a $CB/libcsilk-runtime.a $CB/libyyjson.a \
+$CAB/libcsilk_ai.a $CM/libcmodel.a -lssl -lcrypto -lcurl -luv -lnghttp2 -lllhttp \
+-lyaml -lsqlite3 -lpthread -ldl -lm -Wl,--end-group"
+INC="-I$ROOT/src -I$CSR/include -I$CB/include -I$CAR/packages/ai/include -I$CMR/include"
+
+for src in "$ROOT"/tests/unit/test_*.c; do
+  t="$(basename "$src" .c)"
+  # Skip suites that need a live server/binary rather than object linking.
+  case "$t" in
+    test_cli_vibe|test_tui_e2e) continue ;;
+  esac
+  bin="/tmp/covrun_$t"
+  if gcc -std=c23 -D_GNU_SOURCE --coverage $INC "$src" $OBJS -L"$CB" $LIBS -o "$bin" 2>/dev/null; then
+    "$bin" >/dev/null 2>&1 || echo "  (non-zero exit: $t)"
+  fi
+  rm -f "$bin"
+done
+
+python3 - "$ROOT" <<'PY'
+import subprocess, re, glob, os, sys
+root = sys.argv[1]
+os.chdir(os.path.join(root, "build-cov"))
+objs = sorted(glob.glob("CMakeFiles/pico-agent.dir/src/**/*.c.o", recursive=True))
+file_re = re.compile("File.{0,3}[\u2018\u2019']([^\u2019']+)")
+line_re = re.compile(r"([\d.]+)%\s*[(\uFF08]\s*共\s*(\d+)\s*行[)\uFF09]|Lines executed:\s*([\d.]+)% of (\d+)")
+total = covered = 0
+stats = {}
+for o in objs:
+    r = subprocess.run(["gcov", "-n", o], capture_output=True, text=True)
+    for b in re.split("(?=File.{0,3})", r.stdout):
+        mf, ml = file_re.search(b), line_re.search(b)
+        if not mf or not ml:
+            continue
+        f = mf.group(1)
+        if "/src/" not in f or "/csilk/" in f or "/cmod/" in f:
+            continue
+        pct = float(ml.group(1) or ml.group(3)); n = int(ml.group(2) or ml.group(4))
+        k = f.replace(root + "/", "")
+        if n * pct / 100 > stats.get(k, (0, 0))[0]:
+            stats[k] = (n * pct / 100, n)
+for _, (cov, n) in stats.items():
+    total += n; covered += int(round(cov))
+print(f"FILES: {len(stats)}")
+print(f"LINES: {covered}/{total} = {100*covered/max(total,1):.1f}%")
+print("\nLowest-coverage files >120 lines (by uncovered lines):")
+rows = [(f, c, n, n - int(round(c))) for f, (c, n) in stats.items() if n > 120 and 100*c/n < 45]
+for f, c, n, unc in sorted(rows, key=lambda x: -x[3])[:20]:
+    print(f"  {100*c/n:5.1f}%  {n:5d}L  {unc:5d} unc  {f}")
+PY
