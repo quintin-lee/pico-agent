@@ -1,4 +1,5 @@
 #include "services/ai/coding/sandbox/coding_sandbox_exec_policy_priv.h"
+#include "services/ai/coding/sandbox/coding_sandbox_exec_shell_priv.h"
 
 #include <ctype.h>
 #include <pthread.h>
@@ -92,10 +93,9 @@ match_raw_segment_locked(const char* seg, char* out_just, size_t just_cap)
     return best_action;
 }
 
-static ai_exec_rule_action_t scan_cmd_substitutions_locked(const char* cmd, char* out_just, size_t just_cap, int depth);
 static ai_exec_rule_action_t match_single_segment_depth_locked(const char* seg, char* out_just, size_t just_cap, int depth);
 
-static ai_exec_rule_action_t
+ai_exec_rule_action_t
 match_segments_depth_locked(const char* cmd, char* out_just, size_t just_cap, int depth, bool allow_all_allow)
 {
     bool        saw = false, all_allow = true, any_prompt = false;
@@ -134,7 +134,7 @@ match_segments_depth_locked(const char* cmd, char* out_just, size_t just_cap, in
                     ai_exec_rule_action_t sa = match_single_segment_depth_locked(sbuf, sj, sizeof(sj), depth);
                     if (sa != AI_EXEC_RULE_FORBID) {
                         char                  sub_j[160] = {0};
-                        ai_exec_rule_action_t sub_a = scan_cmd_substitutions_locked(sbuf, sub_j, sizeof(sub_j), depth);
+                        ai_exec_rule_action_t sub_a = th_exec_scan_cmd_substitutions(sbuf, sub_j, sizeof(sub_j), depth);
                         if (sub_a == AI_EXEC_RULE_FORBID) { sa = AI_EXEC_RULE_FORBID; snprintf(sj, sizeof(sj), "%s", sub_j); }
                         else if (sub_a == AI_EXEC_RULE_PROMPT && sa < AI_EXEC_RULE_PROMPT) { sa = AI_EXEC_RULE_PROMPT; snprintf(sj, sizeof(sj), "%s", sub_j); }
                     }
@@ -198,86 +198,6 @@ static ai_exec_rule_action_t
 match_single_segment_locked(const char* seg, char* out_just, size_t just_cap)
 {
     return match_single_segment_depth_locked(seg, out_just, just_cap, 0);
-}
-
-static ai_exec_rule_action_t
-scan_cmd_substitutions_locked(const char* cmd, char* out_just, size_t just_cap, int depth)
-{
-    if (!cmd || depth >= 4) {
-        return AI_EXEC_RULE_NONE;
-    }
-    ai_exec_rule_action_t worst = AI_EXEC_RULE_NONE;
-    bool                  in_squote = false;
-    bool                  in_dquote = false;
-    for (const char* p = cmd; *p; p++) {
-        if (*p == '\\' && !in_squote && p[1]) {
-            p++;
-            continue;
-        }
-        if (*p == '\'' && !in_dquote) {
-            in_squote = !in_squote;
-            continue;
-        }
-        if (*p == '"' && !in_squote) {
-            in_dquote = !in_dquote;
-            continue;
-        }
-        if (in_squote) {
-            continue;
-        }
-        const char* sub_start = NULL;
-        const char* sub_end = NULL;
-        if (p[0] == '$' && p[1] == '(' && p[2] != '(') {
-            sub_start = p + 2;
-            int         nest = 1;
-            const char* q = sub_start;
-            char        sq = 0;
-            while (*q && nest > 0) {
-                if (*q == '\\' && sq != '\'' && q[1]) { q += 2; continue; }
-                if (sq) { if (*q == sq) sq = 0; q++; continue; }
-                if (*q == '\'' || *q == '"') { sq = *q++; continue; }
-                if (q[0] == '$' && q[1] == '(') { nest++; q += 2; continue; }
-                if (*q == '(') { nest++; q++; continue; }
-                if (*q == ')') { nest--; if (nest == 0) break; }
-                q++;
-            }
-            if (nest == 0) {
-                sub_end = q;
-            }
-        } else if (*p == '`') {
-            sub_start = p + 1;
-            const char* q = sub_start;
-            while (*q && *q != '`') {
-                if (*q == '\\' && q[1]) { q += 2; continue; }
-                q++;
-            }
-            if (*q == '`') {
-                sub_end = q;
-            }
-        }
-        if (sub_start && sub_end && sub_end > sub_start) {
-            size_t slen = (size_t)(sub_end - sub_start);
-            char*  inner = (char*)malloc(slen + 1);
-            if (inner) {
-                memcpy(inner, sub_start, slen);
-                inner[slen] = '\0';
-                char                  ij[160] = {0};
-                ai_exec_rule_action_t act =
-                    match_segments_depth_locked(inner, ij, sizeof(ij), depth + 1, false);
-                free(inner);
-                if (act == AI_EXEC_RULE_FORBID) {
-                    if (out_just && just_cap > 0) snprintf(out_just, just_cap, "%s", ij);
-                    return AI_EXEC_RULE_FORBID;
-                }
-                if (act == AI_EXEC_RULE_PROMPT && worst < AI_EXEC_RULE_PROMPT) {
-                    worst = AI_EXEC_RULE_PROMPT;
-                    if (out_just && just_cap > 0) snprintf(out_just, just_cap, "%s", ij);
-                }
-            }
-            p = sub_end;
-        }
-    }
-    return worst;
 }
 
 ai_exec_rule_action_t
@@ -364,7 +284,7 @@ coding_exec_policy_match_rule_ex(const char* command,
                     if (act != AI_EXEC_RULE_FORBID) {
                         char                  sub_just[160] = {0};
                         ai_exec_rule_action_t sub_act =
-                            scan_cmd_substitutions_locked(seg, sub_just, sizeof(sub_just), 0);
+                            th_exec_scan_cmd_substitutions(seg, sub_just, sizeof(sub_just), 0);
                         if (sub_act == AI_EXEC_RULE_FORBID) {
                             act = AI_EXEC_RULE_FORBID;
                             snprintf(seg_just, sizeof(seg_just), "%s", sub_just);

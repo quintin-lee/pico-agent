@@ -68,6 +68,36 @@ test_wrapper_unwrapping(void)
         "zsh --rcfile /dev/null -c \"rm /tmp/x\"", inner, sizeof(inner), &was_shell_c));
     assert(was_shell_c && strcmp(inner, "rm /tmp/x") == 0);
 
+    /* Regression: `env -S <payload>` re-splits its payload like a shell, so
+     * the payload IS the command; it must never be mistaken for the command
+     * name (bypass class found by the 2026-12-29 security audit). */
+    assert(coding_exec_policy_unwrap_shell_wrapper(
+        "env -S 'rm /tmp/x'", inner, sizeof(inner), &was_shell_c));
+    assert(strcmp(inner, "rm /tmp/x") == 0);
+    assert(coding_exec_policy_unwrap_shell_wrapper(
+        "env -S bash -c 'rm /tmp/x'", inner, sizeof(inner), &was_shell_c));
+    assert(was_shell_c && strcmp(inner, "rm /tmp/x") == 0);
+    assert(coding_exec_policy_unwrap_shell_wrapper(
+        "env --split-string='rm /tmp/x' true", inner, sizeof(inner), &was_shell_c));
+    assert(strcmp(inner, "rm /tmp/x  true") == 0);
+
+    /* Regression: shell `-o`/`-O`/`-a` options carry attached or separate
+     * values (`-o pipefail`, `-O shopt_override=on`, `-a name=val`); the
+     * value must be consumed, never mistaken for the -c script, and the -c
+     * detection must not fire on a cluster that merely contains 'o'. */
+    assert(coding_exec_policy_unwrap_shell_wrapper(
+        "bash -o pipefail -c \"rm /tmp/x\"", inner, sizeof(inner), &was_shell_c));
+    assert(was_shell_c && strcmp(inner, "rm /tmp/x") == 0);
+    assert(coding_exec_policy_unwrap_shell_wrapper(
+        "bash -O shopt_override=on -c \"rm /tmp/x\"", inner, sizeof(inner), &was_shell_c));
+    assert(was_shell_c && strcmp(inner, "rm /tmp/x") == 0);
+    assert(coding_exec_policy_unwrap_shell_wrapper(
+        "bash -o functrace -c \"rm /tmp/x\"", inner, sizeof(inner), &was_shell_c));
+    assert(was_shell_c && strcmp(inner, "rm /tmp/x") == 0);
+    assert(coding_exec_policy_unwrap_shell_wrapper(
+        "sh -o pipefail -c 'rm /tmp/x'", inner, sizeof(inner), &was_shell_c));
+    assert(was_shell_c && strcmp(inner, "rm /tmp/x") == 0);
+
     /* Non -c shell invocations are never unwrapped (no script to inspect). */
     assert(!coding_exec_policy_unwrap_shell_wrapper(
         "bash /tmp/script.sh", inner, sizeof(inner), &was_shell_c));
@@ -105,6 +135,16 @@ test_forbidden_not_bypassable(void)
     assert(match("echo `rm /tmp/x`") == AI_EXEC_RULE_FORBID);
     assert(match("printf %s \"$(rm /tmp/x)\"") == AI_EXEC_RULE_FORBID);
 
+    /* Regression: bash evaluates `$(( ... ))` by recursively re-parsing the
+     * body, so a nested substitution inside arithmetic must not slip past
+     * (bypass class found by the 2026-12-29 security audit). */
+    assert(match("echo $((x[$(rm /tmp/x)]))") == AI_EXEC_RULE_FORBID);
+    assert(match("echo $(( $(rm /tmp/x) + 1 ))") == AI_EXEC_RULE_FORBID);
+    assert(match("echo $((a[$(`rm /tmp/x`)]))") == AI_EXEC_RULE_FORBID);
+    /* A bare arithmetic body is an expression, not a command: no false FORBID. */
+    assert(match("echo $((2 + 3))") != AI_EXEC_RULE_FORBID);
+    assert(match("echo $((x[1]))") != AI_EXEC_RULE_FORBID);
+
     /* Shell-wrapper smuggling: every wrapper form the unwrapper knows. */
     assert(match("bash -c \"rm /tmp/x\"") == AI_EXEC_RULE_FORBID);
     assert(match("bash --rcfile /dev/null -c \"rm /tmp/x\"") == AI_EXEC_RULE_FORBID);
@@ -115,6 +155,10 @@ test_forbidden_not_bypassable(void)
     assert(match("sudo rm /tmp/x") == AI_EXEC_RULE_FORBID);
     assert(match("timeout 5 rm /tmp/x") == AI_EXEC_RULE_FORBID);
     assert(match("env X=1 rm /tmp/x") == AI_EXEC_RULE_FORBID);
+    assert(match("env -S 'rm /tmp/x'") == AI_EXEC_RULE_FORBID);
+    assert(match("env -S bash -c 'rm /tmp/x'") == AI_EXEC_RULE_FORBID);
+    assert(match("bash -o pipefail -c \"rm /tmp/x\"") == AI_EXEC_RULE_FORBID);
+    assert(match("bash -O shopt_override=on -c \"rm /tmp/x\"") == AI_EXEC_RULE_FORBID);
     assert(match("nohup rm /tmp/x") == AI_EXEC_RULE_FORBID);
 
     /* Quoted separators are literal text, not chaining. */
