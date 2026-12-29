@@ -62,6 +62,21 @@ typedef struct {
     char     model[128];
 } cloud_run_arg_t;
 
+/* Field scratch caps for borrowed-JSON-to-arg copies (match cloud_run_arg_t). */
+#define CLOUD_RUN_FIELD_PROMPT_MAX   sizeof(((cloud_run_arg_t*)0)->prompt)
+#define CLOUD_RUN_FIELD_MODEL_MAX    sizeof(((cloud_run_arg_t*)0)->model)
+#define CLOUD_RUN_FIELD_PROVIDER_MAX sizeof(((cloud_run_arg_t*)0)->provider_id)
+
+/* Bounded copy of a borrowed JSON string; NULL-safe. */
+static void
+cloud_field_copy(char* dst, size_t cap, const char* src)
+{
+    if (!dst || cap == 0) {
+        return;
+    }
+    snprintf(dst, cap, "%s", src ? src : "");
+}
+
 static void
 cloud_run_arg_free(void* raw)
 {
@@ -354,9 +369,19 @@ cloud_automation_scheduler_run_now(csilk_db_pool_t* pool, int64_t user_id, const
     if (!def) {
         return -1;
     }
+    /* Copy the fields BEFORE freeing the document: csilk_json_get_string
+     * returns borrowed pointers into the JSON string pool, and using them
+     * after csilk_json_free is a heap-use-after-free (ASan-confirmed on the
+     * POST /:id/run path). */
+    char prompt_buf[CLOUD_RUN_FIELD_PROMPT_MAX] = {0};
+    char model_buf[CLOUD_RUN_FIELD_MODEL_MAX] = {0};
+    char provider_buf[CLOUD_RUN_FIELD_PROVIDER_MAX] = {0};
     const char* prompt = csilk_json_get_string(def, "prompt");
     const char* model = csilk_json_get_string(def, "model");
     const char* provider = csilk_json_get_string(def, "provider");
+    cloud_field_copy(prompt_buf, sizeof(prompt_buf), prompt);
+    cloud_field_copy(model_buf, sizeof(model_buf), model);
+    cloud_field_copy(provider_buf, sizeof(provider_buf), provider);
     csilk_json_free(def);
 
     cloud_run_arg_t* arg = calloc(1, sizeof(*arg));
@@ -365,12 +390,12 @@ cloud_automation_scheduler_run_now(csilk_db_pool_t* pool, int64_t user_id, const
     }
     snprintf(arg->automation_id, sizeof(arg->automation_id), "%s", id);
     arg->user_id = user_id;
-    snprintf(arg->prompt, sizeof(arg->prompt), "%s", prompt ? prompt : "");
-    if (model) {
-        snprintf(arg->model, sizeof(arg->model), "%s", model);
+    cloud_field_copy(arg->prompt, sizeof(arg->prompt), prompt_buf);
+    if (model_buf[0]) {
+        cloud_field_copy(arg->model, sizeof(arg->model), model_buf);
     }
-    if (provider) {
-        snprintf(arg->provider_id, sizeof(arg->provider_id), "%s", provider);
+    if (provider_buf[0]) {
+        cloud_field_copy(arg->provider_id, sizeof(arg->provider_id), provider_buf);
     }
     char dedupe[96];
     snprintf(dedupe, sizeof(dedupe), "cloud-automation-manual:%s:%lld", id, (long long)now_ms());
