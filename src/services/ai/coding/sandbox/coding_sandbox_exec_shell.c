@@ -396,6 +396,20 @@ coding_exec_policy_unwrap_shell_wrapper(const char* seg, char* out, size_t cap, 
                 if (opt[1] == '-') {
                     static const char* const k_sh_long[] = {"--login", "--noprofile", "--norc"};
                     if (token_in_list(opt, k_sh_long, 3)) continue;
+                    /* Options that take a separate argument value (e.g.
+                     * --rcfile /dev/null, --init-file <(cmd)): consume the
+                     * value so it is never mistaken for the -c script. An
+                     * unrecognized long option aborts unwrapping (fail
+                     * closed) instead of guessing. */
+                    static const char* const k_sh_long_arg[] = {
+                        "--rcfile", "--init-file",
+                    };
+                    if (token_in_list(opt, k_sh_long_arg, 2)) {
+                        char skip_val[256];
+                        (void)coding_sandbox_exec_extract_next_shell_token(&p, skip_val, sizeof(skip_val));
+                        continue;
+                    }
+                    if (strchr(opt + 2, '=') != NULL) continue; /* long option with inline value */
                     break;
                 }
                 if (strchr(opt + 1, 'c') != NULL) { saw_c = true; break; }
