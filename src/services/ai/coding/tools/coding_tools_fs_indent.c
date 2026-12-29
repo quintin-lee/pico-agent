@@ -71,7 +71,8 @@ coding_tools_fs_priv_exec_read_file_indentation(const char*         workspace_ro
                                                 FILE*               fp,
                                                 int64_t             start_line_fallback,
                                                 int64_t             limit_fallback,
-                                                const csilk_json_t* ind_obj)
+                                                const csilk_json_t* ind_obj,
+                                                const char*         encoding)
 {
     char**  lines = NULL;
     size_t* lens = NULL;
@@ -140,6 +141,7 @@ coding_tools_fs_priv_exec_read_file_indentation(const char*         workspace_ro
         csilk_json_t* res = csilk_json_object();
         csilk_json_add_string(res, "path", make_relative_display(workspace_root, resolved));
         csilk_json_add_string(res, "mode", "indentation");
+        csilk_json_add_string(res, "encoding", encoding ? encoding : "utf-8");
         csilk_json_add_number(res, "anchor_line", 1);
         csilk_json_add_number(res, "start_line", 1);
         csilk_json_add_number(res, "end_line", 0);
@@ -320,6 +322,7 @@ coding_tools_fs_priv_exec_read_file_indentation(const char*         workspace_ro
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_string(res, "path", make_relative_display(workspace_root, resolved));
     csilk_json_add_string(res, "mode", "indentation");
+    csilk_json_add_string(res, "encoding", encoding ? encoding : "utf-8");
     csilk_json_add_number(res, "anchor_line", (double)anchor);
     csilk_json_add_number(res, "start_line", (double)(first_out > 0 ? first_out : anchor));
     csilk_json_add_number(res, "end_line", (double)last_out);

@@ -3,6 +3,7 @@
  * @brief Batch multi-file reading support for the `read_file` coding tool.
  */
 #include "services/ai/coding/tools/coding_tools_fs_priv.h"
+#include "services/ai/coding/context/coding_file_encoding.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/tools/tool_feedback.h"
 #include "services/ai/tools/tool_helpers.h"
@@ -78,28 +79,37 @@ read_batch_entry(const ai_tool_context_t* ctx,
         return;
     }
 
-    FILE* fp = fopen(resolved, "rb");
-    if (!fp) {
+    size_t raw_len = 0;
+    char*  raw = read_entire_file(resolved, 16 * 1024 * 1024, &raw_len);
+    if (!raw) {
         csilk_json_add_string(entry, "path", disp_path);
         csilk_json_add_string(entry, "error", "failed to open file");
         csilk_json_array_append(out_files, entry);
         return;
     }
-
-    char   peek[8192];
-    size_t pn = fread(peek, 1, sizeof(peek), fp);
-    if (buffer_looks_binary(peek, pn)) {
-        fclose(fp);
+    coding_file_encoding_t file_enc = CODING_FILE_ENCODING_UTF8;
+    char*                  utf8 = NULL;
+    size_t                 utf8_len = 0;
+    char                   dec_err[256] = {0};
+    if (!coding_file_encoding_decode(
+            raw, raw_len, &file_enc, &utf8, &utf8_len, dec_err, sizeof(dec_err))) {
+        free(raw);
         csilk_json_add_string(entry, "path", disp_path);
         csilk_json_add_string(
-            entry, "error", "file appears to be binary; use shell_exec or view_image instead");
+            entry,
+            "error",
+            dec_err[0] ? dec_err
+                       : "file appears to be binary; use shell_exec or view_image instead");
         csilk_json_array_append(out_files, entry);
         return;
     }
-    if (fseeko(fp, 0, SEEK_SET) != 0) {
-        fclose(fp);
+    free(raw);
+    const char* encoding = coding_file_encoding_name(file_enc);
+    FILE*       fp = fmemopen(utf8, utf8_len, "rb");
+    if (!fp) {
+        free(utf8);
         csilk_json_add_string(entry, "path", disp_path);
-        csilk_json_add_string(entry, "error", "failed to rewind file");
+        csilk_json_add_string(entry, "error", "failed to open file");
         csilk_json_array_append(out_files, entry);
         return;
     }
@@ -149,6 +159,7 @@ read_batch_entry(const ai_tool_context_t* ctx,
     }
     free(line);
     fclose(fp);
+    free(utf8);
 
     *io_bytes_used += out.len;
     if (truncated) {
@@ -156,6 +167,7 @@ read_batch_entry(const ai_tool_context_t* ctx,
     }
 
     csilk_json_add_string(entry, "path", disp_path);
+    csilk_json_add_string(entry, "encoding", encoding ? encoding : "utf-8");
     csilk_json_add_number(entry, "start_line", (double)(first_out > 0 ? first_out : start_line));
     csilk_json_add_number(entry, "end_line", (double)last_out);
     csilk_json_add_number(entry, "total_lines", (double)line_no);

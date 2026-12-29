@@ -4,6 +4,7 @@
 #include "services/ai/coding/mcp/coding_local_mcp.h"
 #include "services/ai/coding/context/coding_outline.h"
 #include "services/ai/coding/context/coding_edit_history.h"
+#include "services/ai/coding/context/coding_file_encoding.h"
 #include "services/ai/coding/lsp/coding_lsp.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/coding/subagent/coding_subagent.h"
@@ -74,18 +75,34 @@ coding_tool_exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx
         if (stat(resolved, &st) != 0 || !S_ISREG(st.st_mode)) {
             return ai_tool_json_error("delete target does not exist or is not a regular file", 0);
         }
-        char* orig_content = read_entire_file(resolved, 8 * 1024 * 1024, NULL);
-        if (!orig_content) {
-            orig_content = strdup("");
+        size_t del_raw_len = 0;
+        char*  del_raw = read_entire_file(resolved, 8 * 1024 * 1024, &del_raw_len);
+        if (!del_raw) {
+            del_raw = strdup("");
+            del_raw_len = 0;
         }
         if (!dry_run && unlink(resolved) != 0) {
-            free(orig_content);
+            free(del_raw);
             return ai_tool_json_error("failed to delete file", 0);
         }
         const char* disp = make_relative_display(ctx->workspace_root, resolved);
         int         added = 0;
         int         removed = 0;
-        char*       diff = coding_diff_generate_simple(disp, orig_content, "", &added, &removed);
+        char*       orig_content = NULL;
+        coding_file_encoding_t del_enc = CODING_FILE_ENCODING_UTF8;
+        char        del_err[128] = {0};
+        if (!coding_file_encoding_decode(del_raw,
+                                         del_raw_len,
+                                         &del_enc,
+                                         &orig_content,
+                                         NULL,
+                                         del_err,
+                                         sizeof(del_err))) {
+            orig_content = del_raw;
+        } else {
+            free(del_raw);
+        }
+        char* diff = coding_diff_generate_simple(disp, orig_content, "", &added, &removed);
         free(orig_content);
         if (!dry_run && ctx->on_file_diff && diff && diff[0]) {
             ctx->on_file_diff(ctx->tool_call_id, disp, diff, ctx->callback_udata);
@@ -115,14 +132,32 @@ coding_tool_exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx
 
     bool   existed = (access(resolved, F_OK) == 0);
     size_t old_len = 0;
-    char*  orig_content = existed ? read_entire_file(resolved, 8 * 1024 * 1024, &old_len) : strdup("");
+    coding_file_encoding_t orig_enc = CODING_FILE_ENCODING_UTF8;
+    char*  orig_content = NULL;
+    if (existed) {
+        size_t raw_len = 0;
+        char*  raw = read_entire_file(resolved, 8 * 1024 * 1024, &raw_len);
+        if (!raw) {
+            return ai_tool_json_error("failed to read target file (missing or too large)", 0);
+        }
+        char dec_err[256] = {0};
+        if (!coding_file_encoding_decode(
+                raw, raw_len, &orig_enc, &orig_content, &old_len, dec_err, sizeof(dec_err))) {
+            free(raw);
+            char msg[384];
+            snprintf(msg,
+                     sizeof(msg),
+                     "binary file cannot be patched as text (%.120s)",
+                     dec_err[0] ? dec_err : "unsupported encoding");
+            return ai_tool_json_error(msg, 0);
+        }
+        free(raw);
+    } else {
+        orig_content = strdup("");
+        old_len = 0;
+    }
     if (!orig_content) {
         return ai_tool_json_error("failed to read target file (missing or too large)", 0);
-    }
-    if (existed && ((patch && patch[0]) || (old_text && old_text[0])) &&
-        buffer_looks_binary(orig_content, old_len)) {
-        free(orig_content);
-        return ai_tool_json_error("binary file cannot be patched as text", 0);
     }
 
     char*  updated = NULL;
@@ -166,11 +201,26 @@ coding_tool_exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx
         return ai_tool_json_error("out of memory applying patch", 0);
     }
 
+    char*  write_bytes = NULL;
+    size_t write_len = 0;
+    if (!coding_file_encoding_encode(orig_enc,
+                                     updated,
+                                     updated_len,
+                                     &write_bytes,
+                                     &write_len,
+                                     err_buf,
+                                     sizeof(err_buf))) {
+        free(orig_content);
+        free(updated);
+        return ai_tool_json_error(err_buf[0] ? err_buf : "cannot encode patched file", 0);
+    }
+
     if (!dry_run) {
         if (ensure_parent_dirs(resolved) != 0 ||
-            write_file_atomic(resolved, updated, updated_len) != 0) {
+            write_file_atomic(resolved, write_bytes, write_len) != 0) {
             free(orig_content);
             free(updated);
+            free(write_bytes);
             return ai_tool_json_error("failed to write file atomically", 0);
         }
         coding_edit_history_record(resolved, updated, updated_len);
@@ -182,6 +232,7 @@ coding_tool_exec_apply_patch(const ai_tool_t* tool, const ai_tool_context_t* ctx
     char*       diff = coding_diff_generate_simple(disp, orig_content, updated, &added, &removed);
     free(orig_content);
     free(updated);
+    free(write_bytes);
 
     if (!dry_run && ctx->on_file_diff && diff && diff[0]) {
         ctx->on_file_diff(ctx->tool_call_id, disp, diff, ctx->callback_udata);

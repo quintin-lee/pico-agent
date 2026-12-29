@@ -1,4 +1,5 @@
 #include "services/ai/coding/context/coding_edit_history.h"
+#include "services/ai/coding/context/coding_file_encoding.h"
 #include "services/ai/coding/tools/coding_tools_diff_priv.h"
 #include "services/ai/coding/lsp/coding_lsp.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
@@ -30,6 +31,9 @@ typedef struct {
     char*           orig_content;
     char*           new_content;
     size_t          new_len;
+    char*           write_content;
+    size_t          write_len;
+    coding_file_encoding_t encoding;
     char*           diff;
     int             added;
     int             removed;
@@ -47,9 +51,30 @@ codex_ops_free(codex_file_op_t* ops, size_t count)
         coding_diff_lv_free(&ops[i].body);
         free(ops[i].orig_content);
         free(ops[i].new_content);
+        free(ops[i].write_content);
         free(ops[i].diff);
     }
     free(ops);
+}
+
+static bool
+codex_op_fail(codex_file_op_t* op, const char* msg)
+{
+    op->failed = true;
+    snprintf(op->error, sizeof(op->error), "%s", (msg && msg[0]) ? msg : "patch failed");
+    return true;
+}
+
+static bool
+codex_op_encode_write(codex_file_op_t* op, char* err, size_t err_cap)
+{
+    return coding_file_encoding_encode(op->encoding,
+                                       op->new_content,
+                                       op->new_len,
+                                       &op->write_content,
+                                       &op->write_len,
+                                       err,
+                                       err_cap);
 }
 
 char*
@@ -172,9 +197,7 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
                                    sizeof(op->resolved),
                                    err_buf,
                                    sizeof(err_buf)) != 0) {
-            if (best_effort) {
-                op->failed = true;
-                snprintf(op->error, sizeof(op->error), "%s", err_buf[0] ? err_buf : "invalid write path");
+            if (best_effort && codex_op_fail(op, err_buf[0] ? err_buf : "invalid write path")) {
                 continue;
             }
             codex_ops_free(ops, op_count);
@@ -192,9 +215,7 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
                                        sizeof(op->move_resolved),
                                        err_buf,
                                        sizeof(err_buf)) != 0) {
-                if (best_effort) {
-                    op->failed = true;
-                    snprintf(op->error, sizeof(op->error), "%s", err_buf[0] ? err_buf : "invalid move target path");
+                if (best_effort && codex_op_fail(op, err_buf[0] ? err_buf : "invalid move target path")) {
                     continue;
                 }
                 codex_ops_free(ops, op_count);
@@ -215,14 +236,29 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
                     coding_diff_lv_push(&added_lines, bl, strlen(bl));
                 }
             }
-            op->orig_content = (access(op->resolved, F_OK) == 0)
-                                   ? read_entire_file(op->resolved, 8 * 1024 * 1024, NULL)
-                                   : strdup("");
-            if (!op->orig_content) {
+            op->encoding = CODING_FILE_ENCODING_UTF8;
+            if (access(op->resolved, F_OK) == 0) {
+                char dec_err[256] = {0};
+                if (coding_file_encoding_load_file(op->resolved, 8 * 1024 * 1024, &op->encoding,
+                                                   &op->orig_content, NULL, dec_err,
+                                                   sizeof(dec_err)) != CODING_FILE_ENCODING_LOAD_OK) {
+                    op->failed = true;
+                    snprintf(op->error, sizeof(op->error),
+                             "binary file cannot be patched as text (%.100s): %.120s",
+                             dec_err, op->path);
+                    coding_diff_lv_free(&added_lines);
+                    continue;
+                }
+            } else {
                 op->orig_content = strdup("");
             }
             op->new_content = coding_diff_join_lines(&added_lines, added_lines.count > 0, &op->new_len);
             coding_diff_lv_free(&added_lines);
+            if (!codex_op_encode_write(op, err_buf, sizeof(err_buf))) {
+                op->failed = true;
+                snprintf(op->error, sizeof(op->error), "%s", err_buf[0] ? err_buf : "encoding failed");
+                continue;
+            }
             op->diff = coding_diff_generate_simple(
                 disp, op->orig_content, op->new_content, &op->added, &op->removed);
         } else if (op->kind == CODEX_OP_DELETE) {
@@ -231,24 +267,33 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
                     ctx->workspace_root, op->path, "delete target does not exist");
                 snprintf(err_buf, sizeof(err_buf), "%s", fmsg ? fmsg : "delete target does not exist");
                 free(fmsg);
-                if (best_effort) {
-                    op->failed = true;
-                    snprintf(op->error, sizeof(op->error), "%s", err_buf);
+                if (best_effort && codex_op_fail(op, err_buf)) {
                     continue;
                 }
                 codex_ops_free(ops, op_count);
                 return ai_tool_json_error(err_buf, 0);
             }
-            op->orig_content = read_entire_file(op->resolved, 8 * 1024 * 1024, NULL);
-            if (!op->orig_content) {
+            size_t del_raw_len = 0;
+            char*  del_raw = read_entire_file(op->resolved, 8 * 1024 * 1024, &del_raw_len);
+            if (!del_raw) {
                 snprintf(err_buf, sizeof(err_buf), "failed to read delete target: %.200s", op->path);
-                if (best_effort) {
-                    op->failed = true;
-                    snprintf(op->error, sizeof(op->error), "%s", err_buf);
+                if (best_effort && codex_op_fail(op, err_buf)) {
                     continue;
                 }
                 codex_ops_free(ops, op_count);
                 return ai_tool_json_error(err_buf, 0);
+            }
+            char del_dec_err[128] = {0};
+            if (!coding_file_encoding_decode(del_raw,
+                                             del_raw_len,
+                                             &op->encoding,
+                                             &op->orig_content,
+                                             NULL,
+                                             del_dec_err,
+                                             sizeof(del_dec_err))) {
+                op->orig_content = del_raw;
+            } else {
+                free(del_raw);
             }
             op->new_content = strdup("");
             op->new_len = 0;
@@ -259,31 +304,21 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
                     ctx->workspace_root, op->path, "update target does not exist");
                 snprintf(err_buf, sizeof(err_buf), "%s", fmsg ? fmsg : "update target does not exist");
                 free(fmsg);
-                if (best_effort) {
-                    op->failed = true;
-                    snprintf(op->error, sizeof(op->error), "%s", err_buf);
+                if (best_effort && codex_op_fail(op, err_buf)) {
                     continue;
                 }
                 codex_ops_free(ops, op_count);
                 return ai_tool_json_error(err_buf, 0);
             }
+            char dec_err[256] = {0};
             size_t orig_len = 0;
-            op->orig_content = read_entire_file(op->resolved, 8 * 1024 * 1024, &orig_len);
-            if (!op->orig_content) {
-                snprintf(err_buf, sizeof(err_buf), "failed to read update target: %.200s", op->path);
-                if (best_effort) {
-                    op->failed = true;
-                    snprintf(op->error, sizeof(op->error), "%s", err_buf);
-                    continue;
-                }
-                codex_ops_free(ops, op_count);
-                return ai_tool_json_error(err_buf, 0);
-            }
-            if (buffer_looks_binary(op->orig_content, orig_len)) {
-                snprintf(err_buf, sizeof(err_buf), "binary file cannot be patched as text: %.200s", op->path);
-                if (best_effort) {
-                    op->failed = true;
-                    snprintf(op->error, sizeof(op->error), "%s", err_buf);
+            if (coding_file_encoding_load_file(op->resolved, 8 * 1024 * 1024, &op->encoding,
+                                               &op->orig_content, &orig_len, dec_err,
+                                               sizeof(dec_err)) != CODING_FILE_ENCODING_LOAD_OK) {
+                snprintf(err_buf, sizeof(err_buf),
+                         "binary file cannot be patched as text (%.100s): %.120s",
+                         dec_err, op->path);
+                if (best_effort && codex_op_fail(op, err_buf)) {
                     continue;
                 }
                 codex_ops_free(ops, op_count);
@@ -295,9 +330,7 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
                 &op->rebased, err_buf, sizeof(err_buf));
             free(body_text);
             if (!applied) {
-                if (best_effort) {
-                    op->failed = true;
-                    snprintf(op->error, sizeof(op->error), "%s", err_buf[0] ? err_buf : "patch failed");
+                if (best_effort && codex_op_fail(op, err_buf[0] ? err_buf : "patch failed")) {
                     continue;
                 }
                 char msg[600];
@@ -306,6 +339,15 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
                          "%.180s: %.360s",
                          op->path,
                          err_buf[0] ? err_buf : "patch failed");
+                codex_ops_free(ops, op_count);
+                return ai_tool_json_error(msg, 0);
+            }
+            if (!codex_op_encode_write(op, err_buf, sizeof(err_buf))) {
+                if (best_effort && codex_op_fail(op, err_buf[0] ? err_buf : "encoding failed")) {
+                    continue;
+                }
+                char msg[600];
+                snprintf(msg, sizeof(msg), "%.180s: %.360s", op->path, err_buf[0] ? err_buf : "encoding failed");
                 codex_ops_free(ops, op_count);
                 return ai_tool_json_error(msg, 0);
             }
@@ -360,7 +402,9 @@ coding_apply_codex_patch(const ai_tool_context_t* ctx,
                 }
             } else {
                 if (ensure_parent_dirs(dest) != 0 ||
-                    write_file_atomic(dest, op->new_content, op->new_len) != 0) {
+                    write_file_atomic(dest,
+                                      op->write_content ? op->write_content : op->new_content,
+                                      op->write_content ? op->write_len : op->new_len) != 0) {
                     snprintf(err_buf, sizeof(err_buf), "failed to write file: %.200s", disp);
                     if (best_effort) {
                         csilk_json_t* fo = csilk_json_object();

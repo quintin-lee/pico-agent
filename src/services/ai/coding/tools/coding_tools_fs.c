@@ -1,4 +1,5 @@
 #include "services/ai/coding/tools/coding_tools_fs_priv.h"
+#include "services/ai/coding/context/coding_file_encoding.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/tools/tool_feedback.h"
 #include "services/ai/tools/tool_helpers.h"
@@ -20,7 +21,8 @@ static char*
 exec_read_file_ranges(const char*         workspace_root,
                       const char*         resolved,
                       FILE*               fp,
-                      const csilk_json_t* ranges_arr)
+                      const csilk_json_t* ranges_arr,
+                      const char*         encoding)
 {
     size_t       rcnt = csilk_json_array_size(ranges_arr);
     line_range_t ranges[16];
@@ -162,6 +164,7 @@ exec_read_file_ranges(const char*         workspace_root,
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_string(res, "path", make_relative_display(workspace_root, resolved));
     csilk_json_add_string(res, "mode", "ranges");
+    csilk_json_add_string(res, "encoding", encoding ? encoding : "utf-8");
     csilk_json_add_number(res, "ranges_returned", (double)ranges_returned);
     csilk_json_add_number(res, "total_lines", (double)total);
     csilk_json_add_bool(res, "truncated", truncated);
@@ -248,31 +251,44 @@ coding_tool_exec_read_file(const ai_tool_t* tool, const ai_tool_context_t* ctx, 
         return ai_tool_json_error("file exceeds 16MB limit", 0);
     }
 
-    FILE* fp = fopen(resolved, "rb");
-    if (!fp) {
+    size_t raw_len = 0;
+    char*  raw = read_entire_file(resolved, 16 * 1024 * 1024, &raw_len);
+    if (!raw) {
         return ai_tool_json_error("failed to open file", 0);
     }
-
-    char   peek[8192];
-    size_t pn = fread(peek, 1, sizeof(peek), fp);
-    if (buffer_looks_binary(peek, pn)) {
-        fclose(fp);
-        return ai_tool_json_error("file appears to be binary; use shell_exec or view_image instead", 0);
+    coding_file_encoding_t file_enc = CODING_FILE_ENCODING_UTF8;
+    char*                  utf8 = NULL;
+    size_t                 utf8_len = 0;
+    char                   dec_err[256] = {0};
+    if (!coding_file_encoding_decode(
+            raw, raw_len, &file_enc, &utf8, &utf8_len, dec_err, sizeof(dec_err))) {
+        free(raw);
+        return ai_tool_json_error(
+            dec_err[0] ? dec_err : "file appears to be binary; use shell_exec or view_image instead",
+            0);
     }
-    if (fseeko(fp, 0, SEEK_SET) != 0) {
-        fclose(fp);
-        return ai_tool_json_error("failed to rewind file", 0);
+    free(raw);
+    const char* encoding = coding_file_encoding_name(file_enc);
+    FILE*       fp = fmemopen(utf8, utf8_len, "rb");
+    if (!fp) {
+        free(utf8);
+        return ai_tool_json_error("failed to open file", 0);
     }
 
     const csilk_json_t* ranges_arr = csilk_json_get_array(args, "ranges");
     if (ranges_arr && csilk_json_is_array(ranges_arr) && csilk_json_array_size(ranges_arr) > 0) {
-        return exec_read_file_ranges(ctx->workspace_root, resolved, fp, ranges_arr);
+        char* result = exec_read_file_ranges(
+            ctx->workspace_root, resolved, fp, ranges_arr, encoding);
+        free(utf8);
+        return result;
     }
 
     if (mode && strcasecmp(mode, "indentation") == 0) {
         const csilk_json_t* ind_obj = csilk_json_get_object(args, "indentation");
-        return coding_tools_fs_priv_exec_read_file_indentation(
-            ctx->workspace_root, resolved, fp, start_line, limit_arg, ind_obj);
+        char* result = coding_tools_fs_priv_exec_read_file_indentation(
+            ctx->workspace_root, resolved, fp, start_line, limit_arg, ind_obj, encoding);
+        free(utf8);
+        return result;
     }
 
     tbuf_t  out = {0};
@@ -328,9 +344,11 @@ coding_tool_exec_read_file(const ai_tool_t* tool, const ai_tool_context_t* ctx, 
     }
     free(line);
     fclose(fp);
+    free(utf8);
 
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_string(res, "path", make_relative_display(ctx->workspace_root, resolved));
+    csilk_json_add_string(res, "encoding", encoding ? encoding : "utf-8");
     csilk_json_add_number(res, "start_line", (double)(first_out > 0 ? first_out : start_line));
     csilk_json_add_number(res, "end_line", (double)last_out);
     csilk_json_add_number(res, "total_lines", (double)line_no);
