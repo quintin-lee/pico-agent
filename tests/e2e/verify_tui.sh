@@ -37,6 +37,12 @@ pico_build_unit_test "$ROOT/tests/unit/test_tui_banner.c" "$TEST_BIN"
 "$TEST_BIN"
 rm -f "$TEST_BIN"
 
+echo "[1f/6] Compiling & running tests/unit/test_tui_input_units.c..."
+TEST_BIN="/tmp/pico-test-tui-input"
+pico_build_unit_test "$ROOT/tests/unit/test_tui_input_units.c" "$TEST_BIN"
+"$TEST_BIN"
+rm -f "$TEST_BIN"
+
 echo "[2/6] Testing full-screen TUI inside a real PTY..."
 python3 - "$ROOT" <<'PY'
 import fcntl
