@@ -17,7 +17,11 @@
 static void
 set_input(tui_app_t* app, const char* text, size_t cursor)
 {
-    memset(&app->input, 0, sizeof(app->input));
+    /* Release the previous fixture buffer first: repeated calls would
+     * otherwise leak under ASan leak detection in CI. */
+    free(app->input.data);
+    app->input.data = NULL;
+    app->input.len = app->input.cap = 0;
     size_t len = strlen(text);
     app->input.cap = len + 1;
     app->input.data = (char*)malloc(app->input.cap);
