@@ -15,7 +15,7 @@ export const REMOTE_SYNTHETIC_PROJECT_ID = `conn:${REMOTE_CONNECTION_ID}`;
 
 export const LOCAL_CAPABILITIES: ConnectionCapabilities = {
   threads: true,
-  files: false,
+  files: true,
   worktrees: true,
   skills: true,
   automations: true,

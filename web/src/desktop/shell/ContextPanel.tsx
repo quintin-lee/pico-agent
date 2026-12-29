@@ -2,6 +2,7 @@ import { MemoriesPanel } from '../ext/MemoriesPanel';
 import { LOCAL_CONNECTION_ID } from '../model/normalize';
 import { CheckpointsPanel } from '../repo/CheckpointsPanel';
 import { DiffReviewPanel } from '../repo/DiffReviewPanel';
+import { FilesPanel } from '../repo/FilesPanel';
 import { PrReviewPanel } from '../repo/PrReviewPanel';
 import { WorktreesPanel } from '../repo/WorktreesPanel';
 import type { RightPanelTab } from '../store/desktopState';
@@ -14,6 +15,7 @@ interface Props {
 
 const LOCAL_TABS: Array<{ id: RightPanelTab; label: string }> = [
   { id: 'diff', label: 'Diff' },
+  { id: 'files', label: 'Files' },
   { id: 'worktrees', label: 'WT' },
   { id: 'checkpoints', label: 'Undo' },
   { id: 'prs', label: 'PRs' },
@@ -76,6 +78,17 @@ export function ContextPanel({ onToast }: Props) {
             cwd={cwd}
             isWorktree={isWorktree}
             onToast={onToast}
+          />
+        )}
+        {thread && isLocal && activeTab === 'files' && (
+          <FilesPanel
+            target={{ threadId: thread.ref.threadId, projectId: thread.projectId }}
+            cwd={cwd}
+            threadId={thread.ref.threadId}
+            onToast={onToast}
+            onViewDiff={() =>
+              dispatch({ type: 'ui/prefs', patch: { rightPanelTab: 'diff' } })
+            }
           />
         )}
         {thread && isLocal && activeTab === 'worktrees' && (

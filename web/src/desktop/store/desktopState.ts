@@ -19,7 +19,7 @@ import type {
 } from '../model/types';
 
 export type DesktopView = 'threads' | 'skills' | 'automations' | 'automation-inbox' | 'remote-automations' | 'board' | 'connections' | 'settings';
-export type RightPanelTab = 'diff' | 'worktrees' | 'checkpoints' | 'prs' | 'memories' | 'info';
+export type RightPanelTab = 'diff' | 'worktrees' | 'checkpoints' | 'prs' | 'memories' | 'files' | 'info';
 
 export interface DesktopUiPrefs {
   sidebarWidth: number;
