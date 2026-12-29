@@ -85,6 +85,8 @@ typedef struct {
     char                         subagent_auto_mode[16];
     char                         allowed_tools[512];
     char                         disallowed_tools[512];
+    unsigned                     turn_execution_policy;
+    bool                         execution_policy_explicit;
 } ai_runtime_context_t;
 
 void ai_runtime_context_init(ai_runtime_context_t* ctx);

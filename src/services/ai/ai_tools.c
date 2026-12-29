@@ -3,6 +3,7 @@
 #include "services/ai/tools/dispatcher.h"
 #include "services/ai/tools/context.h"
 #include "services/ai/tools/report_tool.h"
+#include "services/ai/coding/context/coding_execution_policy.h"
 #include <stdlib.h>
 #include <stdio.h>
 
@@ -89,6 +90,7 @@ ai_tools_execute_with_coding(csilk_db_pool_t*                  pool,
             }
             ctx->sandbox_mode = coding_opts->sandbox_mode;
             ctx->approval_policy = coding_opts->approval_policy;
+            ctx->execution_policy = coding_opts->execution_policy;
             if (coding_opts->tool_call_id && coding_opts->tool_call_id[0]) {
                 snprintf(
                     ctx->tool_call_id, sizeof(ctx->tool_call_id), "%s", coding_opts->tool_call_id);
@@ -116,7 +118,17 @@ ai_tools_execute_with_coding(csilk_db_pool_t*                  pool,
             ctx->callback_udata = coding_opts->callback_udata;
         }
     }
-    char* result = ctx ? ai_tool_dispatch_parsed(ctx, name, args) : NULL;
+    char* result = NULL;
+    char  exec_reason[256] = {0};
+    if (ctx && coding_exec_policy_tool_blocked(coding_opts ? coding_opts->execution_policy : 0,
+                                               name,
+                                               args,
+                                               exec_reason,
+                                               sizeof(exec_reason))) {
+        result = coding_exec_policy_blocked_json(exec_reason);
+    } else if (ctx) {
+        result = ai_tool_dispatch_parsed(ctx, name, args);
+    }
     ai_tool_context_free(ctx);
     return result;
 }

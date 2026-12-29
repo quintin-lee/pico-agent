@@ -11,6 +11,7 @@
 #include "services/ai/tools/registry.h"
 #include "services/ai/tools/tool_args_repair.h"
 #include "services/ai/coding/hooks/coding_hooks.h"
+#include "services/ai/coding/context/coding_execution_policy.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/ai_tools.h"
 #include <stdlib.h>
@@ -66,6 +67,15 @@ execute_coding_tool_call(csilk_db_pool_t*              pool,
                       "result or answer directly\"}");
     }
 
+    char exec_policy_reason[256] = {0};
+    if (coding_exec_policy_tool_blocked(ctx->turn_execution_policy,
+                                        tc->name,
+                                        args,
+                                        exec_policy_reason,
+                                        sizeof(exec_policy_reason))) {
+        return coding_exec_policy_blocked_json(exec_policy_reason);
+    }
+
     if (coding_exec_policy_tool_is_forbidden(tc->name, args)) {
         return strdup("{\"error\":\"exec_policy_forbidden\",\"reason\":\"Command blocked by configured exec_policy rule\"}");
     }
@@ -85,6 +95,7 @@ execute_coding_tool_call(csilk_db_pool_t*              pool,
     }
 
     bool hook_forbid_rewritten = false;
+    bool hook_exec_blocked = false;
     if (hook_updated_args) {
         csilk_json_t* rep_args = csilk_json_parse(hook_updated_args);
         if (rep_args && csilk_json_is_object(rep_args)) {
@@ -93,11 +104,20 @@ execute_coding_tool_call(csilk_db_pool_t*              pool,
             *args_ptr = rep_args;
             if (coding_exec_policy_tool_is_forbidden(tc->name, args)) {
                 hook_forbid_rewritten = true;
+            } else if (coding_exec_policy_tool_blocked(ctx->turn_execution_policy,
+                                                       tc->name,
+                                                       args,
+                                                       exec_policy_reason,
+                                                       sizeof(exec_policy_reason))) {
+                hook_exec_blocked = true;
             }
         } else if (rep_args) {
             csilk_json_free(rep_args);
         }
         free(hook_updated_args);
+    }
+    if (hook_exec_blocked) {
+        return coding_exec_policy_blocked_json(exec_policy_reason);
     }
     if (hook_forbid_rewritten) {
         return strdup("{\"error\":\"exec_policy_forbidden\",\"reason\":\"Command rewritten by PreToolUse hook is blocked by configured exec_policy rule\"}");

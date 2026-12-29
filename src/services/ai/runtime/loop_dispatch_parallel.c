@@ -9,6 +9,7 @@
 #include "services/ai/tools/registry.h"
 #include "services/ai/tools/tool_args_repair.h"
 #include "services/ai/coding/hooks/coding_hooks.h"
+#include "services/ai/coding/context/coding_execution_policy.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/ai_tools.h"
 #include <stdio.h>
@@ -37,6 +38,7 @@ ai_parallel_tool_worker(void* arg)
         .extra_writable_dir_count = task->extra_writable_dir_count,
         .sandbox_mode = task->sandbox_mode,
         .approval_policy = task->approval_policy,
+        .execution_policy = task->execution_policy,
         .tool_call_id = task->tool_call_id,
         .runner_id = task->runner_id,
         .provider_id = task->provider_id,
@@ -202,6 +204,7 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
             tasks[t].extra_writable_dir_count = ctx->extra_writable_dir_count;
             tasks[t].sandbox_mode = ctx->sandbox_mode;
             tasks[t].approval_policy = ctx->approval_policy;
+            tasks[t].execution_policy = ctx->turn_execution_policy;
             snprintf(tasks[t].runner_id, sizeof(tasks[t].runner_id), "%s", ctx->runner_id);
             snprintf(tasks[t].provider_id, sizeof(tasks[t].provider_id), "%s", ctx->provider_id);
             snprintf(tasks[t].model_name, sizeof(tasks[t].model_name), "%s", ctx->model_name);
@@ -253,6 +256,16 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
                                                          ctx->workspace_root,
                                                          ctx->runner_id)) {
                     tasks[t].result_str = ai_runtime_coding_tools_gate_error_json();
+                    tasks[t].executed = false;
+                    continue;
+                }
+                char exec_policy_reason[256] = {0};
+                if (coding_exec_policy_tool_blocked(ctx->turn_execution_policy,
+                                                    tasks[t].tool_name,
+                                                    tasks[t].args,
+                                                    exec_policy_reason,
+                                                    sizeof(exec_policy_reason))) {
+                    tasks[t].result_str = coding_exec_policy_blocked_json(exec_policy_reason);
                     tasks[t].executed = false;
                     continue;
                 }

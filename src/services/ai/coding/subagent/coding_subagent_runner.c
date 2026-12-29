@@ -56,6 +56,8 @@ coding_sa_run_turn(int                  slot_idx,
         }
         sub.sandbox_mode = s->sandbox_mode;
         sub.approval_policy = AI_APPROVAL_NEVER;
+        sub.turn_execution_policy = s->execution_policy;
+        sub.execution_policy_explicit = true;
         sub.disable_stream = true;
         sub.limits.max_iterations = s->max_turns;
         sub.limits.tool_budget = s->max_turns * 4;

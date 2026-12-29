@@ -265,6 +265,7 @@ coding_subagent_spawn(const coding_subagent_spawn_opts_t* opts,
     }
     s->sandbox_mode = sub_sb;
     s->approval_policy = AI_APPROVAL_NEVER;
+    s->execution_policy = opts->execution_policy;
     snprintf(s->provider_id,
              sizeof(s->provider_id),
              "%s",

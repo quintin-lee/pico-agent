@@ -62,6 +62,7 @@ typedef struct {
     size_t extra_writable_dir_count;
     ai_sandbox_mode_t sandbox_mode;
     ai_approval_policy_t approval_policy;
+    unsigned             execution_policy;
     const char* tool_call_id;
     const char* runner_id;
     const char* provider_id;

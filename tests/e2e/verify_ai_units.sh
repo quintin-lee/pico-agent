@@ -8,6 +8,7 @@ source "$ROOT/tests/common/unit_test_helper.sh"
 
 UNITS=(
   ai_runtime_core_units
+  ai_execution_policy_units
   ai_retry_units
   ai_trace_units
   ai_workflow_units

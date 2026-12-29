@@ -5,6 +5,7 @@
 #include "services/ai/runtime/loop_segment_internal.h"
 #include "services/ai/runtime/loop_timeout_policy.h"
 #include "services/ai/coding/compact/coding_compact.h"
+#include "services/ai/coding/context/coding_execution_policy.h"
 #include "services/ai/memory/memory_distill.h"
 #include "services/ai/memory/summary.h"
 #include "domain/ai/rules.h"
@@ -66,6 +67,10 @@ loop_run_segment(csilk_db_pool_t*              pool,
     loop_segment_result_t res = {.outcome = LOOP_SEG_SEGMENT_LIMIT};
 
     while (ctx->stats.iterations_done - segment_start_iterations < segment_cap) {
+        if (!ctx->execution_policy_explicit) {
+            ctx->turn_execution_policy =
+                coding_exec_policy_from_ai_messages(env->msgs, env->mc);
+        }
         int     local = ctx->stats.iterations_done - segment_start_iterations;
         int64_t elapsed_ms = loop_segment_elapsed_ms(start_ts);
         ctx->stats.elapsed_ms = elapsed_ms;

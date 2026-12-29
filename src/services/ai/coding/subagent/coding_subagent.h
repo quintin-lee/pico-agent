@@ -133,6 +133,7 @@ typedef struct {
     size_t               extra_writable_dir_count;
     ai_sandbox_mode_t    parent_sandbox;
     ai_approval_policy_t parent_approval;
+    unsigned             execution_policy;
     const char*          parent_agent_id;
     int                  parent_depth;
     int                  max_depth_override;
