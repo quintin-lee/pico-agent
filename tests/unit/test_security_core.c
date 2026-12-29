@@ -8,12 +8,14 @@
 #include "common/crypto/aes_gcm.h"
 #include "common/crypto/mf_totp_crypto.h"
 #include "common/http_safety.h"
+#include "infrastructure/config/secret.h"
 
 #include <assert.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static void
 test_aes_gcm_roundtrip(void)
@@ -129,6 +131,179 @@ test_local_url(void)
     assert(!mf_http_is_local_url("https://example.com"));
 }
 
+/* ---- secret provider (gates JWT_SECRET at server startup) ---- */
+
+/* Force production (non-test) secret mode so the forbidden-placeholder
+ * guard is active. The env-based init only runs once per process, so set
+ * this explicitly before any config_secret_get call. */
+static void
+force_production_secret_mode(void)
+{
+    config_secret_set_test_mode(false);
+    assert(!config_secret_is_test_mode());
+}
+
+static void
+test_secret_forbidden_placeholders(void)
+{
+    force_production_secret_mode();
+
+    /* Every forbidden default placeholder must be rejected in production. */
+    const char* forbidden[] = {
+        "change-me",
+        "change-me-to-a-real-secret",
+        "default-secret",
+        "hard-coded-secret-value",
+        "replace-with-your-own",
+    };
+    for (size_t i = 0; i < sizeof(forbidden) / sizeof(forbidden[0]); i++) {
+        setenv("PICO_AGENT_JWT_SECRET", forbidden[i], 1);
+        char buf[128] = {0};
+        /* config_secret_get returns NULL for a forbidden value in production. */
+        const char* v = config_secret_get("JWT_SECRET", buf, sizeof(buf));
+        assert(v == NULL);
+        assert(buf[0] == '\0');
+        /* And the startup gate rejects it. */
+        assert(!config_secret_is_valid("JWT_SECRET"));
+    }
+    unsetenv("PICO_AGENT_JWT_SECRET");
+
+    /* Case-insensitive matching (strcasestr). */
+    setenv("PICO_AGENT_JWT_SECRET", "CHANGE-ME", 1);
+    assert(!config_secret_is_valid("JWT_SECRET"));
+    unsetenv("PICO_AGENT_JWT_SECRET");
+}
+
+static void
+test_secret_jwt_length_gate(void)
+{
+    force_production_secret_mode();
+
+    /* A strong, non-placeholder secret >= 32 chars is valid. */
+    setenv("PICO_AGENT_JWT_SECRET",
+           "0123456789abcdef0123456789abcdef", 1); /* exactly 32 */
+    assert(config_secret_is_valid("JWT_SECRET"));
+    unsetenv("PICO_AGENT_JWT_SECRET");
+
+    /* A short secret (< 32 chars) is rejected by the JWT_SECRET gate even
+     * though it is not a forbidden placeholder. */
+    setenv("PICO_AGENT_JWT_SECRET", "short-but-not-forbidden", 1); /* 23 chars */
+    char buf[128] = {0};
+    const char* v = config_secret_get("JWT_SECRET", buf, sizeof(buf));
+    /* The value is retrievable (not forbidden) ... */
+    assert(v != NULL && strcmp(v, "short-but-not-forbidden") == 0);
+    /* ... but the startup validity gate rejects it for being too short. */
+    assert(!config_secret_is_valid("JWT_SECRET"));
+    unsetenv("PICO_AGENT_JWT_SECRET");
+
+    /* A non-JWT secret has no length gate. */
+    setenv("PICO_AGENT_API_KEY", "abc", 1);
+    assert(config_secret_is_valid("API_KEY"));
+    unsetenv("PICO_AGENT_API_KEY");
+}
+
+static void
+test_secret_provider_precedence(void)
+{
+    force_production_secret_mode();
+
+    /* A test override wins over the environment. */
+    setenv("PICO_AGENT_TEST_TOKEN", "from-env", 1);
+    config_secret_set_test_override("TEST_TOKEN", "from-override");
+    char buf[128] = {0};
+    const char* v = config_secret_get("TEST_TOKEN", buf, sizeof(buf));
+    assert(v != NULL && strcmp(v, "from-override") == 0);
+    config_secret_clear_test_overrides();
+
+    /* Without an override, the env value (PICO_AGENT_ prefix) is used. */
+    v = config_secret_get("TEST_TOKEN", buf, sizeof(buf));
+    assert(v != NULL && strcmp(v, "from-env") == 0);
+    unsetenv("PICO_AGENT_TEST_TOKEN");
+
+    /* The bare key name also works (no prefix required). */
+    setenv("TEST_TOKEN_BARE", "bare-value", 1);
+    v = config_secret_get("TEST_TOKEN_BARE", buf, sizeof(buf));
+    assert(v != NULL && strcmp(v, "bare-value") == 0);
+    unsetenv("TEST_TOKEN_BARE");
+
+    /* A missing secret returns NULL, not a stale buffer. */
+    buf[0] = 'X';
+    v = config_secret_get("TOTALLY_ABSENT_SECRET_KEY", buf, sizeof(buf));
+    assert(v == NULL);
+
+    /* NULL / empty key is rejected. */
+    assert(config_secret_get(NULL, buf, sizeof(buf)) == NULL);
+    assert(config_secret_get("", buf, sizeof(buf)) == NULL);
+}
+
+static void
+test_secret_test_mode_allows_placeholders(void)
+{
+    /* In test mode the forbidden-placeholder guard is lifted, so CI can use
+     * obvious placeholders. This must NOT hold in production (checked above). */
+    config_secret_set_test_mode(true);
+    setenv("PICO_AGENT_JWT_SECRET", "change-me", 1);
+    char buf[128] = {0};
+    const char* v = config_secret_get("JWT_SECRET", buf, sizeof(buf));
+    assert(v != NULL && strcmp(v, "change-me") == 0);
+    /* Even in test mode the JWT length gate still applies. */
+    assert(!config_secret_is_valid("JWT_SECRET"));
+    unsetenv("PICO_AGENT_JWT_SECRET");
+
+    /* Restore production mode for any subsequent test. */
+    config_secret_set_test_mode(false);
+}
+
+static void
+test_secret_file_provider(void)
+{
+    force_production_secret_mode();
+
+    /* A <KEY>_FILE env pointing at a readable file supplies the secret. */
+    const char* path = "/tmp/pico-secret-file-test";
+    FILE* f = fopen(path, "w");
+    assert(f != NULL);
+    fputs("file-supplied-secret-value\n", f);
+    fclose(f);
+
+    setenv("PICO_AGENT_FILE_TOKEN_FILE", path, 1);
+    char buf[128] = {0};
+    const char* v = config_secret_get("FILE_TOKEN", buf, sizeof(buf));
+    assert(v != NULL);
+    assert(strcmp(v, "file-supplied-secret-value") == 0); /* trailing newline stripped */
+    unsetenv("PICO_AGENT_FILE_TOKEN_FILE");
+
+    /* An unreadable / missing file yields NULL (no crash, no stale data). */
+    setenv("PICO_AGENT_MISSING_FILE_TOKEN_FILE", "/nonexistent/secret/path", 1);
+    buf[0] = 'X';
+    v = config_secret_get("MISSING_FILE_TOKEN", buf, sizeof(buf));
+    assert(v == NULL);
+    unsetenv("PICO_AGENT_MISSING_FILE_TOKEN_FILE");
+
+    unlink(path);
+}
+
+static void
+test_secret_env_get_default(void)
+{
+    /* config_env_get falls back to the provided default. */
+    unsetenv("PICO_AGENT_ABSENT_ENV_KEY");
+    unsetenv("ABSENT_ENV_KEY");
+    char buf[128] = {0};
+    const char* v = config_env_get("ABSENT_ENV_KEY", buf, sizeof(buf), "fallback");
+    assert(v != NULL && strcmp(v, "fallback") == 0);
+
+    /* An explicit env value wins over the default. */
+    setenv("PICO_AGENT_PRESENT_ENV_KEY", "env-value", 1);
+    v = config_env_get("PRESENT_ENV_KEY", buf, sizeof(buf), "fallback");
+    assert(v != NULL && strcmp(v, "env-value") == 0);
+    unsetenv("PICO_AGENT_PRESENT_ENV_KEY");
+
+    /* NULL key returns the default. */
+    v = config_env_get(NULL, buf, sizeof(buf), "dflt");
+    assert(v != NULL && strcmp(v, "dflt") == 0);
+}
+
 int
 main(void)
 {
@@ -138,6 +313,12 @@ main(void)
     test_private_host_guards();
     test_same_origin();
     test_local_url();
+    test_secret_forbidden_placeholders();
+    test_secret_jwt_length_gate();
+    test_secret_provider_precedence();
+    test_secret_test_mode_allows_placeholders();
+    test_secret_file_provider();
+    test_secret_env_get_default();
     printf("security core tests passed\n");
     return 0;
 }

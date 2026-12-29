@@ -176,7 +176,7 @@ fi
 if [[ "$DO_VERIFY" -eq 1 ]]; then
   echo "==> Running release verification (guard + unit smoke + web)..."
   ./scripts/vibe.sh guard --all
-  ./scripts/vibe.sh unit compact fast_tools path_gate security_core coding_gate cli_vibe
+  ./scripts/vibe.sh unit compact fast_tools path_gate security_core http_safety_units coding_gate cli_vibe
   (cd web && npm run build && npm test)
 else
   echo "==> Skipping verification (--skip-verify)."

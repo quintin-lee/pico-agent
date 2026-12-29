@@ -226,6 +226,10 @@ vibe_detect_changed_targets() {
         VIBE_AUTO_BUILD=1; vibe_add_auto_test http_boundary ;;
       src/common/schedule_cron.c|src/common/worker_pool.c|src/application/automation/*)
         VIBE_AUTO_BUILD=1; vibe_add_auto_test cloud_automations ;;
+      src/common/http_safety*.c)
+        VIBE_AUTO_BUILD=1; vibe_add_auto_test http_safety_units ;;
+      src/infrastructure/config/secret.c)
+        VIBE_AUTO_BUILD=1; vibe_add_auto_test security_core ;;
       src/services/ai/coding/sandbox/coding_sandbox_exec_rules*.c)
         VIBE_AUTO_BUILD=1; vibe_add_auto_test codex_requirements ;;
       src/*|CMakeLists.txt|cmake/*)
