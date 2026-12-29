@@ -30,6 +30,7 @@ UNITS=(
   ai_tools_feedback_units
   ai_model_provider_units
   loop_safety_units
+  ai_config_units
 )
 
 TMP_DIR="$(mktemp -d /tmp/pico-ai-units-XXXXXX)"
