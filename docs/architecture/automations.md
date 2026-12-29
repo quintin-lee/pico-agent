@@ -1,7 +1,8 @@
 # Phase 4 — Automations & Background Work (Architecture)
 
-Companion to `docs/superpowers/specs/2026-12-25-codex-desktop-shell-thread-host-design.md`
-(Phases 1–3 merged to master; this doc covers sub-project 4).
+Companion to the desktop thread-host architecture (Phases 1–3 merged to
+master; the original design spec was never committed — this doc covers
+sub-project 4).
 
 ## Goals / Scope Boundaries
 

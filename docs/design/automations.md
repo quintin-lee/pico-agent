@@ -1,8 +1,8 @@
 # Phase 4 — Automations & Background Work (Feature Design)
 
 Companion to `docs/architecture/automations.md` (architecture red lines, data
-model, security boundaries) and
-`docs/superpowers/specs/2026-12-25-codex-desktop-shell-thread-host-design.md`.
+model, security boundaries) and the desktop thread-host architecture design
+(the original spec was never committed).
 This document is the implementation contract: exact RPC schemas, state
 machines, scheduler algorithm, file-level change map and testable acceptance
 criteria.
