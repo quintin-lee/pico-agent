@@ -181,6 +181,23 @@ main(void)
     assert_in_coding_tools("shell_exec");
     assert_in_coding_tools("update_plan");
 
+    /* 1b. MCP remote-surface parity (2026-12-29 security audit): coding tools
+     * and alias-only shims are rejected by mcp_handle_tools_call before arg
+     * validation. The registry invariants backing that rejection must hold:
+     * every coding tool stays out of the default schema view, and alias-only
+     * tools are discoverable via ai_tool_find but never in default schemas. */
+    assert_not_in_default_tools("shell_command");
+    assert_not_in_default_tools("shell_start");
+    assert_not_in_default_tools("shell_poll");
+    const ai_tool_t* alias_tool = ai_tool_find("shell_command");
+    assert(alias_tool != NULL && alias_tool->alias_only && alias_tool->is_coding_tool);
+    const ai_tool_t* coding_tool = ai_tool_find("shell_exec");
+    assert(coding_tool != NULL && coding_tool->is_coding_tool && !coding_tool->alias_only);
+    const ai_tool_t* plain_tool = ai_tool_find("web_search");
+    if (plain_tool) {
+        assert(!plain_tool->is_coding_tool && !plain_tool->alias_only);
+    }
+
     /* 2. Temp workspace setup */
     char tmpl[] = "/tmp/pico-coding-test-XXXXXX";
     char* ws = mkdtemp(tmpl);

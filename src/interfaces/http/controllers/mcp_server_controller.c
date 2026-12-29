@@ -170,6 +170,17 @@ mcp_handle_tools_call(csilk_ctx_t* c, const csilk_json_t* body, int64_t user_id)
         mcp_send_response(c, mcp_req_id(body), NULL, -32602, "unknown tool");
         return;
     }
+    /* Remote/local MCP surface parity with tools/list: coding tools are local
+       host tools (AGENTS.md §2) and alias-only tools are dispatch compatibility
+       shims omitted from schemas. Reject both here, before arg validation or
+       policy evaluation, so a crafted tools/call cannot reach host execution
+       paths or leak tool existence through validation error messages. */
+    if (tool->is_coding_tool || tool->alias_only) {
+        csilk_json_free(args_json);
+        csilk_json_free(params);
+        mcp_send_response(c, mcp_req_id(body), NULL, -32602, "unknown tool");
+        return;
+    }
     char verr[256] = {0};
     if (ai_tool_validate_args(tool->parameters_schema, args_json, verr, sizeof(verr)) != 0) {
         csilk_json_free(args_json);
