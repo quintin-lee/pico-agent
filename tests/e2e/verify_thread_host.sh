@@ -406,6 +406,41 @@ try:
         assert con.execute("SELECT 1 FROM cli_sessions WHERE id = ?", (tid2,)).fetchone() is not None
         con.close()
         host3.close()
+
+        # 11. Worker-exit teardown race: a worker killed just before an
+        # idle-eviction stop must not trip the double-teardown path in the
+        # reader thread (regression: pthread_detach vs pthread_join race and
+        # ref_count underflow). Alternate kill-before-stop cycles under a
+        # short idle timeout; the host must survive every cycle without
+        # crashing or leaking workers.
+        race_env = make_env(home, cfg_path, {"PICO_AGENT_THREAD_HOST_IDLE_MS": "300"})
+        for cycle in range(6):
+            host4 = HostClient(race_env, ["--config", cfg_path])
+            host4.rpc_ok("thread/resume", {"threadId": tid2})
+            wpids = child_worker_pids(host4.proc.pid)
+            assert len(wpids) >= 1, f"cycle {cycle}: no worker spawned"
+            for wp in wpids:
+                # SIGSTOP first so the kill lands while the host may be
+                # concurrently stopping the same worker (idle eviction).
+                try:
+                    os.kill(wp, signal.SIGSTOP)
+                    os.kill(wp, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if len(child_worker_pids(host4.proc.pid)) == 0:
+                    break
+                time.sleep(0.1)
+            assert child_worker_pids(host4.proc.pid) == [], f"cycle {cycle}: worker leaked"
+            assert host4.proc.poll() is None, f"cycle {cycle}: host died during teardown race"
+            host4.close()
+
+        # Host still functional after all race cycles.
+        host5 = HostClient(make_env(home, cfg_path, {"PICO_AGENT_THREAD_HOST_IDLE_MS": "60000"}),
+                           ["--config", cfg_path])
+        host5.rpc_ok("thread/resume", {"threadId": tid2})
+        host5.close()
 finally:
     httpd.shutdown()
     httpd.server_close()

@@ -424,7 +424,14 @@ th_worker_reader_main(void* arg)
         th_emit_thread_updated(h, w->thread_id, patch);
     }
 
-    /* Detach self from host registry if still present and reap child */
+    /* Teardown ownership: exactly one party releases the registry
+     * reference, reaps the child and detaches this thread. The
+     * h->lock-protected unlink below is the claim: if a concurrent
+     * th_worker_stop_detach/stop_all already unlinked us, the stop path
+     * owns teardown (it joins this thread), so we must NOT detach, reap
+     * or release here — doing so raced a pthread_join against
+     * pthread_detach and triple-released a two-reference worker
+     * (ref_count underflow -> double free). */
     if (!was_stopping) {
         pthread_mutex_lock(&w->write_lock);
         if (w->stdin_fd >= 0) {
@@ -432,23 +439,27 @@ th_worker_reader_main(void* arg)
             w->stdin_fd = -1;
         }
         pthread_mutex_unlock(&w->write_lock);
+        bool owner = false;
         pthread_mutex_lock(&h->lock);
         for (th_worker_t** pp = &h->workers; *pp; pp = &(*pp)->next) {
             if (*pp == w) {
                 *pp = w->next;
                 w->next = NULL;
+                owner = true;
                 break;
             }
         }
         pthread_mutex_unlock(&h->lock);
-        if (w->pid > 0) {
-            int st = 0;
-            (void)waitpid(w->pid, &st, 0);
-            w->pid = -1;
+        if (owner) {
+            if (w->pid > 0) {
+                int st = 0;
+                (void)waitpid(w->pid, &st, 0);
+                w->pid = -1;
+            }
+            w->reader_started = false;
+            pthread_detach(pthread_self());
+            th_worker_release(w);
         }
-        w->reader_started = false;
-        pthread_detach(pthread_self());
-        th_worker_release(w);
     }
     return NULL;
 }
