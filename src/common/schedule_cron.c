@@ -318,7 +318,29 @@ pico_tz_valid(const char* tz)
     if (!tz || !tz[0] || strcmp(tz, "system") == 0) {
         return true;
     }
-    /* Probe the zone by activating it and converting a known instant. */
+    /* Bare "UTC" is handled by the system path; glibc cannot distinguish it
+     * from an unknown-zone fallback, so it is rejected here on purpose. */
+    if (strcmp(tz, "UTC") == 0) {
+        return false;
+    }
+    /* Pathological names (traversal, control characters, absolute paths)
+     * are never valid IANA zones. */
+    if (strstr(tz, "..") || strchr(tz, '/') == tz || tz[0] == '.' ||
+        strlen(tz) >= 64) {
+        return false;
+    }
+    for (const char* p = tz; *p; p++) {
+        if ((unsigned char)*p < 0x20 || *p == 0x7f) {
+            return false;
+        }
+    }
+    /* Probe the zone by activating it and converting a known instant.
+     * glibc silently falls back to the process-local zone for unknown TZ
+     * names and still succeeds, so a probe alone cannot detect invalidity:
+     * compare against the UTC conversion of the same instant. A real zone
+     * whose offset is zero at this instant (e.g. Europe/London in winter)
+     * is indistinguishable from the fallback and is accepted — the risk of
+     * a false reject outweighs that rare ambiguity. */
     char save[128] = {0};
     const char* prev = getenv("TZ");
     if (prev) {
@@ -327,13 +349,15 @@ pico_tz_valid(const char* tz)
     setenv("TZ", tz, 1);
     tzset();
     time_t probe = 1700000000; /* 2023-11-14T22:13:20Z, a real instant */
-    struct tm tmv;
-    bool ok = localtime_r(&probe, &tmv) != NULL;
-    /* Reject the fallback "UTC" that glibc returns for unknown zones only
-     * when the zone file is missing; a successful conversion with sane
-     * fields is accepted. */
-    if (ok && !strchr(tz, '/') && strcmp(tz, "UTC") == 0) {
-        ok = false; /* bare "UTC" is handled by the system path anyway */
+    struct tm local_tmv;
+    bool ok = localtime_r(&probe, &local_tmv) != NULL;
+    if (ok) {
+        setenv("TZ", "UTC", 1);
+        tzset();
+        struct tm utc_tmv;
+        ok = gmtime_r(&probe, &utc_tmv) != NULL &&
+             (local_tmv.tm_hour != utc_tmv.tm_hour ||
+              local_tmv.tm_mday != utc_tmv.tm_mday);
     }
     if (prev) {
         setenv("TZ", prev, 1);
