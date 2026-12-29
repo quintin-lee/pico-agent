@@ -20,6 +20,15 @@ UNITS=(
   ai_memory_distill_units
   ai_memory_text_units
   ai_model_policy_units
+  ai_policy_risk_audit_units
+  ai_policy_confirmation_units
+  ai_policy_engine_units
+  ai_tools_schema_sanitize_units
+  ai_tools_spec_registry_units
+  ai_tools_router_units
+  ai_tools_web_units
+  ai_tools_feedback_units
+  ai_model_provider_units
 )
 
 TMP_DIR="$(mktemp -d /tmp/pico-ai-units-XXXXXX)"
