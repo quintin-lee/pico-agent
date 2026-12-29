@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -224,6 +224,12 @@ pub(crate) async fn workspace_host_start(
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("failed to spawn thread host ({}): {e}", bin.display()))?;
@@ -247,15 +253,36 @@ pub(crate) async fn workspace_host_start(
             let app_clone = app.clone();
 
             std::thread::spawn(move || {
-                let reader = BufReader::new(stdout);
-                for line in reader.lines().map_while(Result::ok) {
-                    if let Some(notif) = route_host_line(&pending_clone, &line) {
-                        if let Some(bridge) =
-                            app_clone.try_state::<crate::system_bridge::SystemBridge>()
-                        {
-                            bridge.handle(&app_clone, "workspace_host", &notif);
+                // Bounded-line reading shared with the local agent channel: a
+                // single line beyond HOST_MAX_LINE_BYTES aborts the reader
+                // instead of buffering an unbounded notification payload.
+                let mut reader = BufReader::new(stdout);
+                let mut buf = Vec::new();
+                loop {
+                    buf.clear();
+                    match (&mut reader)
+                        .take((crate::local_agent::HOST_MAX_LINE_BYTES + 1) as u64)
+                        .read_until(b'\n', &mut buf)
+                    {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            if buf.len() > crate::local_agent::HOST_MAX_LINE_BYTES {
+                                break;
+                            }
+                            while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                                buf.pop();
+                            }
+                            let line = String::from_utf8_lossy(&buf);
+                            if let Some(notif) = route_host_line(&pending_clone, &line) {
+                                if let Some(bridge) =
+                                    app_clone.try_state::<crate::system_bridge::SystemBridge>()
+                                {
+                                    bridge.handle(&app_clone, "workspace_host", &notif);
+                                }
+                                let _ = app_clone.emit("workspace-host-event", notif);
+                            }
                         }
-                        let _ = app_clone.emit("workspace-host-event", notif);
+                        Err(_) => break,
                     }
                 }
                 let mut is_current = false;

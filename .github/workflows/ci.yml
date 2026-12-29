@@ -67,8 +67,8 @@ jobs:
         run: |
           bash -c 'source tests/common/unit_test_helper.sh; \
             bin=$(mktemp /tmp/pico-exec-bypass-XXXXXX); \
-            pico_build_unit_test tests/unit/test_exec_policy_bypass.c "$bin"; "$bin"' \
-            bash tests/common/borrow_after_free_scan.py src
+            pico_build_unit_test tests/unit/test_exec_policy_bypass.c "$bin"; "$bin"'
+          python3 tests/common/borrow_after_free_scan.py src
 
   web:
     runs-on: ubuntu-24.04

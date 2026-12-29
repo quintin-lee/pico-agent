@@ -121,6 +121,9 @@ pub(crate) async fn install_update(window: Window) -> Result<(), String> {
                 .body(err.to_string())
                 .id(0)
                 .show();
+            // A failed install leaves the current version in place; restarting
+            // would only drop the user's session without applying anything.
+            return;
         }
         // On Windows the process exits during install; restart is a no-op there.
         app.restart();

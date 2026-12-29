@@ -11,6 +11,11 @@ use crate::sidecar::{
 };
 use crate::workspace::validate_workspace_dir_inner;
 
+/// Upper bound for a single stdio JSON-RPC line on sidecar channels (thread
+/// host and local agent). Lines beyond this abort the reader instead of
+/// buffering an unbounded notification payload into memory.
+pub(crate) const HOST_MAX_LINE_BYTES: usize = 32 * 1024 * 1024;
+
 pub(crate) struct LocalAgentInner {
     pub(crate) child: Option<Child>,
     pub(crate) stdin: Option<ChildStdin>,
@@ -270,16 +275,15 @@ pub(crate) fn local_agent_start_sync(
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut buf = Vec::new();
-            const MAX_LINE_BYTES: usize = 32 * 1024 * 1024;
             loop {
                 buf.clear();
                 match (&mut reader)
-                    .take((MAX_LINE_BYTES + 1) as u64)
+                    .take((HOST_MAX_LINE_BYTES + 1) as u64)
                     .read_until(b'\n', &mut buf)
                 {
                     Ok(0) => break,
                     Ok(_) => {
-                        if buf.len() > MAX_LINE_BYTES {
+                        if buf.len() > HOST_MAX_LINE_BYTES {
                             break;
                         }
                         while matches!(buf.last(), Some(b'\n' | b'\r')) {
