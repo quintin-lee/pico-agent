@@ -7,12 +7,17 @@
 # Run after any change touching:
 #   sql/migrations/sqlite/V002__cloud_automations.sql
 #   src/application/automation/cloud_automation_scheduler.c
+#   src/common/schedule_cron.c
+#   src/common/worker_pool.c
 #   src/infrastructure/repositories/cloud_automation_repo_impl.c
 #   src/interfaces/http/controllers/cloud_automation_controller.c
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
+
+# shellcheck source=tests/common/unit_test_helper.sh
+source "$ROOT/tests/common/unit_test_helper.sh"
 
 BIN="${PICO_AGENT_BIN:-$ROOT/build/pico-agent}"
 if [[ ! -x "$BIN" ]]; then
@@ -122,5 +127,12 @@ curl -sf -X PUT "${BASE}/api/ai/automations/${AID}" -H "$AUTH" -H 'Content-Type:
 curl -sf -X DELETE "${BASE}/api/ai/automations/${AID}" -H "$AUTH" >/dev/null
 curl -sf "${BASE}/api/ai/automations" -H "$AUTH" | grep -q '"items":\[\]' \
   || { echo "ERROR: delete did not remove the automation"; exit 1; }
+
+echo "[7/7] Unit tests for the shared schedule math and worker pool..."
+for unit in schedule_cron_units worker_pool_units; do
+  bin="${WORK}/test_${unit}"
+  pico_build_unit_test "$ROOT/tests/unit/test_${unit}.c" "$bin"
+  "$bin"
+done
 
 echo "PASS verify_cloud_automations"

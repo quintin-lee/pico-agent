@@ -224,10 +224,18 @@ vibe_detect_changed_targets() {
         VIBE_AUTO_BUILD=1; vibe_add_auto_test security_audit ;;
       src/interfaces/http/middlewares/*|src/interfaces/http/controllers/auth_controller.c)
         VIBE_AUTO_BUILD=1; vibe_add_auto_test http_boundary ;;
+      src/common/schedule_cron.c|src/common/worker_pool.c|src/application/automation/*)
+        VIBE_AUTO_BUILD=1; vibe_add_auto_test cloud_automations ;;
+      src/services/ai/coding/sandbox/coding_sandbox_exec_rules*.c)
+        VIBE_AUTO_BUILD=1; vibe_add_auto_test codex_requirements ;;
       src/*|CMakeLists.txt|cmake/*)
         VIBE_AUTO_BUILD=1; vibe_add_auto_test coding_core ;;
       tests/unit/test_cli_vibe.c|tests/e2e/verify_tui_e2e.py)
         VIBE_AUTO_BUILD=1; vibe_add_auto_test tui ;;
+      tests/unit/test_worker_pool_units.c|tests/unit/test_schedule_cron_units.c)
+        VIBE_AUTO_BUILD=1; vibe_add_auto_test cloud_automations ;;
+      tests/unit/test_exec_rules_parse_units.c)
+        VIBE_AUTO_BUILD=1; vibe_add_auto_test codex_requirements ;;
       tests/unit/test_runner_broker.c)
         VIBE_AUTO_BUILD=1; vibe_add_auto_test runner ;;
       tests/unit/test_*.c)
