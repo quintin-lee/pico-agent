@@ -38,7 +38,7 @@ th_handle_host_info(thread_host_t* h, const csilk_json_t* id_node)
     csilk_json_add_array(res, "catalogWarnings", warns);
     csilk_json_t* caps = csilk_json_object();
     csilk_json_add_bool(caps, "threads", true);
-    csilk_json_add_bool(caps, "files", false);
+    csilk_json_add_bool(caps, "files", true);
     csilk_json_add_bool(caps, "worktrees", true);
     csilk_json_add_bool(caps, "skills", true);
     csilk_json_add_bool(caps, "plugins", true);

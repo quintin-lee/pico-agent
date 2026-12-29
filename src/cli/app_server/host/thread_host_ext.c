@@ -1,4 +1,5 @@
 #include "cli/app_server/host/thread_host_ext_priv.h"
+#include "cli/app_server/host/thread_host_files_priv.h"
 #include "cli/config/coding_config.h"
 #include "services/ai/coding/context/coding_context.h"
 #include "services/ai/coding/context/coding_memories.h"
@@ -486,6 +487,8 @@ th_dispatch_ext_request(thread_host_t*      h,
     else if (strcmp(method, "workspace/execPolicy/check") == 0) handle_exec_policy_check(h, id_node, params);
     else if (strncmp(method, "workspace/mcp/", 14) == 0) handle_mcp_rpc(h, id_node, method, params);
     else if (strncmp(method, "workspace/memories/", 19) == 0) handle_memories_rpc(h, id_node, method, params);
+    else if (strcmp(method, "workspace/file/list") == 0) th_handle_file_list(h, id_node, params);
+    else if (strcmp(method, "workspace/file/read") == 0) th_handle_file_read(h, id_node, params);
     else if (strcmp(method, "workspace/suggestions") == 0) handle_suggestions(h, id_node, params);
     else if (th_dispatch_automation_request(h, id_node, method, params)) return true;
     else return false;
