@@ -769,6 +769,112 @@ with tempfile.TemporaryDirectory(prefix="pico-p4-") as td:
     print("Phase 4 automation checks PASSED.")
 PY
 
+echo "[1d/3] Testing Phase 5 files browser (workspace/file/list + read)..."
+python3 - "$ROOT" <<'PY'
+import base64, json, os, subprocess, sys, tempfile, time
+
+root = sys.argv[1]
+bin_path = os.path.join(root, "build", "pico-agent")
+
+with tempfile.TemporaryDirectory(prefix="pico-files-") as td:
+    home = os.path.join(td, "home")
+    proj = os.path.join(td, "proj")
+    os.makedirs(home, exist_ok=True)
+    sub = os.path.join(proj, "src")
+    os.makedirs(sub, exist_ok=True)
+    with open(os.path.join(proj, "README.md"), "w") as f:
+        f.write("# hi\n")
+    with open(os.path.join(sub, "main.c"), "w") as f:
+        f.write("int main(void){return 0;}\n")
+    os.makedirs(os.path.join(proj, ".git"), exist_ok=True)
+    os.makedirs(os.path.join(proj, "node_modules"), exist_ok=True)
+    # Tiny PNG without NUL bytes in the payload (the binary sniff runs before
+    # image classification, matching the unit-test contract).
+    png = b"\x89PNG\r\n\x1a\nBC"
+    with open(os.path.join(proj, "pixel.png"), "wb") as f:
+        f.write(png)
+    with open(os.path.join(proj, "blob.bin"), "wb") as f:
+        f.write(b"ELF\x00\x01\x02")
+    outside = os.path.join(td, "secret.txt")
+    with open(outside, "w") as f:
+        f.write("top secret\n")
+    os.symlink(outside, os.path.join(proj, "escape.txt"))
+
+    env = os.environ.copy()
+    env["PICO_AGENT_HOME"] = home
+    proc = subprocess.Popen(
+        [bin_path, "app-server", "--thread-host", "--listen", "stdio", "--cwd", proj],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, env=env,
+    )
+
+    def rpc(req_id, method, params=None, timeout=20):
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}) + "\n")
+        proc.stdin.flush()
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            line = proc.stdout.readline()
+            assert line, f"EOF waiting for {method}"
+            msg = json.loads(line)
+            if "id" not in msg:
+                continue
+            if msg.get("id") == req_id:
+                return msg
+        raise TimeoutError(f"timeout waiting for {method}")
+
+    # 1. Capability gate: local thread host advertises files browsing.
+    info = rpc(1, "workspace/hostInfo")
+    caps = info.get("result", {}).get("capabilities", {})
+    assert caps.get("files") is True, f"files capability missing: {info}"
+
+    # The cwd must be a registered project for repo-target resolution.
+    added = rpc(2, "workspace/project/add", {"path": proj, "name": "FilesProj"})
+    assert "result" in added, added
+
+    # 2. Root listing: dirs first, noise + .git skipped, relative paths keyed.
+    lst = rpc(3, "workspace/file/list", {"cwd": proj})
+    assert "result" in lst, lst
+    lst = lst["result"]
+    names = [e["name"] for e in lst["entries"]]
+    assert names == sorted(names, key=lambda n: (0 if n in ("src",) else 1, n)), names
+    assert ".git" not in names and "node_modules" not in names, names
+    assert "README.md" in names and "src" in names, names
+    src_entry = next(e for e in lst["entries"] if e["name"] == "src")
+    assert src_entry["kind"] == "dir" and src_entry["path"] == "src", src_entry
+
+    # 3. Nested listing.
+    nested = rpc(4, "workspace/file/list", {"cwd": proj, "path": "src"})["result"]
+    assert [e["name"] for e in nested["entries"]] == ["main.c"], nested
+
+    # 4. Text read with size + utf8 content.
+    rd = rpc(5, "workspace/file/read", {"cwd": proj, "path": "README.md"})["result"]
+    assert rd["encoding"] == "utf8" and rd["content"] == "# hi\n", rd
+    assert rd["size"] == 5 and rd["truncated"] is False, rd
+
+    # 5. Image read returns base64 + mime.
+    img = rpc(6, "workspace/file/read", {"cwd": proj, "path": "pixel.png"})["result"]
+    assert img["encoding"] == "base64" and img["mime"] == "image/png", img
+    assert base64.b64decode(img["content"]) == png, img
+    # 6. Binary file reports unsupported without content.
+    binr = rpc(7, "workspace/file/read", {"cwd": proj, "path": "blob.bin"})["result"]
+    assert binr["encoding"] == "binary-unsupported" and "content" not in binr, binr
+
+    # 7. Traversal and symlink escape are rejected with -32602.
+    for rid, path in [(8, "../../etc/passwd"), (9, "escape.txt"), (10, "/etc/hosts")]:
+        err = rpc(rid, "workspace/file/read", {"cwd": proj, "path": path}).get("error", {})
+        assert err.get("code") == -32602, (path, err)
+    err = rpc(11, "workspace/file/list", {"cwd": proj, "path": "../.."}).get("error", {})
+    assert err.get("code") == -32602, err
+
+    # 8. Explicit noise directory is listable when requested by name.
+    nm = rpc(12, "workspace/file/list", {"cwd": proj, "path": "node_modules"})["result"]
+    assert nm["entries"] == [], nm
+
+    assert rpc(13, "shutdown")["result"].get("ok") is True
+    proc.wait(timeout=15)
+    print("Phase 5 files browser checks PASSED.")
+PY
+
 echo "[2/3] Running Tauri Rust unit tests (offline)..."
 cargo test --manifest-path desktop/src-tauri/Cargo.toml --offline
 
