@@ -1,4 +1,5 @@
 #include "application/auth/auth_internal.h"
+#include "infrastructure/config/secret.h"
 #include <stdatomic.h>
 
 #define MF_OAUTH_STATE_TTL_SEC 600
@@ -7,7 +8,10 @@
    Do not call getenv repeatedly on the request path (the old implementation called getenv on every callback,
    so accidentally setting the variable in production could forge arbitrary OAuth users). The environment variable is
    set by the test harness/CI at process start and is not re-read at runtime; tests can re-freeze it in-process to
-   simulate different startup environments. */
+   simulate different startup environments.
+   The mock is only honored when the process is in test mode (config_secret_is_test_mode(): PICO_AGENT_TEST /
+   CI environment or an explicit test override). A stray PICO_AGENT_TEST_OAUTH_MOCK=1 in a production
+   environment therefore cannot forge OAuth users even if it leaks into the process env. */
 static _Atomic int s_oauth_mock_enabled = -1; /* -1 unresolved */
 static int
 oauth_mock_enabled(void)
@@ -15,7 +19,7 @@ oauth_mock_enabled(void)
     int enabled = atomic_load_explicit(&s_oauth_mock_enabled, memory_order_acquire);
     if (enabled < 0) {
         const char* e = getenv("PICO_AGENT_TEST_OAUTH_MOCK");
-        enabled = (e && strcmp(e, "1") == 0) ? 1 : 0;
+        enabled = (e && strcmp(e, "1") == 0 && config_secret_is_test_mode()) ? 1 : 0;
         atomic_store_explicit(&s_oauth_mock_enabled, enabled, memory_order_release);
     }
     return enabled;
