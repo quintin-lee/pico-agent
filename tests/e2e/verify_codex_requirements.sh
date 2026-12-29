@@ -7,21 +7,27 @@ cd "$ROOT"
 # shellcheck source=tests/common/unit_test_helper.sh
 source "$ROOT/tests/common/unit_test_helper.sh"
 
-echo "[1/5] Compiling tests/unit/test_codex_requirements.c..."
+echo "[1/6] Compiling tests/unit/test_codex_requirements.c..."
 TEST_BIN="/tmp/pico-test-codex-requirements"
 pico_build_unit_test "$ROOT/tests/unit/test_codex_requirements.c" "$TEST_BIN"
 
-echo "[2/5] Running test_codex_requirements..."
+echo "[2/6] Running test_codex_requirements..."
 "$TEST_BIN"
 rm -f "$TEST_BIN"
 
-echo "[3/5] Unit tests for the .rules parser..."
+echo "[3/6] Unit tests for the .rules parser..."
 RULES_BIN="/tmp/pico-test-exec-rules-parse"
 pico_build_unit_test "$ROOT/tests/unit/test_exec_rules_parse_units.c" "$RULES_BIN"
 "$RULES_BIN"
 rm -f "$RULES_BIN"
 
-echo "[4/5] E2E CLI checks for requirements.toml..."
+echo "[4/6] Unit tests for the requirements policy layer..."
+REQ_BIN="/tmp/pico-test-config-requirements"
+pico_build_unit_test "$ROOT/tests/unit/test_config_requirements_units.c" "$REQ_BIN"
+"$REQ_BIN"
+rm -f "$REQ_BIN"
+
+echo "[5/6] E2E CLI checks for requirements.toml..."
 TMPDIR_E2E="$(mktemp -d /tmp/pico-req-e2e-XXXXXX)"
 trap 'rm -rf "$TMPDIR_E2E"' EXIT
 mkdir -p "$TMPDIR_E2E/home" "$TMPDIR_E2E/ws/.pico-agent"
@@ -71,7 +77,7 @@ assert d["requirements_loaded"] is True, d
 assert d["requirements_path"] == os.path.join(os.environ["TMPDIR_E2E"], "requirements.toml"), d
 PY
 
-echo "[5/5] E2E app-server checks for requirements, origins, and layers..."
+echo "[6/6] E2E app-server checks for requirements, origins, and layers..."
 PICO_AGENT_HOME="$TMPDIR_E2E/home" PICO_AGENT_REQUIREMENTS_FILE="$TMPDIR_E2E/requirements.toml" \
 TMPDIR_E2E="$TMPDIR_E2E" ROOT="$ROOT" python3 - <<'PY'
 import json, os, subprocess
