@@ -250,7 +250,15 @@ loop_segment_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
          * summary that no longer helps. */
         char*  pc_summary = NULL;
         size_t pc_tokens = 0;
-        if (coding_compact_precompute_harvest(&pc_summary, &pc_tokens) && pc_summary) {
+        bool   pc_ready = false;
+        if (ctx->compact_session_id[0]) {
+            pc_ready = coding_compact_precompute_harvest_session(
+                ctx->compact_session_id, env->msgs, env->mc, &pc_summary, &pc_tokens);
+        }
+        if (!pc_ready) {
+            pc_ready = coding_compact_precompute_harvest(&pc_summary, &pc_tokens);
+        }
+        if (pc_ready && pc_summary) {
             if (coding_compact_ai_messages_precomputed(&env->msgs, &env->mc, &copts, pc_summary,
                                                        &cres) == 0 &&
                 cres.compacted) {
@@ -319,8 +327,15 @@ loop_segment_maybe_compact_mid_turn(ai_runtime_context_t*         ctx,
                strcmp(env->msgs[sys_end].role, "system") == 0) {
             sys_end++;
         }
-        size_t summarize_end = coding_compact_compute_split_ai_pub(
-            env->msgs, env->mc, sys_end, est_tok, &copts);
+        size_t summarize_end = 0;
+        bool   giant_turn_split = false;
+        bool   have_target = coding_compact_compute_precompute_target_ai(
+            env->msgs, env->mc, sys_end, est_tok, &copts, &summarize_end, &giant_turn_split);
+        (void)giant_turn_split;
+        if (!have_target) {
+            summarize_end = coding_compact_compute_split_ai_pub(
+                env->msgs, env->mc, sys_end, est_tok, &copts);
+        }
         if (summarize_end > sys_end &&
             coding_compact_precompute_kick(env->msgs, env->mc, sys_end, summarize_end, &copts,
                                            ctx->compact_session_id)) {

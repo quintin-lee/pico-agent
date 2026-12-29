@@ -307,6 +307,7 @@ pico_cli_session_delete(const char* id_or_prefix)
         if (!full_id) {
             return -1;
         }
+        coding_compact_precompute_purge_session(full_id);
         int rc = pico_cli_store_delete(full_id);
         free(full_id);
         return rc;
@@ -333,6 +334,7 @@ pico_cli_session_delete(const char* id_or_prefix)
     int lfd = pico_cs_lock_path(path, true);
     int rc = (unlink(path) == 0) ? 0 : -1;
     if (sid[0] && pico_cs_is_safe_session_id(sid)) {
+        coding_compact_precompute_purge_session(sid);
         char aux[PATH_MAX + 64];
         if (snprintf(aux, sizeof(aux), "%s/%s.ext.json", dir, sid) < (int)sizeof(aux)) {
             (void)unlink(aux);

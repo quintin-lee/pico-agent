@@ -12,6 +12,7 @@
 
 #include "cli/session/coding_session_priv.h"
 #include "common/db.h"
+#include "services/ai/coding/compact/coding_compact.h"
 #include "common/db_params.h"
 
 #include <stdio.h>
@@ -163,6 +164,7 @@ done:
     pico_cli_store_unlock();
     if (rc == 0) {
         delete_aux_files(id);
+        coding_compact_precompute_purge_session(id);
     }
     return rc;
 }

@@ -49,6 +49,9 @@ typedef struct {
     /* Results (written by the worker, read by the main thread). */
     char*  summary; /* NULL while running or on failure */
     size_t summary_tokens;
+    char*  fingerprint;
+    size_t summarized_end;
+    size_t drain_to;
     bool   done;
     bool   failed;
 
@@ -90,6 +93,8 @@ pc_free_job_locked(pc_job_t* job)
     job->transcript = NULL;
     free(job->summary);
     job->summary = NULL;
+    free(job->fingerprint);
+    job->fingerprint = NULL;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -141,6 +146,22 @@ pc_worker_entry(void* arg)
             s_pc_job.failed = (summary == NULL);
             s_pc_job.done = true;
             s_pc_job.busy = false;
+            if (summary && s_pc_job.session_key[0] && s_pc_job.fingerprint) {
+                coding_compact_sidecar_t sc;
+                memset(&sc, 0, sizeof(sc));
+                sc.schema_version = 1;
+                sc.summarized_end = s_pc_job.summarized_end;
+                sc.drain_to = s_pc_job.drain_to;
+                sc.semantic_fingerprint = s_pc_job.fingerprint;
+                sc.summary = summary;
+                sc.created_ms = pc_now_ms();
+                sc.giant_turn_split = false;
+                char* path = coding_compact_precompute_sidecar_path(s_pc_job.session_key);
+                if (path) {
+                    coding_compact_precompute_sidecar_save(path, &sc);
+                    free(path);
+                }
+            }
             if (summary == NULL) {
                 s_pc_transient_failures++;
                 if (s_pc_transient_failures >= PC_BREAKER_LIMIT) {
@@ -234,12 +255,14 @@ coding_compact_precompute_kick(const csilk_ai_message_t*       msgs,
     if (!transcript) {
         return false;
     }
+    char* fingerprint = coding_compact_semantic_fingerprint_ai(msgs, mc, summarize_end);
 
     pthread_mutex_lock(&s_pc_lock);
     if (s_pc_job.busy) {
         /* A job is in flight: refuse rather than cancel it. Cancelling inside
          * kick would race with the worker's transcript snapshot. */
         pthread_mutex_unlock(&s_pc_lock);
+        free(fingerprint);
         free(transcript);
         return false;
     }
@@ -264,6 +287,9 @@ coding_compact_precompute_kick(const csilk_ai_message_t*       msgs,
         snprintf(s_pc_job.session_key, sizeof(s_pc_job.session_key), "%s", session_key);
     }
     s_pc_job.transcript = transcript;
+    s_pc_job.fingerprint = fingerprint;
+    s_pc_job.summarized_end = summarize_end;
+    s_pc_job.drain_to = summarize_end;
     s_pc_job.busy = true;
     s_pc_generation++;
     s_pc_job.generation = s_pc_generation;
@@ -322,6 +348,38 @@ coding_compact_precompute_cancel(void)
     /* If running, the worker's generation guard drops the result and the job
      * is freed by the next kick/harvest. */
     pthread_cond_broadcast(&s_pc_cond);
+    pthread_mutex_unlock(&s_pc_lock);
+}
+
+void
+coding_compact_precompute_clear_ready(void)
+{
+    pthread_mutex_lock(&s_pc_lock);
+    if (!s_pc_job.busy && s_pc_job.done) {
+        free(s_pc_job.summary);
+        s_pc_job.summary = NULL;
+        s_pc_job.summary_tokens = 0;
+        s_pc_job.done = false;
+    }
+    pthread_mutex_unlock(&s_pc_lock);
+}
+
+void
+coding_compact_precompute_cancel_session(const char* session_key)
+{
+    if (!session_key || !session_key[0]) {
+        return;
+    }
+    pthread_mutex_lock(&s_pc_lock);
+    if (strcmp(s_pc_job.session_key, session_key) == 0) {
+        s_pc_job.cancel_requested = true;
+        if (!s_pc_job.running) {
+            pc_free_job_locked(&s_pc_job);
+            s_pc_job.busy = false;
+            s_pc_job.done = false;
+        }
+        pthread_cond_broadcast(&s_pc_cond);
+    }
     pthread_mutex_unlock(&s_pc_lock);
 }
 

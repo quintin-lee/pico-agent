@@ -81,6 +81,17 @@ char* coding_compact_run_llm_summary(const char*                     transcript,
 /* Exported by coding_compact_precompute.c (internal apply seam used by the
  * runtime mid-turn compaction path). */
 bool coding_compact_precompute_has_ready(void);
+void coding_compact_precompute_clear_ready(void);
+void coding_compact_precompute_cancel_session(const char* session_key);
+
+/* Exported by coding_compact_sidecar.c / coding_compact_lifecycle.c */
+char* coding_compact_precompute_sidecar_dir(void);
+bool* coding_compact_active_read_exempt_ai(const csilk_ai_message_t* msgs,
+                                           size_t                    mc,
+                                           size_t                    hot_start);
+bool* coding_compact_active_read_exempt_json(const csilk_json_t* old,
+                                             size_t              n,
+                                             size_t              hot_start);
 
 /* Exported by coding_compact_summary_quality.c */
 bool  coding_compact_summary_is_degenerate(const char* body);

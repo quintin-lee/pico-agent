@@ -224,9 +224,13 @@ coding_compact_micro_ai_messages(csilk_ai_message_t* msgs,
     if (span > 0 && !candidates) {
         return 0;
     }
+    bool* exempt = coding_compact_active_read_exempt_ai(msgs, mc, prune_start);
     size_t pruned = 0;
     size_t saved = 0;
     for (size_t i = prune_start; i < prune_end; i++) {
+        if (exempt && exempt[i]) {
+            continue;
+        }
         if (!msgs[i].role || strcmp(msgs[i].role, "tool") != 0 || !msgs[i].content) {
             continue;
         }
@@ -273,6 +277,7 @@ coding_compact_micro_ai_messages(csilk_ai_message_t* msgs,
         saved = 0;
         bytes_after = bytes_before;
     }
+    free(exempt);
     free(candidates);
 
     if (out_bytes_saved) {
@@ -369,6 +374,7 @@ coding_compact_micro_history(csilk_json_t** history_ptr,
     if (!any) {
         return 0;
     }
+    bool* exempt = coding_compact_active_read_exempt_json(old, n, prune_start);
 
     /* Compute-then-commit: build the candidate array fully, measure the wire
      * bytes, and only swap it in when STRICTLY smaller (net-loss guard). On
@@ -380,6 +386,7 @@ coding_compact_micro_history(csilk_json_t** history_ptr,
 
     csilk_json_t* next = csilk_json_array();
     if (!next) {
+        free(exempt);
         return 0;
     }
     size_t candidate_bytes = 0;
@@ -390,7 +397,7 @@ coding_compact_micro_history(csilk_json_t** history_ptr,
         }
         size_t mbytes = micro_json_content_bytes(m);
         bool   rewritten = false;
-        if (i >= prune_start && i < prune_end) {
+        if (i >= prune_start && i < prune_end && !(exempt && exempt[i])) {
             const char* role = csilk_json_get_string(m, "role");
             const char* content = csilk_json_get_string(m, "content");
             if (role && strcmp(role, "tool") == 0 && content && !is_micro_compacted(content)) {
@@ -421,6 +428,7 @@ coding_compact_micro_history(csilk_json_t** history_ptr,
         }
     }
 
+    free(exempt);
     if (pruned == 0 || candidate_bytes >= bytes_before) {
         /* REFUSE: history stays byte-identical; drop the candidate. */
         csilk_json_free(next);

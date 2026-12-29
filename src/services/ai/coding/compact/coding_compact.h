@@ -208,6 +208,72 @@ void coding_compact_precompute_note_success(void);
 /** @brief Feature flag: PICO_AGENT_COMPACT_PRECOMPUTE (default on). */
 bool coding_compact_precompute_enabled(void);
 
+/* -------------------------------------------------------------------------- */
+/* Precompute sidecar persistence, lifecycle & semantic fingerprint            */
+/* -------------------------------------------------------------------------- */
+
+typedef struct {
+    unsigned schema_version;
+    size_t   summarized_end;
+    size_t   drain_to;
+    char*    semantic_fingerprint;
+    char*    summary;
+    uint64_t created_ms;
+    bool     giant_turn_split;
+} coding_compact_sidecar_t;
+
+/**
+ * @brief SHA-256 hex fingerprint of msgs[0..summarized_end). Tool output
+ *        bodies are deliberately skipped so benign micro-folding never
+ *        invalidates a precomputed summary, while edits/rewinds do.
+ *        Caller owns the returned 64-char string.
+ */
+char* coding_compact_semantic_fingerprint_ai(const csilk_ai_message_t* msgs,
+                                             size_t                    mc,
+                                             size_t                    summarized_end);
+
+/** @brief Sidecar path under <PICO_AGENT_HOME>/precompact/. Caller frees. */
+char* coding_compact_precompute_sidecar_path(const char* session_id);
+void  coding_compact_sidecar_free(coding_compact_sidecar_t* sc);
+bool  coding_compact_precompute_sidecar_save(const char*                   path,
+                                             const coding_compact_sidecar_t* sc);
+/** Tolerant load; corrupt/unsupported files are removed and return false. */
+bool coding_compact_precompute_sidecar_load(const char* path, coding_compact_sidecar_t* out);
+
+/**
+ * @brief Harvest a ready precompute summary validated against CURRENT history
+ *        (bounds + semantic fingerprint). Cold-restores a persisted sidecar
+ *        for session_id after a restart. Stale sidecars are deleted.
+ */
+bool coding_compact_precompute_harvest_session(const char*              session_id,
+                                               const csilk_ai_message_t* msgs,
+                                               size_t                   mc,
+                                               char**                   out_summary,
+                                               size_t*                  out_tokens);
+bool coding_compact_precompute_invalidate_session(const char*              session_id,
+                                                  const csilk_ai_message_t* msgs,
+                                                  size_t                   mc);
+void coding_compact_precompute_purge_session(const char* session_id);
+void coding_compact_precompute_purge_all(void);
+
+/* -------------------------------------------------------------------------- */
+/* Giant-turn split target & cold-cache policy                                 */
+/* -------------------------------------------------------------------------- */
+
+bool coding_compact_split_is_safe_ai(const csilk_ai_message_t* msgs, size_t mc, size_t idx);
+bool coding_compact_compute_precompute_target_ai(const csilk_ai_message_t*       msgs,
+                                                 size_t                          mc,
+                                                 size_t                          sys_end,
+                                                 size_t                          tokens_before,
+                                                 const coding_compact_options_t* opts,
+                                                 size_t*                         out_summarize_end,
+                                                 bool*                           out_giant_turn_split);
+bool   coding_compact_cache_is_cold(uint64_t last_activity_ms,
+                                    uint64_t now_ms,
+                                    bool     has_timestamp,
+                                    size_t   used_tokens);
+size_t coding_compact_cold_fold_threshold_tokens(size_t budget_tokens, size_t used_tokens);
+
 #ifdef __cplusplus
 }
 #endif
