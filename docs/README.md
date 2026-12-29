@@ -36,6 +36,7 @@ release history in [../CHANGELOG.md](../CHANGELOG.md).
 ### Design Specs & Plans (superpowers/)
 
 - [design/2026-12-28-cloud-automation-scheduler-rfc.md](design/2026-12-28-cloud-automation-scheduler-rfc.md) — server-side automation scheduler RFC (draft; ships as migrations `V002`/`V003` + `src/application/automation/`)
+- [specs/2026-12-29-files-rich-previews-design.md](superpowers/specs/2026-12-29-files-rich-previews-design.md) — Phase 5 files sidebar and rich previews (design)
 - [specs/2026-12-22-tui-native-selection-design.md](superpowers/specs/2026-12-22-tui-native-selection-design.md) — TUI native drag selection
 - [specs/2026-12-24-desktop-tui-share-design.md](superpowers/specs/2026-12-24-desktop-tui-share-design.md) — desktop/TUI share design
 - [specs/2026-12-24-mermaid-realtime-render-design.md](superpowers/specs/2026-12-24-mermaid-realtime-render-design.md) — Mermaid realtime render design
