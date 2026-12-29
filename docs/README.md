@@ -40,6 +40,7 @@ release history in [../CHANGELOG.md](../CHANGELOG.md).
 - [specs/2026-12-22-tui-native-selection-design.md](superpowers/specs/2026-12-22-tui-native-selection-design.md) — TUI native drag selection
 - [specs/2026-12-24-desktop-tui-share-design.md](superpowers/specs/2026-12-24-desktop-tui-share-design.md) — desktop/TUI share design
 - [specs/2026-12-24-mermaid-realtime-render-design.md](superpowers/specs/2026-12-24-mermaid-realtime-render-design.md) — Mermaid realtime render design
+- [plans/2026-12-29-files-rich-previews.md](superpowers/plans/2026-12-29-files-rich-previews.md) — Files rich previews implementation plan
 - [plans/](superpowers/plans/) — per-feature implementation plans
 
 ### Development
