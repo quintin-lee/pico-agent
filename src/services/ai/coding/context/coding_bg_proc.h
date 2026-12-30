@@ -75,6 +75,10 @@ int coding_bg_proc_poll_unified(const char*          proc_id,
 
 int coding_bg_proc_get_session_id(const char* proc_id);
 
+/** Copy current metadata for a background process slot. Returns 0 on success,
+ *  -1 when the slot does not exist. */
+int coding_bg_proc_get_info(const char* proc_id, coding_bg_proc_info_t* out);
+
 int coding_bg_proc_start_pty(const char*        workspace_root,
                              const char* const* extra_dirs,
                              size_t             extra_cnt,

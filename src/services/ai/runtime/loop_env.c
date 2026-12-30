@@ -15,6 +15,7 @@
 #include "services/ai/tools/tool_router.h"
 #include "services/ai/coding/compact/coding_compact.h"
 #include "services/ai/coding/context/coding_context.h"
+#include "services/ai/coding/context/coding_task_ledger.h"
 #include "services/ai/coding/mcp/coding_local_mcp.h"
 #include "services/ai/coding/context/coding_skills.h"
 #include "services/ai/coding/subagent/coding_subagent.h"
@@ -288,6 +289,20 @@ loop_prepare_env(ai_runtime_context_t*         ctx,
             cbs->on_error(&status, user_data);
         }
         return status;
+    }
+
+    if (ctx->compact_session_id[0]) {
+        char    boot_id[CODING_TASK_LEDGER_BOOT_ID_CAP] = {0};
+        struct timespec now_ts;
+        clock_gettime(CLOCK_REALTIME, &now_ts);
+        int64_t now_ms = (int64_t)now_ts.tv_sec * 1000LL + now_ts.tv_nsec / 1000000LL;
+        coding_task_ledger_boot_id(boot_id, sizeof(boot_id));
+        char* notice = coding_task_ledger_reconcile_and_format(
+            ctx->compact_session_id, boot_id, now_ms);
+        if (notice && notice[0]) {
+            (void)loop_append_user_notice(&env->msgs, &env->mc, notice);
+        }
+        free(notice);
     }
 
     /* 6. Initialize trace */

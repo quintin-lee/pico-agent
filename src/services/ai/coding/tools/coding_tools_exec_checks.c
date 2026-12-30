@@ -1,4 +1,5 @@
 #include "services/ai/coding/tools/coding_tools_priv.h"
+#include "services/ai/coding/tools/coding_tools_exec_ledger.h"
 #include "services/ai/coding/context/coding_bg_proc.h"
 #include "services/ai/coding/context/coding_image.h"
 #include "services/ai/coding/mcp/coding_local_mcp.h"
@@ -337,6 +338,9 @@ coding_tool_exec_shell_start(const ai_tool_t* tool, const ai_tool_context_t* ctx
         free(initial_out);
         return ai_tool_json_error(err_buf[0] ? err_buf : "failed to start background process", 0);
     }
+    if (running && proc_id[0]) {
+        coding_bg_ledger_report_start(ctx, proc_id, use_pty ? "pty" : "shell", command, 0);
+    }
     const char* sb_backend = "direct";
     const char* forced_sb = getenv("PICO_AGENT_SANDBOX_BACKEND");
     if (ctx->sandbox_mode == AI_SANDBOX_DANGER_FULL_ACCESS) {
@@ -394,6 +398,13 @@ coding_tool_exec_shell_poll(const ai_tool_t* tool, const ai_tool_context_t* ctx,
         free(chunk);
         return ai_tool_json_error(err_buf[0] ? err_buf : "poll failed", 0);
     }
+    if (!running && proc_id[0]) {
+        coding_bg_ledger_report_closed(ctx,
+                                       proc_id,
+                                       CODING_TASK_CLOSE_DETACHED_EXITED,
+                                       true,
+                                       exit_code);
+    }
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_bool(res, "ok", true);
     csilk_json_add_string(res, "proc_id", proc_id);
@@ -427,6 +438,12 @@ coding_tool_exec_shell_stop(const ai_tool_t* tool, const ai_tool_context_t* ctx,
     if (coding_bg_proc_stop_signal(proc_id, sig, &exit_code, err_buf, sizeof(err_buf)) != 0) {
         return ai_tool_json_error(err_buf[0] ? err_buf : "stop failed", 0);
     }
+    coding_bg_ledger_report_closed(ctx,
+                                   proc_id,
+                                   sig == SIGKILL ? CODING_TASK_CLOSE_KILLED
+                                                  : CODING_TASK_CLOSE_USER_STOP_TURN,
+                                   true,
+                                   exit_code);
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_bool(res, "ok", true);
     csilk_json_add_string(res, "proc_id", proc_id);

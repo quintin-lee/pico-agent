@@ -11,6 +11,7 @@ UNITS=(
   ai_execution_policy_units
   ai_file_encoding_units
   ai_compact_lifecycle_units
+  ai_task_ledger_units
   ai_retry_units
   ai_trace_units
   ai_workflow_units

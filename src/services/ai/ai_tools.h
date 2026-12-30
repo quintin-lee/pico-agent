@@ -64,6 +64,7 @@ typedef struct {
     ai_approval_policy_t approval_policy;
     unsigned             execution_policy;
     const char* tool_call_id;
+    const char* task_session_id;
     const char* runner_id;
     const char* provider_id;
     const char* model_name;

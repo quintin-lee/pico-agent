@@ -188,6 +188,33 @@ coding_bg_proc_get_session_id(const char* proc_id)
     return sid;
 }
 
+int
+coding_bg_proc_get_info(const char* proc_id, coding_bg_proc_info_t* out)
+{
+    if (!out || !proc_id || !proc_id[0]) {
+        return -1;
+    }
+    coding_bg_proc_priv_lock();
+    coding_bg_slot_t* s = coding_bg_proc_priv_find_slot_locked(proc_id);
+    if (!s) {
+        coding_bg_proc_priv_unlock();
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    snprintf(out->proc_id, sizeof(out->proc_id), "%s", s->proc_id);
+    out->session_id = s->session_id;
+    out->pid = s->pid;
+    snprintf(out->command, sizeof(out->command), "%s", s->command);
+    snprintf(out->cwd, sizeof(out->cwd), "%s", s->cwd);
+    out->running = s->running;
+    out->is_pty = s->is_pty;
+    out->exit_code = s->exit_code;
+    out->started_at = s->started_at;
+    out->total_output_bytes = s->total_output_bytes;
+    coding_bg_proc_priv_unlock();
+    return 0;
+}
+
 void
 coding_bg_proc_priv_slot_free_locked(coding_bg_slot_t* s)
 {

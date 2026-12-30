@@ -95,6 +95,12 @@ ai_tools_execute_with_coding(csilk_db_pool_t*                  pool,
                 snprintf(
                     ctx->tool_call_id, sizeof(ctx->tool_call_id), "%s", coding_opts->tool_call_id);
             }
+            if (coding_opts->task_session_id && coding_opts->task_session_id[0]) {
+                snprintf(ctx->task_session_id,
+                         sizeof(ctx->task_session_id),
+                         "%s",
+                         coding_opts->task_session_id);
+            }
             if (coding_opts->runner_id && coding_opts->runner_id[0]) {
                 snprintf(ctx->runner_id, sizeof(ctx->runner_id), "%s", coding_opts->runner_id);
             }

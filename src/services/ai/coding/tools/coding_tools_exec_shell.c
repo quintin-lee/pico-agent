@@ -2,6 +2,7 @@
 #include "services/ai/coding/context/coding_artifact.h"
 #include "services/ai/coding/context/coding_output_sanitizer.h"
 #include "services/ai/coding/context/coding_bg_proc.h"
+#include "services/ai/coding/tools/coding_tools_exec_ledger.h"
 #include "services/ai/coding/context/coding_image.h"
 #include "services/ai/coding/mcp/coding_local_mcp.h"
 #include "services/ai/coding/context/coding_outline.h"
@@ -134,6 +135,9 @@ coding_tool_exec_shell_exec(const ai_tool_t* tool, const ai_tool_context_t* ctx,
             free(out);
             return ai_tool_json_error(err_buf[0] ? err_buf : "shell_command failed", 0);
         }
+        if (proc_id[0]) {
+            coding_bg_ledger_report_start(ctx, proc_id, "shell", command, 0);
+        }
         struct timespec start_ts;
         clock_gettime(CLOCK_MONOTONIC, &start_ts);
         int64_t deadline_ms =
@@ -189,6 +193,15 @@ coding_tool_exec_shell_exec(const ai_tool_t* tool, const ai_tool_context_t* ctx,
             if (exit_code == -1) {
                 exit_code = stop_rc;
             }
+        }
+        if (proc_id[0]) {
+            coding_bg_ledger_report_closed(ctx,
+                                           proc_id,
+                                           cancelled ? CODING_TASK_CLOSE_USER_STOP_TURN
+                                                     : (running ? CODING_TASK_CLOSE_HARD_TIMEOUT
+                                                                : CODING_TASK_CLOSE_DETACHED_EXITED),
+                                           exit_code != -1,
+                                           exit_code);
         }
         const char* src = out ? out : "";
         size_t      budget = coding_artifact_adaptive_budget(ctx->model_name);
@@ -369,6 +382,9 @@ coding_tool_exec_exec_command(const ai_tool_t* tool, const ai_tool_context_t* ct
         return ai_tool_json_error(err_buf[0] ? err_buf : "exec_command failed", 0);
     }
 
+    if (running && proc_id[0]) {
+        coding_bg_ledger_report_start(ctx, proc_id, use_pty ? "pty" : "exec", command, 0);
+    }
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_bool(res, "ok", true);
     if (running) {
@@ -465,6 +481,13 @@ coding_tool_exec_write_stdin(const ai_tool_t* tool, const ai_tool_context_t* ctx
                                     sizeof(err_buf)) != 0) {
         free(chunk);
         return ai_tool_json_error(err_buf[0] ? err_buf : "write_stdin failed", 0);
+    }
+    if (!running && proc_id[0]) {
+        coding_bg_ledger_report_closed(ctx,
+                                       proc_id,
+                                       CODING_TASK_CLOSE_DETACHED_EXITED,
+                                       true,
+                                       exit_code);
     }
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_bool(res, "ok", true);

@@ -18,6 +18,7 @@ typedef struct {
     csilk_db_pool_t*     pool;            /**< database connection pool pointer */
     int64_t              user_id;         /**< current operating user ID */
     int64_t              session_id;      /**< current AI conversation session ID */
+    char                 task_session_id[64]; /**< persistent session id for task ledger */
     char                 trace_id[64];    /**< current request trace ID */
     uint32_t             permissions;     /**< user permission bitmap */
     char                 locale[16];      /**< user language locale (e.g. "en-US") */

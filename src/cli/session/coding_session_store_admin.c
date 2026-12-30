@@ -13,6 +13,7 @@
 #include "cli/session/coding_session_priv.h"
 #include "common/db.h"
 #include "services/ai/coding/compact/coding_compact.h"
+#include "services/ai/coding/context/coding_task_ledger.h"
 #include "common/db_params.h"
 
 #include <stdio.h>
@@ -165,6 +166,7 @@ done:
     if (rc == 0) {
         delete_aux_files(id);
         coding_compact_precompute_purge_session(id);
+        coding_task_ledger_purge_session(id);
     }
     return rc;
 }

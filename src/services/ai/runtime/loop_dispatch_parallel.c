@@ -40,6 +40,7 @@ ai_parallel_tool_worker(void* arg)
         .approval_policy = task->approval_policy,
         .execution_policy = task->execution_policy,
         .tool_call_id = task->tool_call_id,
+        .task_session_id = task->task_session_id,
         .runner_id = task->runner_id,
         .provider_id = task->provider_id,
         .model_name = task->model_name,
@@ -190,6 +191,10 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
             tasks[t].call_idx = offset + t;
             tasks[t].user_id = ctx->user_id;
             tasks[t].session_id = ctx->session_id;
+            snprintf(tasks[t].task_session_id,
+                     sizeof(tasks[t].task_session_id),
+                     "%s",
+                     ctx->compact_session_id);
             tasks[t].cancel_token = ctx->cancel_token;
             tasks[t].metadata = ctx->metadata;
             snprintf(tasks[t].workspace_root,
