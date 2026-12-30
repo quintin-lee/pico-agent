@@ -73,6 +73,10 @@ export function useChatStream({
     abortRef.current = null;
     streamingRef.current = false;
     setStreaming(false);
+    /* An in-flight loadOlderMessages from the previous session becomes invalid:
+     * its finally block skips setLoadingMore when the session switched, so
+     * reset it here or "load more" stays permanently disabled in the new one. */
+    setLoadingMore(false);
     setError('');
     setPendingApproval(null);
     onSessionReset();
