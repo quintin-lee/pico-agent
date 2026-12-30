@@ -397,6 +397,7 @@ pico_tui_run(const pico_tui_options_t* opts)
         pthread_join(app.turn_thread, NULL);
     }
     tui_clip_shutdown(&app);
+    tui_clip_image_shutdown(&app);
 
     g_wake_write_fd = -1;
     coding_hooks_run_session_end(app.workspace_root, app.session_id, "exit");

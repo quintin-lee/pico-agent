@@ -291,6 +291,15 @@ tui_dispatch_event(tui_app_t* app, const tui_event_t* ev)
     case EV_CTRL_Z:
         tui_suspend_to_shell(app);
         break;
+    case EV_CTRL_V:
+        /* Ctrl+V image paste: terminals deliver text over stdin even when the
+         * clipboard holds an image, so fetch the system clipboard image on a
+         * worker thread and attach it as a pending image. Text paste keeps
+         * using the bracketed-paste channel (EV_PASTE_START/END) untouched. */
+        if (!tui_is_running(app) && app->modal_kind == MODAL_NONE) {
+            tui_paste_clip_image(app);
+        }
+        break;
     case EV_CTRL_U:
         if (app->input.data && app->cursor > 0) {
             memmove(app->input.data, app->input.data + app->cursor, app->input.len - app->cursor + 1);

@@ -35,5 +35,6 @@ extern void coding_tui_worker_priv_finalize_turn(tui_app_t*                 app,
                                                  const char*                ws_copy,
                                                  char*                      prompt_for_retry,
                                                  const char                 img_copies[AI_VISION_MAX_IMAGES][PATH_MAX],
+                                                 const bool*                img_pasted,
                                                  size_t                     img_cnt,
                                                  size_t                     pre_turn_hist_len);

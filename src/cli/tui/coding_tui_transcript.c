@@ -18,7 +18,7 @@ const slash_cmd_t k_slash_cmds[] = {
     {"/search", "Web search (/search on|off|live|cached|status|clear|<query>)"},
     {"/fetch ", "Fetch & preview a URL (/fetch <url> [--raw])"},
     {"/tools", "Inspect active tools (coding, web, subagents, memories, MCP)"},
-    {"/image ", "Attach image file for next turn (/image clear)"},
+    {"/image ", "Attach image file for next turn; Ctrl+V pastes clipboard image (/image clear)"},
     {"/ps", "List or stop background shell processes"},
     {"/clean", "Stop background processes and close subagents"},
     {"/agents", "Manage subagents (/agent alias; defs|auto|route|inspect|stop)"},

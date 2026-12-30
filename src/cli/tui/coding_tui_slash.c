@@ -29,6 +29,7 @@ handle_image_slash(tui_app_t* app, const char* line)
     }
     if (strcmp(arg, "clear") == 0) {
         pthread_mutex_lock(&app->state_lock);
+        tui_clip_image_clear_pasted_locked(app);
         app->pending_image_count = 0;
         app->dirty = true;
         pthread_mutex_unlock(&app->state_lock);
@@ -52,7 +53,9 @@ handle_image_slash(tui_app_t* app, const char* line)
         tui_add_error_msg(app, "Max 3 images can be attached per turn (use /image clear).");
         return true;
     }
-    snprintf(app->pending_images[app->pending_image_count++], PATH_MAX, "%s", resolved);
+    snprintf(app->pending_images[app->pending_image_count], PATH_MAX, "%s", resolved);
+    app->pending_image_pasted[app->pending_image_count] = false; /* user file: never auto-removed */
+    app->pending_image_count++;
     size_t cnt = app->pending_image_count;
     app->dirty = true;
     pthread_mutex_unlock(&app->state_lock);

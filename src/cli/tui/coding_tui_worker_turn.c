@@ -207,12 +207,13 @@ coding_tui_worker_priv_expand_prompt(tui_app_t*  app,
 }
 
 void
-coding_tui_worker_priv_finalize_turn(tui_app_t*                 app,
+ coding_tui_worker_priv_finalize_turn(tui_app_t*                 app,
                                      ai_runtime_context_t*      rctx,
                                      const ai_runtime_status_t* status,
                                      const char*                ws_copy,
                                      char*                      prompt_for_retry,
                                      const char                 img_copies[AI_VISION_MAX_IMAGES][PATH_MAX],
+                                     const bool*                img_pasted,
                                      size_t                     img_cnt,
                                      size_t                     pre_turn_hist_len)
 {
@@ -285,6 +286,9 @@ coding_tui_worker_priv_finalize_turn(tui_app_t*                 app,
                                  "Plan ready — press Shift+Tab or /mode edit to execute.");
         }
     } else if (!was_cancelled) {
+        /* Turn failed: the attached images move to last_failed_* for /retry.
+         * Pasted (session-temp) files stay on disk until shutdown or
+         * /image clear; user files are never touched here. */
         app->last_turn_failed = true;
         sb_clear(&app->last_failed_prompt);
         if (prompt_for_retry && prompt_for_retry[0]) {
@@ -300,6 +304,7 @@ coding_tui_worker_priv_finalize_turn(tui_app_t*                 app,
         for (size_t ii = 0; ii < img_cnt && ii < AI_VISION_MAX_IMAGES; ii++) {
             memcpy(app->last_failed_images[ii], img_copies[ii], PATH_MAX);
             app->last_failed_images[ii][PATH_MAX - 1] = '\0';
+            app->last_failed_image_pasted[ii] = img_pasted ? img_pasted[ii] : false;
         }
         app->last_failed_history_len = pre_turn_hist_len;
         if (app->task_limits.auto_continue &&

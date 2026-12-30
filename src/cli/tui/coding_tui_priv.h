@@ -266,6 +266,8 @@ typedef struct tui_app_struct {
     sbuf_t        last_failed_display_prompt;
     char          last_failed_images[AI_VISION_MAX_IMAGES][PATH_MAX];
     size_t        last_failed_image_count;
+    /* Per-slot pasted marker for last_failed_images (mirrors pending_image_pasted). */
+    bool          last_failed_image_pasted[AI_VISION_MAX_IMAGES];
     size_t        last_failed_history_len;
     pthread_t     turn_thread;
     bool          turn_thread_valid;
@@ -285,6 +287,11 @@ typedef struct tui_app_struct {
     char          notify_cmd[512];
     char          pending_images[AI_VISION_MAX_IMAGES][PATH_MAX];
     size_t        pending_image_count;
+    /* Per-slot marker: true for clipboard-pasted session-temp files (removed
+     * on clear/shutdown), false for user files attached via /image <path>. */
+    bool          pending_image_pasted[AI_VISION_MAX_IMAGES];
+    /* Session temp dir holding pasted images (empty when none pasted). */
+    char          clip_image_dir[PATH_MAX];
     int           spinner_idx;
     char          active_status_text[160];
     char          active_plan_summary[160];
@@ -426,6 +433,12 @@ typedef struct tui_app_struct {
     size_t      clip_pending_len;
     size_t      clip_pending_chars;
     uint64_t    clip_req_seq;
+
+    /* Async clipboard-image paste worker (protected by state_lock) */
+    pthread_t clip_image_thread;
+    bool      clip_image_thread_valid;
+    bool      clip_image_busy;
+    uint64_t  clip_image_req_seq;
 } tui_app_t;
 
 static inline const tui_theme_t*
@@ -435,6 +448,13 @@ tui_theme_for_app(const tui_app_t* app)
 }
 
 extern void tui_wake(tui_app_t* app);
+/* Clipboard image paste (coding_tui_clipboard_image.c): fetch the system
+ * clipboard image on a worker thread and register it as a pending attachment.
+ * Shutdown joins the worker and removes session-temp images. */
+extern void         tui_paste_clip_image(tui_app_t* app);
+extern void*        tui_clip_image_worker(void* arg);
+extern void         tui_clip_image_shutdown(tui_app_t* app);
+extern void         tui_clip_image_clear_pasted_locked(tui_app_t* app);
 /**
  * Append one transcript entry. Returns SIZE_MAX when the entry could not be
  * added (entries array realloc failed); callers dereferencing the index MUST
@@ -651,6 +671,7 @@ typedef enum {
     EV_CTRL_R,
     EV_CTRL_T,
     EV_CTRL_U,
+    EV_CTRL_V,
     EV_CTRL_W,
     EV_CTRL_Y,
     EV_CTRL_Z,

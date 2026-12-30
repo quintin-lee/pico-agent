@@ -210,6 +210,13 @@ tui_decode_one_event(tui_app_t* app, const char* buf, size_t len, tui_event_t* e
         ev->kind = EV_CTRL_U;
         return 1;
     }
+    if (c == 0x16) {
+        /* Ctrl+V: bracketed-paste channels carry text only; image pastes come
+         * from the system clipboard via the async worker (coding_tui_clipboard_image.c).
+         * Terminals that support image-in-clipboard signal it out-of-band. */
+        ev->kind = EV_CTRL_V;
+        return 1;
+    }
     if (c == 0x17) {
         ev->kind = EV_CTRL_W;
         return 1;

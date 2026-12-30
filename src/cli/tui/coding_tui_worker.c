@@ -15,6 +15,7 @@ tui_turn_worker(void* arg)
     char*         raw_prompt = NULL;
     char*         ss_hook_ctx = NULL;
     char          img_copies[AI_VISION_MAX_IMAGES][PATH_MAX];
+    bool          img_pasted[AI_VISION_MAX_IMAGES];
     size_t        img_cnt = 0;
     char          prov_copy[64] = {0};
     char          mod_copy[128] = {0};
@@ -45,6 +46,8 @@ tui_turn_worker(void* arg)
     img_cnt = app->pending_image_count;
     for (size_t ii = 0; ii < img_cnt && ii < AI_VISION_MAX_IMAGES; ii++) {
         snprintf(img_copies[ii], PATH_MAX, "%s", app->pending_images[ii]);
+        img_pasted[ii] = app->pending_image_pasted[ii];
+        app->pending_image_pasted[ii] = false;
     }
     app->pending_image_count = 0;
     if (ac_pct > 0 && app->history && csilk_json_array_size(app->history) > 4) {
@@ -196,7 +199,7 @@ tui_turn_worker(void* arg)
 
     ai_runtime_status_t status = ai_runtime_execute_stream(NULL, &rctx, &cbs, app);
     coding_tui_worker_priv_finalize_turn(
-        app, &rctx, &status, ws_copy, prompt_for_retry, img_copies, img_cnt, pre_turn_hist_len);
+        app, &rctx, &status, ws_copy, prompt_for_retry, img_copies, img_pasted, img_cnt, pre_turn_hist_len);
     return NULL;
 }
 
@@ -290,6 +293,7 @@ tui_retry_last_failed_turn(tui_app_t* app)
         for (size_t ii = 0; ii < app->last_failed_image_count && ii < AI_VISION_MAX_IMAGES; ii++) {
             memcpy(app->pending_images[ii], app->last_failed_images[ii], PATH_MAX);
             app->pending_images[ii][PATH_MAX - 1] = '\0';
+            app->pending_image_pasted[ii] = app->last_failed_image_pasted[ii];
         }
     }
     char* retry_prompt = strdup(app->last_failed_prompt.data);
