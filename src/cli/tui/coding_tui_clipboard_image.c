@@ -188,15 +188,17 @@ tui_clip_image_worker(void* arg)
 {
     tui_app_t* app = (tui_app_t*)arg;
     char*      data = NULL;
+    size_t     data_len = 0;
     char*      err = NULL;
     const char* cmd = tui_clip_image_select_cmd();
     if (cmd) {
-        data = tui_clip_image_capture(cmd, TUI_CLIP_IMAGE_MAX_BYTES, TUI_CLIP_IMAGE_TIMEOUT_MS, &err);
+        data = tui_clip_image_capture(
+            cmd, TUI_CLIP_IMAGE_MAX_BYTES, TUI_CLIP_IMAGE_TIMEOUT_MS, &data_len, &err);
     }
 
     char result_path[PATH_MAX] = {0};
     if (data) {
-        const char* ext = sniff_image_ext((const unsigned char*)data, strlen(data));
+        const char* ext = sniff_image_ext((const unsigned char*)data, data_len);
         if (!ext) {
             free(err);
             err = strdup("clipboard content is not a supported image (PNG/JPEG/GIF/WEBP)");
@@ -206,7 +208,9 @@ tui_clip_image_worker(void* arg)
                 err = strdup("cannot create clipboard image temp dir");
             } else {
                 char file_tmpl[PATH_MAX];
-                if (snprintf(file_tmpl, sizeof(file_tmpl), "%s/paste-XXXXXX.%s", dir, ext) >=
+                /* mkstemp requires the XXXXX X suffix as the LAST characters of
+                 * the template — "paste-XXXXXX.png" always fails with EINVAL. */
+                if (snprintf(file_tmpl, sizeof(file_tmpl), "%s/paste-XXXXXX", dir) >=
                     (int)sizeof(file_tmpl)) {
                     err = strdup("temp path too long");
                 } else {
@@ -214,19 +218,28 @@ tui_clip_image_worker(void* arg)
                     if (fd < 0) {
                         err = strdup("cannot create clipboard image temp file");
                     } else {
-                        ssize_t w = write(fd, data, strlen(data));
+                        ssize_t w = write(fd, data, data_len);
                         close(fd);
-                        if (w != (ssize_t)strlen(data)) {
+                        if (w != (ssize_t)data_len) {
                             (void)unlink(file_tmpl);
                             err = strdup("failed to write clipboard image temp file");
                         } else {
-                            snprintf(result_path, sizeof(result_path), "%s", file_tmpl);
+                            /* Add the sniffed extension for readability; the
+                             * encoder detects MIME by magic bytes, not name. */
+                            char named[PATH_MAX];
+                            snprintf(named, sizeof(named), "%s.%s", file_tmpl, ext);
+                            if (rename(file_tmpl, named) == 0) {
+                                snprintf(result_path, sizeof(result_path), "%s", named);
+                            } else {
+                                snprintf(result_path, sizeof(result_path), "%s", file_tmpl);
+                            }
                         }
                     }
                 }
             }
         }
         free(data);
+        data = NULL;
     }
 
     pthread_mutex_lock(&app->state_lock);
@@ -253,10 +266,16 @@ tui_clip_image_worker(void* arg)
         pthread_mutex_unlock(&app->state_lock);
         tui_wake(app);
     } else {
-        char* msg = err ? err : strdup("clipboard image paste failed");
+        /* Hand ownership of the diagnostic to the transcript entry; err must
+         * not be freed again below (double free). */
+        char* msg = err;
+        if (!msg) {
+            msg = strdup("clipboard image paste failed");
+        }
         pthread_mutex_unlock(&app->state_lock);
         tui_add_error_msg(app, msg);
         free(msg);
+        err = NULL;
     }
     free(err);
 
