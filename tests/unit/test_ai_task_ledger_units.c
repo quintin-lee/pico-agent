@@ -239,6 +239,7 @@ test_path_and_persistence_ops(void)
 
     free(corrupt_path);
     free(path);
+    coding_task_ledger_free(led);
     free(led);
     unsetenv("PICO_AGENT_SESSION_DIR");
     char cleanup[1200];
@@ -317,6 +318,7 @@ test_pending_caps_and_log_refs(void)
     assert(coding_task_ledger_read_at(path2, led));
     assert(led->running_count == 1 && led->task_log_count == 0);
 
+    coding_task_ledger_free(led);
     free(led);
     free(big_tail);
     char cleanup[1200];
@@ -406,6 +408,7 @@ test_reconcile_take_and_format(void)
     assert(strstr(text, "2 earlier closures dropped") != NULL);
     free(text);
 
+    coding_task_ledger_free(led);
     free(led);
     char cleanup[1200];
     snprintf(cleanup, sizeof(cleanup), "rm -rf '%s'", root);
@@ -521,6 +524,7 @@ test_concurrent_upserts(void)
             assert(found);
         }
     }
+    coding_task_ledger_free(led); /* deep-owned members need free, not just the struct */
     free(led);
     char cleanup[1200];
     snprintf(cleanup, sizeof(cleanup), "rm -rf '%s'", root);
@@ -552,12 +556,14 @@ test_bg_tool_ledger_hooks(void)
     assert(strcmp(led->running[0].command, "sleep 10") == 0);
     assert(strcmp(led->running[0].daemon_boot_id, "boot-tools") == 0);
     assert(led->running[0].hard_limit_secs == 120);
+    coding_task_ledger_free(led);
     free(led);
 
     coding_bg_ledger_report_end(&ctx, "bg_42");
     led = (coding_task_ledger_t*)calloc(1, sizeof(*led));
     assert(coding_task_ledger_read_at(path, led));
     assert(led->running_count == 0);
+    coding_task_ledger_free(led);
     free(led);
 
     /* Empty task session id is a silent no-op. */
