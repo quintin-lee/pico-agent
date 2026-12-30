@@ -336,7 +336,11 @@ mf_web_curl_http_get_ex(const char*          initial_url,
                     }
                 } else if (hdr_state.location[0] == '?') {
                     /* Query parameter replacement */
-                    char base_without_q[2048];
+                    char base_without_q[4200];
+                    if (strlen(current_url) >= sizeof(base_without_q)) {
+                        free(body_buf.data);
+                        return -1; /* current_url cannot be truncated into the base */
+                    }
                     copy_url_part(base_without_q, sizeof(base_without_q), current_url);
                     char* qpos = strchr(base_without_q, '?');
                     if (qpos) {
@@ -346,7 +350,11 @@ mf_web_curl_http_get_ex(const char*          initial_url,
                         target_url, sizeof(target_url), "%s%s", base_without_q, hdr_state.location);
                 } else {
                     /* Relative path concatenates the current URL's directory */
-                    char dir_path[2048];
+                    char dir_path[4200];
+                    if (strlen(current_url) >= sizeof(dir_path)) {
+                        free(body_buf.data);
+                        return -1; /* current_url cannot be truncated into the dir base */
+                    }
                     copy_url_part(dir_path, sizeof(dir_path), current_url);
                     char* qpos = strchr(dir_path, '?');
                     if (qpos) {
