@@ -206,7 +206,12 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
                  ei++) {
                 tasks[t].extra_writable_dirs[ei] = ctx->extra_writable_dirs[ei];
             }
-            tasks[t].extra_writable_dir_count = ctx->extra_writable_dir_count;
+            /* Clamp the count to what was actually copied: passing an unclamped
+             * count would make workers read uninitialized slots downstream. */
+            tasks[t].extra_writable_dir_count =
+                ctx->extra_writable_dir_count < AI_MAX_EXTRA_WRITABLE_DIRS
+                    ? ctx->extra_writable_dir_count
+                    : AI_MAX_EXTRA_WRITABLE_DIRS;
             tasks[t].sandbox_mode = ctx->sandbox_mode;
             tasks[t].approval_policy = ctx->approval_policy;
             tasks[t].execution_policy = ctx->turn_execution_policy;
@@ -232,9 +237,6 @@ loop_dispatch_parallel_tools(ai_runtime_context_t*         ctx,
             if (!tasks[t].args) {
                 /* Malformed or non-Object tool arguments: return a JSON error rather than silently falling back to an empty object,
                  * and ensure on_tool_call is paired and sent first so the frontend displays the tool card */
-                if (tasks[t].args) {
-                    csilk_json_free(tasks[t].args);
-                }
                 size_t        elen = 0;
                 csilk_json_t* err_obj = csilk_json_object();
                 csilk_json_add_string(err_obj, "error", "invalid_tool_arguments");
