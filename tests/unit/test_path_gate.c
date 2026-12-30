@@ -151,6 +151,126 @@ main(void)
         csilk_json_free(d);
     }
 
+
+    /* 7. Destructive bash workspace gate covers rm/rmdir/unlink/mv/cp/shred/
+     *    truncate/dd and shell redirect writes, not only `rm`. */
+    {
+        ai_path_gate_clear_grants();
+        char o[PATH_MAX];
+        snprintf(o, sizeof(o), "%s/out", out);
+        static const char* const outside_cases[] = {
+            NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+        };
+        (void)outside_cases;
+        char c1[PATH_MAX + 128], c2[PATH_MAX], c3[PATH_MAX], c4[PATH_MAX], c5[PATH_MAX];
+        char c6[PATH_MAX + 128], c7[PATH_MAX], c8[PATH_MAX], c9[PATH_MAX], c10[PATH_MAX], c11[PATH_MAX];
+        snprintf(c1, sizeof(c1), "rmdir %s/dir", o);
+        snprintf(c2, sizeof(c2), "unlink %s/file", o);
+        snprintf(c3, sizeof(c3), "mv %s/src %s/dest", ws, o);
+        snprintf(c4, sizeof(c4), "mv %s/inside %s/moved", ws, o);
+        snprintf(c5, sizeof(c5), "cp %s/inside %s/copied", ws, o);
+        snprintf(c6, sizeof(c6), "cp -t %s src", o);
+        snprintf(c7, sizeof(c7), "shred -u %s/file", o);
+        snprintf(c8, sizeof(c8), "truncate -s 0 %s/file", o);
+        snprintf(c9, sizeof(c9), "dd if=/dev/zero of=%s/file bs=1 count=1", o);
+        snprintf(c10, sizeof(c10), "echo hi > %s/out.txt", o);
+        snprintf(c11, sizeof(c11), "echo hi >> /tmp/pico-pg-redirect-out-XXXXXX");
+        const char* cases[] = {c1, c2, c3, c4, c5, c6, c7, c8, c9, c10};
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            csilk_json_t* a = args_with("command", cases[i]);
+            ai_path_gate_result_t r = ai_path_gate_assess(ws, "shell_exec", a);
+            printf("[7.%zu] destructive outside '%s': type=%d force=%d reason=%s\n",
+                   i, cases[i], r.type, r.force_confirmation, r.reason);
+            assert(r.force_confirmation);
+            csilk_json_free(a);
+        }
+
+        /* Wrapped commands, quotes and backslash escapes still gate. */
+        char w1[PATH_MAX + 128], w2[PATH_MAX], w3[PATH_MAX];
+        snprintf(w1, sizeof(w1), "sudo rm -f %s/file", o);
+        snprintf(w2, sizeof(w2), "\\rm %s/file", o);
+        snprintf(w3, sizeof(w3), "rm \"%s/file\"", o);
+        const char* wrapped[] = {w1, w2, w3};
+        for (size_t i = 0; i < sizeof(wrapped) / sizeof(wrapped[0]); i++) {
+            csilk_json_t* a = args_with("command", wrapped[i]);
+            ai_path_gate_result_t r = ai_path_gate_assess(ws, "shell_exec", a);
+            assert(r.force_confirmation);
+            csilk_json_free(a);
+        }
+
+        /* Target-directory destination for mv is gated too. */
+        char td[PATH_MAX + 128];
+        snprintf(td, sizeof(td), "mv -t %s -- %s/inside", o, ws);
+        csilk_json_t* atd = args_with("command", td);
+        ai_path_gate_result_t rtd = ai_path_gate_assess(ws, "shell_exec", atd);
+        assert(rtd.force_confirmation);
+        csilk_json_free(atd);
+
+        /* mv out of workspace is an equivalent delete even when destination is /tmp. */
+        char mvt[PATH_MAX + 128];
+        snprintf(mvt, sizeof(mvt), "mv %s/inside /tmp/pico-pg-moved-XXXXXX", ws);
+        csilk_json_t* amv = args_with("command", mvt);
+        ai_path_gate_result_t rmv = ai_path_gate_assess(ws, "shell_exec", amv);
+        assert(rmv.force_confirmation);
+        csilk_json_free(amv);
+
+        /* Dynamic expansion or unresolved target fails closed. */
+        csilk_json_t* au = args_with("command", "rmdir $HOME/.cache/foo");
+        ai_path_gate_result_t ru = ai_path_gate_assess(ws, "shell_exec", au);
+        assert(ru.force_confirmation && ru.type == AI_PATH_GATE_BASH_UNRESOLVED);
+        csilk_json_free(au);
+        csilk_json_t* ad = args_with("command", "dd of=$(echo /tmp/x)");
+        ai_path_gate_result_t rd = ai_path_gate_assess(ws, "shell_exec", ad);
+        assert(rd.force_confirmation && rd.type == AI_PATH_GATE_BASH_UNRESOLVED);
+        csilk_json_free(ad);
+        csilk_json_t* ar = args_with("command", "cd sub && truncate -s 0 app.log");
+        ai_path_gate_result_t rr = ai_path_gate_assess(ws, "shell_exec", ar);
+        printf("[7.cd] relative after cd: type=%d force=%d\n", rr.type, rr.force_confirmation);
+        assert(rr.force_confirmation && rr.type == AI_PATH_GATE_BASH_UNRESOLVED);
+        csilk_json_free(ar);
+
+        /* Inside-workspace destructive ops are not forced by this gate. */
+        char in1[PATH_MAX + 128], in2[PATH_MAX], in3[PATH_MAX];
+        snprintf(in1, sizeof(in1), "truncate -s 0 %s/tmp.log", ws);
+        snprintf(in2, sizeof(in2), "cp %s/a.txt %s/b.txt", ws, ws);
+        snprintf(in3, sizeof(in3), "mv %s/a.txt %s/b.txt", ws, ws);
+        const char* inside[] = {in1, in2, in3};
+        for (size_t i = 0; i < sizeof(inside) / sizeof(inside[0]); i++) {
+            csilk_json_t* a = args_with("command", inside[i]);
+            ai_path_gate_result_t r = ai_path_gate_assess(ws, "shell_exec", a);
+            assert(!r.force_confirmation);
+            csilk_json_free(a);
+        }
+        /* Absolute target after cd remains classifiable. */
+        char acd_out[PATH_MAX + 128];
+        snprintf(acd_out, sizeof(acd_out), "cd sub && rm %s/file", o);
+        csilk_json_t* aao = args_with("command", acd_out);
+        ai_path_gate_result_t rao = ai_path_gate_assess(ws, "shell_exec", aao);
+        assert(rao.force_confirmation);
+        csilk_json_free(aao);
+        /* Sensitive target for other destructive commands (any location). */
+        char sens[PATH_MAX + 128];
+        snprintf(sens, sizeof(sens), "unlink %s/.env", ws);
+        csilk_json_t* asens = args_with("command", sens);
+        ai_path_gate_result_t rsens = ai_path_gate_assess(ws, "shell_exec", asens);
+        assert(rsens.force_confirmation && rsens.type == AI_PATH_GATE_BASH_SENSITIVE);
+        csilk_json_free(asens);
+        /* Redirect to sensitive path gates even inside workspace. */
+        char redir_sens[PATH_MAX + 128];
+        snprintf(redir_sens, sizeof(redir_sens), "echo token > %s/.env.local", ws);
+        csilk_json_t* ars = args_with("command", redir_sens);
+        ai_path_gate_result_t rrs = ai_path_gate_assess(ws, "shell_exec", ars);
+        assert(rrs.force_confirmation && rrs.type == AI_PATH_GATE_BASH_SENSITIVE);
+        csilk_json_free(ars);
+        /* Quoted > or comparisons are not redirect writes. */
+        csilk_json_t* acmp = args_with("command", "test 3 > 2 && echo \"a > /tmp/x\"");
+        ai_path_gate_result_t rcmp = ai_path_gate_assess(ws, "shell_exec", acmp);
+        printf("[7.cmp] comparison: force=%d type=%d\n", rcmp.force_confirmation, rcmp.type);
+        assert(!rcmp.force_confirmation);
+        csilk_json_free(acmp);
+        ai_path_gate_clear_grants();
+    }
+
     ai_path_gate_clear_grants();
     printf("OK\n");
     rmdir(ws);
