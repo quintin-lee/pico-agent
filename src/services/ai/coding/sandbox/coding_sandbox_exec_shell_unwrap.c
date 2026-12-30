@@ -117,12 +117,12 @@ coding_exec_policy_unwrap_shell_wrapper(const char* seg, char* out, size_t cap, 
             }
             if (saw_s) {
                 const char* after = scan;
-                /* payload_cmd carries the re-split payload beyond this block's
-                 * scope; payload_tok (inline `-S=...` form) only needs to live
-                 * until the copy below. */
-                char payload_cmd[2048];
+                /* payload_tok must outlive the copy below: the inline `-S=...`
+                 * form points payload_src into the (outer-scoped) `sopt`
+                 * token, the separate-value form into this buffer. */
+                char payload_tok[2048];
+                payload_tok[0] = '\0';
                 if (!inline_payload) {
-                    char payload_tok[2048];
                     if (!coding_sandbox_exec_extract_next_shell_token(
                             &after, payload_tok, sizeof(payload_tok)) ||
                         !payload_tok[0]) {
@@ -136,6 +136,7 @@ coding_exec_policy_unwrap_shell_wrapper(const char* seg, char* out, size_t cap, 
                 if (plen >= sizeof(payload_buf)) plen = sizeof(payload_buf) - 1;
                 memcpy(payload_buf, payload_src, plen);
                 payload_buf[plen] = '\0';
+                char payload_cmd[2048];
                 if (th_env_s_payload_to_command(payload_buf, payload_cmd, sizeof(payload_cmd))) {
                     if (*after) {
                         /* Compose in two steps with explicit size budgets so
