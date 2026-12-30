@@ -13,14 +13,13 @@
     "Chrome/128.0.0.0 Safari/537.36"
 
 /* -------------------------------------------------------------------------- */
-/* curl memory write buffer and redirect safety handling                                            */
+/* Redirect safety handling                                                        */
 /* -------------------------------------------------------------------------- */
 
-typedef struct {
-    char*  data;
-    size_t size;
-    size_t cap;
-} curl_mem_buf_t;
+/* Body buffering reuses the common-layer mf_curl_buf_t +
+ * mf_curl_bounded_write_cb (common/http_safety.h): a single overflow-checked
+ * 4MB-capped implementation instead of a private duplicate that could drift
+ * out of sync with the hardened version. */
 
 static void
 copy_url_part(char* dst, size_t cap, const char* src)
@@ -33,39 +32,6 @@ copy_url_part(char* dst, size_t cap, const char* src)
         memcpy(dst, src, n);
     }
     dst[n] = '\0';
-}
-
-static size_t
-curl_write_mem_cb(void* ptr, size_t size, size_t nmemb, void* userdata)
-{
-    size_t          total = size * nmemb;
-    curl_mem_buf_t* buf = (curl_mem_buf_t*)userdata;
-    if (!buf) {
-        return 0;
-    }
-    if (total > (4 * 1024 * 1024) || buf->size > (4 * 1024 * 1024) - total - 1) {
-        return 0;
-    }
-    if (buf->size + total + 1 > buf->cap) {
-        size_t new_cap = (buf->cap == 0) ? 16384 : buf->cap * 2;
-        while (new_cap < buf->size + total + 1) {
-            new_cap *= 2;
-        }
-        /* Limit a single fetch to 4MB memory buffer to prevent OOM */
-        if (new_cap > 4 * 1024 * 1024) {
-            new_cap = 4 * 1024 * 1024;
-        }
-        char* tmp = (char*)realloc(buf->data, new_cap);
-        if (!tmp) {
-            return 0;
-        }
-        buf->data = tmp;
-        buf->cap = new_cap;
-    }
-    memcpy(buf->data + buf->size, ptr, total);
-    buf->size += total;
-    buf->data[buf->size] = '\0';
-    return total;
 }
 
 typedef struct {
@@ -213,7 +179,7 @@ mf_web_curl_http_get_ex(const char*          initial_url,
             return -3;
         }
 
-        curl_mem_buf_t      body_buf = {.data = NULL, .size = 0, .cap = 0};
+        mf_curl_buf_t       body_buf = {0};
         curl_header_state_t hdr_state;
         memset(&hdr_state, 0, sizeof(hdr_state));
 
@@ -275,8 +241,8 @@ mf_web_curl_http_get_ex(const char*          initial_url,
         curl_easy_setopt(curl, CURLOPT_USERAGENT, SEARCH_USER_AGENT);
         curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms > 0 ? timeout_ms : 8000L);
         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 4000L);
-        curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)(4 * 1024 * 1024));
-        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_mem_cb);
+        curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)MF_CURL_MAX_4MB);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, mf_curl_bounded_write_cb);
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body_buf);
         curl_cancel_probe_t probe = {.cancel_token = cancel_token};
         curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, curl_cancel_progress_cb);
