@@ -16,7 +16,7 @@
 #include "application/task/async_task_manager.h"
 #include "common/schedule_cron.h"
 #include "domain/ai/rules.h"
-#include "infrastructure/repositories/ai_session_repo_impl.h"
+#include "domain/ai/repository.h"
 #include "infrastructure/repositories/cloud_automation_repo_impl.h"
 #include "services/ai/runtime/loop.h"
 #include <pthread.h>

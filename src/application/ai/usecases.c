@@ -1,7 +1,7 @@
 #include "application/ai/usecases.h"
 #include "domain/ai/entity.h"
 #include "domain/ai/rules.h"
-#include "infrastructure/repositories/ai_session_repo_impl.h"
+#include "domain/ai/repository.h"
 #include "infrastructure/repositories/ai_trace_repo_impl.h"
 #include "infrastructure/repositories/ai_repo_impl.h"
 #include "services/ai/workflow/ai_workflow_service.h"

@@ -1,6 +1,6 @@
 #include "application/ai/memory_usecases_internal.h"
 #include "common/db.h"
-#include "infrastructure/repositories/ai_memory_repo_impl.h"
+#include "domain/ai/repository.h"
 #include "services/ai/memory/memory_sync.h"
 #include "services/ai/memory/user_memory.h"
 #include <stdio.h>

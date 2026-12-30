@@ -1,7 +1,7 @@
 #include "application/ai/memory_usecases.h"
 #include "application/ai/config_provider.h"
 #include "common/db.h"
-#include "infrastructure/repositories/ai_memory_repo_impl.h"
+#include "domain/ai/repository.h"
 #include "services/ai/memory/embedding_client.h"
 #include "services/ai/memory/memory_ranker.h"
 #include "services/ai/memory/vector_store.h"
