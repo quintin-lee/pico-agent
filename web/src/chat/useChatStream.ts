@@ -134,10 +134,15 @@ export function useChatStream({
       .filter((m) => m.session_id === sessionId && m.id > 0 && !known.has(m.id))
       .map(hydrateMessage);
     if (additions.length > 0) {
+      /* Track the actually-merged count inside the updater so `total` stays
+       * consistent when messagesRef lags behind prev (multiple external
+       * batches in one tick would otherwise double-count). */
+      let mergedCount = 0;
       setMessages((prev) => {
         const curKnown = new Set(prev.filter((m) => m.id > 0).map((m) => m.id));
         const fresh = additions.filter((m) => !curKnown.has(m.id));
         if (fresh.length === 0) return prev;
+        mergedCount = fresh.length;
         return [...prev, ...fresh].sort((a, b) => {
           const aPending = a.id <= 0;
           const bPending = b.id <= 0;
@@ -147,7 +152,7 @@ export function useChatStream({
           return a.id - b.id;
         });
       });
-      setTotal((t) => t + additions.length);
+      setTotal((t) => t + mergedCount);
     }
     onExternalConsumed?.();
   }, [externalMessages, sessionId, onExternalConsumed]);
