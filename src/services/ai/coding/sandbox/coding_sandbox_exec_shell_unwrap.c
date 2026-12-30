@@ -117,6 +117,10 @@ coding_exec_policy_unwrap_shell_wrapper(const char* seg, char* out, size_t cap, 
             }
             if (saw_s) {
                 const char* after = scan;
+                /* payload_cmd carries the re-split payload beyond this block's
+                 * scope; payload_tok (inline `-S=...` form) only needs to live
+                 * until the copy below. */
+                char payload_cmd[2048];
                 if (!inline_payload) {
                     char payload_tok[2048];
                     if (!coding_sandbox_exec_extract_next_shell_token(
@@ -132,11 +136,21 @@ coding_exec_policy_unwrap_shell_wrapper(const char* seg, char* out, size_t cap, 
                 if (plen >= sizeof(payload_buf)) plen = sizeof(payload_buf) - 1;
                 memcpy(payload_buf, payload_src, plen);
                 payload_buf[plen] = '\0';
-                char payload_cmd[1024];
                 if (th_env_s_payload_to_command(payload_buf, payload_cmd, sizeof(payload_cmd))) {
                     if (*after) {
-                        /* Bounded by construction: 1024 + 1 + 1021 < 2048. */
-                        snprintf(cur, sizeof(cur), "%s %.*s", payload_cmd, 1021, after);
+                        /* Compose in two steps with explicit size budgets so
+                         * no single format directive can overflow: first the
+                         * payload (bounded by payload_cmd's 2048), then the
+                         * remainder into the space that is left (capped at
+                         * 1021 bytes, clamped to what actually remains). */
+                        snprintf(cur, sizeof(cur), "%s", payload_cmd);
+                        size_t used = strlen(cur);
+                        size_t remain = (used + 1 < sizeof(cur)) ? sizeof(cur) - used - 1 : 0;
+                        size_t cap = remain < 1021 ? remain : 1021;
+                        if (cap > 0 && used + 1 < sizeof(cur)) {
+                            cur[used] = ' ';
+                            snprintf(cur + used + 1, remain + 1, "%.*s", (int)cap, after);
+                        }
                     } else {
                         snprintf(cur, sizeof(cur), "%s", payload_cmd);
                     }
