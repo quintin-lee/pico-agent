@@ -38,6 +38,7 @@ void th_handle_plugins_list(thread_host_t* h, const csilk_json_t* id_node, const
 void th_handle_plugins_install(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
 void th_handle_plugins_toggle(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
 void th_handle_plugins_uninstall(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
+void th_handle_plugins_trust(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);
 
 /* thread_host_config.c */
 void th_handle_config_read(thread_host_t* h, const csilk_json_t* id_node, const csilk_json_t* params);

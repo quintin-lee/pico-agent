@@ -81,6 +81,11 @@ int pico_cli_run_apply(int argc, char** argv);
 int pico_cli_run_execpolicy(int argc, char** argv);
 
 /**
+ * @brief List installed plugins that ship hooks and manage hook trust: `pico-agent plugin [list|trust|untrust]`.
+ */
+int pico_cli_run_plugin(int argc, char** argv);
+
+/**
  * @brief Manage local API credentials (~/.pico-agent/auth.json).
  */
 int pico_cli_run_login(int argc, char** argv);

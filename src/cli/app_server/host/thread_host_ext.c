@@ -474,6 +474,7 @@ th_dispatch_ext_request(thread_host_t*      h,
     else if (strcmp(method, "workspace/plugins/install") == 0) th_handle_plugins_install(h, id_node, params);
     else if (strcmp(method, "workspace/plugins/toggle") == 0) th_handle_plugins_toggle(h, id_node, params);
     else if (strcmp(method, "workspace/plugins/uninstall") == 0) th_handle_plugins_uninstall(h, id_node, params);
+    else if (strcmp(method, "workspace/plugins/trust") == 0) th_handle_plugins_trust(h, id_node, params);
     else if (strcmp(method, "workspace/config/read") == 0) th_handle_config_read(h, id_node, params);
     else if (strcmp(method, "workspace/config/update") == 0) th_handle_config_update(h, id_node, params);
     else if (strcmp(method, "workspace/config/trust") == 0) th_handle_config_trust(h, id_node, params);

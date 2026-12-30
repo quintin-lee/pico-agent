@@ -37,7 +37,7 @@ coding_cli_apply_layered_config(const char* ws_real, cli_opts_t* opts, pico_codi
     }
     coding_exec_policy_set_rules(out_cfg->exec_rules, out_cfg->exec_rule_count);
     coding_shell_env_policy_set(&out_cfg->env_policy);
-    coding_hooks_set(&out_cfg->hooks);
+    coding_hooks_set_with_plugins(&out_cfg->hooks);
     if (out_cfg->has_hooks_enabled) {
         coding_hooks_set_enabled(out_cfg->hooks_enabled);
     }

@@ -10,6 +10,7 @@
 #include "services/ai/coding/context/coding_prompts.h"
 #include "services/ai/coding/context/coding_skills.h"
 #include "services/ai/coding/hooks/coding_hooks.h"
+#include "services/ai/coding/hooks/coding_plugin_hooks.h"
 #include "services/ai/coding/lsp/coding_lsp.h"
 #include "services/ai/coding/mcp/coding_local_mcp.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
@@ -401,10 +402,26 @@ th_handle_hooks_list(thread_host_t* h, const csilk_json_t* id_node, const csilk_
     csilk_json_add_array(ev, "notification_matchers", matcher_arr_slice(hk->notification_matchers, hk->notification_count));
     csilk_json_add_array(ev, "elicitation", str_arr_slice(hk->elicitation, hk->elicitation_count));
     csilk_json_add_array(ev, "elicitation_matchers", matcher_arr_slice(hk->elicitation_matchers, hk->elicitation_count));
+    csilk_json_t* plugin_hooks = csilk_json_array();
+    coding_plugin_hook_status_t* psts = NULL;
+    size_t psts_n = 0;
+    (void)coding_plugin_hook_discover(h->pico_home, &psts, &psts_n);
+    for (size_t i = 0; i < psts_n; i++) {
+        if (psts[i].trusted) continue;
+        csilk_json_t* warning = csilk_json_object();
+        csilk_json_add_string(warning, "pluginId", psts[i].plugin_id);
+        csilk_json_add_int(warning, "hookCount", (int64_t)psts[i].hook_count);
+        csilk_json_add_string(warning, "hookEvents", psts[i].events);
+        csilk_json_add_string(warning, "hookHash", psts[i].hash);
+        csilk_json_add_bool(warning, "trusted", false);
+        csilk_json_array_append(plugin_hooks, warning);
+    }
+    coding_plugin_hook_status_list_free(psts, psts_n);
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_bool(res, "enabled", cfg->has_hooks_enabled ? cfg->hooks_enabled : true);
     csilk_json_add_int(res, "totalCount", (int64_t)count_hooks(hk));
     csilk_json_add_object(res, "events", ev);
+    csilk_json_add_array(res, "untrustedPlugins", plugin_hooks);
     free(cfg);
     th_send_result(h, id_node, res);
 }

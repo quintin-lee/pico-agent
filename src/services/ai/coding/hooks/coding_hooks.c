@@ -1,4 +1,5 @@
 #include "services/ai/coding/hooks/coding_hooks_priv.h"
+#include "services/ai/coding/hooks/coding_plugin_hooks.h"
 
 #include "csilk/csilk.h"
 
@@ -24,6 +25,33 @@ coding_hooks_set(const ai_coding_hooks_t* hooks)
         memset(&s_hooks, 0, sizeof(s_hooks));
     }
     pthread_mutex_unlock(&s_hooks_lock);
+}
+
+void
+coding_hooks_set_with_plugins(const ai_coding_hooks_t* hooks)
+{
+    ai_coding_hooks_t merged;
+    memset(&merged, 0, sizeof(merged));
+    const char* env = getenv("PICO_AGENT_HOME");
+    char        home[1024];
+    if (env && env[0]) {
+        snprintf(home, sizeof(home), "%s", env);
+    } else {
+        const char* h = getenv("HOME");
+        if (h && h[0]) {
+            snprintf(home, sizeof(home), "%s/.pico-agent", h);
+        } else {
+            home[0] = '\0';
+        }
+    }
+    if (home[0]) {
+        coding_plugin_hook_trust_ensure_migrated(home);
+    }
+    if (home[0] && coding_plugin_hooks_resolve(home, hooks, &merged)) {
+        coding_hooks_set(&merged);
+        return;
+    }
+    coding_hooks_set(hooks);
 }
 
 void

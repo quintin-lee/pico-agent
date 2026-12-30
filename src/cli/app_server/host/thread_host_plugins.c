@@ -1,6 +1,8 @@
 #include "cli/app_server/host/thread_host_ext_priv.h"
 #include "cli/app_server/host/thread_host_plugins_builtin_priv.h"
 #include "cli/session/coding_session_store.h"
+#include "cli/app_server/host/thread_host_plugins_trust_priv.h"
+#include "services/ai/coding/hooks/coding_plugin_hooks.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -186,6 +188,10 @@ th_handle_plugins_list(thread_host_t* h, const csilk_json_t* id_node, const csil
     const char* cat = params ? csilk_json_get_string(params, "category") : NULL;
     if (cat && (strcmp(cat, "all") == 0 || !cat[0])) cat = NULL;
 
+    coding_plugin_hook_trust_ensure_migrated(h->pico_home);
+    coding_plugin_hook_status_t* hsts = NULL;
+    size_t hsts_n = 0;
+    (void)coding_plugin_hook_discover(h->pico_home, &hsts, &hsts_n);
     csilk_json_t* db = load_plugins_db(h);
     csilk_json_t* out = csilk_json_array();
     for (int i = 0; k_builtin_plugins[i].id; i++) {
@@ -193,7 +199,9 @@ th_handle_plugins_list(thread_host_t* h, const csilk_json_t* id_node, const csil
         if (cat && strcasecmp(b->category, cat) != 0) continue;
         if (query && query[0] && !str_contains_ci(b->id, query) && !str_contains_ci(b->name, query) &&
             !str_contains_ci(b->description, query) && !str_contains_ci(b->category, query)) continue;
-        csilk_json_array_append(out, builtin_to_json(b, find_installed(db, b->id, NULL)));
+        csilk_json_t* bj = builtin_to_json(b, find_installed(db, b->id, NULL));
+        th_plugins_annotate_hooks(hsts, hsts_n, b->id, bj);
+        csilk_json_array_append(out, bj);
     }
     const csilk_json_t* inst_arr = csilk_json_get_array(db, "installed");
     size_t n = inst_arr ? csilk_json_array_size(inst_arr) : 0;
@@ -210,10 +218,12 @@ th_handle_plugins_list(thread_host_t* h, const csilk_json_t* id_node, const csil
         csilk_json_t* cp = csilk_json_copy(it);
         if (cp) {
             csilk_json_add_bool(cp, "installed", true);
+            th_plugins_annotate_hooks(hsts, hsts_n, pid, cp);
             csilk_json_array_append(out, cp);
         }
     }
     csilk_json_free(db);
+    coding_plugin_hook_status_list_free(hsts, hsts_n);
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_array(res, "plugins", out);
     th_send_result(h, id_node, res);
@@ -419,6 +429,12 @@ th_handle_plugins_uninstall(thread_host_t* h, const csilk_json_t* id_node, const
 
     char err[256] = {0};
     sync_plugin_skills(h, inst, false, err, sizeof(err));
+    if (th_is_safe_skill_name(pid)) {
+        char trust_id[CODING_PLUGIN_HOOK_PATH_CAP];
+        if (coding_plugin_hook_id(pid, "local", trust_id, sizeof(trust_id))) {
+            (void)coding_plugin_hook_trust_remove(h->pico_home, trust_id);
+        }
+    }
     const csilk_json_t* skills = csilk_json_get_array(inst, "skills");
     if (th_is_safe_skill_name(pid) && strcmp(csilk_json_get_string(inst, "source") ? csilk_json_get_string(inst, "source") : "", "local") == 0) {
         char bak_sroot[PATH_MAX], pdir[PATH_MAX], bak_man[PATH_MAX];

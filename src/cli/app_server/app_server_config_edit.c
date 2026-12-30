@@ -171,7 +171,7 @@ pico_asrv_cfg_reload_into_srv(app_server_t* srv)
         return;
     }
     coding_exec_policy_set_rules(next_cfg.exec_rules, next_cfg.exec_rule_count);
-    coding_hooks_set(&next_cfg.hooks);
+    coding_hooks_set_with_plugins(&next_cfg.hooks);
     if (next_cfg.has_hooks_enabled) {
         coding_hooks_set_enabled(next_cfg.hooks_enabled);
     }

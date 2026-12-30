@@ -2,6 +2,7 @@
 #include "cli/app_server/app_server_priv.h"
 #include "cli/config/coding_config_priv.h"
 #include "cli/session/coding_session.h"
+#include "services/ai/coding/hooks/coding_plugin_hooks.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -332,6 +333,7 @@ pico_app_server_run_thread_host(const app_host_opts_t* opts)
         return 1;
     }
 
+    coding_plugin_hook_trust_ensure_migrated(h->pico_home);
     if (th_catalog_load(h) != 0) {
         th_catalog_free(h);
         pthread_cond_destroy(&h->sched_cond);

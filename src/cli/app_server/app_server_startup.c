@@ -106,7 +106,7 @@ app_srv_startup_apply_coding_config(app_server_t* srv, const char* profile)
 {
     coding_exec_policy_set_rules(srv->coding_cfg.exec_rules, srv->coding_cfg.exec_rule_count);
     coding_shell_env_policy_set(&srv->coding_cfg.env_policy);
-    coding_hooks_set(&srv->coding_cfg.hooks);
+    coding_hooks_set_with_plugins(&srv->coding_cfg.hooks);
     /* Thinking is ON by default; config (thinking=false) still overrides. */
     if (!srv->coding_cfg.has_thinking) {
         srv->coding_cfg.has_thinking = true;

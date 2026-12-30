@@ -117,6 +117,8 @@ static const host_schema_entry_t k_host_schemas[] = {
      "{\"type\":\"object\",\"required\":[\"id\",\"enabled\"],\"properties\":{\"id\":{\"type\":\"string\"},\"enabled\":{\"type\":\"boolean\"}}}"},
     {"workspace/plugins/uninstall", "WorkspacePluginsUninstallParams",
      "{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"string\"}}}"},
+    {"workspace/plugins/trust", "WorkspacePluginsTrustParams",
+     "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"plugin\":{\"type\":\"string\"},\"trusted\":{\"type\":\"boolean\"}}}"},
     {"workspace/config/read", "WorkspaceConfigReadParams",
      "{\"type\":\"object\",\"properties\":{\"projectId\":{\"type\":\"string\"},\"threadId\":{\"type\":\"string\"}}}"},
     {"workspace/config/update", "WorkspaceConfigUpdateParams",

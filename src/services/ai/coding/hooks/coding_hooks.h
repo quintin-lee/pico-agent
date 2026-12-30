@@ -15,6 +15,11 @@ extern "C" {
 void coding_hooks_set(const ai_coding_hooks_t* hooks);
 
 /**
+ * @brief Replace active hooks with config hooks plus only trusted plugin-shipped hooks.
+ */
+void coding_hooks_set_with_plugins(const ai_coding_hooks_t* hooks);
+
+/**
  * @brief Copy out the active coding lifecycle hooks.
  */
 void coding_hooks_get(ai_coding_hooks_t* out);

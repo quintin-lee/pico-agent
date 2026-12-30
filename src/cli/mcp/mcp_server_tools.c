@@ -235,7 +235,7 @@ mcp_handle_tools_call(const mcp_srv_opts_t* opts,
     pico_coding_config_load(ws_real, (req_prof && req_prof[0]) ? req_prof : opts->profile, &cfg);
     coding_exec_policy_set_rules(cfg.exec_rules, cfg.exec_rule_count);
     coding_shell_env_policy_set(&cfg.env_policy);
-    coding_hooks_set(&cfg.hooks);
+    coding_hooks_set_with_plugins(&cfg.hooks);
     if (cfg.has_hooks_enabled) {
         coding_hooks_set_enabled(cfg.hooks_enabled);
     }

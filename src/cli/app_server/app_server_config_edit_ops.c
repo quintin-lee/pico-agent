@@ -42,7 +42,7 @@ app_srv_handle_config_trust(app_server_t* srv, const csilk_json_t* id_node, cons
     pico_coding_config_load(ws, prof[0] ? prof : NULL, &srv->coding_cfg);
     coding_exec_policy_set_rules(srv->coding_cfg.exec_rules, srv->coding_cfg.exec_rule_count);
     coding_shell_env_policy_set(&srv->coding_cfg.env_policy);
-    coding_hooks_set(&srv->coding_cfg.hooks);
+    coding_hooks_set_with_plugins(&srv->coding_cfg.hooks);
     coding_sandbox_set_default_network_access(srv->coding_cfg.has_sandbox_network
                                                   ? srv->coding_cfg.sandbox_network_access
                                                   : false);

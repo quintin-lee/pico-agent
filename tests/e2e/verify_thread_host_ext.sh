@@ -195,6 +195,12 @@ try:
                 "version": "0.1.0",
                 "category": "workflow",
                 "description": "Local test plugin",
+                "hooks": {
+                    "PreToolUse": [{
+                        "matcher": "shell_exec",
+                        "hooks": [{"type": "command", "command": "echo sample-hook $CLAUDE_PLUGIN_ROOT"}],
+                    }],
+                },
             }, f)
         with open(os.path.join(local_plugin, "skills", "local-hello", "SKILL.md"), "w", encoding="utf-8") as f:
             f.write("---\nname: local-hello\ndescription: Local hello skill\n---\n\nSay hello.\n")
@@ -261,6 +267,18 @@ try:
             li = host.rpc_ok("workspace/plugins/install", {"sourcePath": local_plugin})["plugin"]
             assert li["id"] == "sample-local" and "local-hello" in li["skills"]
             assert any(s["name"] == "local-hello" for s in host.rpc_ok("workspace/skills/list")["skills"])
+            pls = host.rpc_ok("workspace/plugins/list")["plugins"]
+            sp = next(p for p in pls if p["id"] == "sample-local")
+            assert sp["hookCount"] == 1 and sp["hookTrusted"] is False and "pre_tool_use" in sp["hookEvents"]
+            hk_untrusted = host.rpc_ok("workspace/hooks/list", {"projectId": pid})
+            assert any(p["pluginId"] == "sample-local@local" for p in hk_untrusted.get("untrustedPlugins", []))
+            tr = host.rpc_ok("workspace/plugins/trust", {"id": "sample-local", "trusted": True})
+            assert tr["hookTrusted"] is True and tr["pluginId"] == "sample-local@local"
+            pls = host.rpc_ok("workspace/plugins/list")["plugins"]
+            sp = next(p for p in pls if p["id"] == "sample-local")
+            assert sp["hookTrusted"] is True
+            tr = host.rpc_ok("workspace/plugins/trust", {"id": "sample-local", "trusted": False})
+            assert tr["hookTrusted"] is False
             host.rpc_ok("workspace/plugins/uninstall", {"id": "sample-local"})
             assert not any(s["name"] == "local-hello" for s in host.rpc_ok("workspace/skills/list")["skills"])
 

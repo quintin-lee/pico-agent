@@ -184,6 +184,9 @@ main(int argc, char** argv)
         if (strcmp(argv[1], "execpolicy") == 0) {
             return pico_cli_run_execpolicy(argc - 2, argv + 2);
         }
+        if (strcmp(argv[1], "plugin") == 0) {
+            return pico_cli_run_plugin(argc - 2, argv + 2);
+        }
         if (strcmp(argv[1], "login") == 0) {
             return pico_cli_run_login(argc - 2, argv + 2);
         }
