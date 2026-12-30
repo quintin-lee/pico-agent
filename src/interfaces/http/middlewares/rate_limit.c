@@ -205,7 +205,6 @@ static auth_bucket_t*
 auth_find_or_alloc_bucket(const char* limit_path, const char* safe_ip, int64_t now)
 {
     int empty_idx = -1;
-    int victim_idx = 0;
 
     for (int i = 0; i < AUTH_BUCKET_CAP; i++) {
         auth_bucket_t* b = &auth_buckets[i];
@@ -229,24 +228,18 @@ auth_find_or_alloc_bucket(const char* limit_path, const char* safe_ip, int64_t n
             strncmp(b->ip, safe_ip, sizeof(b->ip) - 1) == 0) {
             return b;
         }
-
-        /* If the table is full, prefer evicting buckets below the rate-limit threshold with the lowest count and least recent activity, preserving active ban state */
-        auth_bucket_t* v = &auth_buckets[victim_idx];
-        if (!v->active) {
-            victim_idx = i;
-        } else {
-            bool b_blocked = (b->count >= RATE_LIMIT_MAX_REQS);
-            bool v_blocked = (v->count >= RATE_LIMIT_MAX_REQS);
-            if ((!b_blocked && v_blocked) ||
-                (b_blocked == v_blocked &&
-                 (b->count < v->count || (b->count == v->count && b->last_seen < v->last_seen)))) {
-                victim_idx = i;
-            }
-        }
     }
 
-    int            slot = (empty_idx >= 0) ? empty_idx : victim_idx;
-    auth_bucket_t* target = &auth_buckets[slot];
+    if (empty_idx < 0) {
+        /* Table is saturated with warm (un-evictable) buckets: reject rather than
+         * evict accumulated counters. Evicting on saturation would let an attacker
+         * with many source IPs flood-rotate to reset other buckets' sliding-window
+         * counts; a warm full table only happens under real flooding, so failing
+         * closed with 429 is the safe side. */
+        return NULL;
+    }
+
+    auth_bucket_t* target = &auth_buckets[empty_idx];
     memset(target, 0, sizeof(*target));
     target->active = true;
     snprintf(target->path, sizeof(target->path), "%s", limit_path);
@@ -282,6 +275,16 @@ rate_limit_auth_middleware(csilk_ctx_t* c)
 
     pthread_mutex_lock(&g_rate_limit_mutex);
     auth_bucket_t* b = auth_find_or_alloc_bucket(path, safe_ip, now);
+    if (!b) {
+        pthread_mutex_unlock(&g_rate_limit_mutex);
+        csilk_json_t* resp = csilk_json_object();
+        csilk_json_add_number(resp, "code", 1004);
+        csilk_json_add_string(resp, "message", "Too many requests, please retry later");
+        csilk_ctx_set_header(c, "Retry-After", "60");
+        csilk_json(c, CSILK_STATUS_TOO_MANY_REQUESTS, resp);
+        csilk_abort(c);
+        return;
+    }
     b->last_seen = now;
 
     if (b->count >= RATE_LIMIT_MAX_REQS) {
@@ -345,11 +348,8 @@ mcp_bucket_sum_and_prune(mcp_bucket_t* b, int64_t now_epoch)
 static mcp_bucket_t*
 mcp_find_or_alloc_bucket(int64_t user_id, const char* safe_ip, int64_t now, uint32_t* out_sum)
 {
-    int64_t  now_epoch = now / MCP_SLOT_SEC;
-    int      empty_idx = -1;
-    int      victim_idx = 0;
-    uint32_t victim_sum = UINT32_MAX;
-    bool     victim_blocked = true;
+    int64_t now_epoch = now / MCP_SLOT_SEC;
+    int     empty_idx = -1;
 
     for (int i = 0; i < MCP_BUCKET_CAP; i++) {
         mcp_bucket_t* b = &mcp_buckets[i];
@@ -376,21 +376,17 @@ mcp_find_or_alloc_bucket(int64_t user_id, const char* safe_ip, int64_t now, uint
             *out_sum = sum;
             return b;
         }
-
-        uint32_t b_limit = (b->user_id > 0) ? MCP_RATE_MAX_PER_MIN : MCP_UNAUTH_RATE_MAX_PER_MIN;
-        bool     b_blocked = (sum >= b_limit);
-        if (i == 0 || !mcp_buckets[victim_idx].active || (!b_blocked && victim_blocked) ||
-            (b_blocked == victim_blocked &&
-             (sum < victim_sum ||
-              (sum == victim_sum && b->last_seen < mcp_buckets[victim_idx].last_seen)))) {
-            victim_idx = i;
-            victim_sum = sum;
-            victim_blocked = b_blocked;
-        }
     }
 
-    int           slot = (empty_idx >= 0) ? empty_idx : victim_idx;
-    mcp_bucket_t* target = &mcp_buckets[slot];
+    if (empty_idx < 0) {
+        /* Same fail-closed policy as the auth buckets: never evict warm buckets
+         * under saturation (flood-IP rotation must not reset sliding-window
+         * counters); reject the caller with 429 instead. */
+        *out_sum = 0;
+        return NULL;
+    }
+
+    mcp_bucket_t* target = &mcp_buckets[empty_idx];
     memset(target, 0, sizeof(*target));
     target->active = true;
     target->user_id = (user_id > 0) ? user_id : 0;
@@ -436,6 +432,11 @@ mcp_rate_limit_middleware(csilk_ctx_t* c)
     pthread_mutex_lock(&g_mcp_rate_limit_mutex);
     uint32_t      matches = 0;
     mcp_bucket_t* b = mcp_find_or_alloc_bucket(user_id, safe_ip, now, &matches);
+    if (!b) {
+        pthread_mutex_unlock(&g_mcp_rate_limit_mutex);
+        mcp_send_rate_limited(c);
+        return;
+    }
     b->last_seen = now;
 
     if (matches >= limit) {
