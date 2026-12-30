@@ -20,6 +20,12 @@ echo "[3/4] Running test_coding_core..."
 "$TEST_BIN"
 rm -f "$TEST_BIN"
 
+echo "[3b/7] Running test_exec_policy_bypass (env -S / shell -o / arithmetic subst)..."
+EP_BIN="/tmp/pico-test-exec-policy-bypass"
+pico_build_unit_test "$ROOT/tests/unit/test_exec_policy_bypass.c" "$EP_BIN"
+"$EP_BIN"
+rm -f "$EP_BIN"
+
 echo "[4/5] Running test_tool_args_repair_units (LLM args JSON recovery)..."
 AR_BIN="/tmp/pico-test-args-repair"
 pico_build_unit_test "$ROOT/tests/unit/test_tool_args_repair_units.c" "$AR_BIN"

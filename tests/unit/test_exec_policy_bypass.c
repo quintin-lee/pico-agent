@@ -81,6 +81,16 @@ test_wrapper_unwrapping(void)
         "env --split-string='rm /tmp/x' true", inner, sizeof(inner), &was_shell_c));
     assert(strcmp(inner, "rm /tmp/x  true") == 0);
 
+    /* Complements to the 2026-12-29 audit follow-up: the attached `-S=`
+     * inline form and the `--split-string=<payload>` long-option form must
+     * take the same unwrap path as the separated `-S <payload>` form. */
+    assert(coding_exec_policy_unwrap_shell_wrapper(
+        "env -S='rm /tmp/x'", inner, sizeof(inner), &was_shell_c));
+    assert(strcmp(inner, "rm /tmp/x") == 0);
+    assert(coding_exec_policy_unwrap_shell_wrapper(
+        "env --split-string='rm /tmp/x'", inner, sizeof(inner), &was_shell_c));
+    assert(strcmp(inner, "rm /tmp/x") == 0);
+
     /* Regression: shell `-o`/`-O`/`-a` options carry attached or separate
      * values (`-o pipefail`, `-O shopt_override=on`, `-a name=val`); the
      * value must be consumed, never mistaken for the -c script, and the -c
@@ -97,6 +107,27 @@ test_wrapper_unwrapping(void)
     assert(coding_exec_policy_unwrap_shell_wrapper(
         "sh -o pipefail -c 'rm /tmp/x'", inner, sizeof(inner), &was_shell_c));
     assert(was_shell_c && strcmp(inner, "rm /tmp/x") == 0);
+    /* Attached short-option value (`-opipefail`) is consumed by the cluster,
+     * not mistaken for the -c script. */
+    assert(coding_exec_policy_unwrap_shell_wrapper(
+        "bash -opipefail -c \"rm /tmp/x\"", inner, sizeof(inner), &was_shell_c));
+    assert(was_shell_c && strcmp(inner, "rm /tmp/x") == 0);
+    /* `-a name=val` carries an attached value; the option must not consume
+     * the following token (which is the -c flag here). */
+    assert(coding_exec_policy_unwrap_shell_wrapper(
+        "bash -a name=val -c \"rm /tmp/x\"", inner, sizeof(inner), &was_shell_c));
+    assert(was_shell_c && strcmp(inner, "rm /tmp/x") == 0);
+    /* Unrecognized short options abort value-consumption mid-cluster but
+     * still reach -c, so the real script is unwrapped (the previous
+     * abort-on-unknown behavior would otherwise leave the value token as
+     * the would-be script). */
+    assert(coding_exec_policy_unwrap_shell_wrapper(
+        "bash -Qx -c \"rm /tmp/x\"", inner, sizeof(inner), &was_shell_c));
+    assert(was_shell_c && strcmp(inner, "rm /tmp/x") == 0);
+    /* Unknown short options with no following -c fail closed: the raw
+     * segment keeps its outer shape for the deny rules. */
+    assert(!coding_exec_policy_unwrap_shell_wrapper(
+        "bash -Q /tmp/script.sh", inner, sizeof(inner), &was_shell_c));
 
     /* Non -c shell invocations are never unwrapped (no script to inspect). */
     assert(!coding_exec_policy_unwrap_shell_wrapper(
@@ -144,6 +175,14 @@ test_forbidden_not_bypassable(void)
     /* A bare arithmetic body is an expression, not a command: no false FORBID. */
     assert(match("echo $((2 + 3))") != AI_EXEC_RULE_FORBID);
     assert(match("echo $((x[1]))") != AI_EXEC_RULE_FORBID);
+    /* Follow-up (2026-12-30): a nested substitution inside an arithmetic
+     * array index wrapped in a double-quoted context must still resolve to
+     * FORBID (the scanner must not lose quote state before the body). */
+    assert(match("echo \"$((idx[$(rm /tmp/x)]))\"") == AI_EXEC_RULE_FORBID);
+    /* A benign parameter-expansion expression stays non-forbidden. */
+    assert(match("echo $(( ${#x} + 1 ))") != AI_EXEC_RULE_FORBID);
+    /* Chained wrappers: shell -c carrying an env -S payload. */
+    assert(match("bash -o pipefail -c \"env -S 'rm /tmp/x'\"") == AI_EXEC_RULE_FORBID);
 
     /* Shell-wrapper smuggling: every wrapper form the unwrapper knows. */
     assert(match("bash -c \"rm /tmp/x\"") == AI_EXEC_RULE_FORBID);

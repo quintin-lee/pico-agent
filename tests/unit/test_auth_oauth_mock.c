@@ -36,6 +36,13 @@ main(void)
     assert(snprintf(dsn, sizeof(dsn), "%.*s/oauth.db", (int)root_len, root) < (int)sizeof(dsn));
     setenv("PICO_AGENT_DB_DRIVER", "sqlite", 1);
     setenv("PICO_AGENT_DB_DSN", dsn, 1);
+    /* Neutralize ambient test-mode triggers (GitHub Actions exports CI=true,
+     * and CI/PICO_AGENT_TEST flip config_secret_is_test_mode() on via
+     * init_test_mode_from_env). Case 1 below needs a genuinely production-like
+     * environment, so clear both before the first config_secret_is_test_mode()
+     * probe latches s_test_mode_initialized. */
+    unsetenv("CI");
+    unsetenv("PICO_AGENT_TEST");
     csilk_db_pool_t* pool = NULL;
     assert(db_init(&pool) == 0);
     assert(db_run_migrations(pool) == 0);
