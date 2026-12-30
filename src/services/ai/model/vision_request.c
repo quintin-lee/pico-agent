@@ -145,6 +145,51 @@ strip_b64_newlines(const char* b64, size_t len)
     return clean;
 }
 
+/* JSON string escaping into a pre-sized buffer. Base64 payloads never need
+ * escaping, so the fast path is a straight copy; the slow path handles the
+ * prompt text only. Returns the written length or (size_t)-1 on overflow. */
+static size_t
+json_escape_into(char* dst, size_t cap, size_t* pos, const char* src)
+{
+    size_t p = *pos;
+    for (const unsigned char* s = (const unsigned char*)src; *s; s++) {
+        if (p + 6 >= cap) {
+            return (size_t)-1;
+        }
+        switch (*s) {
+        case '"':
+            dst[p++] = '\\';
+            dst[p++] = '"';
+            break;
+        case '\\':
+            dst[p++] = '\\';
+            dst[p++] = '\\';
+            break;
+        case '\n':
+            dst[p++] = '\\';
+            dst[p++] = 'n';
+            break;
+        case '\r':
+            dst[p++] = '\\';
+            dst[p++] = 'r';
+            break;
+        case '\t':
+            dst[p++] = '\\';
+            dst[p++] = 't';
+            break;
+        default:
+            if (*s < 0x20) {
+                p += (size_t)snprintf(dst + p, cap - p, "\\u%04x", *s);
+            } else {
+                dst[p++] = (char)*s;
+            }
+            break;
+        }
+    }
+    *pos = p;
+    return p;
+}
+
 static void
 build_vision_prompt_ex(const char*       user_prompt,
                        ai_privacy_mode_t privacy_mode,
@@ -230,6 +275,13 @@ ai_vision_priv_build_request_json_internal(const char*              driver,
     csilk_json_add_string(user_msg, "role", "user");
 
     if (is_anthropic) {
+        /* Memory-lean assembly: the previous path copied each base64 payload
+         * THREE times (strip copy -> csilk_json_add_string copy -> serialize
+         * copy), peaking at ~3x the image size per image; under memory pressure
+         * cmodel surfaced CM_ERR_NO_MEMORY ("NoMemory") and the turn retried.
+         * Build the JSON with ONE exact-sized allocation instead: base64 never
+         * needs escaping, so payloads are straight memcpys. */
+        size_t b64_total = 0;
         for (int i = 0; i < image_count; i++) {
             const ai_vision_image_t* img = &images[i];
             if (!img->b64_data || img->b64_len == 0 || !img->mime[0]) {
@@ -239,29 +291,114 @@ ai_vision_priv_build_request_json_internal(const char*              driver,
                 csilk_json_free(req_obj);
                 return NULL;
             }
-            char* clean_b64 = strip_b64_newlines(img->b64_data, img->b64_len);
-            if (!clean_b64) {
-                csilk_json_free(parts);
-                csilk_json_free(user_msg);
-                csilk_json_free(messages);
-                csilk_json_free(req_obj);
-                return NULL;
-            }
-            csilk_json_t* image_part = csilk_json_object();
-            csilk_json_t* src_obj = csilk_json_object();
-            csilk_json_add_string(image_part, "type", "image");
-            csilk_json_add_string(src_obj, "type", "base64");
-            csilk_json_add_string(src_obj, "media_type", img->mime);
-            csilk_json_add_string(src_obj, "data", clean_b64);
-            free(clean_b64);
-            csilk_json_add_object(image_part, "source", src_obj);
-            csilk_json_array_append(parts, image_part);
+            b64_total += img->b64_len;
         }
-
-        csilk_json_t* text_part = csilk_json_object();
-        csilk_json_add_string(text_part, "type", "text");
-        csilk_json_add_string(text_part, "text", prompt_buf);
-        csilk_json_array_append(parts, text_part);
+        size_t need = 1024 + strlen(prompt_buf) * 6 + b64_total +
+                      (size_t)image_count * 256;
+        char*  json_buf = (char*)malloc(need);
+        size_t pos      = 0;
+        bool   ok       = json_buf != NULL;
+        if (ok) {
+            int n = snprintf(json_buf + pos, need - pos,
+                             "{\"model\":\"%s\",\"temperature\":0.2,\"max_tokens\":2048,"
+                             "\"messages\":[{\"role\":\"user\",\"content\":[",
+                             resolved_model);
+            if (n < 0 || (size_t)n >= need - pos) {
+                ok = false;
+            } else {
+                pos += (size_t)n;
+            }
+        }
+        if (ok) {
+            for (int i = 0; i < image_count && ok; i++) {
+                const ai_vision_image_t* img = &images[i];
+                char* clean = strip_b64_newlines(img->b64_data, img->b64_len);
+                if (!clean) {
+                    ok = false;
+                    break;
+                }
+                size_t clen = strlen(clean);
+                if (pos + clen + 220 >= need) {
+                    free(clean);
+                    ok = false;
+                    break;
+                }
+                if (i > 0) {
+                    json_buf[pos++] = ',';
+                }
+                int n2 = snprintf(json_buf + pos, need - pos,
+                                  "{\"type\":\"image\",\"source\":{\"type\":\"base64\","
+                                  "\"media_type\":\"%s\",\"data\":\"",
+                                  img->mime);
+                if (n2 < 0 || (size_t)n2 >= need - pos) {
+                    free(clean);
+                    ok = false;
+                    break;
+                }
+                pos += (size_t)n2;
+                memcpy(json_buf + pos, clean, clen);
+                pos += clen;
+                json_buf[pos++] = '"';
+                json_buf[pos++] = '}';
+                json_buf[pos++] = '}';
+                free(clean);
+            }
+        }
+        if (ok) {
+            json_buf[pos++] = ',';
+            json_buf[pos++] = '{';
+            json_buf[pos++] = '"';
+            if (json_escape_into(json_buf, need, &pos, "type") == (size_t)-1 ||
+                pos + 8 >= need) {
+                ok = false;
+            } else {
+                json_buf[pos++] = '"';
+                json_buf[pos++] = ':';
+                json_buf[pos++] = '"';
+                if (json_escape_into(json_buf, need, &pos, "text") == (size_t)-1 ||
+                    pos + 8 >= need) {
+                    ok = false;
+                } else {
+                    json_buf[pos++] = '"';
+                    json_buf[pos++] = ',';
+                    json_buf[pos++] = '"';
+                    if (json_escape_into(json_buf, need, &pos, "text") == (size_t)-1 ||
+                        pos + 8 >= need) {
+                        ok = false;
+                    } else {
+                        json_buf[pos++] = '"';
+                        json_buf[pos++] = ':';
+                        json_buf[pos++] = '"';
+                        if (json_escape_into(json_buf, need, &pos, prompt_buf) == (size_t)-1 ||
+                            pos + 8 >= need) {
+                            ok = false;
+                        } else {
+                            json_buf[pos++] = '"';
+                            json_buf[pos++] = '}';
+                            int n3 = snprintf(json_buf + pos, need - pos, "]}]}");
+                            if (n3 < 0 || (size_t)n3 >= need - pos) {
+                                ok = false;
+                            } else {
+                                pos += (size_t)n3;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        csilk_json_free(parts);
+        csilk_json_free(user_msg);
+        csilk_json_free(messages);
+        csilk_json_free(req_obj);
+        if (!ok) {
+            free(json_buf);
+            return NULL;
+        }
+        json_buf[pos] = '\0';
+        if (out_len) {
+            *out_len = pos;
+        }
+        return json_buf;
     } else {
         csilk_json_t* text_part = csilk_json_object();
         csilk_json_add_string(text_part, "type", "text");
