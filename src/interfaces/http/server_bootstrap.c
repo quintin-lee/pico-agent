@@ -136,8 +136,9 @@ pico_server_create(const pico_server_options_t* opts,
     if (!config_secret_is_valid("JWT_SECRET")) {
         set_err(err_buf,
                 err_cap,
-                "JWT_SECRET is required and must not be empty or a forbidden "
-                "default placeholder");
+                "JWT_SECRET is required and must be at least 32 characters "
+                "(HS256 key entropy) and not a forbidden default placeholder "
+                "(generate with: openssl rand -hex 32)");
         goto fail;
     }
 

@@ -35,6 +35,10 @@ static _Thread_local size_t s_tls_env_idx = 0;
 static const char* const FORBIDDEN_PATTERNS[] = {
     "change-me", "default-secret", "hard-coded-secret", "replace-with-", NULL};
 
+/* HS256 signing keys must carry at least 256 bits of entropy, so the stored
+ * secret must be >= 32 characters even when it matches no placeholder. */
+#define JWT_SECRET_MIN_LEN 32
+
 static void
 init_test_mode_from_env(void)
 {
@@ -330,7 +334,12 @@ config_secret_is_valid(const char* key)
     char        buf[128] = {0};
     const char* val = config_secret_get(key, buf, sizeof(buf));
     bool        ok = (val != NULL && val[0] != '\0');
-    if (ok && key && strcmp(key, "JWT_SECRET") == 0 && strlen(val) < 32) {
+    if (ok && key && strcmp(key, "JWT_SECRET") == 0 && strlen(val) < JWT_SECRET_MIN_LEN) {
+        fprintf(stderr,
+                "[CRITICAL SECURITY ERROR] JWT_SECRET is weaker than %d characters "
+                "(HS256 requires >= 256 bits of key entropy). "
+                "Generate one with: openssl rand -hex 32\n",
+                JWT_SECRET_MIN_LEN);
         ok = false;
     }
     OPENSSL_cleanse(buf, sizeof(buf));

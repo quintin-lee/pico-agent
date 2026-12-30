@@ -84,6 +84,10 @@ void config_secret_clear_test_overrides(void);
 /**
  * @brief Check whether a key's secret is validly configured and passes safety checks
  *
+ * For JWT_SECRET the value must additionally be >= 32 characters so the
+ * HS256 signing key carries at least 256 bits of entropy; shorter values are
+ * rejected even in test mode and reported with actionable guidance.
+ *
  * @param[in] key secret identifier
  * @return bool true configured and valid; false unconfigured or uses a forbidden weak secret
  */
