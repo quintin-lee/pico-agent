@@ -7,6 +7,7 @@ import {
 } from '../../chat/codeHighlight';
 import type { FileReadResult } from './fileTypes';
 import { classifyPreview } from './filesSource';
+import { SvgPreview } from './SvgPreview';
 
 interface Props {
   path: string;
@@ -103,12 +104,9 @@ export function FilePreview({ path, result, gitStatus, onBack, onViewDiff }: Pro
           <Markdown content={result.content} />
         </div>
       ) : kind === 'svg' && result.encoding === 'utf8' ? (
-        <div
-          className="files-preview-svg"
-          // SVG comes from the user's workspace; rendered as data inside an
-          // img-like sandboxed container, never as inline document HTML.
-          dangerouslySetInnerHTML={{ __html: result.content }}
-        />
+        /* Rendered via <img data: URI>, never inline HTML: workspace SVGs may
+           carry <script>/event handlers (see SvgPreview for the guarantee). */
+        <SvgPreview path={path} content={result.content} />
       ) : kind === 'image' && result.encoding === 'base64' ? (
         <ImageView mime={result.mime} content={result.content} path={path} />
       ) : kind === 'unsupported' ? (
