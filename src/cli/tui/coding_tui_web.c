@@ -264,6 +264,10 @@ tui_start_web_tool(tui_app_t* app, const char* tool_name, const char* arg_text, 
     app->active_web_raw = raw_mode;
 
     size_t idx = tui_add_entry_locked(app, ENTRY_TOOL, tool_name, "");
+    if (idx == SIZE_MAX) {
+        pthread_mutex_unlock(&app->state_lock);
+        return;
+    }
     if (strcmp(tool_name, "web_search") == 0) {
         snprintf(app->entries[idx].args, sizeof(app->entries[idx].args), "\"%.480s\"", arg_text);
     } else {

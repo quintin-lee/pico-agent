@@ -34,6 +34,11 @@
 
 #define TUI_MAX_INPUT_HIST   128
 #define TUI_MAX_ENTRIES      1024
+/* Cap each streamed entry's text/output buffer. Tool outputs already stop at
+ * TUI_TOOL_OUT_LIMIT; assistant/thinking streams are unbounded otherwise and a
+ * single long answer could grow one sbuf_t past physical memory. 32 MiB per
+ * entry keeps a full 1024-entry ring bounded while far beyond any real answer. */
+#define TUI_ENTRY_TEXT_LIMIT (32U * 1024U * 1024U)
 #define TUI_TOOL_OUT_LIMIT   262144
 #define TUI_MAX_POPUP_ITEMS  6
 #define TUI_MAX_COMPOSER_ROW 6
@@ -52,6 +57,8 @@ typedef struct {
 extern void sb_reserve(sbuf_t* b, size_t extra);
 extern void sb_append_n(sbuf_t* b, const char* s, size_t n);
 extern void sb_append(sbuf_t* b, const char* s);
+/** Append at most `limit - b->len` bytes; silent no-op once the limit is hit. */
+extern void sb_append_n_clamped(sbuf_t* b, const char* s, size_t n, size_t limit);
 extern void sb_printf(sbuf_t* b, const char* fmt, ...);
 extern void sb_clear(sbuf_t* b);
 extern void sb_free(sbuf_t* b);
@@ -422,6 +429,11 @@ tui_theme_for_app(const tui_app_t* app)
 }
 
 extern void tui_wake(tui_app_t* app);
+/**
+ * Append one transcript entry. Returns SIZE_MAX when the entry could not be
+ * added (entries array realloc failed); callers dereferencing the index MUST
+ * check for this sentinel instead of indexing entries[] with it.
+ */
 extern size_t tui_add_entry_locked(tui_app_t* app, entry_kind_t kind, const char* title, const char* text);
 extern void tui_add_system_msg(tui_app_t* app, const char* text);
 extern void tui_add_error_msg(tui_app_t* app, const char* text);

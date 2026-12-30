@@ -48,7 +48,10 @@ tui_add_entry_locked(tui_app_t* app, entry_kind_t kind, const char* title, const
         size_t       ncap = (app->entry_cap == 0) ? 32 : app->entry_cap * 2;
         tui_entry_t* ne = (tui_entry_t*)realloc(app->entries, ncap * sizeof(tui_entry_t));
         if (!ne) {
-            return app->entry_count > 0 ? app->entry_count - 1 : 0;
+            /* Explicit failure sentinel: callers that index entries[] with the
+             * return value check SIZE_MAX (the old fallback could alias a real
+             * entry index and corrupt an unrelated row). */
+            return SIZE_MAX;
         }
         app->entries = ne;
         app->entry_cap = ncap;

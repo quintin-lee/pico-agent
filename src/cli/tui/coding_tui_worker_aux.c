@@ -211,6 +211,10 @@ tui_start_shell(tui_app_t* app, const char* cmd)
     sb_clear(&app->active_shell_cmd);
     sb_append(&app->active_shell_cmd, cmd);
     size_t idx = tui_add_entry_locked(app, ENTRY_TOOL, "!shell", "");
+    if (idx == SIZE_MAX) {
+        pthread_mutex_unlock(&app->state_lock);
+        return;
+    }
     snprintf(app->entries[idx].args, sizeof(app->entries[idx].args), "$ %s", cmd);
     app->entries[idx].done = false;
     app->entries[idx].started_ms = tui_monotonic_ms();

@@ -65,10 +65,18 @@ tui_on_text_chunk(const char* chunk, void* udata)
             sb_append(&app->active_asst_acc, "\n\n");
         }
         app->active_asst_idx = tui_add_entry_locked(app, ENTRY_ASSISTANT, "Agent", "");
+        if (app->active_asst_idx == SIZE_MAX) {
+            app->has_active_asst = false;
+            pthread_mutex_unlock(&app->state_lock);
+            return; /* transcript full / OOM: drop the chunk instead of corrupting entries[] */
+        }
         app->has_active_asst = true;
     }
-    sb_append(&app->active_asst_acc, chunk);
-    sb_append(&app->entries[app->active_asst_idx].text, chunk);
+    sb_append_n_clamped(&app->active_asst_acc, chunk, strlen(chunk), TUI_ENTRY_TEXT_LIMIT);
+    sb_append_n_clamped(&app->entries[app->active_asst_idx].text,
+                        chunk,
+                        strlen(chunk),
+                        TUI_ENTRY_TEXT_LIMIT);
     app->dirty = true;
     pthread_mutex_unlock(&app->state_lock);
     tui_wake(app);
@@ -85,9 +93,17 @@ tui_on_thinking_chunk(const char* chunk, void* udata)
     if (!app->has_active_think || app->active_think_idx >= app->entry_count ||
         app->entries[app->active_think_idx].kind != ENTRY_THINKING) {
         app->active_think_idx = tui_add_entry_locked(app, ENTRY_THINKING, "Thinking", "");
+        if (app->active_think_idx == SIZE_MAX) {
+            app->has_active_think = false;
+            pthread_mutex_unlock(&app->state_lock);
+            return;
+        }
         app->has_active_think = true;
     }
-    sb_append(&app->entries[app->active_think_idx].text, chunk);
+    sb_append_n_clamped(&app->entries[app->active_think_idx].text,
+                        chunk,
+                        strlen(chunk),
+                        TUI_ENTRY_TEXT_LIMIT);
     /* Live status line: show a tail fragment only while thinking is visible
      * (Ctrl+T on); otherwise keep the static label so hidden thinking never
      * leaks into the status bar. */
@@ -176,6 +192,10 @@ tui_on_tool_call(const char* id, const char* name, const char* args_json, void* 
     char        vbuf[96];
     const char* verb = pico_cli_tool_display_verb(display_name, vbuf, sizeof(vbuf));
     size_t      idx = tui_add_entry_locked(app, ENTRY_TOOL, display_name, "");
+    if (idx == SIZE_MAX) {
+        pthread_mutex_unlock(&app->state_lock);
+        return;
+    }
     snprintf(app->entries[idx].tool_id, sizeof(app->entries[idx].tool_id), "%s", id ? id : "");
     snprintf(app->entries[idx].args, sizeof(app->entries[idx].args), "%s", summary);
     app->entries[idx].done = false;
