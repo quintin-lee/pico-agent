@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 interface Props {
   path: string;
@@ -17,6 +17,14 @@ interface Props {
  */
 export function SvgPreview({ path, content }: Props) {
   const [zoom, setZoom] = useState(false);
+  useEffect(() => {
+    if (!zoom) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoom(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [zoom]);
   const src = useMemo(() => {
     const bytes = new TextEncoder().encode(content);
     let bin = '';
@@ -39,8 +47,8 @@ export function SvgPreview({ path, content }: Props) {
           className="files-image-zoom"
           role="dialog"
           aria-label="SVG preview"
+          tabIndex={-1}
           onClick={() => setZoom(false)}
-          onKeyDown={(e) => e.key === 'Escape' && setZoom(false)}
         >
           <img src={src} alt={path} />
         </div>

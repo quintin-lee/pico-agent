@@ -66,8 +66,17 @@ th_handle_file_list(thread_host_t* h, const csilk_json_t* id_node, const csilk_j
     }
     /* Re-key each entry with its root-relative path (core returns names only). */
     char rel_prefix[PATH_MAX];
-    if (rel[0]) snprintf(rel_prefix, sizeof(rel_prefix), "%s/", rel);
-    else rel_prefix[0] = '\0';
+    if (rel[0]) {
+        int pn = snprintf(rel_prefix, sizeof(rel_prefix), "%s/", rel);
+        if (pn < 0 || (size_t)pn >= sizeof(rel_prefix)) {
+            csilk_json_free(entries);
+            th_send_error(h, id_node, -32602, "path too long");
+            free(abs); free(rel);
+            return;
+        }
+    } else {
+        rel_prefix[0] = '\0';
+    }
     csilk_json_t* rekeyed = csilk_json_array();
     size_t n = csilk_json_array_size(entries);
     for (size_t i = 0; i < n; i++) {
@@ -75,7 +84,10 @@ th_handle_file_list(thread_host_t* h, const csilk_json_t* id_node, const csilk_j
         const char* nm_s = csilk_json_get_string(e, "name");
         if (!nm_s) nm_s = "";
         char full[PATH_MAX];
-        snprintf(full, sizeof(full), "%s%s", rel_prefix, nm_s);
+        int fn = snprintf(full, sizeof(full), "%s%s", rel_prefix, nm_s);
+        if (fn < 0 || (size_t)fn >= sizeof(full)) {
+            continue;
+        }
         csilk_json_t* with_path = csilk_json_object();
         csilk_json_add_string(with_path, "path", full);
         csilk_json_add_string(with_path, "name", nm_s);
@@ -107,12 +119,17 @@ th_handle_file_read(thread_host_t* h, const csilk_json_t* id_node, const csilk_j
         th_send_error(h, id_node, -32602, err);
         return;
     }
-    size_t max_bytes = params
-        ? (size_t)csilk_json_as_int64(csilk_json_get(params, "maxBytes"),
-                                      (int64_t)TH_FILES_MAX_READ_BYTES)
-        : TH_FILES_MAX_READ_BYTES;
-    if (max_bytes == 0 || max_bytes > TH_FILES_MAX_READ_BYTES) {
-        max_bytes = TH_FILES_MAX_READ_BYTES;
+    /* Let th_files_read apply per-type defaults (1 MiB text / 4 MiB image)
+     * when maxBytes is omitted or non-positive; clamp explicit values to the
+     * image ceiling so images up to TH_FILES_MAX_IMAGE_BYTES are not truncated. */
+    const csilk_json_t* max_node = params ? csilk_json_get(params, "maxBytes") : NULL;
+    int64_t raw_max = max_node ? csilk_json_as_int64(max_node, 0) : 0;
+    size_t max_bytes = 0;
+    if (raw_max > 0) {
+        max_bytes = (size_t)raw_max;
+        if (max_bytes > TH_FILES_MAX_IMAGE_BYTES) {
+            max_bytes = TH_FILES_MAX_IMAGE_BYTES;
+        }
     }
     th_files_read_t r;
     if (!th_files_read(abs, max_bytes, &r, err, sizeof(err))) {

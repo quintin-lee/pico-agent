@@ -178,7 +178,32 @@ test_read(const char* root)
     assert(strcmp(r.content, "hello 世界\n") == 0);
     th_files_read_free(&r);
 
-    /* Clamp at max_bytes on a UTF-8 boundary: 3-byte char must not split. */
+    /* Valid UTF-8 ending in multi-byte CJK + emoji with no trailing newline
+     * must NOT lose its final character when not truncated. */
+    snprintf(p, sizeof(p), "%s/utf8_tail.txt", root);
+    const char* tail_utf8 = "结尾中文🎉";
+    write_text(p, tail_utf8);
+    assert(th_files_read(p, TH_FILES_MAX_READ_BYTES, &r, err, sizeof(err)));
+    assert(strcmp(r.encoding, "utf8") == 0 && !r.truncated);
+    assert(strcmp(r.content, tail_utf8) == 0);
+    th_files_read_free(&r);
+
+    /* Exact-fit read (file size == max_bytes) must report truncated == false. */
+    snprintf(p, sizeof(p), "%s/exact.txt", root);
+    write_text(p, "12345");
+    assert(th_files_read(p, 5, &r, err, sizeof(err)));
+    assert(strcmp(r.encoding, "utf8") == 0 && !r.truncated);
+    assert(strcmp(r.content, "12345") == 0);
+    th_files_read_free(&r);
+
+    /* One byte over max_bytes reports truncated == true. */
+    assert(th_files_read(p, 4, &r, err, sizeof(err)));
+    assert(strcmp(r.encoding, "utf8") == 0 && r.truncated);
+    assert(strcmp(r.content, "1234") == 0);
+    th_files_read_free(&r);
+
+    /* Clamp at max_bytes on a UTF-8 boundary: 3-byte char must not split,
+     * while a complete 3-byte char ending exactly at max_bytes is preserved. */
     snprintf(p, sizeof(p), "%s/multi.txt", root);
     static const unsigned char multi[] = { 'a', 'a', 0xe6, 0x96, 0x87, 'b', 'b' };
     write_bytes(p, multi, sizeof(multi));
@@ -186,6 +211,10 @@ test_read(const char* root)
     assert(strcmp(r.encoding, "utf8") == 0 && r.truncated);
     assert(strcmp(r.content, "aa") == 0); /* cut before the 3-byte char */
     assert(r.size == 7);
+    th_files_read_free(&r);
+    assert(th_files_read(p, 5, &r, err, sizeof(err)));
+    assert(strcmp(r.encoding, "utf8") == 0 && r.truncated);
+    assert(strcmp(r.content, "aa文") == 0); /* complete char kept */
     th_files_read_free(&r);
 
     /* Binary sniff → binary-unsupported. */
@@ -197,14 +226,33 @@ test_read(const char* root)
     assert(r.content == NULL);
     th_files_read_free(&r);
 
-    /* Image → base64 payload with mime. Bytes without NUL so the binary
-     * sniff does not preempt the image classification. */
+    /* Image WITH 0x00 bytes (real PNG IHDR chunk length) → base64 + mime. */
     snprintf(p, sizeof(p), "%s/shot.png", root);
-    unsigned char png[] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x42, 0x43};
+    unsigned char png[] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a,
+                           0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R'};
     write_bytes(p, png, sizeof(png));
     assert(th_files_read(p, TH_FILES_MAX_READ_BYTES, &r, err, sizeof(err)));
     assert(strcmp(r.encoding, "base64") == 0 && strcmp(r.mime, "image/png") == 0);
-    assert(r.content && strcmp(r.content, "iVBORw0KGgpCQw==") == 0);
+    assert(r.content && strcmp(r.content, "iVBORw0KGgoAAAANSUhEUg==") == 0);
+    th_files_read_free(&r);
+
+    /* Caller cap smaller than image size returns binary-unsupported (never partial). */
+    assert(th_files_read(p, 4, &r, err, sizeof(err)));
+    assert(strcmp(r.encoding, "binary-unsupported") == 0);
+    th_files_read_free(&r);
+
+    /* Image between 1 MiB and 4 MiB succeeds when max_bytes == 0 (default). */
+    snprintf(p, sizeof(p), "%s/mid.png", root);
+    size_t mid_len = TH_FILES_MAX_READ_BYTES + 1024;
+    unsigned char* mid_png = (unsigned char*)calloc(1, mid_len);
+    assert(mid_png != NULL);
+    memcpy(mid_png, png, sizeof(png));
+    write_bytes(p, mid_png, mid_len);
+    free(mid_png);
+    assert(th_files_read(p, 0, &r, err, sizeof(err)));
+    assert(strcmp(r.encoding, "base64") == 0 && strcmp(r.mime, "image/png") == 0);
+    assert(r.size == (long)mid_len);
+    assert(r.content && strlen(r.content) == ((mid_len + 2) / 3) * 4);
     th_files_read_free(&r);
 
     /* Oversized image → binary-unsupported. */

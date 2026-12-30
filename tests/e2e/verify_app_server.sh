@@ -788,11 +788,17 @@ with tempfile.TemporaryDirectory(prefix="pico-files-") as td:
         f.write("int main(void){return 0;}\n")
     os.makedirs(os.path.join(proj, ".git"), exist_ok=True)
     os.makedirs(os.path.join(proj, "node_modules"), exist_ok=True)
-    # Tiny PNG without NUL bytes in the payload (the binary sniff runs before
-    # image classification, matching the unit-test contract).
-    png = b"\x89PNG\r\n\x1a\nBC"
+    # Real PNG header containing NUL bytes (IHDR chunk length = 0x0000000d).
+    png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
     with open(os.path.join(proj, "pixel.png"), "wb") as f:
         f.write(png)
+    # Image > 1 MiB (but <= 4 MiB) must not be truncated by the RPC layer.
+    big_png = png + b"\x00" * (1024 * 1024 + 512)
+    with open(os.path.join(proj, "large.png"), "wb") as f:
+        f.write(big_png)
+    # UTF-8 text ending in a multi-byte character without trailing newline.
+    with open(os.path.join(proj, "cjk.txt"), "w", encoding="utf-8") as f:
+        f.write("结尾中文")
     with open(os.path.join(proj, "blob.bin"), "wb") as f:
         f.write(b"ELF\x00\x01\x02")
     outside = os.path.join(td, "secret.txt")
@@ -851,10 +857,19 @@ with tempfile.TemporaryDirectory(prefix="pico-files-") as td:
     assert rd["encoding"] == "utf8" and rd["content"] == "# hi\n", rd
     assert rd["size"] == 5 and rd["truncated"] is False, rd
 
-    # 5. Image read returns base64 + mime.
+    # 5. Image read returns base64 + mime (including > 1 MiB images).
     img = rpc(6, "workspace/file/read", {"cwd": proj, "path": "pixel.png"})["result"]
     assert img["encoding"] == "base64" and img["mime"] == "image/png", img
     assert base64.b64decode(img["content"]) == png, img
+    limg = rpc(14, "workspace/file/read", {"cwd": proj, "path": "large.png"})["result"]
+    assert limg["encoding"] == "base64" and limg["mime"] == "image/png", limg
+    assert base64.b64decode(limg["content"]) == big_png, len(base64.b64decode(limg["content"]))
+    # 5b. UTF-8 file ending in multi-byte char is not truncated.
+    cjk = rpc(15, "workspace/file/read", {"cwd": proj, "path": "cjk.txt"})["result"]
+    assert cjk["encoding"] == "utf8" and cjk["truncated"] is False and cjk["content"] == "结尾中文", cjk
+    # 5c. Exact maxBytes fit reports truncated == False.
+    exact = rpc(16, "workspace/file/read", {"cwd": proj, "path": "README.md", "maxBytes": 5})["result"]
+    assert exact["encoding"] == "utf8" and exact["truncated"] is False and exact["content"] == "# hi\n", exact
     # 6. Binary file reports unsupported without content.
     binr = rpc(7, "workspace/file/read", {"cwd": proj, "path": "blob.bin"})["result"]
     assert binr["encoding"] == "binary-unsupported" and "content" not in binr, binr

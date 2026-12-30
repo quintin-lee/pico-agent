@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { MemoriesPanel } from '../ext/MemoriesPanel';
 import { LOCAL_CONNECTION_ID } from '../model/normalize';
 import { CheckpointsPanel } from '../repo/CheckpointsPanel';
@@ -25,9 +26,30 @@ const LOCAL_TABS: Array<{ id: RightPanelTab; label: string }> = [
 
 export function ContextPanel({ onToast }: Props) {
   const { state, dispatch } = useDesktopStore();
+  const thread = selectActiveThread(state);
+  const activeThreadId = thread?.ref.threadId;
+  const activeProjectId = thread?.projectId;
+  const [focusDiffPath, setFocusDiffPath] = useState<string | null>(null);
+  const fileTarget = useMemo(
+    () => ({ threadId: activeThreadId, projectId: activeProjectId }),
+    [activeThreadId, activeProjectId],
+  );
+  useEffect(() => {
+    setFocusDiffPath(null);
+  }, [activeThreadId, activeProjectId]);
+  const handleViewDiff = useCallback(
+    (path: string) => {
+      setFocusDiffPath(path);
+      dispatch({ type: 'ui/prefs', patch: { rightPanelTab: 'diff' } });
+    },
+    [dispatch],
+  );
+  const handleFocusHandled = useCallback(() => {
+    setFocusDiffPath(null);
+  }, []);
+
   if (!state.prefs.rightPanelOpen) return null;
 
-  const thread = selectActiveThread(state);
   const project = thread ? state.projects[thread.projectId] : undefined;
   const isLocal = thread?.ref.connectionId === LOCAL_CONNECTION_ID;
   const cwd = thread?.cwd || project?.path || '';
@@ -77,18 +99,18 @@ export function ContextPanel({ onToast }: Props) {
             projectId={thread.projectId}
             cwd={cwd}
             isWorktree={isWorktree}
+            focusPath={focusDiffPath}
+            onFocusPathHandled={handleFocusHandled}
             onToast={onToast}
           />
         )}
         {thread && isLocal && activeTab === 'files' && (
           <FilesPanel
-            target={{ threadId: thread.ref.threadId, projectId: thread.projectId }}
+            target={fileTarget}
             cwd={cwd}
             threadId={thread.ref.threadId}
             onToast={onToast}
-            onViewDiff={() =>
-              dispatch({ type: 'ui/prefs', patch: { rightPanelTab: 'diff' } })
-            }
+            onViewDiff={handleViewDiff}
           />
         )}
         {thread && isLocal && activeTab === 'worktrees' && (

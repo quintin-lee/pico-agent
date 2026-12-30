@@ -225,6 +225,7 @@ th_files_image_mime(const char* ext)
 static char*
 b64_encode(const unsigned char* data, size_t len)
 {
+    if (len > (size_t)INT_MAX) return NULL;
     /* EVP_EncodeBlock writes 4 bytes per 3 input bytes + NUL. */
     char* out = (char*)malloc(((len + 2) / 3) * 4 + 1);
     if (!out) return NULL;
@@ -267,21 +268,32 @@ th_files_read(const char* path,
         return true; /* binary-unsupported */
     }
 
-    size_t read_cap = max_bytes ? max_bytes : TH_FILES_MAX_READ_BYTES;
-    if (read_cap > TH_FILES_MAX_READ_BYTES && !mime) read_cap = TH_FILES_MAX_READ_BYTES;
-    size_t buf_cap = read_cap + 1; /* +1 for NUL sniff byte */
+    size_t read_cap = mime
+        ? (max_bytes && max_bytes < TH_FILES_MAX_IMAGE_BYTES ? max_bytes : TH_FILES_MAX_IMAGE_BYTES)
+        : (max_bytes ? max_bytes : TH_FILES_MAX_READ_BYTES);
+    if (!mime && read_cap > TH_FILES_MAX_READ_BYTES) {
+        read_cap = TH_FILES_MAX_READ_BYTES;
+    }
+    /* Check image size before reading: never return a partially truncated image. */
+    if (mime && (size_t)st.st_size > read_cap) {
+        fclose(fp);
+        return true; /* binary-unsupported */
+    }
+
+    /* For text, read up to read_cap + 1 bytes so exact-fit files (got == read_cap)
+     * are not falsely flagged as truncated. */
+    size_t buf_cap = mime ? (size_t)st.st_size : (read_cap + 1);
+    if (buf_cap == 0) buf_cap = 1;
     unsigned char* buf = (unsigned char*)malloc(buf_cap);
     if (!buf) { fclose(fp); if (err) snprintf(err, err_cap, "out of memory"); return false; }
-    size_t got = fread(buf, 1, buf_cap - 1, fp);
+    size_t got = mime ? fread(buf, 1, (size_t)st.st_size, fp)
+                      : fread(buf, 1, buf_cap, fp);
     bool read_error = ferror(fp) != 0;
-    bool eof = feof(fp) != 0;
     fclose(fp);
     if (read_error) { free(buf); if (err) snprintf(err, err_cap, "read error"); return false; }
 
-    if (!is_svg && th_files_sniff_binary(buf, got)) {
-        free(buf);
-        return true; /* binary-unsupported */
-    }
+    /* Handle images BEFORE binary sniffing: real PNG/JPEG/GIF/WEBP payloads
+     * routinely contain 0x00 bytes (e.g. PNG IHDR chunk length). */
     if (mime) {
         char* b64 = b64_encode(buf, got);
         if (!b64) { free(buf); if (err) snprintf(err, err_cap, "out of memory"); return false; }
@@ -292,18 +304,30 @@ th_files_read(const char* path,
         return true;
     }
 
-    /* utf8 text: cut at read_cap on a UTF-8 boundary, mark truncated. */
-    bool truncated = !eof || got > read_cap;
-    size_t keep = got > read_cap ? read_cap : got;
-    /* Trim trailing continuation bytes, then an incomplete lead byte whose
-     * sequence would extend past `keep`. */
-    while (keep > 0 && (buf[keep - 1] & 0xc0) == 0x80) keep--;
-    if (keep > 0 && (buf[keep - 1] & 0x80)) {
-        unsigned char lead = buf[keep - 1];
-        size_t need = (lead & 0xe0) == 0xc0 ? 2 :
-                      (lead & 0xf0) == 0xe0 ? 3 :
-                      (lead & 0xf8) == 0xf0 ? 4 : 1;
-        if (need > 1) keep--;
+    if (!is_svg && th_files_sniff_binary(buf, got)) {
+        free(buf);
+        return true; /* binary-unsupported */
+    }
+
+    /* utf8 text: only trim a trailing incomplete UTF-8 sequence when truncated. */
+    bool truncated = got > read_cap;
+    size_t keep = truncated ? read_cap : got;
+    if (truncated) {
+        size_t cont = 0;
+        size_t idx = keep;
+        while (idx > 0 && (buf[idx - 1] & 0xc0) == 0x80) {
+            idx--;
+            cont++;
+        }
+        if (idx > 0 && (buf[idx - 1] & 0x80)) {
+            unsigned char lead = buf[idx - 1];
+            size_t need = (lead & 0xe0) == 0xc0 ? 2 :
+                          (lead & 0xf0) == 0xe0 ? 3 :
+                          (lead & 0xf8) == 0xf0 ? 4 : 1;
+            if (need > 1 && 1 + cont < need) {
+                keep = idx - 1;
+            }
+        }
     }
     char* text = (char*)malloc(keep + 1);
     if (!text) { free(buf); if (err) snprintf(err, err_cap, "out of memory"); return false; }

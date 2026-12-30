@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDesktopStore } from '../store/DesktopStoreProvider';
 import { formatReviewCommentsPrompt, parseUnifiedDiff } from './diffParser';
 import { repoSource } from './repoSource';
@@ -9,12 +9,22 @@ interface Props {
   projectId: string;
   cwd: string;
   isWorktree: boolean;
+  focusPath?: string | null;
+  onFocusPathHandled?: () => void;
   onToast: (type: 'info' | 'success' | 'error', text: string) => void;
 }
 
 let commentSeq = 1;
 
-export function DiffReviewPanel({ threadId, projectId, cwd, isWorktree, onToast }: Props) {
+export function DiffReviewPanel({
+  threadId,
+  projectId,
+  cwd,
+  isWorktree,
+  focusPath,
+  onFocusPathHandled,
+  onToast,
+}: Props) {
   const { state, sendTurnToActive, insertIntoComposer, bumpRepoRefresh } = useDesktopStore();
   const [mode, setMode] = useState<GitDiffMode>(isWorktree ? 'worktree' : 'working');
   const [data, setData] = useState<GitDiffResponse | null>(null);
@@ -25,6 +35,7 @@ export function DiffReviewPanel({ threadId, projectId, cwd, isWorktree, onToast 
   const [draftKey, setDraftKey] = useState<string | null>(null);
   const [draftMeta, setDraftMeta] = useState<{ file: string; line: number; side: 'old' | 'new'; codeLine: string } | null>(null);
   const [draftBody, setDraftBody] = useState('');
+  const fileCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   useEffect(() => {
     setMode(isWorktree ? 'worktree' : 'working');
@@ -48,6 +59,21 @@ export function DiffReviewPanel({ threadId, projectId, cwd, isWorktree, onToast 
   }, [load, state.repoRefreshTick]);
 
   const files = useMemo(() => parseUnifiedDiff(data?.diff ?? ''), [data?.diff]);
+
+  useEffect(() => {
+    if (!focusPath || loading || !data) return;
+    const match = files.find((f) => f.path === focusPath);
+    if (match) {
+      setCollapsed((prev) => (prev[focusPath] ? { ...prev, [focusPath]: false } : prev));
+      const el = fileCardRefs.current[focusPath];
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'nearest' });
+      }
+      onFocusPathHandled?.();
+    } else {
+      onFocusPathHandled?.();
+    }
+  }, [focusPath, files, loading, data, onFocusPathHandled]);
 
   const lineKey = (file: string, ln: ParsedDiffLine, idx: number) =>
     `${file}:${ln.kind}:${ln.oldLine ?? ''}:${ln.newLine ?? ''}:${idx}`;
@@ -179,7 +205,14 @@ export function DiffReviewPanel({ threadId, projectId, cwd, isWorktree, onToast 
           const isCollapsed = Boolean(collapsed[file.path]);
           const fileComments = comments.filter((c) => c.file === file.path);
           return (
-            <div key={file.path} className="ds-diff-card">
+            <div
+              key={file.path}
+              className="ds-diff-card"
+              data-diff-path={file.path}
+              ref={(el) => {
+                fileCardRefs.current[file.path] = el;
+              }}
+            >
               <div className="ds-diff-card-head">
                 <button
                   type="button"

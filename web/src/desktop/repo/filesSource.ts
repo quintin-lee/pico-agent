@@ -114,3 +114,61 @@ export function classifyPreview(
   if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'markdown';
   return 'code';
 }
+
+export interface VisibleFileRow {
+  entry: FileEntry;
+  depth: number;
+  expanded?: boolean;
+}
+
+/**
+ * Flatten loaded file-tree nodes for rendering with root and recursive
+ * descendant filtering. Empty filters return all loaded visible nodes.
+ */
+export function buildVisibleTreeRows(
+  rootEntries: FileEntry[] | null,
+  children: Record<string, FileEntry[]>,
+  expanded: Record<string, boolean>,
+  filter: string,
+): VisibleFileRow[] {
+  if (!rootEntries) return [];
+  const q = filter.trim().toLowerCase();
+  const sortEntries = (list: FileEntry[]) =>
+    [...list].sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === 'dir' ? -1 : 1;
+      return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+    });
+  const matchesSelf = (e: FileEntry) =>
+    e.path.toLowerCase().includes(q) || e.name.toLowerCase().includes(q);
+  const descendantCache = new Map<string, boolean>();
+  const hasMatchingDescendant = (dirPath: string): boolean => {
+    const cached = descendantCache.get(dirPath);
+    if (cached !== undefined) return cached;
+    const kids = children[dirPath];
+    if (!kids || kids.length === 0) {
+      descendantCache.set(dirPath, false);
+      return false;
+    }
+    const found = kids.some(
+      (k) => matchesSelf(k) || (k.kind === 'dir' && hasMatchingDescendant(k.path)),
+    );
+    descendantCache.set(dirPath, found);
+    return found;
+  };
+  const out: VisibleFileRow[] = [];
+  const walk = (entries: FileEntry[], depth: number) => {
+    for (const e of sortEntries(entries)) {
+      if (q && !matchesSelf(e) && !(e.kind === 'dir' && hasMatchingDescendant(e.path))) {
+        continue;
+      }
+      const isDir = e.kind === 'dir';
+      const isOpen = isDir ? Boolean(expanded[e.path]) : undefined;
+      out.push({ entry: e, depth, expanded: isOpen });
+      if (isDir && isOpen && children[e.path]) {
+        walk(children[e.path], depth + 1);
+      }
+    }
+  };
+  walk(rootEntries, 0);
+  return out;
+}

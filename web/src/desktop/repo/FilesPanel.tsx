@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RepoTarget } from './repoSource';
 import { repoSource } from './repoSource';
-import { buildGitStatusMap, filesSource } from './filesSource';
+import { buildGitStatusMap, buildVisibleTreeRows, filesSource } from './filesSource';
 import type { FileEntry, FileReadResult, GitStatusLetter } from './fileTypes';
 import { FilePreview } from './FilePreview';
 import { useDesktopStore } from '../store/DesktopStoreProvider';
@@ -14,17 +14,6 @@ interface Props {
   onViewDiff?: (path: string) => void;
 }
 
-interface TreeNode {
-  entry: FileEntry;
-  depth: number;
-  expanded?: boolean;
-  children?: FileEntry[];
-}
-
-function sortKey(e: FileEntry): [number, string] {
-  return [e.kind === 'dir' ? 0 : 1, e.name.toLowerCase()];
-}
-
 export function FilesPanel({ target, threadId, onToast, onViewDiff }: Props) {
   const { state } = useDesktopStore();
   const [rootEntries, setRootEntries] = useState<FileEntry[] | null>(null);
@@ -35,27 +24,44 @@ export function FilesPanel({ target, threadId, onToast, onViewDiff }: Props) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMap, setStatusMap] = useState<Map<string, GitStatusLetter>>(new Map());
+  const [manualRefresh, setManualRefresh] = useState(0);
 
   const refreshTick = state.repoRefreshTick;
+  const targetProjectId = target.projectId;
+  const targetThreadId = target.threadId;
+  const targetCwd = target.cwd;
+  const stableTarget = useMemo<RepoTarget>(
+    () => ({ projectId: targetProjectId, threadId: targetThreadId, cwd: targetCwd }),
+    [targetProjectId, targetThreadId, targetCwd],
+  );
+  const workspaceGenRef = useRef(0);
+  const rootReqRef = useRef(0);
+  const openReqRef = useRef(0);
 
   const loadRoot = useCallback(async () => {
+    const reqId = ++rootReqRef.current;
+    const wsGen = workspaceGenRef.current;
     setLoading(true);
     setError(null);
     try {
-      const res = await filesSource.listFiles(target, '');
+      const res = await filesSource.listFiles(stableTarget, '');
+      if (rootReqRef.current !== reqId || workspaceGenRef.current !== wsGen) return;
       setRootEntries(res.entries);
     } catch (err) {
+      if (rootReqRef.current !== reqId || workspaceGenRef.current !== wsGen) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (rootReqRef.current === reqId && workspaceGenRef.current === wsGen) {
+        setLoading(false);
+      }
     }
-  }, [target]);
+  }, [stableTarget]);
 
   // Git overlay: reuse the existing gitDiff RPC; degrade silently on failure.
   useEffect(() => {
     let cancelled = false;
     repoSource
-      .gitDiff(target, 'working')
+      .gitDiff(stableTarget, 'working')
       .then((res) => {
         if (!cancelled) setStatusMap(buildGitStatusMap(res.status ?? ''));
       })
@@ -65,74 +71,61 @@ export function FilesPanel({ target, threadId, onToast, onViewDiff }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [target, refreshTick]);
+  }, [stableTarget, refreshTick, manualRefresh]);
 
   useEffect(() => {
-    void loadRoot();
+    workspaceGenRef.current += 1;
+    openReqRef.current += 1;
     setChildren({});
     setExpanded({});
     setSelected(null);
-  }, [loadRoot, refreshTick]);
+    void loadRoot();
+  }, [loadRoot, refreshTick, manualRefresh]);
+
+  const handleRefresh = useCallback(() => {
+    setManualRefresh((n) => n + 1);
+  }, []);
 
   const toggleDir = useCallback(
     async (entry: FileEntry) => {
       const nextOpen = !expanded[entry.path];
       setExpanded((prev) => ({ ...prev, [entry.path]: nextOpen }));
       if (nextOpen && !children[entry.path]) {
+        const wsGen = workspaceGenRef.current;
         try {
-          const res = await filesSource.listFiles(target, entry.path);
+          const res = await filesSource.listFiles(stableTarget, entry.path);
+          if (workspaceGenRef.current !== wsGen) return;
           setChildren((prev) => ({ ...prev, [entry.path]: res.entries }));
         } catch (err) {
+          if (workspaceGenRef.current !== wsGen) return;
+          setExpanded((prev) => ({ ...prev, [entry.path]: false }));
           onToast('error', err instanceof Error ? err.message : 'Failed to list directory');
         }
       }
     },
-    [expanded, children, target, onToast],
+    [expanded, children, stableTarget, onToast],
   );
 
   const openFile = useCallback(
     async (entry: FileEntry) => {
+      const reqId = ++openReqRef.current;
+      const wsGen = workspaceGenRef.current;
       try {
-        const result = await filesSource.readFile(target, entry.path);
+        const result = await filesSource.readFile(stableTarget, entry.path);
+        if (openReqRef.current !== reqId || workspaceGenRef.current !== wsGen) return;
         setSelected({ path: entry.path, result });
       } catch (err) {
+        if (openReqRef.current !== reqId || workspaceGenRef.current !== wsGen) return;
         onToast('error', err instanceof Error ? err.message : 'Failed to read file');
       }
     },
-    [target, onToast],
+    [stableTarget, onToast],
   );
 
-  const rows = useMemo(() => {
-    if (!rootEntries) return [];
-    const out: TreeNode[] = [];
-    const walk = (entries: FileEntry[], depth: number, prefix: string) => {
-      const sorted = [...entries].sort((a, b) => {
-        const [ak, an] = sortKey(a);
-        const [bk, bn] = sortKey(b);
-        return ak !== bk ? ak - bk : an.localeCompare(bn);
-      });
-      for (const e of sorted) {
-        if (prefix && !e.path.toLowerCase().includes(filter.toLowerCase()) &&
-            !e.name.toLowerCase().includes(filter.toLowerCase())) {
-          // Keep ancestors visible when a descendant matches.
-          const childMatches = (children[e.path] ?? []).some((c) =>
-            c.path.toLowerCase().includes(filter.toLowerCase()));
-          if (!childMatches) continue;
-        }
-        const node: TreeNode = { entry: e, depth };
-        if (e.kind === 'dir') {
-          node.expanded = Boolean(expanded[e.path]);
-          node.children = node.expanded ? (children[e.path] ?? []) : undefined;
-        }
-        out.push(node);
-        if (node.expanded && children[e.path]) {
-          walk(children[e.path]!, depth + 1, e.path);
-        }
-      }
-    };
-    walk(rootEntries, 0, '');
-    return out;
-  }, [rootEntries, children, expanded, filter]);
+  const rows = useMemo(
+    () => buildVisibleTreeRows(rootEntries, children, expanded, filter),
+    [rootEntries, children, expanded, filter],
+  );
 
   if (selected) {
     return (
@@ -157,7 +150,7 @@ export function FilesPanel({ target, threadId, onToast, onViewDiff }: Props) {
           onChange={(e) => setFilter(e.target.value)}
           aria-label="Filter files"
         />
-        <button type="button" className="md-toggle-btn" onClick={() => void loadRoot()}>
+        <button type="button" className="md-toggle-btn" onClick={handleRefresh}>
           Refresh
         </button>
       </div>

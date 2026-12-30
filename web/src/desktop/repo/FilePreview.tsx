@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Markdown } from '../../chat/Markdown';
 import {
   diffLineClass,
@@ -54,6 +54,14 @@ function CodeView({ path, text }: { path: string; text: string }) {
 function ImageView({ mime, content, path }: { mime: string; content: string; path: string }) {
   const [zoom, setZoom] = useState(false);
   const src = `data:${mime};base64,${content}`;
+  useEffect(() => {
+    if (!zoom) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoom(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [zoom]);
   return (
     <div className="files-image-wrap">
       <img
@@ -67,8 +75,8 @@ function ImageView({ mime, content, path }: { mime: string; content: string; pat
           className="files-image-zoom"
           role="dialog"
           aria-label="Image preview"
+          tabIndex={-1}
           onClick={() => setZoom(false)}
-          onKeyDown={(e) => e.key === 'Escape' && setZoom(false)}
         >
           <img src={src} alt={path} />
         </div>
