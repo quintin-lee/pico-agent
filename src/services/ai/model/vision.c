@@ -24,6 +24,22 @@ vision_cancel_xfer_cb(void*      clientp,
     return mf_sse_async_current_is_closed() ? 1 : 0;
 }
 
+/* Vision request timeout: 60s default; overridable via PICO_AGENT_VISION_TIMEOUT_MS
+ * (same convention as PICO_AGENT_AI_HTTP_TIMEOUT_MS) so slow links / large
+ * payloads can be accommodated without a rebuild. Bounded to [5s, 600s]. */
+static long
+vision_request_timeout_s(void)
+{
+    const char* env = getenv("PICO_AGENT_VISION_TIMEOUT_MS");
+    if (env && env[0]) {
+        long v = atol(env);
+        if (v >= 5000L && v <= 600000L) {
+            return v / 1000L;
+        }
+    }
+    return 60L;
+}
+
 static void
 build_vision_endpoint_url(const ai_provider_t* prov,
                           const char*          driver,
@@ -193,7 +209,7 @@ ai_vision_analyze_images_ex(const ai_provider_t* prov,
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, mf_curl_bounded_write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &resp_buf);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, vision_request_timeout_s());
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, vision_cancel_xfer_cb);
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, NULL);
