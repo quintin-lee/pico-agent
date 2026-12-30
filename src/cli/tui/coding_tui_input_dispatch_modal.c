@@ -23,7 +23,9 @@ coding_tui_input_dispatch_priv_paste(tui_app_t* app, const tui_event_t* ev)
                     nl_cnt++;
                 }
             }
-            if ((nl_cnt >= 3 || app->paste_buf.len >= 240) && app->pasted_count < 8) {
+            if ((nl_cnt >= TUI_PASTE_PILL_MIN_LINES ||
+                 app->paste_buf.len >= TUI_PASTE_PILL_MIN_CHARS) &&
+                app->pasted_count < TUI_MAX_PASTED_CHUNKS) {
                 char* saved = strdup(app->paste_buf.data);
                 if (saved) {
                     app->pasted_chunks[app->pasted_count++] = saved;

@@ -46,6 +46,12 @@
 #define TUI_ESC_TIMEOUT_MS   30
 #define TUI_MAX_SEQ_LEN      48
 
+/* Pastes of at least this many chars (or >= 3 newlines) collapse into a
+ * [Pasted #n] pill; up to TUI_MAX_PASTED_CHUNKS pills are kept per turn. */
+#define TUI_PASTE_PILL_MIN_CHARS 240
+#define TUI_PASTE_PILL_MIN_LINES 3
+#define TUI_MAX_PASTED_CHUNKS    8
+
 /* ── Dynamic string buffer ────────────────────────────────────────────── */
 
 typedef struct {

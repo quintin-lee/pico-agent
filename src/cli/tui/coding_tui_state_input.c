@@ -280,7 +280,7 @@ tui_clear_pasted_chunks(tui_app_t* app)
     if (!app) {
         return;
     }
-    for (size_t i = 0; i < app->pasted_count && i < 8; i++) {
+    for (size_t i = 0; i < app->pasted_count && i < TUI_MAX_PASTED_CHUNKS; i++) {
         free(app->pasted_chunks[i]);
         app->pasted_chunks[i] = NULL;
     }

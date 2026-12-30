@@ -2,6 +2,7 @@
 
 #include <signal.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -128,6 +129,10 @@ tui_enter_raw_screen(bool enable_mouse_scroll, bool use_alt_screen)
     }
 }
 
+/* Terminal-size fallback when TIOCGWINSZ fails (detached tty, CI PTYs). */
+#define TUI_DEFAULT_COLS 80
+#define TUI_DEFAULT_ROWS 24
+
 void
 tui_update_winsize(tui_app_t* app)
 {
@@ -137,9 +142,14 @@ tui_update_winsize(tui_app_t* app)
         app->rows = ws.ws_row;
         app->cols = ws.ws_col;
     } else {
-        app->rows = 24;
-        app->cols = 80;
+        app->rows = TUI_DEFAULT_ROWS;
+        app->cols = TUI_DEFAULT_COLS;
     }
-    tui_sel_clear(app);
+    /* Update geometry and selection state under one lock acquisition:
+     * tui_sel_clear() takes state_lock itself, so calling it unlocked here
+     * would race the mouse handlers' locked reads of sel_*. */
+    pthread_mutex_lock(&app->state_lock);
+    tui_sel_clear_locked(app);
     app->dirty = true;
+    pthread_mutex_unlock(&app->state_lock);
 }
