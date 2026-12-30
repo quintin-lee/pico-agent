@@ -93,6 +93,7 @@ tui_render_thinking_block(vlines_t*     vl,
             sbuf_t tail = {0};
             sb_printf(&tail, "%s%s⋯%s", th->muted, ANSI_DIM, ANSI_RESET);
             vl_push_owned(vl, tail.data ? tail.data : strdup(""));
+            tail.data = NULL; /* owned by vl now; sb_free must not double-free it */
             sb_free(&tail);
         }
         sb_free(&san);
