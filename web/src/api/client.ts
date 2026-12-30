@@ -207,12 +207,19 @@ export async function* chatStream(
     catch { throw new ApiError(res.status, `chat failed: HTTP ${res.status}`); }
     if (json.code === 1001 && sentToken && !retryToken) {
       res = await retryWithRefresh();
-      if (res.status === 401 || (res.headers.get('content-type') || '').includes('application/json')) {
+      const retryCt = res.headers.get('content-type') || '';
+      if (res.status === 401 || retryCt.includes('application/json')) {
         if (res.status === 401) {
           if (retryToken && currentTokens()?.token === retryToken) await handleExpiredSession();
-          throw new ApiError(1001, json.message || 'Login expired; please log in again');
+          throw new ApiError(401, 'Login expired; please log in again');
         }
-        throw new ApiError(json.code || res.status || 500, json.message || `HTTP ${res.status}`);
+        /* Re-read the retried response body: reusing the stale `json` from the
+         * original (pre-refresh) response would surface an outdated error and
+         * leave the new body unconsumed. */
+        let retryJson: Envelope<unknown>;
+        try { retryJson = (await res.json()) as Envelope<unknown>; }
+        catch { throw new ApiError(res.status, `chat failed: HTTP ${res.status}`); }
+        throw new ApiError(retryJson.code || res.status || 500, retryJson.message || `HTTP ${res.status}`);
       }
     } else {
       throw new ApiError(json.code || res.status || 500, json.message || `HTTP ${res.status}`);
