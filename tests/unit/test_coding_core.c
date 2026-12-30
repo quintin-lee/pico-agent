@@ -2183,7 +2183,7 @@ main(void)
         assert(sb_root != NULL);
 
         char sb_ws[512], sb_home[512], sb_pico[512], sb_vault[512];
-        char mk_cmd[2048];
+        char mk_cmd[PATH_MAX * 3];
         snprintf(sb_ws, sizeof(sb_ws), "%s/ws", sb_root);
         snprintf(sb_home, sizeof(sb_home), "%s/home", sb_root);
         snprintf(sb_pico, sizeof(sb_pico), "%s/pico", sb_root);
@@ -2402,7 +2402,7 @@ main(void)
             fprintf(rfp, "allowed_sandbox_modes = [\"read-only\"]\n");
             fclose(rfp);
 
-            char cli_cmd[1024];
+            char cli_cmd[2048];
             snprintf(cli_cmd, sizeof(cli_cmd), "./build/pico-agent sandbox --status --json -C '%s' | grep -q bwrap_unshare_ipc", sb_ws);
             assert(system(cli_cmd) == 0);
             snprintf(cli_cmd, sizeof(cli_cmd), "PICO_AGENT_REQUIREMENTS_FILE='%s' ./build/pico-agent sandbox -C '%s' -s danger-full-access -- echo hi >/dev/null 2>&1", req_path, sb_ws);

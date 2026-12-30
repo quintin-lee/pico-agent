@@ -128,7 +128,7 @@ test_list_dir(const char* root)
     csilk_json_free(arr);
 
     /* Explicit noise dir lists its contents. */
-    char nm_root[64], nm_dir[128], nm_pkg[128];
+    char nm_root[PATH_MAX], nm_dir[PATH_MAX + 64], nm_pkg[PATH_MAX + 128];
     snprintf(nm_root, sizeof(nm_root), "%s/nm-root", root);
     assert(mkdir(nm_root, 0700) == 0);
     snprintf(nm_dir, sizeof(nm_dir), "%s/node_modules", nm_root);

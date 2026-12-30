@@ -118,13 +118,17 @@ contains_ci(const char* hay, const char* needle)
 }
 
 static bool
+has_lifecycle_keyword(const char* text)
+{
+    return contains_ci(text, "event") || contains_ci(text, "phase") ||
+           contains_ci(text, "state") || contains_ci(text, "finish") ||
+           contains_ci(text, "turn") || contains_ci(text, "goal");
+}
+
+static bool
 classify_lifecycle(const char* symbol, const char* code)
 {
-    char temp[256];
-    snprintf(temp, sizeof(temp), "%s %s", symbol ? symbol : "", code ? code : "");
-    return contains_ci(temp, "event") || contains_ci(temp, "phase") ||
-           contains_ci(temp, "state") || contains_ci(temp, "finish") ||
-           contains_ci(temp, "turn") || contains_ci(temp, "goal");
+    return has_lifecycle_keyword(symbol) || has_lifecycle_keyword(code);
 }
 
 void
@@ -310,7 +314,8 @@ coding_review_targets_collect(const char* diff, coding_review_target_set_t* set)
                 if (strncmp(rest, "b/", 2) == 0) {
                     rest += 2;
                 }
-                snprintf(current_file, sizeof(current_file), "%s", rest);
+                snprintf(current_file, sizeof(current_file), "%.*s",
+                         (int)(sizeof(current_file) - 1), rest);
             }
         } else if (current_file[0] && !coding_review_diff_is_low_signal_file(current_file) &&
                    !starts_metadata(line)) {

@@ -85,7 +85,7 @@ main(void)
     assert(pico_cli_session_get_dir(dir1, sizeof(dir1)));
     assert(app_server_thread_ext_priv_sessions_dir_path(dir2, sizeof(dir2)));
     assert(strcmp(dir1, dir2) == 0);
-    char expect_sess[PATH_MAX];
+    char expect_sess[PATH_MAX + 64];
     snprintf(expect_sess, sizeof(expect_sess), "%s/sessions", home);
     assert(strcmp(dir1, expect_sess) == 0);
 
@@ -122,7 +122,7 @@ main(void)
     assert(pico_cli_store_resolve_id("20261225-999999") == NULL);
 
     /* 2. Bootstrap symlink escape rejection vs valid external project symlink */
-    char esc_link[PATH_MAX];
+    char esc_link[PATH_MAX + 32];
     snprintf(esc_link, sizeof(esc_link), "%s/sessions/escape.json", home);
     assert(symlink(outside_sess, esc_link) == 0);
 
@@ -224,7 +224,7 @@ main(void)
     assert(strcmp(loaded.title, "Renamed Session") == 0);
 
     /* Save emitted a rollout sidecar; delete must clean it plus .ext.json. */
-    char rollout_path[PATH_MAX + 32];
+    char rollout_path[PATH_MAX + 256];
     snprintf(rollout_path, sizeof(rollout_path), "%s/%s.rollout.jsonl", expect_sess, m.id);
     assert(access(rollout_path, F_OK) == 0);
     assert(pico_cli_session_delete(m.id) == 0);
@@ -274,12 +274,12 @@ main(void)
     long_name[sizeof(long_name) - 1] = '\0';
     assert(!th_is_safe_skill_name(long_name));
 
-    char sk_root[PATH_MAX];
+    char sk_root[PATH_MAX + 64];
     char sk_err[256] = {0};
     snprintf(sk_root, sizeof(sk_root), "%s/unit-skills", root);
     assert(th_skill_write_atomic(sk_root, "demo-skill", "---\nname: demo-skill\n---\n\nbody\n",
                                  "interface:\n  display_name: \"Demo\"\n", sk_err, sizeof(sk_err)) == 0);
-    char sk_md[PATH_MAX], sk_dir[PATH_MAX];
+    char sk_md[PATH_MAX + 128], sk_dir[PATH_MAX + 128];
     snprintf(sk_md, sizeof(sk_md), "%s/demo-skill/SKILL.md", sk_root);
     assert(access(sk_md, F_OK) == 0);
 
@@ -289,7 +289,7 @@ main(void)
     write_text(sym_target, "keep");
     snprintf(sk_dir, sizeof(sk_dir), "%s/sym-skill", sk_root);
     assert(mkdir(sk_dir, 0700) == 0);
-    char sym_md[PATH_MAX];
+    char sym_md[PATH_MAX + 256];
     snprintf(sym_md, sizeof(sym_md), "%s/SKILL.md", sk_dir);
     assert(symlink(sym_target, sym_md) == 0);
     assert(th_skill_write_atomic(sk_root, "sym-skill", "evil", NULL, sk_err, sizeof(sk_err)) != 0);
@@ -301,7 +301,7 @@ main(void)
 
     /* 9. One-time legacy JSON import for catalog + memories, with tombstones:
      * after import the originals are kept and later file changes are ignored. */
-    char home2[PATH_MAX], desk2[PATH_MAX], mem2[PATH_MAX], proj2[PATH_MAX];
+    char home2[PATH_MAX], desk2[PATH_MAX + 64], mem2[PATH_MAX + 64], proj2[PATH_MAX];
     snprintf(home2, sizeof(home2), "%s/home2", root);
     snprintf(desk2, sizeof(desk2), "%s/desktop", home2);
     snprintf(mem2, sizeof(mem2), "%s/memories", home2);
@@ -311,7 +311,7 @@ main(void)
     assert(mkdir(mem2, 0700) == 0);
     assert(mkdir(proj2, 0700) == 0);
 
-    char f2[PATH_MAX + 32], pj[PATH_MAX + 256];
+    char f2[PATH_MAX + 128], pj[PATH_MAX + 256];
     snprintf(f2, sizeof(f2), "%s/projects.json", desk2);
     snprintf(pj, sizeof(pj),
              "{\"version\":1,\"projects\":[{\"id\":\"p1\",\"name\":\"P1\",\"path\":\"%s\","

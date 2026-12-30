@@ -52,10 +52,10 @@ destroy_host(thread_host_t* h)
 static void
 write_catalog(const char* home, const char* filename, const char* body)
 {
-    char dir[PATH_MAX], path[PATH_MAX];
+    char dir[PATH_MAX], path[PATH_MAX + 256];
     snprintf(dir, sizeof(dir), "%s/desktop", home);
     mkdir(dir, 0700);
-    snprintf(path, sizeof(path), "%s/%s", dir, filename);
+    snprintf(path, sizeof(path), "%s/%.255s", dir, filename);
     write_text(path, body);
 }
 
@@ -188,7 +188,7 @@ main(void)
     destroy_host(&h);
 
     /* 5. Unknown version -> warning + corrupt backup + empty. */
-    char desk[PATH_MAX], auto_path[PATH_MAX];
+    char desk[PATH_MAX + 32], auto_path[PATH_MAX + 64];
     snprintf(desk, sizeof(desk), "%s/desktop", home);
     snprintf(auto_path, sizeof(auto_path), "%s/automations.json", desk);
     write_catalog(home, "automations.json", "{\"version\":99,\"automations\":[{\"id\":\"x\"}]}");
@@ -200,7 +200,7 @@ main(void)
     destroy_host(&h);
     /* Original file moved to .corrupt-<ts> */
     assert(access(auto_path, F_OK) != 0);
-    char cmd[PATH_MAX + 64];
+    char cmd[PATH_MAX + 128];
     snprintf(cmd, sizeof(cmd), "ls %s/automations.json.corrupt-* >/dev/null 2>&1", desk);
     assert(system(cmd) == 0);
 

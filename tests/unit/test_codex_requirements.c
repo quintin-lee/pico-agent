@@ -25,7 +25,7 @@ main(void)
     char* root = mkdtemp(tmpl);
     assert(root != NULL);
 
-    char home[512], ws[512], ws_cfg_dir[512], req_path[512];
+    char home[512], ws[512], ws_cfg_dir[640], req_path[512];
     snprintf(home, sizeof(home), "%s/home", root);
     snprintf(ws, sizeof(ws), "%s/ws", root);
     snprintf(ws_cfg_dir, sizeof(ws_cfg_dir), "%s/.pico-agent", ws);
@@ -55,7 +55,7 @@ main(void)
     }
 
     /* 2. Write user config, workspace config (trusted), and profile */
-    char user_cfg[512], ws_cfg[512];
+    char user_cfg[640], ws_cfg[768];
     snprintf(user_cfg, sizeof(user_cfg), "%s/config.json", home);
     snprintf(ws_cfg, sizeof(ws_cfg), "%s/config.json", ws_cfg_dir);
 

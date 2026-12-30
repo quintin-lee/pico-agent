@@ -121,7 +121,8 @@ coding_review_checks_collect(const char* diff, char out[][512], size_t* count)
                 if (strncmp(rest, "b/", 2) == 0) {
                     rest += 2;
                 }
-                snprintf(current_file, sizeof(current_file), "%s", rest);
+                snprintf(current_file, sizeof(current_file), "%.*s",
+                         (int)(sizeof(current_file) - 1), rest);
             }
         } else if (current_file[0] && !coding_review_diff_is_low_signal_file(current_file) &&
                    !starts_with(line, "diff --git") && !starts_with(line, "index ")) {

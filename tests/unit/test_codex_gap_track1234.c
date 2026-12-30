@@ -110,11 +110,11 @@ test_new_hooks(const char* ws)
 {
     ai_coding_hooks_t hk;
     memset(&hk, 0, sizeof(hk));
-    char marker[PATH_MAX];
+    char marker[PATH_MAX + 32];
     snprintf(marker, sizeof(marker), "%s/hook_log.txt", ws);
     unlink(marker);
 
-    snprintf(hk.session_end[0], 512, "printf 'END\\n' >> '%s'", marker);
+    snprintf(hk.session_end[0], 512, "printf 'END\\n' >> '%.480s'", marker);
     hk.session_end_count = 1;
     snprintf(hk.subagent_start[0], 512, "printf '{\"additionalContext\":\"SA_CTX\"}'");
     snprintf(hk.subagent_start_matchers[0], 128, "worker");
@@ -122,7 +122,7 @@ test_new_hooks(const char* ws)
     snprintf(hk.subagent_start[1], 512, "printf '{\"decision\":\"deny\",\"reason\":\"blocked_role\"}'");
     snprintf(hk.subagent_start_matchers[1], 128, "blocked");
     hk.subagent_start_count = 2;
-    snprintf(hk.subagent_stop[0], 512, "printf 'SA_STOP\\n' >> '%s'", marker);
+    snprintf(hk.subagent_stop[0], 512, "printf 'SA_STOP\\n' >> '%.480s'", marker);
     hk.subagent_stop_count = 1;
     snprintf(hk.permission_request[0], 512, "printf '{\"decision\":\"allow\"}'");
     snprintf(hk.permission_request_matchers[0], 128, "shell_exec");
@@ -130,7 +130,7 @@ test_new_hooks(const char* ws)
     snprintf(hk.permission_request[1], 512, "printf '{\"decision\":\"deny\",\"reason\":\"no_patch\"}'");
     snprintf(hk.permission_request_matchers[1], 128, "apply_patch");
     hk.permission_request_count = 2;
-    snprintf(hk.notification[0], 512, "printf 'NOTIF\\n' >> '%s'", marker);
+    snprintf(hk.notification[0], 512, "printf 'NOTIF\\n' >> '%.480s'", marker);
     hk.notification_count = 1;
     snprintf(hk.elicitation[0], 512, "printf '{\"action\":\"accept\",\"content\":{\"ok\":true}}'");
     snprintf(hk.elicitation_matchers[0], 128, "srv_ok");
@@ -171,13 +171,13 @@ test_new_hooks(const char* ws)
 static void
 test_mcp_lazy_and_elicitation(const char* pico_home, const char* ws)
 {
-    char srv_py[PATH_MAX];
-    char spawn_marker[PATH_MAX];
+    char srv_py[PATH_MAX + 32];
+    char spawn_marker[PATH_MAX + 32];
     snprintf(srv_py, sizeof(srv_py), "%s/mock_mcp.py", ws);
     snprintf(spawn_marker, sizeof(spawn_marker), "%s/mcp_spawned.flag", ws);
     unlink(spawn_marker);
 
-    char py_body[2048];
+    char py_body[PATH_MAX + 2048];
     snprintf(py_body,
              sizeof(py_body),
              "import sys, json\n"
@@ -200,9 +200,9 @@ test_mcp_lazy_and_elicitation(const char* pico_home, const char* ws)
              spawn_marker);
     write_file(srv_py, py_body);
 
-    char mcp_json[PATH_MAX];
+    char mcp_json[PATH_MAX + 32];
     snprintf(mcp_json, sizeof(mcp_json), "%s/mcp.json", pico_home);
-    char cfg_body[1024];
+    char cfg_body[PATH_MAX + 256];
     snprintf(cfg_body,
              sizeof(cfg_body),
              "{\"mcpServers\":{\"lazy_mock\":{\"command\":\"python3\",\"args\":[\"%s\"],\"lazy_startup\":true}}}",

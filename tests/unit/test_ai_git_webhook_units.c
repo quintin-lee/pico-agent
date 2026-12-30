@@ -53,7 +53,7 @@ test_signatures(void)
     assert(coding_git_webhook_verify(
         CODING_GIT_PLATFORM_GITHUB, gh_secret, &h, gh_body, strlen(gh_body)));
     /* Uppercase prefix/hex and surrounding whitespace accepted. */
-    char upper[80];
+    char upper[128];
     snprintf(upper, sizeof(upper), "  SHA256=%s  ", sig_hex + 7);
     for (char* p = upper + 9; *p; p++) {
         if (*p >= 'a' && *p <= 'f') {

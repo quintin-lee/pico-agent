@@ -61,8 +61,8 @@ main(void)
     char dir[PATH_MAX];
     snprintf(dir, sizeof(dir), "%s/u0-s1", root);
     assert(mkdir(dir, 0700) == 0);
-    char f_old[PATH_MAX];
-    char f_new[PATH_MAX];
+    char f_old[PATH_MAX + 32];
+    char f_new[PATH_MAX + 32];
     snprintf(f_old, sizeof(f_old), "%s/aaaa.out", dir);
     snprintf(f_new, sizeof(f_new), "%s/bbbb.out", dir);
     write_file(f_old, "old");

@@ -302,9 +302,9 @@ test_active_read_exemption(void)
      * big_r2) are still owned by this test. Free exactly those; freeing the
      * original big_a1/big_b1/big_e1 again would be a double free (CI ASan
      * leak report: 2x3001 + 3x592 bytes). */
-    free(msgs[3].content);
-    free(msgs[7].content);
-    free(msgs[9].content);
+    free((void*)msgs[3].content);
+    free((void*)msgs[7].content);
+    free((void*)msgs[9].content);
     free(big_a2);
     free(big_r2);
     printf("[PASS] active-read exemption keeps latest read of edited files\n");

@@ -267,7 +267,8 @@ scan_one_status(const char* home,
     char err[128] = {0};
     coding_plugin_hook_list_t list;
     memset(&list, 0, sizeof(list));
-    snprintf(plugin_id, sizeof(plugin_id), "%s@local", dirname);
+    snprintf(plugin_id, sizeof(plugin_id), "%.*s@local",
+             (int)(sizeof(plugin_id) - sizeof("@local")), dirname);
     if (!coding_plugin_hook_scan_with_meta(pdir,
                                            plugin_id,
                                            &list,
@@ -289,9 +290,11 @@ scan_one_status(const char* home,
         coding_plugin_hook_list_free(&list);
         return -1;
     }
-    snprintf(st->plugin, sizeof(st->plugin), "%s", dirname);
+    snprintf(st->plugin, sizeof(st->plugin), "%.*s", (int)(sizeof(st->plugin) - 1), dirname);
     snprintf(st->marketplace, sizeof(st->marketplace), "%s", marketplace[0] ? marketplace : "local");
-    snprintf(st->plugin_id, sizeof(st->plugin_id), "%s@%s", dirname, st->marketplace);
+    snprintf(st->plugin_id, sizeof(st->plugin_id), "%.*s@%.*s",
+             (int)(sizeof(st->plugin_id) - sizeof(st->marketplace) - 1), dirname,
+             (int)(sizeof(st->marketplace) - 1), st->marketplace);
     st->hook_count = list.count;
     build_events_csv(&list, st->events, sizeof(st->events));
     snprintf(st->hash, sizeof(st->hash), "%s", hash);

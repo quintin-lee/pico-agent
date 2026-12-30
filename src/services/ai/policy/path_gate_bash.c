@@ -87,7 +87,8 @@ pg_fire(ai_path_gate_result_t* res,
     res->type = type;
     res->risk = risk;
     res->force_confirmation = true;
-    snprintf(res->reason, sizeof(res->reason), "%s", reason);
+    snprintf(res->reason, sizeof(res->reason), "%.*s",
+             (int)(sizeof(res->reason) - 1), reason ? reason : "");
 }
 
 static bool
@@ -161,7 +162,8 @@ static void
 pg_add_target(char targets[][4096], int* tn, int cap, const char* t)
 {
     if (*tn < cap && t && t[0]) {
-        snprintf(targets[(*tn)++], 4096, "%s", t);
+        snprintf(targets[(*tn)++], sizeof(targets[0]), "%.*s",
+                 (int)(sizeof(targets[0]) - 1), t);
     }
 }
 

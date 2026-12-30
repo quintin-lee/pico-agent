@@ -35,13 +35,13 @@ main(void)
     assert(err != NULL);
     assert(strstr(err, "\"coding_tools_disabled\"") != NULL);
     assert(strstr(err, "workspace root or paired runner") != NULL);
-    free(err);
 
     /* 6. Error JSON is identical across call sites (single source of truth). */
     char* err2 = ai_runtime_coding_tools_gate_error_json();
     assert(err2 != NULL);
     char* err3 = ai_runtime_coding_tools_gate_error_json();
     assert(err3 != NULL && strcmp(err, err2) == 0 && strcmp(err, err3) == 0);
+    free(err);
     free(err2);
     free(err3);
 

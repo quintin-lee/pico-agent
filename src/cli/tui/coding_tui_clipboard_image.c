@@ -196,7 +196,7 @@ tui_clip_image_worker(void* arg)
             cmd, TUI_CLIP_IMAGE_MAX_BYTES, TUI_CLIP_IMAGE_TIMEOUT_MS, &data_len, &err);
     }
 
-    char result_path[PATH_MAX] = {0};
+    char result_path[PATH_MAX + 8] = {0};
     if (data) {
         const char* ext = sniff_image_ext((const unsigned char*)data, data_len);
         if (!ext) {
@@ -226,7 +226,7 @@ tui_clip_image_worker(void* arg)
                         } else {
                             /* Add the sniffed extension for readability; the
                              * encoder detects MIME by magic bytes, not name. */
-                            char named[PATH_MAX];
+                            char named[PATH_MAX + 8];
                             snprintf(named, sizeof(named), "%s.%s", file_tmpl, ext);
                             if (rename(file_tmpl, named) == 0) {
                                 snprintf(result_path, sizeof(result_path), "%s", named);
