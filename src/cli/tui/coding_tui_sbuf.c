@@ -46,6 +46,21 @@ sb_append(sbuf_t* b, const char* s)
 }
 
 void
+sb_append_n_clamped(sbuf_t* b, const char* s, size_t n, size_t limit)
+{
+    if (!s || n == 0 || limit == 0) {
+        return;
+    }
+    if (b->len >= limit) {
+        return; /* buffer full: drop the remainder instead of growing unbounded */
+    }
+    if (n > limit - b->len) {
+        n = limit - b->len;
+    }
+    sb_append_n(b, s, n);
+}
+
+void
 sb_printf(sbuf_t* b, const char* fmt, ...)
 {
     char    tmp[1024];
