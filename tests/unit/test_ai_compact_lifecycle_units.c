@@ -295,6 +295,18 @@ test_active_read_exemption(void)
      * read and may be folded normally. */
     (void)big_e1;
     (void)big_r2;
+    /* Ownership after the committed prune: the stubbed slots (3, 7, 9) now
+     * own freshly allocated stub strings (their original heap contents were
+     * freed by coding_compact_micro_ai_messages), while the exempt read
+     * (index 5 = big_a2) and the out-of-window assistant message (index 10 =
+     * big_r2) are still owned by this test. Free exactly those; freeing the
+     * original big_a1/big_b1/big_e1 again would be a double free (CI ASan
+     * leak report: 2x3001 + 3x592 bytes). */
+    free(msgs[3].content);
+    free(msgs[7].content);
+    free(msgs[9].content);
+    free(big_a2);
+    free(big_r2);
     printf("[PASS] active-read exemption keeps latest read of edited files\n");
 }
 
