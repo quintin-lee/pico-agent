@@ -282,8 +282,11 @@ coding_shell_run_ex(const char*            workspace_root,
         coding_sandbox_apply_child_hardening(plan->sandbox_mode);
         if (plan->use_bwrap) {
             const char* argv[CODING_SANDBOX_BWRAP_ARGV_CAP];
-            (void)coding_sandbox_build_bwrap_argv(
+            size_t      argc = coding_sandbox_build_bwrap_argv(
                 plan, true, "/bin/sh", "-c", command, argv, sizeof(argv) / sizeof(argv[0]));
+            if (argc == 0) {
+                _exit(128); /* fail-closed: never exec a weakened sandbox */
+            }
             execvpe("bwrap", (char* const*)argv, child_env);
             _exit(127);
         }

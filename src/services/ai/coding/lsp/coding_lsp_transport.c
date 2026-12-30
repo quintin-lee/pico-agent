@@ -370,11 +370,26 @@ coding_lsp_spawn(const coding_lsp_resolved_server_t* spec, const char* workspace
     const char* bwrap_argv[CODING_SANDBOX_BWRAP_ARGV_CAP];
     if (use_bwrap) {
         plan = (coding_sandbox_launch_plan_t*)calloc(1, sizeof(*plan));
-        if (!plan ||
-            coding_sandbox_plan_prepare(workspace_root, NULL, 0, workspace_root,
-                                        AI_SANDBOX_READ_ONLY, false, plan, NULL, 0) != 0 ||
-            coding_sandbox_build_bwrap_exec_argv(plan, false, cmd_argv, cmd_argc,
-                                                 bwrap_argv, CODING_SANDBOX_BWRAP_ARGV_CAP) == 0) {
+        bool     plan_ready = (plan != NULL &&
+                        coding_sandbox_plan_prepare(workspace_root, NULL, 0, workspace_root,
+                                                    AI_SANDBOX_READ_ONLY, false, plan, NULL, 0) == 0);
+        bool     argv_ready = plan_ready &&
+                        coding_sandbox_build_bwrap_exec_argv(plan, false, cmd_argv, cmd_argc,
+                                                             bwrap_argv, CODING_SANDBOX_BWRAP_ARGV_CAP) != 0;
+        if (plan_ready && !argv_ready) {
+            /* Fail closed: an incomplete bwrap argv would silently drop masks /
+             * protected binds, so never downgrade to a weaker backend. */
+            free(plan);
+            free(envp);
+            close(in_p[0]); close(in_p[1]);
+            close(out_p[0]); close(out_p[1]);
+            close(err_p[0]); close(err_p[1]);
+            if (err && err_cap) {
+                snprintf(err, err_cap, "bwrap argv build failed");
+            }
+            return -1;
+        }
+        if (!plan_ready) {
             free(plan);
             plan = NULL;
             use_bwrap = false;

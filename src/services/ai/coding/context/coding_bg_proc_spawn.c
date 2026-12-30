@@ -185,8 +185,11 @@ coding_bg_proc_spawn_launch(const coding_bg_spawn_plan_t* plan,
             /* Do NOT pass --die-with-parent for persistent background/PTY processes:
              * Linux PR_SET_PDEATHSIG fires when the spawning *thread* exits.
              * pico-agent cleans up all background processes via coding_bg_proc_stop_all(). */
-            (void)coding_sandbox_build_bwrap_argv(
+            size_t bargc = coding_sandbox_build_bwrap_argv(
                 &plan->sb, false, sh_bin, sh_flag, command, argv, sizeof(argv) / sizeof(argv[0]));
+            if (bargc == 0) {
+                _exit(128); /* fail-closed: never exec a weakened sandbox */
+            }
             execvpe("bwrap", (char* const*)argv, child_env);
             _exit(127);
         }

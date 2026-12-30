@@ -372,6 +372,10 @@ argv_push3(const char** argv, size_t cap, size_t* idx, const char* a, const char
     return true;
 }
 
+/* Fail-closed argv construction: every push (including the credential masks,
+ * protected ro-binds and the trailing chdir/"--") must fit; returning argc==0
+ * signals "argv incomplete" so callers can NEVER exec a weakened sandbox
+ * silently. On failure argv[] is left unterminated and callers must not use. */
 static size_t
 append_bwrap_common_prefix(const coding_sandbox_launch_plan_t* plan,
                            bool                                die_with_parent,
@@ -380,50 +384,64 @@ append_bwrap_common_prefix(const coding_sandbox_launch_plan_t* plan,
                            size_t                              argv_cap)
 {
     size_t idx = 0;
-    (void)argv_push(argv, argv_cap, &idx, "bwrap");
-    if (die_with_parent) (void)argv_push(argv, argv_cap, &idx, "--die-with-parent");
+    if (!argv_push(argv, argv_cap, &idx, "bwrap")) return 0;
+    if (die_with_parent && !argv_push(argv, argv_cap, &idx, "--die-with-parent")) return 0;
     if (plan->use_unshare_pid || die_with_parent) {
-        (void)argv_push(argv, argv_cap, &idx, "--new-session");
+        if (!argv_push(argv, argv_cap, &idx, "--new-session")) return 0;
     }
-    (void)argv_push3(argv, argv_cap, &idx, "--ro-bind", "/", "/");
-    (void)argv_push2(argv, argv_cap, &idx, "--dev", "/dev");
-    (void)argv_push2(argv, argv_cap, &idx, "--proc", "/proc");
-    (void)argv_push2(argv, argv_cap, &idx, "--tmpfs", "/tmp");
-    if (plan->use_unshare_pid) (void)argv_push(argv, argv_cap, &idx, "--unshare-pid");
-    if (plan->use_unshare_ipc) (void)argv_push(argv, argv_cap, &idx, "--unshare-ipc");
-    if (plan->use_cap_drop) (void)argv_push2(argv, argv_cap, &idx, "--cap-drop", "ALL");
-    if (!plan->allow_network) (void)argv_push(argv, argv_cap, &idx, "--unshare-net");
-    (void)argv_push3(argv, argv_cap, &idx, "--setenv", "TMPDIR", "/tmp");
+    if (!argv_push3(argv, argv_cap, &idx, "--ro-bind", "/", "/")) return 0;
+    if (!argv_push2(argv, argv_cap, &idx, "--dev", "/dev")) return 0;
+    if (!argv_push2(argv, argv_cap, &idx, "--proc", "/proc")) return 0;
+    if (!argv_push2(argv, argv_cap, &idx, "--tmpfs", "/tmp")) return 0;
+    if (plan->use_unshare_pid && !argv_push(argv, argv_cap, &idx, "--unshare-pid")) return 0;
+    if (plan->use_unshare_ipc && !argv_push(argv, argv_cap, &idx, "--unshare-ipc")) return 0;
+    if (plan->use_cap_drop && !argv_push2(argv, argv_cap, &idx, "--cap-drop", "ALL")) return 0;
+    if (!plan->allow_network && !argv_push(argv, argv_cap, &idx, "--unshare-net")) return 0;
+    if (!argv_push3(argv, argv_cap, &idx, "--setenv", "TMPDIR", "/tmp")) return 0;
     if (add_xdg_cache) {
-        (void)argv_push3(argv, argv_cap, &idx, "--setenv", "XDG_CACHE_HOME", "/tmp/pico-lsp-cache");
+        if (!argv_push3(argv, argv_cap, &idx, "--setenv", "XDG_CACHE_HOME", "/tmp/pico-lsp-cache")) {
+            return 0;
+        }
     }
     for (size_t i = 0; i < plan->mask_dir_count; i++) {
-        if (!argv_push2(argv, argv_cap - 8, &idx, "--tmpfs", plan->mask_dirs[i])) break;
+        if (!argv_push2(argv, argv_cap, &idx, "--tmpfs", plan->mask_dirs[i])) return 0;
     }
     for (size_t i = 0; i < plan->mask_file_count; i++) {
-        if (!argv_push3(argv, argv_cap - 8, &idx, "--ro-bind", "/dev/null", plan->mask_files[i])) break;
+        if (!argv_push3(argv, argv_cap, &idx, "--ro-bind", "/dev/null", plan->mask_files[i])) {
+            return 0;
+        }
     }
     if (plan->sandbox_mode == AI_SANDBOX_WORKSPACE_WRITE) {
-        (void)argv_push3(argv, argv_cap - 8, &idx, "--bind", plan->root_real, plan->root_real);
+        if (!argv_push3(argv, argv_cap, &idx, "--bind", plan->root_real, plan->root_real)) {
+            return 0;
+        }
         for (size_t i = 0; i < plan->extra_n; i++) {
-            if (!argv_push3(argv, argv_cap - 8, &idx, "--bind", plan->extra_real[i], plan->extra_real[i])) break;
+            if (!argv_push3(argv, argv_cap, &idx, "--bind", plan->extra_real[i], plan->extra_real[i])) {
+                return 0;
+            }
         }
         for (size_t i = 0; i < plan->ro_count; i++) {
-            if (!argv_push3(argv, argv_cap - 8, &idx, "--ro-bind", plan->ro_paths[i], plan->ro_paths[i])) break;
+            if (!argv_push3(argv, argv_cap, &idx, "--ro-bind", plan->ro_paths[i], plan->ro_paths[i])) {
+                return 0;
+            }
         }
     } else {
         if (strncmp(plan->root_real, "/tmp/", 5) == 0 || strcmp(plan->root_real, "/tmp") == 0) {
-            (void)argv_push3(argv, argv_cap - 8, &idx, "--ro-bind", plan->root_real, plan->root_real);
+            if (!argv_push3(argv, argv_cap, &idx, "--ro-bind", plan->root_real, plan->root_real)) {
+                return 0;
+            }
         }
         for (size_t i = 0; i < plan->extra_n; i++) {
             if (strncmp(plan->extra_real[i], "/tmp/", 5) == 0 ||
                 strcmp(plan->extra_real[i], "/tmp") == 0) {
-                if (!argv_push3(argv, argv_cap - 8, &idx, "--ro-bind", plan->extra_real[i], plan->extra_real[i])) break;
+                if (!argv_push3(argv, argv_cap, &idx, "--ro-bind", plan->extra_real[i], plan->extra_real[i])) {
+                    return 0;
+                }
             }
         }
     }
-    (void)argv_push2(argv, argv_cap, &idx, "--chdir", plan->eff_cwd);
-    (void)argv_push(argv, argv_cap, &idx, "--");
+    if (!argv_push2(argv, argv_cap, &idx, "--chdir", plan->eff_cwd)) return 0;
+    if (!argv_push(argv, argv_cap, &idx, "--")) return 0;
     return idx;
 }
 
@@ -438,9 +456,14 @@ coding_sandbox_build_bwrap_argv(const coding_sandbox_launch_plan_t* plan,
 {
     if (!plan || !argv || argv_cap < 32) return 0;
     size_t idx = append_bwrap_common_prefix(plan, die_with_parent, false, argv, argv_cap);
-    (void)argv_push(argv, argv_cap, &idx, (shell_path && shell_path[0]) ? shell_path : "/bin/sh");
-    (void)argv_push(argv, argv_cap, &idx, (shell_flag && shell_flag[0]) ? shell_flag : "-c");
-    (void)argv_push(argv, argv_cap, &idx, command ? command : "");
+    if (idx == 0) return 0;
+    if (!argv_push(argv, argv_cap, &idx, (shell_path && shell_path[0]) ? shell_path : "/bin/sh")) {
+        return 0;
+    }
+    if (!argv_push(argv, argv_cap, &idx, (shell_flag && shell_flag[0]) ? shell_flag : "-c")) {
+        return 0;
+    }
+    if (!argv_push(argv, argv_cap, &idx, command ? command : "")) return 0;
     argv[idx] = NULL;
     return idx;
 }
@@ -455,8 +478,9 @@ coding_sandbox_build_bwrap_exec_argv(const coding_sandbox_launch_plan_t* plan,
 {
     if (!plan || !cmd_argv || cmd_argc == 0 || !argv || argv_cap < 32) return 0;
     size_t idx = append_bwrap_common_prefix(plan, die_with_parent, true, argv, argv_cap);
+    if (idx == 0) return 0;
     for (size_t i = 0; i < cmd_argc; i++) {
-        if (!argv_push(argv, argv_cap, &idx, cmd_argv[i])) break;
+        if (!argv_push(argv, argv_cap, &idx, cmd_argv[i])) return 0;
     }
     argv[idx] = NULL;
     return idx;

@@ -108,6 +108,9 @@ int coding_sandbox_plan_prepare(const char*                   workspace_root,
                                 char*                         err_buf,
                                 size_t                        err_cap);
 
+/* Fail-closed builders: argc == 0 means the argv did not fit and callers must
+ * NOT exec (a partially built argv could silently drop credential masks or
+ * protected read-only binds). */
 size_t coding_sandbox_build_bwrap_argv(const coding_sandbox_launch_plan_t* plan,
                                        bool                                die_with_parent,
                                        const char*                         shell_path,

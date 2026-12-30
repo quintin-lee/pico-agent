@@ -2274,6 +2274,35 @@ main(void)
             assert(strcmp(bargv[i], "--die-with-parent") != 0);
         }
 
+        /* 36a2. Fail-closed argv builder: a fully saturated plan (all mask dirs,
+         * mask files and 64 ro-paths) still builds successfully within the fixed
+         * CODING_SANDBOX_BWRAP_ARGV_CAP budget; a plan exceeding the budget must
+         * fail (argc == 0) instead of silently dropping masks/protected binds. */
+        coding_sandbox_launch_plan_t* sat =
+            (coding_sandbox_launch_plan_t*)calloc(1, sizeof(*sat));
+        assert(sat != NULL);
+        assert(coding_sandbox_plan_prepare(sb_ws, NULL, 0, NULL, AI_SANDBOX_WORKSPACE_WRITE,
+                                           false, sat, perr, sizeof(perr)) == 0);
+        for (size_t i = 0; i < CODING_SANDBOX_MAX_MASK_DIRS; i++) {
+            snprintf(sat->mask_dirs[i], PATH_MAX, "/tmp/pico-sat-dir-%zu", i);
+        }
+        sat->mask_dir_count = CODING_SANDBOX_MAX_MASK_DIRS;
+        for (size_t i = 0; i < CODING_SANDBOX_MAX_MASK_FILES; i++) {
+            snprintf(sat->mask_files[i], PATH_MAX, "/tmp/pico-sat-file-%zu", i);
+        }
+        sat->mask_file_count = CODING_SANDBOX_MAX_MASK_FILES;
+        for (size_t i = 0; i < 64; i++) {
+            snprintf(sat->ro_paths[i], PATH_MAX, "/tmp/pico-sat-ro-%zu", i);
+        }
+        sat->ro_count = 64;
+        size_t sat_argc = coding_sandbox_build_bwrap_argv(
+            sat, true, "/bin/sh", "-c", "echo hi", bargv, CODING_SANDBOX_BWRAP_ARGV_CAP);
+        assert(sat_argc > 0);
+        /* One slot short of the saturated plan must fail closed, never truncate */
+        assert(coding_sandbox_build_bwrap_argv(
+                   sat, true, "/bin/sh", "-c", "echo hi", bargv, sat_argc - 1) == 0);
+        free(sat);
+
         /* 36b. Strict mode refuses unsandboxed direct backend */
         setenv("PICO_AGENT_SANDBOX_BACKEND", "direct", 1);
         setenv("PICO_AGENT_SANDBOX_STRICT", "1", 1);
