@@ -100,6 +100,7 @@ export function CodingWorkbench({ onBackToCloud, onToast }: WorkbenchProps) {
           <GitDiffDrawer
             gitBranch={s.gitBranch}
             onGitBranchChange={s.setGitBranch}
+            refreshSeq={s.gitRefreshSeq}
             onClose={closeDrawer}
             onToast={onToast}
           />

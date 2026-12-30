@@ -66,6 +66,15 @@ srv_on_tool_call(const char* id, const char* name, const char* args_json, void* 
     csilk_json_add_string(p, "name", name ? name : "");
     csilk_json_add_string(p, "arguments", args_json ? args_json : "{}");
     app_srv_send_notification(job->srv, "tool/call", p);
+
+    if (name && (strcmp(name, "shell_exec") == 0 || strcmp(name, "shell_command") == 0 ||
+                 strcmp(name, "exec_command") == 0)) {
+        coding_git_intent_pending_t pending;
+        if (coding_git_intent_shell_call(id ? id : "", name, args_json ? args_json : "{}", &pending) &&
+            pending.intent != CODING_GIT_INTENT_NONE) {
+            job->pending_git = pending;
+        }
+    }
 }
 
 static void
@@ -153,6 +162,25 @@ srv_on_tool_result(const char* id, const char* name, const char* result_json, vo
     csilk_json_add_string(p, "name", name ? name : "");
     csilk_json_add_string(p, "result", result_json ? result_json : "{}");
     app_srv_send_notification(job->srv, "tool/result", p);
+
+    if (coding_git_intent_shell_result_related(name) && job->pending_git.intent != CODING_GIT_INTENT_NONE) {
+        bool same_call = id && id[0] && job->pending_git.call_id[0] &&
+                         strcmp(id, job->pending_git.call_id) == 0;
+        bool continuation = name && (strcmp(name, "write_stdin") == 0 ||
+                                     strcmp(name, "shell_poll") == 0);
+        if (same_call || continuation) {
+            bool running = coding_git_intent_result_running(result_json);
+            if (!running) {
+                csilk_json_t* gp = csilk_json_object();
+                csilk_json_add_string(gp, "session_id", job->session_id);
+                csilk_json_add_string(gp, "intent", coding_git_intent_name(job->pending_git.intent));
+                csilk_json_add_bool(gp, "needs_fetch",
+                                    coding_git_intent_needs_fetch(job->pending_git.intent));
+                app_srv_send_notification(job->srv, "git/refresh", gp);
+                memset(&job->pending_git, 0, sizeof(job->pending_git));
+            }
+        }
+    }
 }
 
 static int

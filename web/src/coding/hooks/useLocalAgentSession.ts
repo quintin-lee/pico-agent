@@ -28,6 +28,7 @@ export function useLocalAgentSession(onToast: ToastFn) {
   const [workspaceInput, setWorkspaceInput] = useState('.');
   const [workspaceRoot, setWorkspaceRoot] = useState('');
   const [gitBranch, setGitBranch] = useState('');
+  const [gitRefreshSeq, setGitRefreshSeq] = useState(0);
   const [trustLevel, setTrustLevel] = useState('');
   const [sandbox, setSandbox] = useState<SandboxMode>('workspace-write');
   const [approval, setApproval] = useState<ApprovalPolicy>('on-request');
@@ -190,6 +191,7 @@ export function useLocalAgentSession(onToast: ToastFn) {
         setRetryNotice,
         setError,
         setLastFailedPrompt,
+        onGitRefresh: () => setGitRefreshSeq((seq) => seq + 1),
       });
     }).then((fn) => {
       if (disposed) {
@@ -260,6 +262,7 @@ export function useLocalAgentSession(onToast: ToastFn) {
     workspaceRoot,
     gitBranch,
     setGitBranch,
+    gitRefreshSeq,
     trustLevel,
     setTrustLevel,
     sandbox,

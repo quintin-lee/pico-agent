@@ -13,6 +13,7 @@ UNITS=(
   ai_compact_lifecycle_units
   ai_task_ledger_units
   ai_plugin_hook_trust_units
+  ai_git_intent_units
   ai_review_units
   ai_retry_units
   ai_trace_units

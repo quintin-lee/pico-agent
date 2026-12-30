@@ -6,6 +6,7 @@
 #include "cli/session/coding_session.h"
 #include "services/ai/coding/subagent/coding_subagent.h"
 #include "services/ai/coding/context/coding_types.h"
+#include "services/ai/coding/context/coding_git_intent.h"
 #include "services/ai/model/vision.h"
 #include "services/ai/runtime/loop.h"
 
@@ -108,6 +109,7 @@ typedef struct {
     bool          enable_thinking;
     bool          enable_web_search;
     bool          had_patch_success;
+    coding_git_intent_pending_t pending_git;
     char          workspace_root[PATH_MAX];
     char          extra_writable_dirs[AI_MAX_EXTRA_WRITABLE_DIRS][PATH_MAX];
     size_t        extra_writable_dir_count;

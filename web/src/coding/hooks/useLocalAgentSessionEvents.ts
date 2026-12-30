@@ -38,6 +38,7 @@ export interface LocalAgentEventContext {
   setRetryNotice: Dispatch<SetStateAction<string>>;
   setError: Dispatch<SetStateAction<string>>;
   setLastFailedPrompt: Dispatch<SetStateAction<string>>;
+  onGitRefresh?: () => void;
 }
 
 function scheduleSubagentListRefresh(
@@ -84,6 +85,7 @@ export function handleLocalAgentEvent(
     setRetryNotice,
     setError,
     setLastFailedPrompt,
+    onGitRefresh,
   } = ctx;
 
   const p = ev.params || {};
@@ -99,6 +101,11 @@ export function handleLocalAgentEvent(
       setMessages((prev) => prev.map((m) => (m.key === key ? { ...m, streaming: false } : m)));
     }
     activeAsstKeyRef.current = null;
+    return;
+  }
+
+  if (ev.method === 'git/refresh') {
+    onGitRefresh?.();
     return;
   }
 

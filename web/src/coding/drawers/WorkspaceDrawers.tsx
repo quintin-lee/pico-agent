@@ -11,6 +11,7 @@ import { mapTurnsToWorkbenchMsgs, type ToastFn, type WorkbenchMsg } from '../wor
 interface GitDiffDrawerProps {
   gitBranch: string;
   onGitBranchChange: (branch: string) => void;
+  refreshSeq?: number;
   onClose: () => void;
   onToast: ToastFn;
 }
@@ -18,6 +19,7 @@ interface GitDiffDrawerProps {
 export function GitDiffDrawer({
   gitBranch,
   onGitBranchChange,
+  refreshSeq = 0,
   onClose,
   onToast,
 }: GitDiffDrawerProps) {
@@ -39,7 +41,7 @@ export function GitDiffDrawer({
     return () => {
       cancelled = true;
     };
-  }, [onGitBranchChange, onToast]);
+  }, [onGitBranchChange, onToast, refreshSeq]);
 
   return (
     <aside className="wb-diff-drawer">
