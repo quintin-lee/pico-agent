@@ -1,3 +1,28 @@
+/**
+ * @file loop.h
+ * @brief AI Runtime loop public contract.
+ *
+ * THREAD-SAFETY CONTRACT for ai_runtime_callbacks_t consumers:
+ *
+ *  - Stream/turn-lifecycle callbacks (on_text_chunk, on_thinking_chunk,
+ *    on_error, on_retry, on_done, on_message_persisted, on_compact,
+ *    on_segment) are invoked on the RUNTIME THREAD that owns the turn.
+ *  - Parallel tool-dispatch callbacks (on_tool_output_chunk, on_file_diff,
+ *    on_plan_update, on_tool_result, on_tool_call) MAY be invoked
+ *    CONCURRENTLY from multiple worker threads (see
+ *    loop_dispatch_parallel.c: each parallel tool task forwards its own
+ *    on_output_chunk/on_file_diff/on_plan_update), and may also interleave
+ *    with stream callbacks on the runtime thread.
+ *  - Therefore EVERY callback must be re-entrant and thread-safe with
+ *    respect to any state it shares with other callbacks or with the host
+ *    (e.g. the TUI's app->state_lock, app_server's srv->state_lock).
+ *    udata lifetime spans the whole run; the runtime never calls back after
+ *    ai_runtime_execute* returns.
+ *  - Blocking callbacks (on_approval_request, on_user_input_request) run on
+ *    the runtime thread and may block for user interaction; they must not
+ *    dead-lock against locks held by the concurrent callbacks above.
+ */
+
 #pragma once
 #include "csilk/csilk.h"
 #include "services/ai/runtime/context.h"
@@ -11,10 +36,20 @@
 extern "C" {
 #endif
 
+/**
+ * @brief Unified runtime callback set.
+ *
+ * Threading model (see the file-level THREAD-SAFETY CONTRACT above):
+ * streaming/lifecycle callbacks run on the runtime thread; the parallel
+ * tool-dispatch callbacks (marked below) may run concurrently on worker
+ * threads and MUST be safe against that interleaving.
+ */
 typedef struct {
     void (*on_text_chunk)(const char* chunk, void* udata);
     void (*on_thinking_chunk)(const char* chunk, void* udata);
+    /** Parallel-dispatch: may be invoked concurrently from worker threads. */
     void (*on_tool_call)(const char* id, const char* name, const char* args_json, void* udata);
+    /** Parallel-dispatch: may be invoked concurrently from worker threads. */
     void (*on_tool_result)(const char* id, const char* name, const char* result_json, void* udata);
     void (*on_error)(const ai_runtime_status_t* status, void* udata);
     /** Callback on automatic retry after a model call failure (attempt is 1..max_retries, may be NULL) */
@@ -22,7 +57,8 @@ typedef struct {
     void (*on_done)(const ai_runtime_stats_t* stats, void* udata);
     /** Callback on message persistence completion (carries real DB ID after assistant row is stored, may be NULL) */
     void (*on_message_persisted)(const char* role, int64_t message_id, void* udata);
-    /** Coding tool real-time output callback (stdout/stderr, may be NULL) */
+    /** Coding tool real-time output callback (stdout/stderr, may be NULL).
+     *  Parallel-dispatch: may be invoked concurrently from worker threads. */
     void (*on_tool_output_chunk)(const char* call_id, const char* stream, const char* chunk, void* udata);
     /** Coding tool in-loop blocking approval callback (returns 0 when out_decision is written, may be NULL) */
     int (*on_approval_request)(const ai_approval_request_t* req,
@@ -30,9 +66,11 @@ typedef struct {
                                char*                        out_feedback,
                                size_t                       feedback_cap,
                                void*                        udata);
-    /** Coding file patch diff callback (may be NULL) */
+    /** Coding file patch diff callback (may be NULL).
+     *  Parallel-dispatch: may be invoked concurrently from worker threads. */
     void (*on_file_diff)(const char* call_id, const char* path, const char* diff_text, void* udata);
-    /** Coding task plan update callback (may be NULL) */
+    /** Coding task plan update callback (may be NULL).
+     *  Parallel-dispatch: may be invoked concurrently from worker threads. */
     void (*on_plan_update)(const char* call_id, const char* plan_json, void* udata);
     /** Coding structured user Q&A callback (request_user_input, returns 0 when out_answers_json is written, may be NULL) */
     int (*on_user_input_request)(const char* call_id,
