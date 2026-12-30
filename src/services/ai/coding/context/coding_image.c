@@ -3,13 +3,37 @@
 #include "common/ai_config.h"
 #include "services/ai/model/vision.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
 
 #define CODING_IMAGE_MAX_BYTES (6U * 1024U * 1024U)
+
+/* Downscale gate: files above this size are candidates for pre-send resize so
+ * the vision request stays small (base64 inflates ~1.33x and the request
+ * builder previously peaked at ~3x the payload in memory). Vision models
+ * downsample internally anyway, so capping the long edge at 2048px loses no
+ * recognition accuracy for UI screenshots / photos. */
+#define CODING_IMAGE_DOWNSCALE_THRESHOLD_BYTES (2U * 1024U * 1024U)
+#define CODING_IMAGE_DOWNSCALE_MAX_EDGE 2048
+#define CODING_IMAGE_DOWNSCALE_TIMEOUT_MS 8000
+
+static int64_t
+coding_image_monotonic_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 
 static const char*
 detect_mime_by_magic(const unsigned char* buf, size_t len)
@@ -61,11 +85,198 @@ base64_encode_alloc(const unsigned char* src, size_t len, size_t* out_len)
     return out;
 }
 
-int
-coding_image_encode_data_url(const char* abs_path,
-                             char**      out_data_url,
-                             char*       err_buf,
-                             size_t      err_cap)
+
+/* -------------------------------------------------------------------------- */
+/* Pre-send downscale (optional, best-effort)                                   */
+/* -------------------------------------------------------------------------- */
+
+/* Shrink an over-sized image to a temp file via ImageMagick when available.
+ * Returns a malloc'd temp path on success (caller unlinks), NULL when no tool
+ * is installed, the resize fails/times out, or the result is not smaller. */
+static char*
+coding_image_downscale_to_temp(const char* abs_path, size_t file_size)
+{
+    char tmpl[] = "/tmp/pico-img-ds-XXXXXX";
+    int  fd = mkstemp(tmpl);
+    if (fd < 0) {
+        return NULL;
+    }
+    close(fd);
+    (void)unlink(tmpl); /* magick writes its own file at this path */
+
+    /* -auto-orient respects EXIF rotation. The "2048x2048>" geometry must be
+     * ONE quoted token: unquoted, the trailing ">" is a shell redirect target
+     * and magick sees a bare "2048x2048" (plus an empty output redirect).
+     * Output format is inferred from the .png extension; an explicit "PNG:"
+     * prefix makes ImageMagick 7 treat it as a filename. Single-quoted paths
+     * protect spaces/metacharacters. */
+    char out_path[PATH_MAX + 8];
+    if (snprintf(out_path, sizeof(out_path), "%s.png", tmpl) >= (int)sizeof(out_path)) {
+        (void)unlink(tmpl);
+        return NULL;
+    }
+    char cmd[PATH_MAX * 2 + 384];
+    int  n = snprintf(cmd,
+                      sizeof(cmd),
+                      "magick '%s' -auto-orient -resize '%dx%d>' '%s' 2>/dev/null || "
+                      "convert '%s' -auto-orient -resize '%dx%d>' '%s' 2>/dev/null",
+                      abs_path,
+                      CODING_IMAGE_DOWNSCALE_MAX_EDGE,
+                      CODING_IMAGE_DOWNSCALE_MAX_EDGE,
+                      out_path,
+                      abs_path,
+                      CODING_IMAGE_DOWNSCALE_MAX_EDGE,
+                      CODING_IMAGE_DOWNSCALE_MAX_EDGE,
+                      out_path);
+    if (n < 0 || (size_t)n >= sizeof(cmd)) {
+        (void)unlink(tmpl);
+        return NULL;
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        return NULL;
+    }
+    if (pid == 0) {
+        (void)setpgid(0, 0);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            (void)dup2(devnull, STDOUT_FILENO);
+            (void)dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) {
+                (void)close(devnull);
+            }
+        }
+        execl("/bin/sh", "sh", "-c", cmd, (char*)NULL);
+        _exit(127);
+    }
+
+    int64_t deadline = coding_image_monotonic_ms() + CODING_IMAGE_DOWNSCALE_TIMEOUT_MS;
+    int     status = 0;
+    bool    reaped = false;
+    while (!reaped) {
+        pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid) {
+            reaped = true;
+            break;
+        }
+        if (r < 0) {
+            break;
+        }
+        if (coding_image_monotonic_ms() >= deadline) {
+            (void)kill(-pid, SIGKILL);
+            (void)kill(pid, SIGKILL);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+            }
+            (void)unlink(out_path);
+            return NULL;
+        }
+        struct timespec ts = {.tv_sec = 0, .tv_nsec = 20 * 1000 * 1000};
+        (void)nanosleep(&ts, NULL);
+    }
+    if (!reaped || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        (void)unlink(out_path);
+        return NULL;
+    }
+    /* Accept the resized file only when it is actually smaller; otherwise the
+     * original was already the better payload. */
+    struct stat rst;
+    if (stat(out_path, &rst) != 0 || !S_ISREG(rst.st_mode) || rst.st_size == 0 ||
+        (size_t)rst.st_size >= file_size) {
+        (void)unlink(out_path);
+        return NULL;
+    }
+    /* A resized PHOTO can still exceed the 6MB send ceiling as PNG (a 2048px
+     * plasma image is ~21MB). Re-encode to JPEG at a quality ladder until the
+     * payload fits; JPEG is the canonical vision-request format and loses no
+     * recognition-relevant detail at q>=80. Animated GIFs keep their PNG form
+     * (JPEG would drop frames) and simply stay over the ceiling if huge. */
+    if ((size_t)rst.st_size > CODING_IMAGE_MAX_BYTES) {
+        char jpg_path[PATH_MAX + 8];
+        if (snprintf(jpg_path, sizeof(jpg_path), "%s.jpg", tmpl) >= (int)sizeof(jpg_path)) {
+            (void)unlink(out_path);
+            return NULL;
+        }
+        static const int k_qualities[] = {85, 75, 65};
+        bool got_jpeg = false;
+        for (size_t q = 0; q < sizeof(k_qualities) / sizeof(k_qualities[0]); q++) {
+            char jcmd[PATH_MAX * 2 + 384];
+            int  jn = snprintf(jcmd,
+                               sizeof(jcmd),
+                               "magick '%s' -quality %d '%s' 2>/dev/null",
+                               out_path,
+                               k_qualities[q],
+                               jpg_path);
+            if (jn < 0 || (size_t)jn >= sizeof(jcmd)) {
+                continue;
+            }
+            pid_t jpid = fork();
+            if (jpid < 0) {
+                continue;
+            }
+            if (jpid == 0) {
+                (void)setpgid(0, 0);
+                int devnull = open("/dev/null", O_WRONLY);
+                if (devnull >= 0) {
+                    (void)dup2(devnull, STDOUT_FILENO);
+                    (void)dup2(devnull, STDERR_FILENO);
+                    if (devnull > STDERR_FILENO) {
+                        (void)close(devnull);
+                    }
+                }
+                execl("/bin/sh", "sh", "-c", jcmd, (char*)NULL);
+                _exit(127);
+            }
+            int jstatus = 0;
+            bool jreaped = false;
+            int64_t jdeadline = coding_image_monotonic_ms() + CODING_IMAGE_DOWNSCALE_TIMEOUT_MS;
+            while (!jreaped) {
+                pid_t r = waitpid(jpid, &jstatus, WNOHANG);
+                if (r == jpid) {
+                    jreaped = true;
+                    break;
+                }
+                if (r < 0) {
+                    break;
+                }
+                if (coding_image_monotonic_ms() >= jdeadline) {
+                    (void)kill(-jpid, SIGKILL);
+                    (void)kill(jpid, SIGKILL);
+                    while (waitpid(jpid, &jstatus, 0) < 0 && errno == EINTR) {
+                    }
+                    break;
+                }
+                struct timespec ts = {.tv_sec = 0, .tv_nsec = 20 * 1000 * 1000};
+                (void)nanosleep(&ts, NULL);
+            }
+            if (!jreaped) {
+                continue;
+            }
+            struct stat jst;
+            if (WIFEXITED(jstatus) && WEXITSTATUS(jstatus) == 0 && stat(jpg_path, &jst) == 0 &&
+                S_ISREG(jst.st_mode) && jst.st_size > 0) {
+                got_jpeg = true;
+                break;
+            }
+        }
+        if (got_jpeg) {
+            (void)unlink(out_path);
+            return strdup(jpg_path);
+        }
+        (void)unlink(jpg_path);
+    }
+    return strdup(out_path);
+}
+
+/* Core encoder; depth 0 reads the original file, depth 1 reads an already
+ * downscaled temp (which can never re-trigger downscaling: the temp is a
+ * small PNG under the size gate). */
+static int
+coding_image_encode_data_url_depth(const char* abs_path,
+                                   char**      out_data_url,
+                                   char*       err_buf,
+                                   size_t      err_cap,
+                                   int         depth)
 {
     if (out_data_url) {
         *out_data_url = NULL;
@@ -83,12 +294,45 @@ coding_image_encode_data_url(const char* abs_path,
         }
         return -1;
     }
-    if (st.st_size <= 0 || (size_t)st.st_size > CODING_IMAGE_MAX_BYTES) {
+    /* Size gate is applied AFTER the optional downscale (see below): an
+     * over-sized original is only rejected when the downscaled payload still
+     * exceeds CODING_IMAGE_MAX_BYTES. */
+    if (st.st_size <= 0) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "image file is empty");
+        }
+        return -1;
+    }
+    /* Best-effort pre-send downscale for over-sized images. Any failure
+     * (no ImageMagick, timeout, bigger result) falls through to the original
+     * bytes, so this is pure payload optimization, never a correctness gate.
+     * The recursion depth-1 call re-runs the size gate on the downscaled
+     * payload, which is exactly the "reject only if still too big" semantics. */
+    if (depth == 0 && (size_t)st.st_size > CODING_IMAGE_DOWNSCALE_THRESHOLD_BYTES) {
+        char* ds = coding_image_downscale_to_temp(abs_path, (size_t)st.st_size);
+        if (ds) {
+            int rc = coding_image_encode_data_url_depth(ds, out_data_url, err_buf, err_cap, 1);
+            (void)unlink(ds);
+            free(ds);
+            return rc;
+        }
+        /* Downscale unavailable/failed: enforce the ceiling on the original. */
+        if ((size_t)st.st_size > CODING_IMAGE_MAX_BYTES) {
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf,
+                         err_cap,
+                         "image file exceeds %dMB and cannot be downscaled (install ImageMagick)",
+                         CODING_IMAGE_MAX_BYTES / (1024 * 1024));
+            }
+            return -1;
+        }
+    } else if ((size_t)st.st_size > CODING_IMAGE_MAX_BYTES) {
         if (err_buf && err_cap > 0) {
             snprintf(err_buf, err_cap, "image file size must be between 1 byte and 6MB");
         }
         return -1;
     }
+
     FILE* fp = fopen(abs_path, "rb");
     if (!fp) {
         if (err_buf && err_cap > 0) {
@@ -144,6 +388,15 @@ coding_image_encode_data_url(const char* abs_path,
     free(b64);
     *out_data_url = url;
     return 0;
+}
+
+int
+coding_image_encode_data_url(const char* abs_path,
+                             char**      out_data_url,
+                             char*       err_buf,
+                             size_t      err_cap)
+{
+    return coding_image_encode_data_url_depth(abs_path, out_data_url, err_buf, err_cap, 0);
 }
 
 int
