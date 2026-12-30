@@ -9,12 +9,16 @@
 #   3. Local credential stores honor their permission contract:
 #      auth.json at mode 0600 (AGENTS.md §2, written by `login --with-api-key`)
 #      and thread-host catalog files created by the host at 0600/0700.
+#   4. New TUI streaming-callback consumers hold app->state_lock for their
+#      whole critical section (delegated to verify_callback_thread_safety.sh;
+#      a new callback without the lock audit fails here).
 #
 # Run after any change touching:
 #   src/infrastructure/config/secret.c
 #   src/interfaces/http/server_bootstrap.c
 #   src/cli/config/coding_config_auth.c
 #   src/cli/app_server/host/thread_host_catalog*.c
+#   src/cli/tui/coding_tui_callbacks*.c
 #   .gitignore
 set -euo pipefail
 
@@ -36,7 +40,7 @@ trap cleanup EXIT
 mkdir -p "${WORK}/cwd"
 cp -r "$ROOT/config" "$ROOT/sql" "${WORK}/cwd/"
 
-echo "[1/3] Scanning tracked files for committed secrets..."
+echo "[1/4] Scanning tracked files for committed secrets..."
 TRACKED="$(git ls-files)"
 leaks=0
 while IFS= read -r f; do
@@ -62,7 +66,7 @@ fi
 [[ "$leaks" -eq 0 ]] || { echo "FAIL: $leaks secret-leak finding(s)"; exit 1; }
 echo "  no committed secrets found"
 
-echo "[2/3] Verifying serve JWT_SECRET startup gate..."
+echo "[2/4] Verifying serve JWT_SECRET startup gate..."
 PORT="${SECURITY_AUDIT_PORT:-18947}"
 probe_serve() {
   # $1 = JWT_SECRET value ("" = unset), $2 = probe name. serve exit code on stdout.
@@ -91,7 +95,7 @@ for probe in "empty:" "short:tooshort" "placeholder:change-me-aaaaaaaaaaaaaaaaaa
   echo "  rejected: ${name}"
 done
 
-echo "[3/3] Auditing local credential file permissions..."
+echo "[3/4] Auditing local credential file permissions..."
 perm_fail=0
 check_mode() {
   # $1 = path, $2 = expected octal mode
@@ -143,5 +147,8 @@ else
   echo "  WARN: thread host produced no catalog dir (skipped permission check)"
 fi
 [[ "$perm_fail" -eq 0 ]] || { echo "FAIL: $perm_fail permission finding(s)"; exit 1; }
+
+echo "[4/4] Auditing TUI streaming callbacks for thread-safety discipline..."
+"$ROOT/tests/e2e/verify_callback_thread_safety.sh"
 
 echo "PASS verify_security_audit"

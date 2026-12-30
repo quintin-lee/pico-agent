@@ -212,6 +212,13 @@ vibe_detect_changed_targets() {
         VIBE_AUTO_BUILD=1; vibe_add_auto_test coding_core; vibe_add_auto_test codex_requirements ;;
       src/services/ai/runner/*|src/cli/runner/*|src/interfaces/http/controllers/*runner*)
         VIBE_AUTO_BUILD=1; vibe_add_auto_test runner ;;
+      src/cli/tui/coding_tui_callbacks*|src/cli/tui/coding_tui_priv.h)
+        # Callback consumers must keep the state_lock contract: run the
+        # dedicated gate plus the full security audit (its check 4 delegates
+        # to the same gate) so `vibe.sh auto` covers both entry points.
+        VIBE_AUTO_BUILD=1
+        vibe_add_auto_test callback_thread_safety
+        vibe_add_auto_test security_audit ;;
       src/cli/tui/*|src/cli/exec/*)
         VIBE_AUTO_BUILD=1; vibe_add_auto_test tui ;;
       src/cli/config/*|src/cli/session/*)
