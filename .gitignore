@@ -17,6 +17,11 @@ evals/swebench/cache/
 evals/swebench/runs/
 __pycache__/
 *.py[cod]
+
+# Core dumps (systemd-coredump writes them next to the binary during TUI/test runs)
+core
+core.*
+*.core
 docs/superpowers/
 .superpowers/
 .jeikcode/codegraph/
