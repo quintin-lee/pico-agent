@@ -223,9 +223,11 @@ scheduler_worker_pool_submit(scheduler_worker_pool_t* pool, scheduler_task_func_
 /**
  * @brief Shut down the thread pool and release all resources
  *
- * Sets shutdown=true and broadcasts to wake all waiting threads so they exit once the queue is drained;
- * joins all successfully started threads, then frees unexecuted task nodes still in the queue,
- * mutex/condvar and the pool itself. Tasks already dequeued by workers finish before they exit.
+ * Drains, does NOT discard: workers exit only when the queue is empty
+ * (shutdown && !head), so destroy blocks until every submitted task has run
+ * and every started thread has been joined. The residual-node sweep below is
+ * a defensive fallback (normally a no-op). If a caller needs fast shutdown
+ * without waiting for the backlog, it must drain the queue itself first.
  *
  * @param pool thread pool handle (no-op when NULL)
  */
