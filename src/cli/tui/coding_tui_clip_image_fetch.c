@@ -47,10 +47,17 @@ tui_clip_image_select_cmd(void)
 /* Run cmd, capture up to max_bytes stdout; returns malloc'd buffer or NULL.
  * Never blocks past timeout_ms; the child is killed on timeout. */
 char*
-tui_clip_image_capture(const char* cmd, size_t max_bytes, int timeout_ms, char** out_err)
+tui_clip_image_capture(const char* cmd,
+                       size_t      max_bytes,
+                       int         timeout_ms,
+                       size_t*     out_len,
+                       char**      out_err)
 {
     if (out_err) {
         *out_err = NULL;
+    }
+    if (out_len) {
+        *out_len = 0;
     }
     int pfd[2];
     if (pipe(pfd) != 0) {
@@ -189,6 +196,11 @@ tui_clip_image_capture(const char* cmd, size_t max_bytes, int timeout_ms, char**
         WEXITSTATUS(status) != 0 || len == 0) {
         free(buf);
         return NULL;
+    }
+    /* Binary payload: report the exact byte count instead of relying on a
+     * NUL terminator (PNG/JPEG contain NUL bytes; the buffer is not NUL'd). */
+    if (out_len) {
+        *out_len = len;
     }
     return buf;
 }
