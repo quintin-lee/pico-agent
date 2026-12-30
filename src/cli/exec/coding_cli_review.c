@@ -11,6 +11,8 @@
 #include "services/ai/coding/compact/coding_compact.h"
 #include "services/ai/coding/context/coding_context.h"
 #include "services/ai/coding/hooks/coding_hooks.h"
+#include "services/ai/coding/review/coding_review_findings.h"
+#include "services/ai/coding/review/coding_review_impact_plan.h"
 #include "services/ai/coding/context/coding_image.h"
 #include "services/ai/coding/mcp/coding_local_mcp.h"
 #include "services/ai/coding/context/coding_prompts.h"
@@ -187,35 +189,19 @@ pico_cli_run_review(int argc, char** argv)
     coding_shell_result_t sres;
     coding_shell_run(ws_real, NULL, git_cmd, AI_SANDBOX_READ_ONLY, false, 8000, NULL, NULL, NULL, &sres);
     const char* diff_text = (sres.stdout_buf && sres.stdout_buf[0]) ? sres.stdout_buf : "(empty diff)";
-    size_t      full_dlen = strlen(diff_text);
-    bool        diff_trunc = full_dlen > 48000;
-    size_t      dlen = diff_trunc ? 48000 : full_dlen;
-    size_t      pcap = dlen + 1280;
-    char*       prompt = (char*)malloc(pcap);
+    char*       prompt = coding_review_build_prompt(diff_text, review_title, custom_note, 48000);
+    coding_shell_result_free(&sres);
     if (!prompt) {
-        coding_shell_result_free(&sres);
         pico_local_runtime_shutdown();
         return 1;
     }
-    snprintf(prompt,
-             pcap,
-             "Code review the diff below for bugs, security issues, edge cases, regressions, and missing tests.%s%s\n"
-             "Cite `file:line`. Do NOT modify files.\n%s%s\n"
-             "```diff\n%.*s\n```\n%s",
-             review_title ? "\nTitle: " : "",
-             review_title ? review_title : "",
-             custom_note ? "\nNotes: " : "",
-             custom_note ? custom_note : "",
-             (int)dlen,
-             diff_text,
-             diff_trunc ? "[diff truncated at 48KB; inspect remaining files via read_file/shell_exec]\n" : "");
-    coding_shell_result_free(&sres);
 
     ai_approval_session_cache_t cache;
     ai_approval_session_cache_init(&cache);
     csilk_json_t* history = csilk_json_array();
     char*         last_msg = NULL;
     g_cli_verbose = opts.verbose;
+    coding_review_findings_clear();
     int           rc = coding_cli_run_single_turn(ws_real,
                                        NULL,
                                        0,
@@ -238,6 +224,27 @@ pico_cli_run_review(int argc, char** argv)
                                        false,
                                        NULL,
                                        &last_msg);
+    if (coding_review_findings_count() > 0) {
+        char* findings_md = coding_review_findings_format_markdown();
+        if (findings_md && findings_md[0]) {
+            const char* base = last_msg ? last_msg : "";
+            size_t      blen = strlen(base);
+            size_t      flen = strlen(findings_md);
+            char*       merged = (char*)malloc(blen + flen + 3);
+            if (merged) {
+                memcpy(merged, base, blen);
+                if (blen > 0) {
+                    merged[blen++] = '\n';
+                    merged[blen++] = '\n';
+                }
+                memcpy(merged + blen, findings_md, flen + 1);
+                free(last_msg);
+                last_msg = merged;
+            }
+        }
+        free(findings_md);
+    }
+    coding_review_findings_clear();
     if (opts.output_last_message && opts.output_last_message[0] && last_msg) {
         if (coding_cli_write_output_file_atomic(opts.output_last_message, last_msg) != 0) {
             fprintf(stderr, "Error: failed to write --output-last-message: %s\n", opts.output_last_message);

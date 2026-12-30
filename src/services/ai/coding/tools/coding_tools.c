@@ -63,6 +63,7 @@ ai_tool_coding_is_coding_tool(const char* tool_name)
            strcmp(tool_name, "list_agents") == 0 || strcmp(tool_name, "close_agent") == 0 ||
            strcmp(tool_name, "resume_agent") == 0 || strcmp(tool_name, "spawn_agents_on_csv") == 0 ||
            strcmp(tool_name, "update_plan") == 0 ||
+           strcmp(tool_name, "report_finding") == 0 ||
            strcmp(tool_name, "request_user_input") == 0 ||
            strcmp(tool_name, "list_mcp_resources") == 0 ||
            strcmp(tool_name, "list_mcp_resource_templates") == 0 ||

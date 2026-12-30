@@ -17,6 +17,7 @@ char* coding_tool_exec_write_stdin(const ai_tool_t* tool, const ai_tool_context_
 char* coding_tool_exec_run_checks(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);
 char* coding_tool_exec_find_files(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);
 char* coding_tool_exec_update_plan(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);
+char* coding_tool_exec_report_finding(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);
 char* coding_tool_exec_shell_start(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);
 char* coding_tool_exec_shell_poll(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);
 char* coding_tool_exec_shell_stop(const ai_tool_t* tool, const ai_tool_context_t* ctx, const csilk_json_t* args);

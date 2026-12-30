@@ -81,10 +81,10 @@ init_builtin_defs(coding_subagent_def_t* builtins, size_t* out_count)
     builtins[n].max_turns = CODING_SUBAGENT_DEFAULT_MAX_TURNS;
     snprintf(builtins[n].tools,
              sizeof(builtins[n].tools),
-             "read_file,list_dir,find_files,search_files,file_outline,lsp_query,shell_exec,shell_command,exec_command,write_stdin,run_checks,list_mcp_resources,list_mcp_resource_templates,read_mcp_resource");
+             "read_file,list_dir,find_files,search_files,file_outline,lsp_query,shell_exec,shell_command,exec_command,write_stdin,run_checks,report_finding,list_mcp_resources,list_mcp_resource_templates,read_mcp_resource");
     snprintf(builtins[n].system_prompt,
              sizeof(builtins[n].system_prompt),
-             "Reviewer (read-only): find bugs, security risks, edge cases, regressions; use `lsp_query` (references/call_hierarchy/diagnostics) before grep; order by severity with file:line.");
+             "Reviewer (read-only): find bugs, security risks, edge cases, regressions; use `lsp_query` (references/call_hierarchy/diagnostics) before grep. Report each distinct real issue via `report_finding` once (title, body/evidence, priority P0-P3, confidence 0..1, file_path, line_start/line_end, suggestion, optional suggested_code without Markdown fences), then summarize by severity with file:line.");
     snprintf(builtins[n].source, sizeof(builtins[n].source), "builtin");
     n++;
 

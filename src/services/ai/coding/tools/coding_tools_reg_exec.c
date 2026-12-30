@@ -203,6 +203,37 @@ coding_tools_priv_register_exec_and_plan(void)
     }
     {
         csilk_json_t* s = ai_schema_create_object();
+        ai_schema_add_prop(s, "title", "string", "Concise finding title");
+        ai_schema_add_prop(s, "body", "string", "Evidence, impact and reproduction details");
+        ai_schema_add_prop(s, "priority", "string", "Severity: P0 most severe .. P3 lowest (case-insensitive)");
+        ai_schema_add_prop(s, "confidence", "number", "Confidence in 0.0..=1.0");
+        ai_schema_add_prop(s, "file_path", "string", "File path the finding is anchored to");
+        ai_schema_add_prop(s, "line_start", "integer", "Start line (1-based)");
+        ai_schema_add_prop(s, "line_end", "integer", "Optional end line (defaults to line_start)");
+        ai_schema_add_prop(s, "suggestion", "string", "Required remediation suggestion");
+        ai_schema_add_prop(s, "suggested_code", "string", "Optional pure replacement code, no Markdown fences");
+        ai_schema_add_required(s, "title");
+        ai_schema_add_required(s, "body");
+        ai_schema_add_required(s, "priority");
+        ai_schema_add_required(s, "confidence");
+        ai_schema_add_required(s, "file_path");
+        ai_schema_add_required(s, "line_start");
+        ai_schema_add_required(s, "suggestion");
+        ai_tool_t t = {
+            .name = "report_finding",
+            .description = "Record one structured review finding. Call once per distinct real issue; P0 is most severe, P3 lowest. Always anchor to file_path and concrete line numbers; provide a suggestion and optional clean replacement suggested_code without Markdown fences. Recording only; does not modify files.",
+            .parameters_schema = s,
+            .permission = AI_PERM_READ,
+            .risk = AI_RISK_READ_ONLY,
+            .is_mutation = false,
+            .is_coding_tool = true,
+            .parallel_safe = true,
+            .execute = coding_tool_exec_report_finding,
+        };
+        ai_tool_register(&t);
+    }
+    {
+        csilk_json_t* s = ai_schema_create_object();
         ai_schema_add_prop(s, "command", "string", "Long-running shell command to start in the background");
         ai_schema_add_prop(s, "cwd", "string", "Working directory relative to workspace root");
         ai_schema_add_prop(s, "workdir", "string", "Alias for cwd");
