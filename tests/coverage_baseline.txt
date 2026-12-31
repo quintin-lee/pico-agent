@@ -1,0 +1,24 @@
+# Coverage baseline for the anti-regression gate.
+#
+# Format:
+#   TOTAL_COVERED_LINES=<int>
+#   TOTAL_INSTRUMENTED_LINES=<int>
+#   MIN_COVERAGE_PERCENT=<float>   # floor; CI fails if measured drops below this
+#
+# The gate (scripts/coverage_gate.sh) measures current line coverage of the
+# instrumented src/ tree and fails when:
+#   - measured percent < MIN_COVERAGE_PERCENT, OR
+#   - covered lines drop by more than COVERAGE_MAX_LINE_DROP below the baseline
+#     (default 200, set via env COVERAGE_MAX_LINE_DROP).
+#
+# Baseline captured 2026-12-31 from a full unit sweep against the coverage build
+# (gcc 16.2, --coverage, all tests/unit/test_*.c except the live-server suites).
+# Two clean re-runs measured 37649 and 37643 covered lines (gcov run-to-run noise
+# of ~6 lines), so the baseline sits slightly below the observed mean and the
+# default 200-line drop allowance comfortably absorbs that noise. Re-capture:
+# COV_DIR=build-cov bash scripts/coverage_report.sh, then update the numbers
+# below and the MIN floor (keep a small margin below the measured value so
+# routine churn does not flap the gate).
+TOTAL_COVERED_LINES=37640
+TOTAL_INSTRUMENTED_LINES=56993
+MIN_COVERAGE_PERCENT=64.0
