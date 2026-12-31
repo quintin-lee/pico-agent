@@ -1,6 +1,7 @@
 .serena/
 .deps/
 build/
+build-cov/
 data/
 *.db
 .env
