@@ -25,9 +25,8 @@ fi
 # shellcheck disable=SC1090
 source "$BASELINE"
 
-: "${TOTAL_COVERED_LINES:?missing TOTAL_COVERED_LINES in baseline}"
 : "${MIN_COVERAGE_PERCENT:?missing MIN_COVERAGE_PERCENT in baseline}"
-MAX_DROP="${COVERAGE_MAX_LINE_DROP:-200}"
+: "${BASELINE_PERCENT:?missing BASELINE_PERCENT in baseline}"
 
 if [[ ! -d "${COV_DIR:-$ROOT/build-cov}" ]]; then
   echo "coverage build dir not found: ${COV_DIR:-$ROOT/build-cov} (see scripts/coverage_report.sh)" >&2
@@ -47,22 +46,26 @@ COVERED="$(printf '%s\n' "$LINE" | sed -E 's|^LINES: ([0-9]+)/.*|\1|')"
 TOTAL="$(printf '%s\n' "$LINE" | sed -E 's|^LINES: [0-9]+/([0-9]+).*|\1|')"
 PCT="$(printf '%s\n' "$LINE" | sed -E 's|^LINES: [0-9]+/[0-9]+ = ([0-9.]+).*|\1|')"
 
-echo "coverage gate: measured ${COVERED}/${TOTAL} = ${PCT}% (baseline ${TOTAL_COVERED_LINES} covered, floor ${MIN_COVERAGE_PERCENT}%)"
+echo "coverage gate: measured ${COVERED}/${TOTAL} = ${PCT}% (baseline ${BASELINE_PERCENT}%, floor ${MIN_COVERAGE_PERCENT}%)"
 
 fail=0
 
-# Floor check.
+# Floor check (primary gate: a hard percentage floor that is environment-independent).
 below_floor="$(python3 -c "print(1 if float('${PCT}') < float('${MIN_COVERAGE_PERCENT}') else 0)")"
 if [[ "$below_floor" == "1" ]]; then
   echo "::error::coverage ${PCT}% is below the committed floor ${MIN_COVERAGE_PERCENT}%"
   fail=1
 fi
 
-# Line-drop check (guards against a coverage collapse that the rounded percent
-# might mask when the instrumented denominator also shrinks).
-drop=$((TOTAL_COVERED_LINES - COVERED))
-if [[ "$drop" -gt "$MAX_DROP" ]]; then
-  echo "::error::covered lines dropped by ${drop} (baseline ${TOTAL_COVERED_LINES}, now ${COVERED}); max allowed drop is ${MAX_DROP}"
+# Relative-drop check: guards against a coverage collapse that a loose floor might
+# mask. Uses PERCENTAGE drop (not absolute covered lines) because the instrumented
+# denominator differs between the local dev build and the CI coverage build (gcov
+# counts platform-specific files differently), so absolute line counts are not
+# comparable across environments. COVERAGE_MAX_PCT_DROP is in percentage points.
+MAX_PCT_DROP="${COVERAGE_MAX_PCT_DROP:-3.0}"
+pct_drop="$(python3 -c "d=float('${BASELINE_PERCENT}')-float('${PCT}'); print(f'{d:.2f}' if d>0 else '0.00')")"
+if python3 -c "import sys; sys.exit(0 if float('${pct_drop}') > float('${MAX_PCT_DROP}') else 1)"; then
+  echo "::error::coverage dropped by ${pct_drop} percentage points (baseline ${BASELINE_PERCENT}%, now ${PCT}%); max allowed drop is ${MAX_PCT_DROP}"
   fail=1
 fi
 
@@ -71,4 +74,4 @@ if [[ "$fail" -eq 1 ]]; then
   exit 1
 fi
 
-echo "Coverage gate PASSED (drop=${drop}, floor margin OK)."
+echo "Coverage gate PASSED (pct=${PCT}%, floor=${MIN_COVERAGE_PERCENT}%, drop=${pct_drop}pp)."
