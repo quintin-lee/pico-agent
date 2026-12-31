@@ -47,6 +47,25 @@ runs:
           zlib1g-dev \
           bubblewrap
 
+    # Ubuntu 24.04 runners ship AppArmor's unprivileged-userns restriction
+    # enabled, which blocks bubblewrap's user namespace outright (bwrap then
+    # fails with "setting up uid map: Permission denied" and the sandbox
+    # runtime suite would have no bwrap backend). Runners are disposable, so
+    # flip the sysctl for the job and then PROVE the sandbox actually starts,
+    # so a regression here fails loudly on this line instead of as a cryptic
+    # "bwrap is unavailable" test failure later.
+    - name: Enable unprivileged user namespaces (bwrap needs them)
+      shell: bash
+      run: |
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+        if bwrap --ro-bind / / --dev /dev --proc /proc -- /bin/true; then
+          echo "bwrap sandbox OK"
+        else
+          echo "::error::bubblewrap installed but cannot start a sandbox on this runner" >&2
+          bwrap --ro-bind / / -- /bin/true || true
+          exit 1
+        fi
+
     - name: Clone pinned dependencies
       shell: bash
       run: |
