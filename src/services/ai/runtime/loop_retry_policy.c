@@ -64,6 +64,20 @@ msg_has_http_status_code(const char* emsg, int code)
 }
 
 bool
+loop_retry_priv_is_client_oom_error_msg(const char* emsg)
+{
+    if (!emsg || !emsg[0]) {
+        return false;
+    }
+    /* cm_status_str(CM_ERR_NO_MEMORY) renders exactly "NoMemory"; the message
+     * carries no HTTP status prefix because the failure happens inside the
+     * adapter before any request reaches the wire. Match the bare token plus
+     * the explicit out-of-memory phrasings the adapter may surface. */
+    return strcmp(emsg, "NoMemory") == 0 || strcasestr(emsg, "out of memory") != NULL ||
+           strcasestr(emsg, "credential length exceeds buffer") != NULL;
+}
+
+bool
 loop_retry_priv_is_rate_limit_or_overload_msg(const char* emsg)
 {
     if (!emsg || !emsg[0]) {

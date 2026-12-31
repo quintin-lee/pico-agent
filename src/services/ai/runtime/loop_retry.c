@@ -221,6 +221,7 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
     }
     int rc = loop_invoke_chat_gated(env, ai_inst, req, out_res, ext, cancel_tok);
     int                     overflow_attempts = 0;
+    int                     oom_shrink_attempts = 0;
     for (int attempt = 0; rc != 0 && attempt < max_retries; attempt++) {
         /* Any retry invalidates the Responses API incremental chain and falls back to full messages */
         if (env) {
@@ -239,6 +240,53 @@ loop_chat_with_retry(csilk_ai_t*                   ai_inst,
             (out_res->error_message && out_res->error_message[0]) ? out_res->error_message : "";
         if ((bridge && bridge->accumulated_len > 0) || loop_is_cancelled(cancel_tok)) {
             break;
+        }
+        /* Client-side OOM (cmodel could not build the request graph, typically
+         * deep-copying the full history under memory pressure): a blind retry
+         * reproduces the same allocation at the same size and fails again —
+         * exactly the 5x "NoMemory" storm users see. Shrink the history first
+         * (micro-compact trims bulky tool outputs without an LLM call), then
+         * retry so the request graph is smaller than the failed attempt.
+         * Counter is per-invocation (like overflow_attempts): concurrent runs
+         * must not share it. */
+        if (allow_overflow_compact && oom_shrink_attempts < 2 && msgs_pptr && *msgs_pptr && mc_ptr &&
+            loop_retry_priv_is_client_oom_error_msg(emsg)) {
+            oom_shrink_attempts++;
+            size_t old_mc_oom = *mc_ptr;
+            size_t bytes_saved_oom = 0;
+            size_t pruned_oom = coding_compact_micro_ai_messages(
+                *msgs_pptr, old_mc_oom, 2, 16384, &bytes_saved_oom, NULL, NULL);
+            if (pruned_oom > 0) {
+                ctx->stats.last_prompt_tokens = 0;
+                ctx->stats.last_cached_tokens = 0;
+                if (cbs && cbs->on_compact) {
+                    cbs->on_compact("oom", "micro", pruned_oom, 0, 0, NULL, user_data);
+                }
+                if (cbs && cbs->on_retry) {
+                    cbs->on_retry(attempt + 1,
+                                  max_retries,
+                                  0,
+                                  "client OOM — trimmed history and retrying",
+                                  user_data);
+                }
+                if (bridge && bridge->thinking_accumulated) {
+                    bridge->thinking_accumulated[0] = '\0';
+                    bridge->thinking_accumulated_len = 0;
+                }
+                csilk_ai_chat_response_free(out_res);
+                memset(out_res, 0, sizeof(*out_res));
+                loop_sleep_cancelable_ms(ai_loop_compute_retry_delay_ms(attempt, emsg, -1.0), cancel_tok);
+                if (loop_is_cancelled(cancel_tok)) {
+                    break;
+                }
+                if (msgs_pptr && *msgs_pptr && mc_ptr) {
+                    full_req.messages = *msgs_pptr;
+                    full_req.message_count = *mc_ptr;
+                    *req = full_req;
+                }
+                rc = loop_invoke_chat_gated(env, ai_inst, req, out_res, ext, cancel_tok);
+                continue;
+            }
         }
         if (allow_overflow_compact && overflow_attempts < 2 && msgs_pptr && *msgs_pptr && mc_ptr &&
             loop_retry_priv_is_context_overflow_error_msg(emsg)) {
