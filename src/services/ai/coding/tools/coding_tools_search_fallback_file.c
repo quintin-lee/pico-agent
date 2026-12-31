@@ -342,7 +342,14 @@ search_fallback_search_file(const char*   root_real,
                                        full,
                                        line_no,
                                        line)) {
-                break;
+                /* Overflow: the entry was spilled (or dropped when no spill
+                 * fd). Keep draining the file so the spill file holds EVERY
+                 * overflow line, not just the first — the rg path drains the
+                 * whole output stream for the same contract. */
+                if (total_matches) {
+                    (*total_matches)++;
+                }
+                continue;
             }
             if (total_matches) {
                 (*total_matches)++;
