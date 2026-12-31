@@ -151,13 +151,19 @@ coding_skills_build_l1_prompt(const char* workspace_root)
         const char* desc = items[i].short_description[0]
                                ? items[i].short_description
                                : (items[i].description[0] ? items[i].description : "Local SKILL.md");
-        bool        trunc = (strlen(desc) > 180);
-        char        line[512];
+        size_t name_len = coding_skills_priv_utf8_prefix_len(items[i].name, 127);
+        size_t src_len  = coding_skills_priv_utf8_prefix_len(items[i].source, 31);
+        size_t desc_len = coding_skills_priv_utf8_prefix_len(desc, 180);
+        bool   trunc    = desc[desc_len] != '\0';
+        char   line[512];
         snprintf(line,
                  sizeof(line),
-                 "- %.127s [%.31s]: %.180s%s\n",
+                 "- %.*s [%.*s]: %.*s%s\n",
+                 (int)name_len,
                  items[i].name,
+                 (int)src_len,
                  items[i].source,
+                 (int)desc_len,
                  desc,
                  trunc ? "..." : "");
         sk_buf_append(&sb, line);

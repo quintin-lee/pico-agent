@@ -55,6 +55,8 @@ coding_skills_priv_read_file_capped(const char* path, size_t max_bytes)
     size_t n = fread(buf, 1, max_bytes, fp);
     fclose(fp);
     buf[n] = '\0';
+    /* Avoid leaving a clipped multi-byte UTF-8 sequence at the read cap. */
+    buf[coding_skills_priv_utf8_prefix_len(buf, n)] = '\0';
     return buf;
 }
 
@@ -115,17 +117,18 @@ parse_skill_openai_yaml(const char* skill_dir, coding_skill_meta_t* meta)
         if (strncmp(line, "display_name:", 13) == 0) {
             char* val = trim_inplace(line + 13);
             if (val[0]) {
-                snprintf(meta->display_name, sizeof(meta->display_name), "%.127s", val);
+                coding_skills_priv_utf8_copy(meta->display_name, sizeof(meta->display_name), val);
             }
         } else if (strncmp(line, "short_description:", 18) == 0) {
             char* val = trim_inplace(line + 18);
             if (val[0]) {
-                snprintf(meta->short_description, sizeof(meta->short_description), "%.255s", val);
+                coding_skills_priv_utf8_copy(
+                    meta->short_description, sizeof(meta->short_description), val);
             }
         } else if (strncmp(line, "default_prompt:", 15) == 0) {
             char* val = trim_inplace(line + 15);
             if (val[0]) {
-                snprintf(meta->default_prompt, sizeof(meta->default_prompt), "%.511s", val);
+                coding_skills_priv_utf8_copy(meta->default_prompt, sizeof(meta->default_prompt), val);
             }
         } else if (strncmp(line, "allow_implicit_invocation:", 26) == 0) {
             char* val = trim_inplace(line + 26);
@@ -147,7 +150,7 @@ parse_skill_frontmatter(const char*          content,
                         const char*          dir_name,
                         coding_skill_meta_t* meta)
 {
-    snprintf(meta->name, sizeof(meta->name), "%.127s", dir_name ? dir_name : "");
+    coding_skills_priv_utf8_copy(meta->name, sizeof(meta->name), dir_name ? dir_name : "");
     meta->description[0] = '\0';
     meta->allow_implicit_invocation = true;
     if (!content || !content[0]) {
@@ -181,12 +184,13 @@ parse_skill_frontmatter(const char*          content,
             if (strncmp(p, "name:", 5) == 0) {
                 char* val = trim_inplace(p + 5);
                 if (val[0]) {
-                    snprintf(meta->name, sizeof(meta->name), "%s", val);
+                    coding_skills_priv_utf8_copy(meta->name, sizeof(meta->name), val);
                 }
             } else if (strncmp(p, "description:", 12) == 0) {
                 char* val = trim_inplace(p + 12);
                 if (val[0]) {
-                    snprintf(meta->description, sizeof(meta->description), "%s", val);
+                    coding_skills_priv_utf8_copy(
+                        meta->description, sizeof(meta->description), val);
                 }
             }
             p = nl ? (nl + 1) : NULL;
@@ -205,7 +209,8 @@ parse_skill_frontmatter(const char*          content,
             }
             trimmed = trim_inplace(trimmed);
             if (trimmed[0]) {
-                snprintf(meta->description, sizeof(meta->description), "%.510s", trimmed);
+                coding_skills_priv_utf8_copy(
+                    meta->description, sizeof(meta->description), trimmed);
                 break;
             }
             if (!nl) {
