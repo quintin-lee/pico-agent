@@ -238,7 +238,12 @@ test_p0_search_context_lines(const char* ws)
                                 &fb_found,
                                 &fb_total,
                                 &fb_trunc,
-                                fb_matches);
+                                fb_matches,
+                                -1,
+                                0,
+                                NULL,
+                                NULL,
+                                0);
     static const int k_fb_lines[9] = {1, 2, 3, 4, 7, 8, 9, 10, 11};
     static const bool k_fb_is_ctx[9] = {true, false, true, true, true, true, false, true, true};
     static const char* const k_fb_texts[9] = {
@@ -280,7 +285,12 @@ test_p0_search_context_lines(const char* ws)
                                 &bin_found,
                                 &bin_total,
                                 &bin_trunc,
-                                bin_matches);
+                                bin_matches,
+                                -1,
+                                0,
+                                NULL,
+                                NULL,
+                                0);
     for (size_t i = 0; i < csilk_json_array_size(bin_matches); i++) {
         const csilk_json_t* m = csilk_json_array_get(bin_matches, i);
         const char*         txt = csilk_json_get_string(m, "text");
@@ -306,7 +316,12 @@ test_p0_search_context_lines(const char* ws)
                                 &exact_found,
                                 &exact_total,
                                 &exact_trunc,
-                                exact_matches);
+                                exact_matches,
+                                -1,
+                                0,
+                                NULL,
+                                NULL,
+                                0);
     assert(exact_found == 2 && exact_total == 2 && exact_trunc == false);
     csilk_json_free(exact_matches);
 

@@ -432,7 +432,22 @@ coding_tool_exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ct
         matches = csilk_json_array();
         total_matches = 0;
         int found = 0;
+        /* The fallback gets its own spill file (created lazily on the first
+         * truncated append) so the spill_path contract holds without rg. */
+        int    fallback_spill_fd = -1;
+        size_t fallback_spill_bytes = 0;
+        bool   spill_requested = false;
         for (size_t ti = 0; ti < target_count; ti++) {
+            if (!spill_requested && found >= max_results) {
+                spill_requested = true;
+            }
+            if (spill_requested && fallback_spill_fd < 0 && spill_path[0] == '\0') {
+                snprintf(spill_path, sizeof(spill_path), "/tmp/pico-agent-search-XXXXXX");
+                fallback_spill_fd = mkstemp(spill_path);
+                if (fallback_spill_fd < 0) {
+                    spill_path[0] = '\0';
+                }
+            }
             coding_search_fallback_walk(ctx->workspace_root,
                                         targets[ti],
                                         pattern,
@@ -446,10 +461,18 @@ coding_tool_exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ct
                                         &found,
                                         &total_matches,
                                         &truncated,
-                                        matches);
+                                        matches,
+                                        fallback_spill_fd,
+                                        SEARCH_SPILL_MAX_BYTES,
+                                        &fallback_spill_bytes,
+                                        spill_path,
+                                        sizeof(spill_path));
             if (found >= max_results && truncated) {
                 break;
             }
+        }
+        if (fallback_spill_fd >= 0) {
+            close(fallback_spill_fd);
         }
     }
     free(resolved_targets);

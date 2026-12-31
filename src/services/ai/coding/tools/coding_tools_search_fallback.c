@@ -159,10 +159,46 @@ append_fallback_entry(csilk_json_t* matches,
                       bool          is_context,
                       int*          found,
                       int           max_results,
-                      bool*         truncated)
+                      bool*         truncated,
+                      int           spill_fd,
+                      size_t        spill_max_bytes,
+                      size_t*       spill_bytes,
+                      const char*   spill_file_label,
+                      int           spill_line_no,
+                      const char*   spill_text)
 {
     if (*found >= max_results) {
         *truncated = true;
+        /* Spill contract (mirrors the rg path): overflow lines go to the
+         * spill file so agents can recover the full result set. Format is
+         * "<file>:<line>:<text>" like rg --no-heading output. */
+        if (spill_fd >= 0 && spill_bytes && *spill_bytes < spill_max_bytes && spill_text) {
+            char head[512];
+            int  hn = snprintf(head,
+                               sizeof(head),
+                               "%s:%d:",
+                               spill_file_label ? spill_file_label : "",
+                               spill_line_no);
+            if (hn > 0 && (size_t)hn < sizeof(head)) {
+                size_t hlen = (size_t)hn;
+                if (hlen + strlen(spill_text) + 2 > spill_max_bytes - *spill_bytes) {
+                    hlen = spill_max_bytes - *spill_bytes - strlen(spill_text) - 2;
+                    if ((int)hlen > hn) {
+                        hlen = (size_t)hn;
+                    }
+                }
+                coding_search_spill_write_all(spill_fd, head, hlen);
+                *spill_bytes += hlen;
+                size_t tlen = strlen(spill_text);
+                if (*spill_bytes + tlen + 1 > spill_max_bytes) {
+                    tlen = spill_max_bytes - *spill_bytes - 1;
+                }
+                coding_search_spill_write_all(spill_fd, spill_text, tlen);
+                *spill_bytes += tlen;
+                coding_search_spill_write_all(spill_fd, "\n", 1);
+                *spill_bytes += 1;
+            }
+        }
         return false;
     }
     char tbuf[304];
@@ -192,7 +228,10 @@ search_fallback_search_file(const char*   root_real,
                             int*          found,
                             int*          total_matches,
                             bool*         truncated,
-                            csilk_json_t* matches)
+                            csilk_json_t* matches,
+                            int           spill_fd,
+                            size_t        spill_max_bytes,
+                            size_t*       spill_bytes)
 {
     if (*found >= max_results && *truncated) {
         return;
@@ -241,8 +280,21 @@ search_fallback_search_file(const char*   root_real,
                 }
                 (void)em;
                 if (search_mode == SEARCH_MODE_FILES) {
-                    if (append_fallback_entry(
-                            matches, root_real, full, 0, "", false, found, max_results, truncated)) {
+                    if (append_fallback_entry(matches,
+                                              root_real,
+                                              full,
+                                              0,
+                                              "",
+                                              false,
+                                              found,
+                                              max_results,
+                                              truncated,
+                                              spill_fd,
+                                              spill_max_bytes,
+                                              spill_bytes,
+                                              full,
+                                              0,
+                                              "")) {
                         if (total_matches) {
                             (*total_matches)++;
                         }
@@ -269,7 +321,13 @@ search_fallback_search_file(const char*   root_real,
                                               false,
                                               found,
                                               max_results,
-                                              truncated)) {
+                                              truncated,
+                                              spill_fd,
+                                              spill_max_bytes,
+                                              spill_bytes,
+                                              full,
+                                              match_line,
+                                              span)) {
                         if (total_matches) {
                             (*total_matches)++;
                         }
@@ -321,8 +379,21 @@ search_fallback_search_file(const char*   root_real,
                 continue;
             }
             if (search_mode == SEARCH_MODE_FILES) {
-                if (!append_fallback_entry(
-                        matches, root_real, full, 0, "", false, found, max_results, truncated)) {
+                if (!append_fallback_entry(matches,
+                                           root_real,
+                                           full,
+                                           0,
+                                           "",
+                                           false,
+                                           found,
+                                           max_results,
+                                           truncated,
+                                           spill_fd,
+                                           spill_max_bytes,
+                                           spill_bytes,
+                                           full,
+                                           0,
+                                           "")) {
                     break;
                 }
                 if (total_matches) {
@@ -342,7 +413,13 @@ search_fallback_search_file(const char*   root_real,
                                                true,
                                                found,
                                                max_results,
-                                               truncated)) {
+                                               truncated,
+                                               spill_fd,
+                                               spill_max_bytes,
+                                               spill_bytes,
+                                               full,
+                                               line_no - ctx_count + c,
+                                               ctx_ring[idx] ? ctx_ring[idx] : "")) {
                         break;
                     }
                 }
@@ -351,8 +428,21 @@ search_fallback_search_file(const char*   root_real,
                     break;
                 }
             }
-            if (!append_fallback_entry(
-                    matches, root_real, full, line_no, line, false, found, max_results, truncated)) {
+            if (!append_fallback_entry(matches,
+                                       root_real,
+                                       full,
+                                       line_no,
+                                       line,
+                                       false,
+                                       found,
+                                       max_results,
+                                       truncated,
+                                       spill_fd,
+                                       spill_max_bytes,
+                                       spill_bytes,
+                                       full,
+                                       line_no,
+                                       line)) {
                 break;
             }
             if (total_matches) {
@@ -361,8 +451,21 @@ search_fallback_search_file(const char*   root_real,
             after_remaining = context_lines;
         } else if (search_mode == SEARCH_MODE_CONTENT && context_lines > 0) {
             if (after_remaining > 0) {
-                append_fallback_entry(
-                    matches, root_real, full, line_no, line, true, found, max_results, truncated);
+                append_fallback_entry(matches,
+                                      root_real,
+                                      full,
+                                      line_no,
+                                      line,
+                                      true,
+                                      found,
+                                      max_results,
+                                      truncated,
+                                      spill_fd,
+                                      spill_max_bytes,
+                                      spill_bytes,
+                                      full,
+                                      line_no,
+                                      line);
                 after_remaining--;
                 if (*truncated) {
                     break;
@@ -418,8 +521,15 @@ coding_search_fallback_walk(const char*   root_real,
                             int*          found,
                             int*          total_matches,
                             bool*         truncated,
-                            csilk_json_t* matches)
+                            csilk_json_t* matches,
+                            int           spill_fd,
+                            size_t        spill_max_bytes,
+                            size_t*       spill_bytes,
+                            char*         out_spill_path,
+                            size_t        out_spill_cap)
 {
+    (void)out_spill_path;
+    (void)out_spill_cap;
     if (depth > 8 || (*found >= max_results && *truncated)) {
         return;
     }
@@ -438,7 +548,10 @@ coding_search_fallback_walk(const char*   root_real,
                                     found,
                                     total_matches,
                                     truncated,
-                                    matches);
+                                    matches,
+                                    spill_fd,
+                                    spill_max_bytes,
+                                    spill_bytes);
         return;
     }
     DIR* d = opendir(dir_path);
@@ -475,7 +588,12 @@ coding_search_fallback_walk(const char*   root_real,
                                         found,
                                         total_matches,
                                         truncated,
-                                        matches);
+                                        matches,
+                                        spill_fd,
+                                        spill_max_bytes,
+                                        spill_bytes,
+                                        out_spill_path,
+                                        out_spill_cap);
             continue;
         }
         search_fallback_search_file(root_real,
@@ -490,7 +608,10 @@ coding_search_fallback_walk(const char*   root_real,
                                     found,
                                     total_matches,
                                     truncated,
-                                    matches);
+                                    matches,
+                                    spill_fd,
+                                    spill_max_bytes,
+                                    spill_bytes);
     }
     closedir(d);
 }
