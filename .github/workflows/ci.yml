@@ -77,8 +77,11 @@ jobs:
               src/services/ai/runtime/*)     add_e2e coding_core compact; add_unit coding_core compact ;;
               src/services/ai/coding/compact/*) add_e2e compact; add_unit compact ;;
               src/services/ai/coding/subagent/*) add_e2e subagent; add_unit subagent ;;
-              src/services/ai/coding/sandbox/*)  add_e2e coding_core; add_unit coding_core ;;
+              src/services/ai/coding/sandbox/*)  add_e2e coding_core sandbox_runtime; add_unit coding_core sandbox_runtime_units ;;
               src/services/ai/model/*)       add_unit coding_core ;;
+              src/common/schedule_cron.c|src/services/ai/tools/coding_tools_diff*.c|src/services/ai/coding/context/coding_skills_utf8.c)
+                # Parsers exercised by the seed-deterministic fuzz harness.
+                add_e2e fuzz_parsers; add_unit fuzz_parsers_units ;;
               src/interfaces/http/*)         add_e2e http_boundary; add_unit security_core ;;
               src/infrastructure/*)          add_e2e security_audit; add_unit security_core ;;
               src/cli/app_server/*)          add_e2e app_server thread_host_ext thread_host; add_unit thread_host files_host ;;
@@ -156,7 +159,7 @@ jobs:
           set -euo pipefail
           [[ "$E2E_SUITES" == "none" || -z "$E2E_SUITES" ]] && { echo "no E2E areas changed"; exit 0; }
           if [[ "$E2E_SUITES" == "all" ]]; then
-            E2E_SUITES="coding_core compact fast_tools subagent codex_parity app_server thread_host_ext callback_thread_safety"
+            E2E_SUITES="coding_core compact fast_tools subagent codex_parity app_server thread_host_ext callback_thread_safety fuzz_parsers sandbox_runtime"
           fi
           for s in $E2E_SUITES; do
             echo "::group::e2e $s"
@@ -178,6 +181,12 @@ jobs:
             case "$t" in
               test_cli_vibe|test_tui_e2e) skip=$((skip+1)); continue ;;
             esac
+            # The fuzz harness is bound-iteration by design; keep the sweep fast
+            # by capping iterations here (the dedicated verify_fuzz_parsers.sh
+            # step and the sanitize leg run it at full depth).
+            if [[ "$t" == "test_fuzz_parsers_units" ]]; then
+              export FUZZ_ITERS=2000
+            fi
             bin="$(mktemp /tmp/pico-unit-XXXXXX)"
             if ! pico_build_unit_test "$src" "$bin" >/dev/null 2>&1; then
               echo "::error::build failed: $t"; fail=$((fail+1)); failed_names="$failed_names $t(build)"; rm -f "$bin"; continue
