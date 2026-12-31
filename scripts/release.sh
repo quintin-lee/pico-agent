@@ -230,14 +230,16 @@ else
     && rm -f tests/e2e/verify_tui.sh.bak
 fi
 
-# Enforce that every manifest now agrees with VERSION before tagging.
+fi # end of non---tag-only bump section
+
+# Enforce that every manifest agrees with VERSION before tagging — in BOTH
+# modes: a --tag-only release still depends on the pre-committed versions
+# being consistent, and this gate is cheap.
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "[dry-run] scripts/check_version.sh"
 else
   ./scripts/check_version.sh
 fi
-
-fi # end of non---tag-only bump section
 
 # ── 3. CHANGELOG promotion (skipped under --tag-only) ───────────────────────
 if [[ "$TAG_ONLY" -eq 0 ]]; then
