@@ -2,18 +2,25 @@
 # pico-agent release helper: bump versions, move CHANGELOG, tag, and push.
 #
 # Usage:
-#   ./scripts/release.sh <version> [--dry-run] [--no-tag] [--no-push] [--skip-verify]
+#   ./scripts/release.sh <version> [--dry-run] [--no-tag] [--no-push] [--skip-verify] [--tag-only]
 #
 # Steps (each idempotent-checked, aborts on first failure):
 #   1. Preflight: clean tree, on a release branch, valid semver, no existing tag.
-#   2. Bump versions: CMakeLists.txt, src/main.c --version, desktop Cargo.toml,
-#      desktop tauri.conf.json (all must agree before tagging).
+#   2. Bump versions: VERSION (source of truth) + CMakeLists.txt, src/main.c
+#      --version, web/package.json, desktop Cargo.toml/Cargo.lock/tauri.conf.json,
+#      C-side product-version broadcasts and the TUI e2e assertion (all must
+#      agree before tagging; enforced by scripts/check_version.sh).
 #   3. CHANGELOG: rename [Unreleased] -> [version] - date, append a fresh
 #      empty [Unreleased] section.
 #   4. Verify (unless --skip-verify): guard + unit smoke + web build/test.
 #   5. Commit + annotated tag vX.Y.Z.
 #   6. Push branch + tag (unless --no-push); CI (desktop-release.yml) builds
 #      the signed desktop bundle automatically on the v* tag.
+#
+# --tag-only: the version bump and CHANGELOG promotion were already committed
+# separately (e.g. a dedicated "unify version" commit); skip steps 2-3 and the
+# bump commit, but still run preflight, verify, tag and push. Use when the
+# release commit and the version-unification commit are distinct.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,10 +30,11 @@ DRY_RUN=0
 DO_TAG=1
 DO_PUSH=1
 DO_VERIFY=1
+TAG_ONLY=0
 VERSION=""
 
 usage() {
-  sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -36,6 +44,7 @@ while [[ $# -gt 0 ]]; do
     --no-tag) DO_TAG=0 ;;
     --no-push) DO_PUSH=0 ;;
     --skip-verify) DO_VERIFY=0 ;;
+    --tag-only) TAG_ONLY=1 ;;
     -*) echo "release: unknown option: $1" >&2; exit 2 ;;
     *)
       if [[ -z "$VERSION" ]]; then VERSION="$1"; else echo "release: extra argument: $1" >&2; exit 2; fi
@@ -109,14 +118,23 @@ if [[ -z "$CURRENT_VERSION" ]]; then
   echo "release: VERSION file is empty." >&2
   exit 1
 fi
-if [[ "$CURRENT_VERSION" == "$VERSION" ]]; then
-  echo "release: VERSION already says $VERSION; nothing to bump." >&2
+if [[ "$CURRENT_VERSION" != "$VERSION" && "$TAG_ONLY" -eq 0 ]]; then
+  echo "release: VERSION says $CURRENT_VERSION but you asked for $VERSION; re-run without --tag-only to bump, or pass the current version." >&2
+  exit 1
+fi
+if [[ "$TAG_ONLY" -eq 1 && "$CURRENT_VERSION" != "$VERSION" ]]; then
+  echo "release: --tag-only but VERSION ($CURRENT_VERSION) != requested ($VERSION); nothing was pre-bumped." >&2
   exit 1
 fi
 
 # ── 2. Version bumps ────────────────────────────────────────────────────────
 # VERSION is the single source of truth (scripts/check_version.sh enforces it);
 # every manifest below must end up agreeing with it after the bump.
+# --tag-only skips the whole bump section (versions were pre-committed).
+if [[ "$TAG_ONLY" -eq 1 ]]; then
+  echo "==> --tag-only: skipping version bump and CHANGELOG promotion."
+else
+
 bump_file() {
   local file="$1" from="$2" to="$3"
   if [[ ! -f "$file" ]]; then
@@ -219,26 +237,36 @@ else
   ./scripts/check_version.sh
 fi
 
-# ── 3. CHANGELOG promotion ──────────────────────────────────────────────────
-if grep -q "^## \[$VERSION\]" CHANGELOG.md; then
-  echo "release: CHANGELOG already has a [$VERSION] section." >&2
-  exit 1
-fi
-if [[ "$DRY_RUN" -eq 1 ]]; then
-  echo "[dry-run] promote CHANGELOG [Unreleased] -> [$VERSION] - $DATE"
+fi # end of non---tag-only bump section
+
+# ── 3. CHANGELOG promotion (skipped under --tag-only) ───────────────────────
+if [[ "$TAG_ONLY" -eq 0 ]]; then
+  if grep -q "^## \[$VERSION\]" CHANGELOG.md; then
+    echo "release: CHANGELOG already has a [$VERSION] section." >&2
+    exit 1
+  fi
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    echo "[dry-run] promote CHANGELOG [Unreleased] -> [$VERSION] - $DATE"
+  else
+    # Insert a fresh empty [Unreleased] right after the header, then rename the
+    # old one. Uses awk for portable in-place editing.
+    awk -v ver="$VERSION" -v date="$DATE" '
+      /^## \[Unreleased\]$/ && !done_unreleased {
+        print "## [Unreleased]"
+        print ""
+        print "## [" ver "] - " date
+        done_unreleased=1
+        next
+      }
+      { print }
+    ' CHANGELOG.md > CHANGELOG.md.tmp && mv CHANGELOG.md.tmp CHANGELOG.md
+  fi
 else
-  # Insert a fresh empty [Unreleased] right after the header, then rename the
-  # old one. Uses awk for portable in-place editing.
-  awk -v ver="$VERSION" -v date="$DATE" '
-    /^## \[Unreleased\]$/ && !done_unreleased {
-      print "## [Unreleased]"
-      print ""
-      print "## [" ver "] - " date
-      done_unreleased=1
-      next
-    }
-    { print }
-  ' CHANGELOG.md > CHANGELOG.md.tmp && mv CHANGELOG.md.tmp CHANGELOG.md
+  if ! grep -q "^## \[$VERSION\]" CHANGELOG.md; then
+    echo "release: --tag-only but CHANGELOG has no [$VERSION] section." >&2
+    exit 1
+  fi
+  echo "==> --tag-only: CHANGELOG already has [$VERSION]; skipping promotion."
 fi
 
 # ── 4. Verify ───────────────────────────────────────────────────────────────
@@ -252,8 +280,14 @@ else
 fi
 
 # ── 5. Commit + tag ─────────────────────────────────────────────────────────
-run git add CMakeLists.txt src/main.c desktop/src-tauri/Cargo.toml desktop/src-tauri/tauri.conf.json CHANGELOG.md
-run git commit -m "chore(release): 🏷️ cut $TAG"
+# --tag-only: the version/CHANGELOG were committed separately, so there is
+# nothing left to stage — skip the release commit and go straight to tagging.
+if [[ "$TAG_ONLY" -eq 0 ]]; then
+  run git add CMakeLists.txt src/main.c desktop/src-tauri/Cargo.toml desktop/src-tauri/tauri.conf.json CHANGELOG.md
+  run git commit -m "chore(release): 🏷️ cut $TAG"
+else
+  echo "==> --tag-only: no release commit (versions pre-committed); tagging HEAD."
+fi
 
 NOTES_FILE="$(mktemp)"
 # The promoted heading reads "## [X.Y.Z] - DATE"; match the prefix, not the
