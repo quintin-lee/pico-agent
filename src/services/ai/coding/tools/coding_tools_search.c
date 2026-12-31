@@ -438,6 +438,7 @@ coding_tool_exec_search_files(const ai_tool_t* tool, const ai_tool_context_t* ct
                                         pattern,
                                         case_insensitive,
                                         multiline,
+                                        literal,
                                         search_mode,
                                         context_lines,
                                         1,

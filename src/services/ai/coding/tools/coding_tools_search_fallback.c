@@ -185,6 +185,7 @@ search_fallback_search_file(const char*   root_real,
                             const char*   pattern,
                             bool          case_insensitive,
                             bool          multiline,
+                            bool          literal,
                             int           search_mode,
                             int           context_lines,
                             int           max_results,
@@ -209,10 +210,12 @@ search_fallback_search_file(const char*   root_real,
     if (!fp) {
         return;
     }
-    /* One compiled regex per file; have_re=false means "use literal matching".
+    /* One compiled regex per file; have_re=false means "use literal matching"
+     * (which is also the explicit mode when the caller passes literal=true,
+     * mirroring rg -F: the pattern is a plain substring, never a regex).
      * Compiled only after all early-return gates so no path can leak it. */
     regex_t file_re;
-    bool    have_re = compile_search_regex(pattern, case_insensitive, &file_re);
+    bool    have_re = !literal && compile_search_regex(pattern, case_insensitive, &file_re);
 
     /* Multiline mode: read the whole file (bounded) and match the regex
      * against it as one buffer, mirroring rg -U. POSIX ERE with REG_NEWLINE
@@ -407,6 +410,7 @@ coding_search_fallback_walk(const char*   root_real,
                             const char*   pattern,
                             bool          case_insensitive,
                             bool          multiline,
+                            bool          literal,
                             int           search_mode,
                             int           context_lines,
                             int           depth,
@@ -427,6 +431,7 @@ coding_search_fallback_walk(const char*   root_real,
                                     pattern,
                                     case_insensitive,
                                     multiline,
+                                    literal,
                                     search_mode,
                                     context_lines,
                                     max_results,
@@ -462,6 +467,7 @@ coding_search_fallback_walk(const char*   root_real,
                                         pattern,
                                         case_insensitive,
                                         multiline,
+                                        literal,
                                         search_mode,
                                         context_lines,
                                         depth + 1,
@@ -477,6 +483,7 @@ coding_search_fallback_walk(const char*   root_real,
                                     pattern,
                                     case_insensitive,
                                     multiline,
+                                    literal,
                                     search_mode,
                                     context_lines,
                                     max_results,
