@@ -6,18 +6,27 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-CB="$(grep '^CSILK_BUILD_DIR:' build/CMakeCache.txt | cut -d= -f2)"
-CAB="$(grep '^CSILK_AI_BUILD_DIR:' build/CMakeCache.txt | cut -d= -f2)"
-CM="$(grep '^CMODEL_BUILD_DIR:' build/CMakeCache.txt | cut -d= -f2)"
-CSR="$(grep '^CSILK_ROOT:' build/CMakeCache.txt | cut -d= -f2)"
-CAR="$(grep '^CSILK_AI_ROOT:' build/CMakeCache.txt | cut -d= -f2)"
-CMR="$(grep '^CMODEL_ROOT:' build/CMakeCache.txt | cut -d= -f2)"
-
 COV_DIR="${COV_DIR:-$ROOT/build-cov}"
 if [[ ! -d "$COV_DIR" ]]; then
   echo "coverage build dir not found: $COV_DIR (see README for setup)" >&2
   exit 1
 fi
+
+# Resolve dependency paths from the COVERAGE build's own cache. The CI coverage
+# job configures only build-cov (no plain build/), so reading build/CMakeCache.txt
+# would fail and leave the link vars empty -> every test fails to link -> 0 files.
+CACHE="$COV_DIR/CMakeCache.txt"
+if [[ ! -f "$CACHE" ]]; then
+  echo "coverage CMakeCache.txt not found: $CACHE" >&2
+  exit 1
+fi
+CB="$(grep '^CSILK_BUILD_DIR:' "$CACHE" | cut -d= -f2)"
+CAB="$(grep '^CSILK_AI_BUILD_DIR:' "$CACHE" | cut -d= -f2)"
+CM="$(grep '^CMODEL_BUILD_DIR:' "$CACHE" | cut -d= -f2)"
+CSR="$(grep '^CSILK_ROOT:' "$CACHE" | cut -d= -f2)"
+CAR="$(grep '^CSILK_AI_ROOT:' "$CACHE" | cut -d= -f2)"
+CMR="$(grep '^CMODEL_ROOT:' "$CACHE" | cut -d= -f2)"
+
 cd "$COV_DIR"
 find . -name "*.gcda" -delete 2>/dev/null || true
 
