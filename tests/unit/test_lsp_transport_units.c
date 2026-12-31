@@ -13,6 +13,7 @@
 #include <assert.h>
 #include <poll.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -29,6 +30,20 @@ make_client(int read_fd)
     c.err_fd = -1;
     c.child_pid = -1;
     return c;
+}
+
+/* Release the read-path allocations of a STACK-allocated transport client.
+ * The read path realloc()s c.rbuf as it fills; without this the buffer leaks
+ * (LSan flags it in the sanitize leg). coding_lsp_client_destroy() must NOT be
+ * used here: it destroys the embedded pthread locks and free()s the struct
+ * pointer, which is only valid for heap clients. The stack locks need no
+ * destruction, and the test closes its own socketpair fds. */
+static void
+free_client(coding_lsp_client_t* c)
+{
+    free(c->rbuf);
+    c->rbuf = NULL;
+    c->rcap = 0;
 }
 
 /* read_json_status takes an ABSOLUTE monotonic deadline (callers pass
@@ -83,6 +98,7 @@ test_basic_frame(void)
     assert(status == 0);
     assert(csilk_json_as_int64(csilk_json_get(msg, "result"), 0) == 42);
     csilk_json_free(msg);
+    free_client(&c);
     close(sv[0]);
     close(sv[1]);
 }
@@ -104,6 +120,7 @@ test_lf_only_header_separator(void)
     assert(msg != NULL);
     assert(csilk_json_as_bool(csilk_json_get(msg, "lf"), false) == true);
     csilk_json_free(msg);
+    free_client(&c);
     close(sv[0]);
     close(sv[1]);
 }
@@ -123,6 +140,7 @@ test_exact_sized_body(void)
     assert(msg != NULL);
     assert(csilk_json_as_int64(csilk_json_get(msg, "r"), 0) == 123);
     csilk_json_free(msg);
+    free_client(&c);
     close(sv[0]);
     close(sv[1]);
 }
@@ -149,6 +167,7 @@ test_split_frame_across_reads(void)
     assert(csilk_json_as_bool(csilk_json_get(msg, "split"), false) == true);
     assert(csilk_json_as_int64(csilk_json_get(msg, "n"), 0) == 9);
     csilk_json_free(msg);
+    free_client(&c);
     close(sv[0]);
     close(sv[1]);
 }
@@ -171,6 +190,7 @@ test_two_frames_back_to_back(void)
     assert(strcmp(csilk_json_get_string(m2, "v"), "two") == 0);
     csilk_json_free(m1);
     csilk_json_free(m2);
+    free_client(&c);
     close(sv[0]);
     close(sv[1]);
 }
@@ -198,6 +218,9 @@ test_invalid_content_length(void)
     feed(sv[1], "Content-Length: 99999999\r\n\r\n{}");
     err[0] = '\0';
     assert(coding_lsp_read_json(&c3, 500, NULL, err, sizeof(err)) == NULL);
+    free_client(&c);
+    free_client(&c2);
+    free_client(&c3);
     close(sv[0]);
     close(sv[1]);
 }
@@ -212,6 +235,7 @@ test_invalid_json_payload(void)
     char err[128] = {0};
     assert(coding_lsp_read_json(&c, abs_deadline(1000), NULL, err, sizeof(err)) == NULL);
     assert(strstr(err, "json") != NULL || strstr(err, "invalid") != NULL);
+    free_client(&c);
     close(sv[0]);
     close(sv[1]);
 }
@@ -228,6 +252,7 @@ test_read_timeout(void)
     csilk_json_t* msg = coding_lsp_read_json_status(&c, coding_lsp_now_ms() + 150, NULL, &status, err, sizeof(err));
     assert(msg == NULL);
     assert(status == -2); /* timeout */
+    free_client(&c);
     close(sv[0]);
     close(sv[1]);
 }
@@ -242,6 +267,7 @@ test_eof_on_closed_server(void)
     char err[128] = {0};
     assert(coding_lsp_read_json(&c, abs_deadline(1000), NULL, err, sizeof(err)) == NULL);
     assert(strstr(err, "closed") != NULL || strstr(err, "EOF") != NULL || err[0] != '\0');
+    free_client(&c);
     close(sv[0]);
 }
 
@@ -255,6 +281,7 @@ test_cancel_flag(void)
     char err[128] = {0};
     assert(coding_lsp_read_json(&c, abs_deadline(5000), &cancel, err, sizeof(err)) == NULL);
     assert(strstr(err, "cancel") != NULL);
+    free_client(&c);
     close(sv[0]);
     close(sv[1]);
 }
@@ -266,6 +293,7 @@ test_null_client_safe(void)
     assert(coding_lsp_read_json(NULL, abs_deadline(100), NULL, err, sizeof(err)) == NULL);
     coding_lsp_client_t c = make_client(-1); /* no fd */
     assert(coding_lsp_read_json(&c, abs_deadline(100), NULL, err, sizeof(err)) == NULL);
+    free_client(&c);
 }
 
 /* ---- URI <-> path codec edge cases ---- */
