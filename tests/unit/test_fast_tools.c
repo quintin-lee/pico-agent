@@ -447,6 +447,136 @@ test_p0_search_paths_array(const char* ws)
     printf("[PASS] test_p0_search_paths_array\n");
 }
 
+/* -------------------------------------------------------------------------- */
+/* Regression tests for the three fallback-engine defects fixed together:     */
+/*  1. spill budget underflow (size_t wrap -> OOB read when the spill file    */
+/*     is nearly full),                                                     */
+/*  2. multiline whole-file matching losing the match span (REG_NOSUB gave   */
+/*     zeroed offsets, so the preview text and line number were wrong),      */
+/*  3. find_files .gitignore stack not propagating a subdirectory's own      */
+/*     .gitignore to its descendants.                                        */
+/* -------------------------------------------------------------------------- */
+
+/* Spill entry clamping: when the remaining budget cannot fit the text, the
+ * write must clamp (or skip) — never wrap size_t and read out of bounds.
+ * Runs under ASan in the sanitize CI leg, which is what catches the OOB. */
+static void
+test_p0_search_spill_budget_clamp(void)
+{
+    char spill_tmpl[] = "/tmp/pico-spillclamp-XXXXXX";
+    int  fd = mkstemp(spill_tmpl);
+    assert(fd >= 0);
+
+    /* Case A: budget nearly full, text much larger than the remainder.
+     * Old code computed remaining - tlen - 2 and wrapped to a huge size_t. */
+    size_t        bytes = 0;
+    size_t        maxb  = 64;
+    bytes               = maxb - 2; /* only 2 bytes left */
+    size_t      written = coding_search_spill_append_entry(
+             fd, "/some/long/path/file.txt", 42, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", maxb, &bytes);
+    assert(written <= 2);
+    assert(bytes <= maxb);
+
+    /* Case B: zero remaining budget -> nothing written, counter untouched. */
+    bytes   = maxb;
+    written = coding_search_spill_append_entry(fd, "f.txt", 1, "text", maxb, &bytes);
+    assert(written == 0 && bytes == maxb);
+
+    /* Case C: comfortable budget -> full "<file>:<line>:<text>\n" written. */
+    bytes   = 0;
+    maxb    = 4096;
+    written = coding_search_spill_append_entry(fd, "a.txt", 7, "hello spill", maxb, &bytes);
+    assert(written == strlen("a.txt:7:hello spill\n"));
+    assert(bytes == written);
+
+    /* Case D: fd < 0 is a safe no-op. */
+    bytes   = 0;
+    written = coding_search_spill_append_entry(-1, "a.txt", 1, "x", 4096, &bytes);
+    assert(written == 0 && bytes == 0);
+
+    close(fd);
+    unlink(spill_tmpl);
+    printf("[PASS] test_p0_search_spill_budget_clamp\n");
+}
+
+/* Multiline whole-file matching must report the matched span (not a zeroed
+ * REG_NOSUB offset) and the correct starting line. Driven through the public
+ * fallback walk so it also covers the rg-less host path. */
+static void
+test_p0_search_multiline_span(const char* ws)
+{
+    char p[512];
+    snprintf(p, sizeof(p), "%s/ml_span.txt", ws);
+    write_text(p, "head line\nstart_ml\nmiddle line\nend_ml tail\ntrailer\n");
+
+    csilk_json_t* m = csilk_json_array();
+    int           found = 0;
+    int           total = 0;
+    bool          trunc = false;
+    coding_search_fallback_walk(ws,
+                                p,
+                                "start_ml.*end_ml",
+                                false,
+                                true, /* multiline */
+                                false,
+                                SEARCH_MODE_CONTENT,
+                                0,
+                                1,
+                                50,
+                                &found,
+                                &total,
+                                &trunc,
+                                m,
+                                -1,
+                                0,
+                                NULL,
+                                NULL,
+                                0);
+    assert(found == 1 && total == 1 && !trunc);
+    assert(csilk_json_array_size(m) == 1);
+    const csilk_json_t* e = csilk_json_array_get(m, 0);
+    assert(e != NULL);
+    /* Match starts on line 2 (after "head line\n"). */
+    assert((int)db_get_int(e, "line") == 2);
+    const char* txt = csilk_json_get_string(e, "text");
+    assert(txt != NULL);
+    /* The preview must contain the actual matched span, newlines flattened
+     * to spaces — not an empty string from zeroed REG_NOSUB offsets. */
+    assert(strstr(txt, "start_ml") != NULL);
+    assert(strstr(txt, "end_ml") != NULL);
+    assert(strchr(txt, '\n') == NULL);
+    csilk_json_free(m);
+
+    /* A multiline pattern that does NOT match must report nothing (the old
+     * zeroed-offset path could emit a bogus empty-span entry). */
+    csilk_json_t* m2 = csilk_json_array();
+    int           f2 = 0;
+    int           t2 = 0;
+    bool          tr2 = false;
+    coding_search_fallback_walk(ws,
+                                p,
+                                "start_ml.*NOPE_END",
+                                false,
+                                true,
+                                false,
+                                SEARCH_MODE_CONTENT,
+                                0,
+                                1,
+                                50,
+                                &f2,
+                                &t2,
+                                &tr2,
+                                m2,
+                                -1,
+                                0,
+                                NULL,
+                                NULL,
+                                0);
+    assert(f2 == 0 && csilk_json_array_size(m2) == 0);
+    csilk_json_free(m2);
+    printf("[PASS] test_p0_search_multiline_span\n");
+}
+
 static bool
 check_shell_parallel_json(const char* args_json)
 {
@@ -1418,6 +1548,8 @@ main(void)
     test_p0_search_modes_and_spill(ws);
     test_p0_search_context_lines(ws);
     test_p0_search_paths_array(ws);
+    test_p0_search_spill_budget_clamp();
+    test_p0_search_multiline_span(ws);
     test_p0_shell_parallel_dispatch(ws);
     test_p0_prompt_hygiene(ws);
     test_p1a_file_outline_and_ranges(ws);

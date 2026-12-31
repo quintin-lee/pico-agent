@@ -98,6 +98,43 @@ coding_search_spill_write_all(int fd, const char* data, size_t len)
     }
 }
 
+size_t
+coding_search_spill_append_entry(int           fd,
+                                 const char*   file_label,
+                                 int           line_no,
+                                 const char*   text,
+                                 size_t        spill_max_bytes,
+                                 size_t*       spill_bytes)
+{
+    if (fd < 0 || !spill_bytes || *spill_bytes >= spill_max_bytes || !text) {
+        return 0;
+    }
+    char    head[512];
+    size_t  remaining = spill_max_bytes - *spill_bytes;
+    size_t  tlen_cap  = strlen(text);
+    /* Clamp BEFORE subtracting: when the remaining budget cannot fit the text
+     * plus separators, avail is 0 and nothing is written. Computing the clamp
+     * by subtracting first (remaining - tlen - 2) wraps size_t to a huge
+     * value and turns the head write into an out-of-bounds read. */
+    size_t  avail = (tlen_cap + 2 <= remaining) ? remaining - tlen_cap - 2 : 0;
+    int     hn    = snprintf(head, sizeof(head), "%s:%d:", file_label ? file_label : "", line_no);
+    if (hn <= 0 || (size_t)hn > sizeof(head) || avail == 0) {
+        return 0;
+    }
+    size_t hlen = ((size_t)hn < avail) ? (size_t)hn : avail;
+    coding_search_spill_write_all(fd, head, hlen);
+    size_t written = hlen;
+    size_t tlen    = (tlen_cap < remaining - hlen - 1) ? tlen_cap : remaining - hlen - 1;
+    coding_search_spill_write_all(fd, text, tlen);
+    written += tlen;
+    if (*spill_bytes + written < spill_max_bytes) {
+        coding_search_spill_write_all(fd, "\n", 1);
+        written += 1;
+    }
+    *spill_bytes += written;
+    return written;
+}
+
 bool
 coding_search_parse_rg_count_line(char* line, char** out_file, int* out_count)
 {

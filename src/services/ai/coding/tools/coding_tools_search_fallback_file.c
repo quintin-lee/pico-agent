@@ -42,7 +42,11 @@ line_matches_search(const char* line, const char* pattern, bool case_insensitive
 static bool
 compile_search_regex(const char* pattern, bool case_insensitive, regex_t* out_re)
 {
-    int flags = REG_EXTENDED | REG_NOSUB;
+    /* SUB (not NOSUB): the whole-file multiline mode needs rm_so/rm_eo to
+     * locate the match; NOSUB silently reports a match with zeroed offsets,
+     * which corrupted the multiline preview text and line number. Line-mode
+     * callers ignore the offsets, so SUB costs nothing there. */
+    int flags = REG_EXTENDED;
     if (case_insensitive) {
         flags |= REG_ICASE;
     }
@@ -69,35 +73,16 @@ append_fallback_entry(csilk_json_t* matches,
     if (*found >= max_results) {
         *truncated = true;
         /* Spill contract (mirrors the rg path): overflow lines go to the
-         * spill file so agents can recover the full result set. Format is
-         * "<file>:<line>:<text>" like rg --no-heading output. */
-        if (spill_fd >= 0 && spill_bytes && *spill_bytes < spill_max_bytes && spill_text) {
-            char head[512];
-            int  hn = snprintf(head,
-                               sizeof(head),
-                               "%s:%d:",
-                               spill_file_label ? spill_file_label : "",
-                               spill_line_no);
-            if (hn > 0 && (size_t)hn < sizeof(head)) {
-                size_t hlen = (size_t)hn;
-                if (hlen + strlen(spill_text) + 2 > spill_max_bytes - *spill_bytes) {
-                    hlen = spill_max_bytes - *spill_bytes - strlen(spill_text) - 2;
-                    if ((int)hlen > hn) {
-                        hlen = (size_t)hn;
-                    }
-                }
-                coding_search_spill_write_all(spill_fd, head, hlen);
-                *spill_bytes += hlen;
-                size_t tlen = strlen(spill_text);
-                if (*spill_bytes + tlen + 1 > spill_max_bytes) {
-                    tlen = spill_max_bytes - *spill_bytes - 1;
-                }
-                coding_search_spill_write_all(spill_fd, spill_text, tlen);
-                *spill_bytes += tlen;
-                coding_search_spill_write_all(spill_fd, "\n", 1);
-                *spill_bytes += 1;
-            }
-        }
+         * spill file so agents can recover the full result set. The budget
+         * clamping lives in coding_search_spill_append_entry (single source
+         * of truth shared with the rg path) so this caller cannot underflow
+         * size_t when the spill file is nearly full. */
+        coding_search_spill_append_entry(spill_fd,
+                                         spill_file_label,
+                                         spill_line_no,
+                                         spill_text,
+                                         spill_max_bytes,
+                                         spill_bytes);
         return false;
     }
     char tbuf[304];
@@ -162,22 +147,33 @@ search_fallback_search_file(const char*   root_real,
      * this; files/count modes stay line-based (a whole-file hit is reported
      * once with line 1). */
     if (multiline && have_re && search_mode != SEARCH_MODE_COUNT) {
-        char* buf = (char*)malloc((size_t)fst.st_size + 1);
+        /* Read the whole file into an exact-length buffer. POSIX ERE stops at
+         * the first embedded NUL, so binary-ish files only match up to that
+         * point (close enough to rg's binary-file handling for the fallback
+         * contract); the NUL terminator keeps string helpers safe. */
+        size_t cap = (size_t)fst.st_size + 1;
+        char*  buf = (char*)malloc(cap);
         if (buf) {
-            size_t got = fread(buf, 1, (size_t)fst.st_size, fp);
-            buf[got] = '\0';
+            size_t got = fread(buf, 1, cap - 1, fp);
+            buf[got]   = '\0';
             fclose(fp);
-            regoff_t sm = 0, em = 0;
-            if (regexec(&file_re, buf, 1, NULL, 0) == 0) {
-                (void)regexec(&file_re, buf, 0, NULL, 0);
+            regmatch_t rm;
+            if (regexec(&file_re, buf, 1, &rm, 0) == 0) {
+                regoff_t sm = rm.rm_so;
+                regoff_t em = rm.rm_eo;
+                if (sm < 0) {
+                    sm = 0;
+                }
+                if (em <= sm || em > (regoff_t)got) {
+                    em = (regoff_t)got;
+                }
                 /* Locate the match start line by counting newlines before it. */
                 int match_line = 1;
-                for (size_t i = 0; i < (size_t)sm && i < got; i++) {
+                for (size_t i = 0; i < (size_t)sm; i++) {
                     if (buf[i] == '\n') {
                         match_line++;
                     }
                 }
-                (void)em;
                 if (search_mode == SEARCH_MODE_FILES) {
                     if (append_fallback_entry(matches,
                                               root_real,
@@ -200,8 +196,8 @@ search_fallback_search_file(const char*   root_real,
                     }
                 } else {
                     /* Extract the matched span (bounded preview) as the text. */
-                    char span[304];
-                    size_t span_len = (size_t)(em - sm);
+                    char    span[304];
+                    size_t  span_len = (size_t)(em - sm);
                     if (span_len > sizeof(span) - 1) {
                         span_len = sizeof(span) - 1;
                     }
