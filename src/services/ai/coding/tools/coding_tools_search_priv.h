@@ -9,10 +9,15 @@ typedef enum {
     SEARCH_MODE_COUNT = 2,
 } coding_search_mode_t;
 
+/* `multiline` switches the fallback from line-by-line matching to a
+ * whole-file buffer match (POSIX ERE, "." matches newlines via
+ * REG_NEWLINE-off semantics), mirroring rg -U for the patterns the test
+ * suite and agents rely on. */
 void coding_search_fallback_walk(const char*   root_real,
                                  const char*   dir_path,
                                  const char*   pattern,
                                  bool          case_insensitive,
+                                 bool          multiline,
                                  int           search_mode,
                                  int           context_lines,
                                  int           depth,

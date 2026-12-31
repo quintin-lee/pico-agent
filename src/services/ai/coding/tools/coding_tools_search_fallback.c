@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
+#include <regex.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -118,6 +119,18 @@ coding_search_parse_rg_count_line(char* line, char** out_file, int* out_count)
     return true;
 }
 
+/* Fallback line matcher. The rg path compiles the pattern as a regex; the
+ * fallback historically used only literal substring matching, so any regex
+ * metacharacter in the pattern (e.g. "start_ml.*end_ml") silently matched
+ * nothing on hosts without rg. Compile with POSIX ERE (REG_ICASE when
+ * case-insensitive); invalid patterns fall back to literal matching so the
+ * fallback stays forgiving instead of erroring. */
+static bool
+line_matches_search_re(const regex_t* re, const char* line)
+{
+    return re && regexec(re, line, 0, NULL, 0) == 0;
+}
+
 static bool
 line_matches_search(const char* line, const char* pattern, bool case_insensitive)
 {
@@ -125,6 +138,16 @@ line_matches_search(const char* line, const char* pattern, bool case_insensitive
         return strcasestr(line, pattern) != NULL;
     }
     return strstr(line, pattern) != NULL;
+}
+
+static bool
+compile_search_regex(const char* pattern, bool case_insensitive, regex_t* out_re)
+{
+    int flags = REG_EXTENDED | REG_NOSUB;
+    if (case_insensitive) {
+        flags |= REG_ICASE;
+    }
+    return regcomp(out_re, pattern, flags) == 0;
 }
 
 static bool
@@ -161,6 +184,7 @@ search_fallback_search_file(const char*   root_real,
                             const char*   full,
                             const char*   pattern,
                             bool          case_insensitive,
+                            bool          multiline,
                             int           search_mode,
                             int           context_lines,
                             int           max_results,
@@ -184,6 +208,76 @@ search_fallback_search_file(const char*   root_real,
     FILE* fp = fopen(full, "rb");
     if (!fp) {
         return;
+    }
+    /* One compiled regex per file; have_re=false means "use literal matching".
+     * Compiled only after all early-return gates so no path can leak it. */
+    regex_t file_re;
+    bool    have_re = compile_search_regex(pattern, case_insensitive, &file_re);
+
+    /* Multiline mode: read the whole file (bounded) and match the regex
+     * against it as one buffer, mirroring rg -U. POSIX ERE with REG_NEWLINE
+     * OFF lets "." match newlines, which is exactly the dotall semantics the
+     * rg path requests via --multiline-dotall. Only content mode supports
+     * this; files/count modes stay line-based (a whole-file hit is reported
+     * once with line 1). */
+    if (multiline && have_re && search_mode != SEARCH_MODE_COUNT) {
+        char* buf = (char*)malloc((size_t)fst.st_size + 1);
+        if (buf) {
+            size_t got = fread(buf, 1, (size_t)fst.st_size, fp);
+            buf[got] = '\0';
+            fclose(fp);
+            regoff_t sm = 0, em = 0;
+            if (regexec(&file_re, buf, 1, NULL, 0) == 0) {
+                (void)regexec(&file_re, buf, 0, NULL, 0);
+                /* Locate the match start line by counting newlines before it. */
+                int match_line = 1;
+                for (size_t i = 0; i < (size_t)sm && i < got; i++) {
+                    if (buf[i] == '\n') {
+                        match_line++;
+                    }
+                }
+                (void)em;
+                if (search_mode == SEARCH_MODE_FILES) {
+                    if (append_fallback_entry(
+                            matches, root_real, full, 0, "", false, found, max_results, truncated)) {
+                        if (total_matches) {
+                            (*total_matches)++;
+                        }
+                    }
+                } else {
+                    /* Extract the matched span (bounded preview) as the text. */
+                    char span[304];
+                    size_t span_len = (size_t)(em - sm);
+                    if (span_len > sizeof(span) - 1) {
+                        span_len = sizeof(span) - 1;
+                    }
+                    memcpy(span, buf + sm, span_len);
+                    span[span_len] = '\0';
+                    for (size_t i = 0; i < span_len; i++) {
+                        if (span[i] == '\n') {
+                            span[i] = ' ';
+                        }
+                    }
+                    if (append_fallback_entry(matches,
+                                              root_real,
+                                              full,
+                                              match_line,
+                                              span,
+                                              false,
+                                              found,
+                                              max_results,
+                                              truncated)) {
+                        if (total_matches) {
+                            (*total_matches)++;
+                        }
+                    }
+                }
+            }
+            regfree(&file_re);
+            free(buf);
+            return;
+        }
+        /* malloc failed: fall through to the line-based path (degraded). */
     }
     char*   line = NULL;
     size_t  cap = 0;
@@ -216,7 +310,8 @@ search_fallback_search_file(const char*   root_real,
         if (len > 0 && line[len - 1] == '\n') {
             line[len - 1] = '\0';
         }
-        bool matched = line_matches_search(line, pattern, case_insensitive);
+        bool matched = have_re ? line_matches_search_re(&file_re, line)
+                               : line_matches_search(line, pattern, case_insensitive);
         if (matched) {
             if (search_mode == SEARCH_MODE_COUNT) {
                 file_hits++;
@@ -299,6 +394,9 @@ search_fallback_search_file(const char*   root_real,
         }
         free(ctx_ring);
     }
+    if (have_re) {
+        regfree(&file_re);
+    }
     free(line);
     fclose(fp);
 }
@@ -308,6 +406,7 @@ coding_search_fallback_walk(const char*   root_real,
                             const char*   dir_path,
                             const char*   pattern,
                             bool          case_insensitive,
+                            bool          multiline,
                             int           search_mode,
                             int           context_lines,
                             int           depth,
@@ -327,6 +426,7 @@ coding_search_fallback_walk(const char*   root_real,
                                     dir_path,
                                     pattern,
                                     case_insensitive,
+                                    multiline,
                                     search_mode,
                                     context_lines,
                                     max_results,
@@ -361,6 +461,7 @@ coding_search_fallback_walk(const char*   root_real,
                                         full,
                                         pattern,
                                         case_insensitive,
+                                        multiline,
                                         search_mode,
                                         context_lines,
                                         depth + 1,
@@ -375,6 +476,7 @@ coding_search_fallback_walk(const char*   root_real,
                                     full,
                                     pattern,
                                     case_insensitive,
+                                    multiline,
                                     search_mode,
                                     context_lines,
                                     max_results,

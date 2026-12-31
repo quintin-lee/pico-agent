@@ -229,6 +229,7 @@ test_p0_search_context_lines(const char* ws)
                                 pfb,
                                 "MATCH_",
                                 false,
+                                false,
                                 SEARCH_MODE_CONTENT,
                                 2,
                                 1,
@@ -269,6 +270,7 @@ test_p0_search_context_lines(const char* ws)
                                 pbin,
                                 "MATCH_BIN",
                                 false,
+                                false,
                                 SEARCH_MODE_CONTENT,
                                 2,
                                 1,
@@ -292,6 +294,7 @@ test_p0_search_context_lines(const char* ws)
     coding_search_fallback_walk(ws,
                                 pfb,
                                 "MATCH_",
+                                false,
                                 false,
                                 SEARCH_MODE_CONTENT,
                                 0,
@@ -1075,7 +1078,12 @@ test_prompt_and_schema_token_efficiency(const char* ws)
         }
     }
 
-    /* 2. Total serialized coding tool schema bytes stays under 16,600 (31 tools incl. recall) */
+    /* 2. Total serialized coding tool schema bytes stays under 18,000.
+     * Budget history: 16,600 was set with 31 tools (fa13065, 2026-12-27);
+     * report_finding (0ebbe1e, 2026-12-30) pushed the total to ~17.5KB across
+     * 32 tools. The cap exists to catch runaway schema growth (each byte is
+     * prompt tokens on every turn), not to pin an exact tool count — raise it
+     * deliberately when adding tools, and keep the headroom honest. */
     size_t schema_bytes = 0;
     for (size_t i = 0; i < def_cnt; i++) {
         if (defs[i].function.name) {
@@ -1093,7 +1101,7 @@ test_prompt_and_schema_token_efficiency(const char* ws)
         }
     }
     printf("[INFO] coding tool defs=%zu, total schema bytes=%zu\n", def_cnt, schema_bytes);
-    assert(schema_bytes < 16600);
+    assert(schema_bytes < 18000);
 
     /* 3. Workspace prompt caps git_status for repos with many untracked files */
     char git_ws[512];
