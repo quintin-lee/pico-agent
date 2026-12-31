@@ -31,6 +31,7 @@ cd "$COV_DIR"
 find . -name "*.gcda" -delete 2>/dev/null || true
 
 OBJS=$(find CMakeFiles/pico-agent.dir/src -name '*.o' ! -name 'main.c.o')
+echo "  [diag] COV_DIR=$COV_DIR objs=$(printf '%s\n' $OBJS | grep -c . ) tests=$(printf '%s\n' "$ROOT"/tests/unit/test_*.c | grep -c . )"
 LIBS="-Wl,--start-group $CB/libcsilk-base.a $CB/libcsilk-db.a $CB/libcsilk-http.a \
 $CB/libcsilk-app.a $CB/libcsilk-middleware.a $CB/libcsilk-runtime.a $CB/libyyjson.a \
 $CAB/libcsilk_ai.a $CM/libcmodel.a -lssl -lcrypto -lcurl -luv -lnghttp2 -lllhttp \
