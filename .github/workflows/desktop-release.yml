@@ -110,18 +110,21 @@ jobs:
             desktop/src-tauri/target/release/bundle/**/*.exe
           if-no-files-found: warn
 
-      # Verify the published updater channel right after tauri-action uploads:
-      # latest.json must carry every platform key with a signature, and each
-      # .sig sidecar must be reachable. Catches a missing signing key or a
-      # malformed manifest before users can hit the auto-update path.
-      #
-      # RELEASE_TAG must resolve to the actual tag this run built. The literal
-      # "v__VERSION__" is NOT expanded by tauri-action or GitHub (it is a
-      # tauri-action-internal placeholder that only works when tauri-action
-      # itself derives the tag); left as-is the verify step curls a
-      # releases/download/v__VERSION__ URL that 404s. Derive it from the tag
-      # ref instead (the workflow only fires on v* tags), with a fallback to the
-      # version in tauri.conf.json for manual dispatch.
+  # Verify the published updater channel ONCE, after every platform job has
+  # finished uploading. Running this inside each platform job (the old layout)
+  # raced: the fastest job verified all platforms' .sig sidecars from
+  # latest.json while slower sibling jobs were still uploading their assets,
+  # producing spurious "missing signature sidecar" failures. A single
+  # post-build verifier eliminates the race and checks the channel exactly once.
+  verify-updater:
+    needs: build-tauri
+    if: always() && needs.build-tauri.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Verify updater channel
         shell: bash
         env:
