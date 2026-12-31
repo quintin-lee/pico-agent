@@ -22,8 +22,11 @@
  *      WORKSPACE_WRITE allows inside-but-not-outside, DANGER_FULL_ACCESS allows
  *      everything.
  *
- * Every backend-specific check is skipped (not failed) when the backend is
- * unavailable, so the suite is green on hosts without bwrap/Landlock.
+ * The suite normally skips backend-specific checks (not fails) when a backend
+ * is unavailable, so it stays green on hosts without bwrap/Landlock. Set
+ * PICO_SANDBOX_REQUIRE_BACKEND=1 (as CI does) to turn those skips into hard
+ * failures instead: a runtime-isolation suite that silently verified nothing
+ * is worse than no suite, because it reports green while proving nothing.
  */
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 #include "services/ai/coding/context/coding_types.h"
@@ -97,6 +100,19 @@ main(void)
     printf("[INFO] bwrap=%d landlock=%d (abi=%d)\n", bwrap ? 1 : 0, landlock ? 1 : 0,
            coding_landlock_abi_version());
 
+    /* Fail-closed opt-in: when PICO_SANDBOX_REQUIRE_BACKEND=1 (set by CI), a
+     * host with no usable backend must FAIL rather than silently skip every
+     * check and report green. */
+    const char* require_backend = getenv("PICO_SANDBOX_REQUIRE_BACKEND");
+    bool        require = require_backend && strcmp(require_backend, "1") == 0;
+    if (require && !bwrap && !landlock) {
+        fprintf(stderr,
+                "[FAIL] PICO_SANDBOX_REQUIRE_BACKEND=1 but no sandbox backend is "
+                "available (bwrap=0 landlock=0); refusing to report a green run that "
+                "verified nothing\n");
+        return 1;
+    }
+
     char ws_tmpl[] = "/tmp/pico-sbx-rt-ws-XXXXXX";
     char out_tmpl[] = "/tmp/pico-sbx-rt-out-XXXXXX";
     char* ws = mkdtemp(ws_tmpl);
@@ -168,6 +184,12 @@ main(void)
         (void)ign_home;
         printf("[PASS] bwrap masks credential dirs (~/.ssh unreadable inside sandbox)\n");
     } else {
+        if (require) {
+            fprintf(stderr,
+                    "[FAIL] PICO_SANDBOX_REQUIRE_BACKEND=1 but bwrap is unavailable; "
+                    "network/tmpfs/mask runtime checks cannot run\n");
+            return 1;
+        }
         printf("[SKIP] bwrap not available — network/tmpfs/mask runtime checks skipped\n");
     }
 
@@ -212,6 +234,12 @@ main(void)
         unlink(outside);
         printf("[PASS] DANGER_FULL_ACCESS permits unrestricted writes (escape hatch)\n");
     } else {
+        if (require) {
+            fprintf(stderr,
+                    "[FAIL] PICO_SANDBOX_REQUIRE_BACKEND=1 but no sandbox backend "
+                    "(bwrap/landlock) is available; filesystem semantics cannot run\n");
+            return 1;
+        }
         printf("[SKIP] no sandbox backend (bwrap/landlock) — filesystem semantics skipped\n");
     }
 

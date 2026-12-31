@@ -107,10 +107,11 @@ jobs:
           echo "mapped e2e:$e2e unit:$unit guard:$guard web:$web desktop:$desktop"
 
   # --------------------------------------------------------------------------
-  # Main backend matrix: existing suites plus the new change-aware E2E step
-  # and the full unit-test sweep (release leg only; the sanitizer leg already
-  # covers the core suites under ASan/UBSan and a second full sweep there
-  # would double wall time).
+  # Main backend matrix. BOTH legs run the full unit-test sweep so the fuzz
+  # harness and the sandbox runtime suite are exercised under ASan/UBSan too,
+  # not just in the release leg (a memory bug that only trips under a
+  # sanitizer would otherwise slip through). The change-aware E2E step stays
+  # release-only (it re-runs suites the sweep already covers unit-by-unit).
   # --------------------------------------------------------------------------
   backend:
     name: backend (${{ matrix.name }})
@@ -167,10 +168,15 @@ jobs:
             echo "::endgroup::"
           done
 
-      # Full unit-test sweep (release leg only): every tests/unit/test_*.c that
-      # links against the built objects, mirroring scripts/coverage_report.sh.
+      # Full unit-test sweep (BOTH legs): every tests/unit/test_*.c that links
+      # against the built objects, mirroring scripts/coverage_report.sh. Running
+      # it in the sanitize leg too means test_fuzz_parsers_units and
+      # test_sandbox_runtime_units are exercised under ASan/UBSan/LSan, so a
+      # sanitizer-only memory bug cannot slip through the release leg.
       - name: Run full unit test sweep
-        if: matrix.name == 'release'
+        env:
+          ASAN_OPTIONS: ${{ matrix.asan_options }}
+          UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
         run: |
           set -uo pipefail
           source tests/common/unit_test_helper.sh
@@ -183,9 +189,17 @@ jobs:
             esac
             # The fuzz harness is bound-iteration by design; keep the sweep fast
             # by capping iterations here (the dedicated verify_fuzz_parsers.sh
-            # step and the sanitize leg run it at full depth).
+            # step runs it at full depth).
             if [[ "$t" == "test_fuzz_parsers_units" ]]; then
               export FUZZ_ITERS=2000
+            fi
+            # The sandbox runtime suite must NOT silently pass when no backend
+            # exists (a green "skipped everything" run verifies nothing). CI
+            # runners provide bubblewrap + Landlock, so require a real backend
+            # here; local hosts without one can unset this to keep the skip
+            # behavior.
+            if [[ "$t" == "test_sandbox_runtime_units" ]]; then
+              export PICO_SANDBOX_REQUIRE_BACKEND=1
             fi
             bin="$(mktemp /tmp/pico-unit-XXXXXX)"
             if ! pico_build_unit_test "$src" "$bin" >/dev/null 2>&1; then
@@ -251,14 +265,15 @@ jobs:
   # Coverage: instrumented build + full unit sweep + gcov line report, then an
   # anti-regression gate against tests/coverage_baseline.txt. The gate fails the
   # job when measured coverage drops below the committed floor or covered lines
-  # fall more than COVERAGE_MAX_LINE_DROP below the baseline. Runs on master pushes
-  # (the report artifact is still uploaded for PRs via the advisory path below).
+  # fall more than COVERAGE_MAX_LINE_DROP below the baseline. Runs on master
+  # pushes AND pull requests so a coverage regression is caught before merge,
+  # not only after it lands on master.
   # --------------------------------------------------------------------------
   coverage:
     name: coverage (gate)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
