@@ -171,7 +171,7 @@ pico_cli_run_doctor(int argc, char** argv)
 
     if (json_out) {
         csilk_json_t* o = csilk_json_object();
-        csilk_json_add_string(o, "version", "1.0.0");
+        csilk_json_add_string(o, "version", "0.2.0");
         csilk_json_add_string(o, "workspace_root", ws_real);
         csilk_json_add_string(o, "git_branch", branch);
         csilk_json_add_number(o, "git_dirty_count", (double)dirty);

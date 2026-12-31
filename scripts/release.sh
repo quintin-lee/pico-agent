@@ -100,8 +100,23 @@ if ! grep -q '^## \[Unreleased\]' CHANGELOG.md; then
   echo "release: CHANGELOG.md has no [Unreleased] section to promote." >&2
   exit 1
 fi
+if [[ ! -f VERSION ]]; then
+  echo "release: VERSION file not found (single source of truth for the product version)." >&2
+  exit 1
+fi
+CURRENT_VERSION="$(tr -d '[:space:]' <VERSION)"
+if [[ -z "$CURRENT_VERSION" ]]; then
+  echo "release: VERSION file is empty." >&2
+  exit 1
+fi
+if [[ "$CURRENT_VERSION" == "$VERSION" ]]; then
+  echo "release: VERSION already says $VERSION; nothing to bump." >&2
+  exit 1
+fi
 
 # ── 2. Version bumps ────────────────────────────────────────────────────────
+# VERSION is the single source of truth (scripts/check_version.sh enforces it);
+# every manifest below must end up agreeing with it after the bump.
 bump_file() {
   local file="$1" from="$2" to="$3"
   if [[ ! -f "$file" ]]; then
@@ -116,14 +131,17 @@ bump_file() {
   run rm -f "${file}.bak"
 }
 
+bump_file VERSION "$CURRENT_VERSION" "$VERSION"
+
 CURRENT_CMAKE="$(sed -n 's/^project(pico-agent VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -1)"
 CURRENT_CLI="$(sed -n 's/.*printf("pico-agent \([0-9.]*\).*/\1/p' src/main.c | head -1)"
 CURRENT_CARGO="$(sed -n 's/^version = "\([0-9.]*\)"/\1/p' desktop/src-tauri/Cargo.toml | head -1)"
 CURRENT_TAURI="$(sed -n 's/.*"version": "\([0-9.]*\)".*/\1/p' desktop/src-tauri/tauri.conf.json | head -1)"
+CURRENT_WEB="$(sed -n 's/^  "version": "\([0-9.]*\)",$/\1/p' web/package.json | head -1)"
 
-echo "    versions: cmake=$CURRENT_CMAKE cli=$CURRENT_CLI cargo=$CURRENT_CARGO tauri=$CURRENT_TAURI"
+echo "    versions: cmake=$CURRENT_CMAKE cli=$CURRENT_CLI cargo=$CURRENT_CARGO tauri=$CURRENT_TAURI web=$CURRENT_WEB"
 
-for v in "$CURRENT_CMAKE" "$CURRENT_CLI" "$CURRENT_CARGO" "$CURRENT_TAURI"; do
+for v in "$CURRENT_CMAKE" "$CURRENT_CLI" "$CURRENT_CARGO" "$CURRENT_TAURI" "$CURRENT_WEB"; do
   if [[ -z "$v" ]]; then
     echo "release: could not read current version from one of the version files." >&2
     exit 1
@@ -149,6 +167,57 @@ bump_file desktop/src-tauri/Cargo.toml \
   "version = \"$CURRENT_CARGO\"" "version = \"$VERSION\""
 bump_file desktop/src-tauri/tauri.conf.json \
   "\"version\": \"$CURRENT_TAURI\"" "\"version\": \"$VERSION\""
+bump_file web/package.json \
+  "\"version\": \"$CURRENT_WEB\"," "\"version\": \"$VERSION\","
+
+# Cargo.lock: bump only the pico-agent-desktop package block (its version line
+# follows the name line), leaving every dependency version untouched.
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  echo "[dry-run] bump pico-agent-desktop version in desktop/src-tauri/Cargo.lock"
+else
+  awk -v from="$CURRENT_CARGO" -v to="$VERSION" '
+    /^name = "pico-agent-desktop"$/ { inpkg=1; print; next }
+    inpkg && /^version = / { print "version = \"" to "\""; inpkg=0; next }
+    { print }
+  ' desktop/src-tauri/Cargo.lock > desktop/src-tauri/Cargo.lock.tmp \
+    && mv desktop/src-tauri/Cargo.lock.tmp desktop/src-tauri/Cargo.lock
+fi
+
+# C-side product-version broadcasts (serverInfo / initialize / doctor / host
+# info). Bump every "version", "<old semver>" literal in the known broadcast
+# call sites; protocolVersion dates and config "v2" markers are not semver and
+# are naturally skipped.
+BROADCAST_FILES=(
+  src/cli/app_server/host/thread_host.c
+  src/cli/app_server/host/thread_host_catalog_rpc.c
+  src/cli/app_server/app_server_config_read.c
+  src/cli/exec/coding_cli_doctor_cmd.c
+  src/cli/mcp/mcp_server_main.c
+  src/services/ai/tools/mcp/mcp_client.c
+  src/interfaces/http/controllers/mcp_server_controller.c
+)
+for bf in "${BROADCAST_FILES[@]}"; do
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    echo "[dry-run] bump product-version broadcasts in $bf"
+  else
+    sed -i.bak -E "s/(\"version\", \")$CURRENT_VERSION(\")/\1$VERSION\2/" "$bf" && rm -f "${bf}.bak"
+  fi
+done
+
+# The TUI e2e asserts the CLI --version output; keep it in step.
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  echo "[dry-run] bump CLI version assertion in tests/e2e/verify_tui.sh"
+else
+  sed -i.bak "s/pico-agent $CURRENT_VERSION\" in r.stdout/pico-agent $VERSION\" in r.stdout/g" tests/e2e/verify_tui.sh \
+    && rm -f tests/e2e/verify_tui.sh.bak
+fi
+
+# Enforce that every manifest now agrees with VERSION before tagging.
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  echo "[dry-run] scripts/check_version.sh"
+else
+  ./scripts/check_version.sh
+fi
 
 # ── 3. CHANGELOG promotion ──────────────────────────────────────────────────
 if grep -q "^## \[$VERSION\]" CHANGELOG.md; then

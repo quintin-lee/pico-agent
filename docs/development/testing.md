@@ -7,7 +7,7 @@ directly.
 
 ## 1. Unit tests (`tests/unit/`)
 
-33 focused C unit tests linked directly against `build/CMakeFiles/pico-agent.dir/src/*.o`
+92 focused C unit tests linked directly against `build/CMakeFiles/pico-agent.dir/src/*.o`
 (see `tests/common/unit_test_helper.sh`). **Build before running tests** —
 `vibe.sh unit` rebuilds automatically unless `--no-build` is passed.
 
@@ -34,7 +34,7 @@ cd web && npm test                                # vitest run
 
 ## 2. E2E verification suites (`tests/e2e/`)
 
-20 shell suites that compile and run real scenarios against the built binary,
+29 shell suites that compile and run real scenarios against the built binary,
 plus one mock-LLM PTY suite (`verify_tui_e2e.py`). Run the suite matching the
 area you changed:
 

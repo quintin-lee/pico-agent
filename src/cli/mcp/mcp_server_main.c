@@ -127,7 +127,7 @@ pico_mcp_server_run(int argc, char** argv)
             csilk_json_add_object(res, "capabilities", caps);
             csilk_json_t* info = csilk_json_object();
             csilk_json_add_string(info, "name", "pico-agent-mcp-server");
-            csilk_json_add_string(info, "version", "1.0.0");
+            csilk_json_add_string(info, "version", "0.2.0");
             csilk_json_add_object(res, "serverInfo", info);
             mcp_send_result(id_node, res);
         } else if (strcmp(method, "ping") == 0) {

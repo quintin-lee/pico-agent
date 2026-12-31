@@ -78,7 +78,7 @@ mcp_handle_initialize(csilk_ctx_t* c, const csilk_json_t* body)
 
     csilk_json_t* server_info = csilk_json_object();
     csilk_json_add_string(server_info, "name", "pico-agent");
-    csilk_json_add_string(server_info, "version", "1.0.0");
+    csilk_json_add_string(server_info, "version", "0.2.0");
     csilk_json_add_object(result, "serverInfo", server_info);
 
     csilk_json_t* caps = csilk_json_object();

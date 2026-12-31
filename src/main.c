@@ -142,7 +142,7 @@ main(int argc, char** argv)
     int arg_start = 1;
     if (argc >= 2) {
         if (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-V") == 0) {
-            printf("pico-agent 1.0.0\n");
+            printf("pico-agent 0.2.0\n");
             return 0;
         }
         if (strcmp(argv[1], "exec") == 0) {

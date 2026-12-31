@@ -36,7 +36,7 @@ app_srv_handle_initialize(app_server_t* srv, const csilk_json_t* id_node)
     ai_config_t*  cfg = ai_config_acquire();
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_string(res, "server", "pico-agent-app-server");
-    csilk_json_add_string(res, "version", "1.0.0");
+    csilk_json_add_string(res, "version", "0.2.0");
 
     pthread_mutex_lock(&srv->state_lock);
     char* branch = NULL;

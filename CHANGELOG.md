@@ -7,6 +7,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-31
+
+Second tagged release: 175 commits over three days (2026-12-28 → 2026-12-31).
+Focus areas were the server-owned cloud automation stack, a major security and
+memory-safety hardening pass, a large test/CI expansion (fuzz harness, dynamic
+sandbox isolation tests, coverage anti-regression gate), and the first phase of
+the Files & Rich Previews work. The product version is now unified across every
+manifest under a single `VERSION` source of truth.
+
+### Release Highlights
+
+- **Cloud Automations (server-owned)**: SQLite-backed scheduler with atomic
+  due claiming (V002/V003 migrations), CRUD + manual-run + history HTTP routes,
+  run events streamed over SSE, per-definition IANA timezone for cron schedules,
+  and the web client migrated off the browser localStorage ticker onto the
+  server API with a one-time migration prompt.
+- **Security & memory safety**: closed the ExecPolicy shell-wrapper `--rcfile`
+  bypass and `env -S` / arithmetic-substitution escapes; fail-closed bwrap argv
+  when masks or protected binds cannot fit; worker-teardown double-free race;
+  borrowed-JSON-pointer-after-free in automations; SVG previews rendered via
+  data-URI `img` instead of inline HTML; coding tools rejected on the remote
+  MCP surface; JWT entropy gate with actionable guidance; OAuth mock gated
+  behind test mode; rate-limit 429 instead of warm-bucket eviction.
+- **Testing & CI**: seed-deterministic parser fuzz harness (cron / JSON /
+  unified-diff / UTF-8) clean under ASan/UBSan; dynamic bwrap + Landlock sandbox
+  runtime-isolation suite (network `--unshare-net`, private `/tmp` tmpfs,
+  credential-dir masking, READ_ONLY/WORKSPACE_WRITE/DANGER boundaries) that
+  fails closed instead of silently skipping; coverage anti-regression gate
+  (percentage-based, environment-normalized) running on master pushes and pull
+  requests; full unit sweep now runs in BOTH the release and sanitize legs; CI
+  runners install bubblewrap and enable unprivileged user namespaces so the
+  sandbox suite exercises a real backend.
+- **Files & Rich Previews (Phase 5 start)**: Files tab with tree, previews and
+  git overlay; workspace file list/read RPCs for the Files browser.
+- **Coding tools**: batch paths for `read_file`, GB18030/GBK encoding
+  preservation, structured review findings + impact plan, per-turn execution
+  policy restrictions, background task ledger persisted across daemon restarts,
+  compaction precompute sidecars with lifecycle validation.
+- **TUI / desktop**: clipboard image paste (Ctrl+V) with async system-clipboard
+  fetch, image downscaling before encoding, configurable vision timeout, git
+  mutation intent classification, welcome banner redesign with ASCII spark
+  wordmark, dedicated monochrome tray icon, macOS notification permission.
+- **Versioning**: single `VERSION` file is the source of truth; CMake, CLI
+  `--version`, web `package.json`, desktop `Cargo.toml`/`Cargo.lock`/
+  `tauri.conf.json`, and every C-side product-version broadcast (serverInfo /
+  initialize / doctor / host info) are unified at 0.2.0 and enforced by
+  `scripts/check_version.sh` (wired into `release.sh` before tagging).
+
+### Fixed — search / find fallback engine
+
+- Search fallback now compiles regex patterns (was literal-only), honors the
+  `literal` flag (rg `-F`), supports whole-file multiline dotall matching, and
+  drains ALL overflow lines into the spill file (was: first overflow only).
+- Spill writes clamp the remaining budget BEFORE any subtraction — a previous
+  version wrapped `size_t` to a huge value near a full spill file and turned the
+  head write into an out-of-bounds read (memory safety; ASan-verified).
+- Workspace file finder honors `.gitignore` in the no-rg walk fallback, and a
+  subdirectory's `.gitignore` now propagates to its whole subtree (was: lost for
+  descendants, leaking ignored files into results).
+- LSP transport frame unit tests free the read buffer (was: 98 KB leaked in 12
+  allocations, surfaced by the sanitize-leg sweep under LSan).
+
+### Infrastructure
+
+- `VERSION` single-source-of-truth file + `scripts/check_version.sh` consistency
+  gate; `release.sh` bumps every manifest (CMake, CLI, web, desktop
+  `Cargo.toml`/`Cargo.lock`/`tauri.conf.json`, C-side broadcasts, TUI e2e
+  assertion) and verifies agreement before tagging.
+- Coverage gate is percentage-based and environment-normalized (the instrumented
+  denominator differs between the local gcc 16 and CI gcc 13 builds), with a
+  committed baseline and a hard floor.
+
 ## [0.1.0] - 2026-12-28
 
 First tagged release: a self-hosted, local-first general-purpose AI agent
@@ -107,5 +179,6 @@ shell. 399 commits over six days (2026-12-22 → 2026-12-28).
 - GitHub Actions CI (build, tests, ASan/UBSan, frontend, desktop) with
   signed multi-platform desktop releases.
 
-[Unreleased]: https://github.com/quintin-lee/pico-agent/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/quintin-lee/pico-agent/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/quintin-lee/pico-agent/releases/tag/v0.2.0
 [0.1.0]: https://github.com/quintin-lee/pico-agent/releases/tag/v0.1.0

@@ -254,7 +254,7 @@ mf_mcp_client_initialize(mf_mcp_client_t* c, char* out_err, size_t err_sz)
     csilk_json_t* params = csilk_json_object();
     csilk_json_t* client_info = csilk_json_object();
     csilk_json_add_string(client_info, "name", "pico-agent");
-    csilk_json_add_string(client_info, "version", "1.0.0");
+    csilk_json_add_string(client_info, "version", "0.2.0");
     csilk_json_add_object(params, "clientInfo", client_info);
     csilk_json_add_string(params, "protocolVersion", c->elicitation_cb ? "2025-06-18" : "2024-11-05");
     /* capabilities is a required field of initialize.params in MCP spec: even when the client declares

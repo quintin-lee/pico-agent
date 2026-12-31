@@ -176,7 +176,7 @@ handle_initialize(thread_host_t* h, const csilk_json_t* id_node)
     csilk_json_t* res = csilk_json_object();
     csilk_json_add_string(res, "server", "pico-agent-thread-host");
     csilk_json_add_string(res, "mode", "thread-host");
-    csilk_json_add_string(res, "version", "0.1.0");
+    csilk_json_add_string(res, "version", "0.2.0");
     csilk_json_add_string(res, "home", h->pico_home);
     csilk_json_t* caps = csilk_json_object();
     csilk_json_add_bool(caps, "threadHost", true);

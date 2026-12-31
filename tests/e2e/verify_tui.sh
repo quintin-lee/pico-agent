@@ -898,9 +898,9 @@ with tempfile.TemporaryDirectory(prefix="pico-p3-test-") as td:
 
         # --version / -V
         r = subprocess.run([bin_path, "--version"], env=env, capture_output=True, text=True)
-        assert r.returncode == 0 and "pico-agent 1.0.0" in r.stdout, r.stdout
+        assert r.returncode == 0 and "pico-agent 0.2.0" in r.stdout, r.stdout
         r = subprocess.run([bin_path, "-V"], env=env, capture_output=True, text=True)
-        assert r.returncode == 0 and "pico-agent 1.0.0" in r.stdout, r.stdout
+        assert r.returncode == 0 and "pico-agent 0.2.0" in r.stdout, r.stdout
 
         # execpolicy check --json
         r = subprocess.run([bin_path, "execpolicy", "check", "-C", ws, "--json", "--", "git", "status"], env=env, capture_output=True, text=True)

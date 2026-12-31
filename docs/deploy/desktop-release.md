@@ -1,7 +1,7 @@
 # Desktop Release Operations
 
 This document covers the desktop release pipeline (CI), the updater signing
-key lifecycle, and the platform support policy decided for the v0.1.0 line.
+key lifecycle, and the platform support policy (decided at v0.1.0, still in effect).
 
 ## Release pipeline
 
@@ -47,7 +47,7 @@ Key handling rules:
    recovery is a new pubkey in `tauri.conf.json` plus a manual-update release
    note. Store a backup of the key pair in the team password manager.
 
-## Platform support policy (v0.1.0 line)
+## Platform support policy
 
 - **macOS: aarch64 only.** `macos-latest` is an ARM runner; Intel (x86_64)
   Macs are NOT supported by prebuilt bundles and cannot be added without a

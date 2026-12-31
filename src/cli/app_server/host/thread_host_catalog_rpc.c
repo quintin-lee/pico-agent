@@ -27,7 +27,7 @@ void
 th_handle_host_info(thread_host_t* h, const csilk_json_t* id_node)
 {
     csilk_json_t* res = csilk_json_object();
-    csilk_json_add_string(res, "version", "0.1.0");
+    csilk_json_add_string(res, "version", "0.2.0");
     pthread_mutex_lock(&h->lock);
     csilk_json_add_string(res, "home", h->pico_home);
     csilk_json_t* warns = csilk_json_array();
