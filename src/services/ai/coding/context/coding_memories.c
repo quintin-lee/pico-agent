@@ -1,4 +1,5 @@
 #include "services/ai/coding/context/coding_memories_priv.h"
+#include "common/utf8.h"
 
 #include "cli/session/coding_session_store.h"
 
@@ -55,7 +56,7 @@ mem_trim_copy(const char* src, char* dst, size_t cap)
         len--;
     }
     if (len >= cap) {
-        len = cap - 1;
+        len = pico_utf8_prefix_len(src, cap - 1);
     }
     memcpy(dst, src, len);
     dst[len] = '\0';

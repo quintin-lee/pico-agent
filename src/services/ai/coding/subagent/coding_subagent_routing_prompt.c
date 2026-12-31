@@ -5,6 +5,7 @@
 
 #include "services/ai/coding/subagent/coding_subagent.h"
 #include "services/ai/coding/subagent/coding_subagent_shared.h"
+#include "common/utf8.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -71,29 +72,41 @@ coding_subagent_build_l1_prompt_ex(const char*                 workspace_root,
 
     char line[1024];
     for (size_t i = 0; i < n; i++) {
+        int name_len = (int)pico_utf8_prefix_len(defs[i].name, 63);
+        int src_len = (int)pico_utf8_prefix_len(defs[i].source, 31);
+        int desc_len = (int)pico_utf8_prefix_len(defs[i].description, 200);
+        int when_len = (int)pico_utf8_prefix_len(defs[i].when_to_use, 200);
         if (defs[i].when_to_use[0]) {
             snprintf(line,
                      sizeof(line),
-                     "- `%.63s` (%.31s, %s%s): %.200s — use for: %.200s\n",
+                     "- `%.*s` (%.*s, %s%s): %.*s — use for: %.*s\n",
+                     name_len,
                      defs[i].name,
+                     src_len,
                      defs[i].source,
                      ai_sandbox_mode_to_string(defs[i].mode),
                      defs[i].auto_invoke ? "" : ", auto_invoke=false",
+                     desc_len,
                      defs[i].description,
+                     when_len,
                      defs[i].when_to_use);
         } else {
             snprintf(line,
                      sizeof(line),
-                     "- `%.63s` (%.31s, %s%s): %.200s\n",
+                     "- `%.*s` (%.*s, %s%s): %.*s\n",
+                     name_len,
                      defs[i].name,
+                     src_len,
                      defs[i].source,
                      ai_sandbox_mode_to_string(defs[i].mode),
                      defs[i].auto_invoke ? "" : ", auto_invoke=false",
+                     desc_len,
                      defs[i].description);
         }
         sa_sb_append(&sb, line);
         if (strcmp(defs[i].source, "builtin") != 0 && defs[i].triggers[0]) {
-            snprintf(line, sizeof(line), "  triggers: %s\n", defs[i].triggers);
+            int trig_len = (int)pico_utf8_prefix_len(defs[i].triggers, sizeof(line) - 32);
+            snprintf(line, sizeof(line), "  triggers: %.*s\n", trig_len, defs[i].triggers);
             sa_sb_append(&sb, line);
         }
     }

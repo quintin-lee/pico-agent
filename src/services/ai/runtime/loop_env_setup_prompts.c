@@ -3,6 +3,7 @@
  * @brief Skill L1 prompt construction, workspace/subagent prompt blocks, and web tool prompts.
  */
 #include "services/ai/runtime/loop_env_setup_priv.h"
+#include "common/utf8.h"
 #include "services/ai/coding/compact/coding_compact.h"
 #include "services/ai/coding/context/coding_context.h"
 #include "services/ai/coding/context/coding_skills.h"
@@ -119,12 +120,15 @@ loop_build_skills_l1_prompt(csilk_db_pool_t* pool, int64_t user_id)
             continue;
         }
         const char* dstr = desc ? desc : "";
-        bool        trunc = (strlen(dstr) > 180);
+        size_t      dlen = strlen(dstr);
+        size_t      dtake = pico_utf8_prefix_len(dstr, 180);
+        bool        trunc = (dlen > dtake);
         int         written = snprintf(buf + pos,
                                total_cap - pos,
-                               "- %s [%s]: %.180s%s\n",
+                               "- %s [%s]: %.*s%s\n",
                                name,
                                (cat && cat[0]) ? cat : "general",
+                               (int)dtake,
                                dstr,
                                trunc ? "..." : "");
         if (written > 0) {

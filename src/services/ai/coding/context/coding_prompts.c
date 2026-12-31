@@ -1,4 +1,5 @@
 #include "services/ai/coding/context/coding_prompts.h"
+#include "common/utf8.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -15,9 +16,7 @@
 static void
 copy_meta_field(char* dst, size_t cap, const char* src)
 {
-    size_t n = strnlen(src, cap - 1);
-    memcpy(dst, src, n);
-    dst[n] = '\0';
+    pico_utf8_copy(dst, cap, src);
 }
 
 typedef struct {
@@ -103,6 +102,7 @@ read_file_capped(const char* path, size_t max_bytes)
     }
     size_t n = fread(buf, 1, max_bytes, fp);
     fclose(fp);
+    n = pico_utf8_trim_incomplete(buf, n);
     buf[n] = '\0';
     return buf;
 }
@@ -148,10 +148,10 @@ parse_prompt_frontmatter(const char* content, coding_prompt_meta_t* meta)
                 char* k = trim_inplace(line);
                 char* v = trim_inplace(colon + 1);
                 if (strcasecmp(k, "description") == 0) {
-                    snprintf(meta->description, sizeof(meta->description), "%s", v);
+                    pico_utf8_copy(meta->description, sizeof(meta->description), v);
                 } else if (strcasecmp(k, "argument-hint") == 0 ||
                            strcasecmp(k, "argument_hint") == 0) {
-                    snprintf(meta->argument_hint, sizeof(meta->argument_hint), "%s", v);
+                    pico_utf8_copy(meta->argument_hint, sizeof(meta->argument_hint), v);
                 }
             }
         }

@@ -1,4 +1,5 @@
 #include "services/ai/coding/context/coding_context_priv.h"
+#include "common/utf8.h"
 #include "services/ai/coding/context/coding_memories.h"
 #include "services/ai/coding/sandbox/coding_sandbox.h"
 
@@ -61,6 +62,7 @@ read_file_capped(const char* path, size_t max_bytes)
     }
     size_t n = fread(buf, 1, max_bytes, fp);
     fclose(fp);
+    n = pico_utf8_trim_incomplete(buf, n);
     buf[n] = '\0';
     return buf;
 }
@@ -366,7 +368,8 @@ coding_build_workspace_prompt(const char*          workspace_root,
     char* status = NULL;
     coding_get_git_diff(workspace_root, &branch, &status, NULL);
     if (branch && branch[0]) {
-        snprintf(line, sizeof(line), "- git_branch: %s\n", branch);
+        size_t blen = pico_utf8_prefix_len(branch, 450);
+        snprintf(line, sizeof(line), "- git_branch: %.*s\n", (int)blen, branch);
         sb_append(&sb, line);
     }
     if (status && status[0]) {
