@@ -4,6 +4,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <fnmatch.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +30,161 @@ strcasestr_local(const char* hay, const char* needle)
         }
     }
     return NULL;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Minimal .gitignore support for the walk fallback                             */
+/* -------------------------------------------------------------------------- */
+
+/* The rg path honors .gitignore natively; the walk fallback (used when rg is
+ * unavailable) must honor it too, or the same workspace yields different file
+ * lists depending on the host toolchain. This is a deliberately small subset:
+ * per-directory patterns, "*", "?", "**", leading "/", trailing "/", "!"
+ * negation, and "#" comments — enough for real-world repos without pulling in
+ * a full gitignore engine. Patterns are matched against the path relative to
+ * the directory that owns the .gitignore. */
+
+#define FILES_GI_MAX_PATTERNS 64
+#define FILES_GI_MAX_DEPTH    8
+
+typedef struct {
+    char pat[256];
+    bool negated;
+} gi_pattern_t;
+
+typedef struct {
+    gi_pattern_t pats[FILES_GI_MAX_PATTERNS];
+    size_t       count;
+    bool         active;
+} gi_file_t;
+
+static bool
+gi_pattern_matches(const gi_pattern_t* gp, const char* rel)
+{
+    /* Strip a trailing "/" from the pattern: directory-only semantics are
+     * approximated by basename matching (a trailing slash means "this
+     * directory and everything under it", which a suffix match on the
+     * directory name covers for our candidate files). */
+    char pat[256];
+    snprintf(pat, sizeof(pat), "%s", gp->pat);
+    size_t plen = strlen(pat);
+    if (plen > 0 && pat[plen - 1] == '/') {
+        pat[plen - 1] = '\0';
+        plen--;
+    }
+    if (plen == 0) {
+        return false;
+    }
+    /* "**" anywhere: match any number of path segments. */
+    if (strstr(pat, "**") != NULL) {
+        /* Simplified: a leading double-star matches "x" at any depth; a
+         * trailing double-star matches everything under "a". */
+        const char* star = strstr(pat, "**");
+        if (star == pat) {
+            const char* tail = star + 2;
+            while (*tail == '/') {
+                tail++;
+            }
+            const char* base = strrchr(rel, '/');
+            base = base ? (base + 1) : rel;
+            return fnmatch(tail, base, 0) == 0 || strstr(rel, tail) != NULL;
+        }
+        char prefix[256];
+        size_t hlen = (size_t)(star - pat);
+        if (hlen >= sizeof(prefix)) {
+            return false;
+        }
+        memcpy(prefix, pat, hlen);
+        prefix[hlen] = '\0';
+        while (hlen > 0 && prefix[hlen - 1] == '/') {
+            prefix[--hlen] = '\0';
+        }
+        return strncmp(rel, prefix, hlen) == 0 && rel[hlen] == '/';
+    }
+    /* Leading "/" anchors the pattern to the ignore file's directory. */
+    bool anchored = (pat[0] == '/');
+    const char* pm = anchored ? (pat + 1) : pat;
+    if (!anchored && strchr(pm, '/') == NULL) {
+        /* Bare name: match any path segment (basename or any directory). */
+        const char* base = strrchr(rel, '/');
+        base = base ? (base + 1) : rel;
+        if (fnmatch(pm, base, 0) == 0) {
+            return true;
+        }
+        for (const char* seg = rel; *seg; ) {
+            const char* nxt = strchr(seg, '/');
+            size_t      len = nxt ? (size_t)(nxt - seg) : strlen(seg);
+            char        comp[256];
+            if (len >= sizeof(comp)) {
+                break;
+            }
+            memcpy(comp, seg, len);
+            comp[len] = '\0';
+            if (fnmatch(pm, comp, 0) == 0) {
+                return true;
+            }
+            if (!nxt) {
+                break;
+            }
+            seg = nxt + 1;
+        }
+        return false;
+    }
+    return fnmatch(pm, rel, 0) == 0 || fnmatch(pm, rel, FNM_PATHNAME) == 0;
+}
+
+static bool
+gi_file_is_ignored(const gi_file_t* stack, size_t depth, const char* rel)
+{
+    /* Later (deeper) ignore files win; within one file, the last matching
+     * pattern wins (negation support). */
+    bool ignored = false;
+    for (size_t d = 0; d < depth; d++) {
+        const gi_file_t* gf = &stack[d];
+        for (size_t i = 0; i < gf->count; i++) {
+            if (gi_pattern_matches(&gf->pats[i], rel)) {
+                ignored = !gf->pats[i].negated;
+            }
+        }
+    }
+    return ignored;
+}
+
+static bool
+load_gitignore_file(const char* path, gi_file_t* out)
+{
+    memset(out, 0, sizeof(*out));
+    FILE* fp = fopen(path, "r");
+    if (!fp) {
+        return false;
+    }
+    out->active = true;
+    char line[512];
+    while (fgets(line, sizeof(line), fp) && out->count < FILES_GI_MAX_PATTERNS) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+            line[--len] = '\0';
+        }
+        /* Skip blanks, comments, and whitespace-prefixed (escaped) lines. */
+        if (len == 0 || line[0] == '#' || line[0] == ' ' || line[0] == '\t') {
+            continue;
+        }
+        gi_pattern_t* gp = &out->pats[out->count];
+        gp->negated = (line[0] == '!');
+        const char* pat = gp->negated ? (line + 1) : line;
+        if (!pat[0]) {
+            continue;
+        }
+        /* Patterns longer than the slot are skipped rather than truncated:
+         * a half-pattern could match the wrong files. */
+        if (strlen(pat) >= sizeof(gp->pat)) {
+            continue;
+        }
+        snprintf(gp->pat, sizeof(gp->pat), "%s", pat);
+        out->count++;
+    }
+    fclose(fp);
+    return true;
 }
 
 static bool
@@ -222,10 +378,22 @@ scan_files_walk(const char*   root_real,
                 file_cand_t** cands,
                 size_t*       count,
                 size_t*       cap,
-                size_t        hard_limit)
+                size_t        hard_limit,
+                gi_file_t*    gi_stack,
+                size_t        gi_depth)
 {
     if (depth > 6 || *count >= hard_limit) {
         return;
+    }
+    /* Load this directory's .gitignore (if any) onto the stack for the whole
+     * subtree below it. */
+    gi_file_t local_gi;
+    bool      have_local = false;
+    if (gi_depth < FILES_GI_MAX_DEPTH) {
+        char gi_path[PATH_MAX];
+        if (snprintf(gi_path, sizeof(gi_path), "%s/.gitignore", dir_path) < (int)sizeof(gi_path)) {
+            have_local = load_gitignore_file(gi_path, &local_gi);
+        }
     }
     DIR* d = opendir(dir_path);
     if (!d) {
@@ -245,14 +413,37 @@ scan_files_walk(const char*   root_real,
             continue;
         }
         if (S_ISDIR(st.st_mode)) {
-            scan_files_walk(root_real, full, depth + 1, query, cands, count, cap, hard_limit);
+            size_t next_depth = gi_depth + (have_local ? 1 : 0);
+            scan_files_walk(root_real,
+                            full,
+                            depth + 1,
+                            query,
+                            cands,
+                            count,
+                            cap,
+                            hard_limit,
+                            gi_stack,
+                            next_depth);
             continue;
         }
         if (!S_ISREG(st.st_mode)) {
             continue;
         }
         const char* rel = coding_session_files_priv_rel_from_root(root_real, full);
-        int         score = score_file_match(rel, ent->d_name, query);
+        /* Apply the ignore stack (relative to the workspace root) before
+         * scoring: ignored files must not appear in the list at all. */
+        if (gi_depth > 0 || have_local) {
+            gi_file_t* stack_copy = gi_stack;
+            size_t     stack_len = gi_depth;
+            if (have_local && stack_len < FILES_GI_MAX_DEPTH) {
+                stack_copy[stack_len] = local_gi;
+                stack_len++;
+            }
+            if (gi_file_is_ignored(stack_copy, stack_len, rel)) {
+                continue;
+            }
+        }
+        int score = score_file_match(rel, ent->d_name, query);
         if (score < 0) {
             continue;
         }
@@ -284,7 +475,9 @@ pico_cli_find_workspace_files(const char* workspace_root,
             free(cands[i].path);
         }
         cnt = 0;
-        scan_files_walk(root_real, root_real, 1, query, &cands, &cnt, &cap, 2000);
+        gi_file_t root_gi[FILES_GI_MAX_DEPTH];
+        scan_files_walk(
+            root_real, root_real, 1, query, &cands, &cnt, &cap, 2000, root_gi, 0);
     }
     if (cnt > 1) {
         qsort(cands, cnt, sizeof(file_cand_t), cmp_file_cand);
