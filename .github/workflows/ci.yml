@@ -172,6 +172,7 @@ jobs:
           set -uo pipefail
           source tests/common/unit_test_helper.sh
           fail=0; pass=0; skip=0
+          failed_names=""
           for src in tests/unit/test_*.c; do
             t="$(basename "$src" .c)"
             case "$t" in
@@ -179,19 +180,22 @@ jobs:
             esac
             bin="$(mktemp /tmp/pico-unit-XXXXXX)"
             if ! pico_build_unit_test "$src" "$bin" >/dev/null 2>&1; then
-              echo "::error::build failed: $t"; fail=$((fail+1)); rm -f "$bin"; continue
+              echo "::error::build failed: $t"; fail=$((fail+1)); failed_names="$failed_names $t(build)"; rm -f "$bin"; continue
             fi
             if "$bin" >/dev/null 2>&1; then
               pass=$((pass+1))
             else
               echo "::error::test failed: $t"
               "$bin" 2>&1 | tail -20
-              fail=$((fail+1))
+              fail=$((fail+1)); failed_names="$failed_names $t"
             fi
             rm -f "$bin"
           done
           echo "unit sweep: pass=$pass fail=$fail skip=$skip"
-          [[ "$fail" -eq 0 ]]
+          if [[ "$fail" -gt 0 ]]; then
+            echo "::error::unit sweep failed for:${failed_names}"
+            exit 1
+          fi
 
       # Security suites: committed-secret scan, JWT startup gate, credential
       # file permissions, and live HTTP boundary probes (auth forgery, input
