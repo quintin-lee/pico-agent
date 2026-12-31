@@ -32,10 +32,19 @@ find . -name "*.gcda" -delete 2>/dev/null || true
 
 OBJS=$(find CMakeFiles/pico-agent.dir/src -name '*.o' ! -name 'main.c.o')
 echo "  [diag] COV_DIR=$COV_DIR objs=$(printf '%s\n' $OBJS | grep -c . ) tests=$(printf '%s\n' "$ROOT"/tests/unit/test_*.c | grep -c . )"
+# libcsilk-db.a may reference libpq (PQconnectdb/PQsocket/PQflush) when csilk is
+# built with PostgreSQL support. Link -lpq only when the archive actually needs
+# it, mirroring unit_test_helper.sh, so the coverage link works on runners that
+# have libpq and on those that do not.
+EXTRA_DB_LIBS=""
+if nm -u "$CB/libcsilk-db.a" 2>/dev/null | grep -q 'PQconnectdb'; then
+  EXTRA_DB_LIBS="-lpq"
+fi
+
 LIBS="-Wl,--start-group $CB/libcsilk-base.a $CB/libcsilk-db.a $CB/libcsilk-http.a \
 $CB/libcsilk-app.a $CB/libcsilk-middleware.a $CB/libcsilk-runtime.a $CB/libyyjson.a \
 $CAB/libcsilk_ai.a $CM/libcmodel.a -lssl -lcrypto -lcurl -luv -lnghttp2 -lllhttp \
--lyaml -lsqlite3 -lpthread -ldl -lm -Wl,--end-group"
+-lyaml -lsqlite3 $EXTRA_DB_LIBS -lpthread -ldl -lm -Wl,--end-group"
 INC="-I$ROOT/src -I$CSR/include -I$CB/include -I$CAR/packages/ai/include -I$CMR/include"
 
 # Pick the C standard flag the local gcc actually understands. CI runners ship
