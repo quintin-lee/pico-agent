@@ -66,7 +66,11 @@ main(void)
     assert(!th_schedule_expr_valid("cron", "* * * 13 *", "system")); /* month out of range */
     assert(!th_schedule_expr_valid("cron", "* * * * 7", "system")); /* dow 0-6 only */
     assert(!th_schedule_expr_valid("cron", "0 9 * * MON", "system")); /* names rejected */
-    assert(!th_schedule_expr_valid("cron", "0 9 * * *", "America/New_York")); /* tz only system */
+    /* IANA timezones are supported since the per-definition tz feature
+     * (98776f6); a valid zone with a computable schedule is accepted here,
+     * while unknown zones are rejected (covered in test_schedule_cron_units). */
+    assert(th_schedule_expr_valid("cron", "0 9 * * *", "America/New_York"));
+    assert(!th_schedule_expr_valid("cron", "0 9 * * *", "Not/AZone"));
     assert(!th_schedule_expr_valid("cron", "* * 31 2 *", "system")); /* matches no time */
 
     /* --- cron next-after semantics --- */
