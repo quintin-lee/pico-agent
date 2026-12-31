@@ -44,7 +44,8 @@ runs:
           libyaml-dev \
           pkg-config \
           python3 \
-          zlib1g-dev
+          zlib1g-dev \
+          bubblewrap
 
     - name: Clone pinned dependencies
       shell: bash
