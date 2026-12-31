@@ -207,7 +207,12 @@ cmodel_cred_provider(void*         userdata,
     }
     size_t len = strlen(st->api_key);
     if (len > buf_cap) {
-        return CM_ERR_NO_MEMORY;
+        /* CM_ERR_NO_MEMORY here surfaces to the retry loop as "NoMemory",
+         * indistinguishable from a real allocation failure. The SDK currently
+         * provisions a 1024-byte credential buffer (verified by disassembly);
+         * report the actionable cause instead so operators know the key is
+         * too long rather than the process being out of memory. */
+        return CM_ERR_INVALID_ARGUMENT;
     }
     memcpy(out_buf, st->api_key, len);
     *out_len = len;
