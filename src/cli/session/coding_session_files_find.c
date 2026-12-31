@@ -385,14 +385,19 @@ scan_files_walk(const char*   root_real,
     if (depth > 6 || *count >= hard_limit) {
         return;
     }
-    /* Load this directory's .gitignore (if any) onto the stack for the whole
-     * subtree below it. */
-    gi_file_t local_gi;
-    bool      have_local = false;
+    /* Load this directory's .gitignore (if any) and push it onto the stack
+     * for the whole subtree below it. The previous version kept local_gi in
+     * a function local and passed only (gi_stack, gi_depth) to the recursion,
+     * so a subdirectory's own .gitignore never reached its descendants —
+     * ignored files deep in the tree leaked into results. */
+    bool have_local = false;
     if (gi_depth < FILES_GI_MAX_DEPTH) {
         char gi_path[PATH_MAX];
         if (snprintf(gi_path, sizeof(gi_path), "%s/.gitignore", dir_path) < (int)sizeof(gi_path)) {
-            have_local = load_gitignore_file(gi_path, &local_gi);
+            have_local = load_gitignore_file(gi_path, &gi_stack[gi_depth]);
+            if (have_local) {
+                gi_depth++;
+            }
         }
     }
     DIR* d = opendir(dir_path);
@@ -413,7 +418,9 @@ scan_files_walk(const char*   root_real,
             continue;
         }
         if (S_ISDIR(st.st_mode)) {
-            size_t next_depth = gi_depth + (have_local ? 1 : 0);
+            /* The current directory's .gitignore is already on the stack
+             * (pushed above, gi_depth already advanced), so the subtree just
+             * inherits (gi_stack, gi_depth) unchanged. */
             scan_files_walk(root_real,
                             full,
                             depth + 1,
@@ -423,7 +430,7 @@ scan_files_walk(const char*   root_real,
                             cap,
                             hard_limit,
                             gi_stack,
-                            next_depth);
+                            gi_depth);
             continue;
         }
         if (!S_ISREG(st.st_mode)) {
@@ -432,16 +439,8 @@ scan_files_walk(const char*   root_real,
         const char* rel = coding_session_files_priv_rel_from_root(root_real, full);
         /* Apply the ignore stack (relative to the workspace root) before
          * scoring: ignored files must not appear in the list at all. */
-        if (gi_depth > 0 || have_local) {
-            gi_file_t* stack_copy = gi_stack;
-            size_t     stack_len = gi_depth;
-            if (have_local && stack_len < FILES_GI_MAX_DEPTH) {
-                stack_copy[stack_len] = local_gi;
-                stack_len++;
-            }
-            if (gi_file_is_ignored(stack_copy, stack_len, rel)) {
-                continue;
-            }
+        if (gi_depth > 0 && gi_file_is_ignored(gi_stack, gi_depth, rel)) {
+            continue;
         }
         int score = score_file_match(rel, ent->d_name, query);
         if (score < 0) {
