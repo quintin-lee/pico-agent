@@ -890,8 +890,18 @@ with tempfile.TemporaryDirectory(prefix="pico-files-") as td:
     print("Phase 5 files browser checks PASSED.")
 PY
 
-echo "[2/3] Running Tauri Rust unit tests (offline)..."
-cargo test --manifest-path desktop/src-tauri/Cargo.toml --offline
+# [2/3] Tauri Rust unit tests. The backend CI job (which runs this e2e via the
+# change-aware mapping) has no Rust toolchain or cargo cache, so an unconditional
+# `cargo test --offline` fails with "no matching package named serde found".
+# The dedicated desktop job already runs `cargo test --locked` with a proper
+# toolchain + cache, so this step only runs the Rust tests when a toolchain is
+# actually available; otherwise it skips (the desktop job covers it).
+echo "[2/3] Running Tauri Rust unit tests..."
+if command -v cargo >/dev/null 2>&1; then
+  cargo test --manifest-path desktop/src-tauri/Cargo.toml
+else
+  echo "  (cargo not available; Rust unit tests covered by the desktop job)"
+fi
 
 echo "[3/3] Building Web/Tauri frontend..."
 npm --prefix web run build
