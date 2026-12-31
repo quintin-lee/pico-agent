@@ -38,6 +38,16 @@ $CAB/libcsilk_ai.a $CM/libcmodel.a -lssl -lcrypto -lcurl -luv -lnghttp2 -lllhttp
 -lyaml -lsqlite3 -lpthread -ldl -lm -Wl,--end-group"
 INC="-I$ROOT/src -I$CSR/include -I$CB/include -I$CAR/packages/ai/include -I$CMR/include"
 
+# Pick the C standard flag the local gcc actually understands. CI runners ship
+# GCC 13 (no -std=c23, only -std=c2x); local dev machines may have GCC 14+ with
+# -std=c23. Probe once instead of hardcoding, mirroring unit_test_helper.sh.
+C_STD_FLAG="-std=c23"
+if ! gcc -std=c23 -x c -fsyntax-only /dev/null >/dev/null 2>&1; then
+  C_STD_FLAG="-std=c2x"
+fi
+
+echo "  [diag] C_STD_FLAG=$C_STD_FLAG"
+
 for src in "$ROOT"/tests/unit/test_*.c; do
   t="$(basename "$src" .c)"
   # Skip suites that need a live server/binary rather than object linking.
@@ -45,7 +55,7 @@ for src in "$ROOT"/tests/unit/test_*.c; do
     test_cli_vibe|test_tui_e2e) continue ;;
   esac
   bin="/tmp/covrun_$t"
-  if ! gcc -std=c23 -D_GNU_SOURCE --coverage $INC "$src" $OBJS -L"$CB" $LIBS -o "$bin" 2>/tmp/covrun_err_$t.log; then
+  if ! gcc "$C_STD_FLAG" -D_GNU_SOURCE --coverage $INC "$src" $OBJS -L"$CB" $LIBS -o "$bin" 2>/tmp/covrun_err_$t.log; then
     echo "  [diag] gcc failed for $t: $(tail -3 /tmp/covrun_err_$t.log | tr '\n' ' ')"
   else
     "$bin" >/dev/null 2>&1 || echo "  (non-zero exit: $t)"
