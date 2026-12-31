@@ -114,11 +114,25 @@ jobs:
       # latest.json must carry every platform key with a signature, and each
       # .sig sidecar must be reachable. Catches a missing signing key or a
       # malformed manifest before users can hit the auto-update path.
+      #
+      # RELEASE_TAG must resolve to the actual tag this run built. The literal
+      # "v__VERSION__" is NOT expanded by tauri-action or GitHub (it is a
+      # tauri-action-internal placeholder that only works when tauri-action
+      # itself derives the tag); left as-is the verify step curls a
+      # releases/download/v__VERSION__ URL that 404s. Derive it from the tag
+      # ref instead (the workflow only fires on v* tags), with a fallback to the
+      # version in tauri.conf.json for manual dispatch.
       - name: Verify updater channel
         env:
-          RELEASE_TAG: v__VERSION__
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            RELEASE_TAG="${GITHUB_REF#refs/tags/}"
+          else
+            RELEASE_TAG="v$(python3 -c "import json;print(json.load(open('desktop/src-tauri/tauri.conf.json'))['version'])")"
+          fi
+          echo "verifying updater channel for tag: $RELEASE_TAG"
           BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
           curl -fsSL "${BASE}/latest.json" -o latest.json
           python3 - <<'PY'
