@@ -264,6 +264,14 @@ coding_cli_config_cmd_set(int argc, char** argv)
         csilk_json_add_int(next, key, tmp.task_token_budget);
     } else if (strcmp(key, "task_cost_budget_usd") == 0) {
         csilk_json_add_number(next, key, tmp.task_cost_budget_usd);
+    } else if (strcmp(key, "max_history_images") == 0) {
+        /* Outbound image budget keys are size_t in the config struct; the
+         * override parser already validated the range (0..1000000). Store as
+         * JSON integers — the loader's numeric validation rejects strings, so
+         * the previous generic string fallback silently dropped the value. */
+        csilk_json_add_int(next, key, (int64_t)tmp.max_history_images);
+    } else if (strcmp(key, "max_history_image_mb") == 0) {
+        csilk_json_add_int(next, key, (int64_t)tmp.max_history_image_mb);
     } else if (strcmp(key, "web_search") == 0 || strcmp(key, "bell") == 0 ||
                strcmp(key, "thinking") == 0 || strcmp(key, "enable_thinking") == 0 ||
                strcmp(key, "tui_mouse_scroll") == 0 ||
