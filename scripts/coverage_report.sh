@@ -45,10 +45,12 @@ for src in "$ROOT"/tests/unit/test_*.c; do
     test_cli_vibe|test_tui_e2e) continue ;;
   esac
   bin="/tmp/covrun_$t"
-  if gcc -std=c23 -D_GNU_SOURCE --coverage $INC "$src" $OBJS -L"$CB" $LIBS -o "$bin" 2>/dev/null; then
+  if ! gcc -std=c23 -D_GNU_SOURCE --coverage $INC "$src" $OBJS -L"$CB" $LIBS -o "$bin" 2>/tmp/covrun_err_$t.log; then
+    echo "  [diag] gcc failed for $t: $(tail -3 /tmp/covrun_err_$t.log | tr '\n' ' ')"
+  else
     "$bin" >/dev/null 2>&1 || echo "  (non-zero exit: $t)"
   fi
-  rm -f "$bin"
+  rm -f "$bin" /tmp/covrun_err_$t.log
 done
 
 python3 - "$ROOT" <<'PY'
