@@ -123,6 +123,7 @@ jobs:
       # ref instead (the workflow only fires on v* tags), with a fallback to the
       # version in tauri.conf.json for manual dispatch.
       - name: Verify updater channel
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -166,6 +167,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Re-run failed jobs (single attempt)
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}
@@ -174,6 +176,7 @@ jobs:
           echo "Re-running failed jobs of run ${RUN_ID}..."
           gh run rerun "$RUN_ID" --failed
           # Wait for the rerun to settle; exit non-zero only if it still fails.
-          gh run watch "$RUN_ID" --exit-status --interval 30 --compact || {\n            echo "::error::Release build still failing after one automatic retry"
+          gh run watch "$RUN_ID" --exit-status --interval 30 --compact || {
+            echo "::error::Release build still failing after one automatic retry"
             exit 1
           }
