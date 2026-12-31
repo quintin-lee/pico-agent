@@ -208,7 +208,8 @@ fuzz_diff(fuzz_rng_t* r, uint64_t seed)
         patch[0] = '\0';
         int frags = (int)fuzz_below(r, 5);
         for (int k = 0; k < frags; k++) {
-            strncat(patch, patch_fragments[fuzz_below(r, 10)], sizeof(patch) - strlen(patch) - 1);
+            strncat(patch, patch_fragments[fuzz_below(r, (uint32_t)(sizeof(patch_fragments) / sizeof(patch_fragments[0])))],
+                    sizeof(patch) - strlen(patch) - 1);
             strncat(patch, "\n", sizeof(patch) - strlen(patch) - 1);
         }
         if (fuzz_below(r, 3) == 0) {
