@@ -3,6 +3,16 @@ name: CI
 on:
   push:
   pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'web/**'
+      - 'desktop/**'
+      - 'scripts/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/ci.yml'
+      - '.github/actions/**'
   workflow_dispatch:
 
 concurrency:
@@ -13,10 +23,97 @@ permissions:
   contents: read
 
 jobs:
+  # --------------------------------------------------------------------------
+  # Change-aware gate: which E2E suites / unit suites to run for this push.
+  # Mirrors scripts/lib/vibe_targets.sh so CI and local `vibe.sh auto` agree.
+  # --------------------------------------------------------------------------
+  changes:
+    name: detect changed areas
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      e2e_suites: ${{ steps.map.outputs.e2e_suites }}
+      unit_targets: ${{ steps.map.outputs.unit_targets }}
+      run_guard: ${{ steps.map.outputs.run_guard }}
+      run_web: ${{ steps.map.outputs.run_web }}
+      run_desktop: ${{ steps.map.outputs.run_desktop }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Map changed files to test targets
+        id: map
+        env:
+          BEFORE: ${{ github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # Full run for non-push events (PRs, manual dispatch): no reliable base.
+          if [[ "$EVENT_NAME" != "push" || -z "$BEFORE" || "$BEFORE" =~ ^0+$ ]]; then
+            echo "e2e_suites=all" >> "$GITHUB_OUTPUT"
+            echo "unit_targets=all" >> "$GITHUB_OUTPUT"
+            echo "run_guard=true" >> "$GITHUB_OUTPUT"
+            echo "run_web=true" >> "$GITHUB_OUTPUT"
+            echo "run_desktop=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CHANGED="$(git diff --name-only "$BEFORE" "$GITHUB_SHA" 2>/dev/null || git show --name-only --format= "$GITHUB_SHA")"
+          e2e=""
+          unit=""
+          guard=false web=false desktop=false
+          add_e2e() { case " $e2e " in *" $1 "*) ;; *) e2e="$e2e $1";; esac; }
+          add_unit() { case " $unit " in *" $1 "*) ;; *) unit="$unit $1";; esac; }
+
+          # Always-on cheap gates.
+          guard=true
+          web=false desktop=false
+
+          while IFS= read -r f; do
+            case "$f" in
+              src/cli/tui/*)                 add_e2e tui; add_unit tui_input_units; web=true ;;
+              src/services/ai/coding/*)      add_e2e coding_core; add_unit coding_core ;;
+              src/services/ai/runtime/*)     add_e2e coding_core compact; add_unit coding_core compact ;;
+              src/services/ai/coding/compact/*) add_e2e compact; add_unit compact ;;
+              src/services/ai/coding/subagent/*) add_e2e subagent; add_unit subagent ;;
+              src/services/ai/coding/sandbox/*)  add_e2e coding_core; add_unit coding_core ;;
+              src/services/ai/model/*)       add_unit coding_core ;;
+              src/interfaces/http/*)         add_e2e http_boundary; add_unit security_core ;;
+              src/infrastructure/*)          add_e2e security_audit; add_unit security_core ;;
+              src/cli/app_server/*)          add_e2e app_server thread_host_ext thread_host; add_unit thread_host files_host ;;
+              src/cli/exec/*|src/cli/config/*) add_e2e coding_core; add_unit config_requirements_units ;;
+              src/cli/runner/*)              add_e2e runner; add_unit runner_broker ;;
+              web/*)                         web=true ;;
+              desktop/*)                     desktop=true ;;
+              scripts/lib/vibe_targets.sh|scripts/vibe.sh) guard=true ;;
+              tests/*)                       guard=true ;;
+            esac
+          done <<< "$CHANGED"
+
+          # Any src/ change at all: run the core suite + guard.
+          case "$CHANGED" in *src/*) add_e2e coding_core; add_unit coding_core; guard=true ;; esac
+
+          if [[ -z "$e2e" ]]; then e2e="none"; fi
+          if [[ -z "$unit" ]]; then unit="none"; fi
+          echo "e2e_suites=${e2e# }" >> "$GITHUB_OUTPUT"
+          echo "unit_targets=${unit# }" >> "$GITHUB_OUTPUT"
+          echo "run_guard=$guard" >> "$GITHUB_OUTPUT"
+          echo "run_web=$web" >> "$GITHUB_OUTPUT"
+          echo "run_desktop=$desktop" >> "$GITHUB_OUTPUT"
+          echo "mapped e2e:$e2e unit:$unit guard:$guard web:$web desktop:$desktop"
+
+  # --------------------------------------------------------------------------
+  # Main backend matrix: existing suites plus the new change-aware E2E step
+  # and the full unit-test sweep (release leg only; the sanitizer leg already
+  # covers the core suites under ASan/UBSan and a second full sweep there
+  # would double wall time).
+  # --------------------------------------------------------------------------
   backend:
     name: backend (${{ matrix.name }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -48,6 +145,54 @@ jobs:
           bash tests/e2e/verify_tui.sh
           bash tests/e2e/verify_ai_units.sh
 
+      # Change-aware E2E suites (mapped by the `changes` job; "all" runs the
+      # fast core suites, "none" skips). The heavy codex-parity/multiagent
+      # suites stay manual/local, not in the default gate.
+      - name: Run change-aware E2E suites
+        if: matrix.name == 'release'
+        env:
+          E2E_SUITES: ${{ needs.changes.outputs.e2e_suites }}
+        run: |
+          set -euo pipefail
+          [[ "$E2E_SUITES" == "none" || -z "$E2E_SUITES" ]] && { echo "no E2E areas changed"; exit 0; }
+          if [[ "$E2E_SUITES" == "all" ]]; then
+            E2E_SUITES="coding_core compact fast_tools subagent codex_parity app_server thread_host_ext callback_thread_safety"
+          fi
+          for s in $E2E_SUITES; do
+            echo "::group::e2e $s"
+            bash "tests/e2e/verify_${s}.sh"
+            echo "::endgroup::"
+          done
+
+      # Full unit-test sweep (release leg only): every tests/unit/test_*.c that
+      # links against the built objects, mirroring scripts/coverage_report.sh.
+      - name: Run full unit test sweep
+        if: matrix.name == 'release'
+        run: |
+          set -uo pipefail
+          source tests/common/unit_test_helper.sh
+          fail=0; pass=0; skip=0
+          for src in tests/unit/test_*.c; do
+            t="$(basename "$src" .c)"
+            case "$t" in
+              test_cli_vibe|test_tui_e2e) skip=$((skip+1)); continue ;;
+            esac
+            bin="$(mktemp /tmp/pico-unit-XXXXXX)"
+            if ! pico_build_unit_test "$src" "$bin" >/dev/null 2>&1; then
+              echo "::error::build failed: $t"; fail=$((fail+1)); rm -f "$bin"; continue
+            fi
+            if "$bin" >/dev/null 2>&1; then
+              pass=$((pass+1))
+            else
+              echo "::error::test failed: $t"
+              "$bin" 2>&1 | tail -20
+              fail=$((fail+1))
+            fi
+            rm -f "$bin"
+          done
+          echo "unit sweep: pass=$pass fail=$fail skip=$skip"
+          [[ "$fail" -eq 0 ]]
+
       # Security suites: committed-secret scan, JWT startup gate, credential
       # file permissions, and live HTTP boundary probes (auth forgery, input
       # validation, rate limiting, CORS contract). Run in both matrix legs so
@@ -70,9 +215,77 @@ jobs:
             pico_build_unit_test tests/unit/test_exec_policy_bypass.c "$bin"; "$bin"'
           python3 tests/common/borrow_after_free_scan.py src
 
+  # --------------------------------------------------------------------------
+  # File-size guard (AGENTS.md thresholds): hard violations fail; soft warnings
+  # are reported but do not block (incremental-debt policy).
+  # --------------------------------------------------------------------------
+  guard:
+    name: file-size guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: changes
+    if: needs.changes.outputs.run_guard == 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run guard (full repo scan)
+        run: |
+          set -euo pipefail
+          ./scripts/vibe.sh guard --all
+
+  # --------------------------------------------------------------------------
+  # Coverage: instrumented build + full unit sweep + gcov line report. Uploads
+  # the summary as an artifact; advisory (does not gate) until a baseline lands.
+  # --------------------------------------------------------------------------
+  coverage:
+    name: coverage (advisory)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build backend dependencies
+        uses: ./.github/actions/build-backend-deps
+        with:
+          sanitize: OFF
+
+      - name: Configure coverage build
+        run: |
+          DEPS_ROOT="${RUNNER_TEMP}/pico-deps"
+          INSTALL_PREFIX="${RUNNER_TEMP}/pico-prefix"
+          cmake -S . -B build-cov \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS="--coverage -fprofile-arcs -ftest-coverage" \
+            -DCSILK_ROOT="$DEPS_ROOT/csilk" \
+            -DCSILK_BUILD_DIR="$DEPS_ROOT/csilk/build" \
+            -DCSILK_AI_ROOT="$DEPS_ROOT/csilk-ai" \
+            -DCSILK_AI_BUILD_DIR="$DEPS_ROOT/csilk-ai/build-ai" \
+            -DCMODEL_ROOT="$DEPS_ROOT/cmod" \
+            -DCMODEL_BUILD_DIR="$DEPS_ROOT/cmod/build/lib"
+          cmake --build build-cov --parallel "$(nproc)"
+
+      - name: Run unit suites under coverage
+        run: |
+          set -uo pipefail
+          COV_DIR="$PWD/build-cov" bash scripts/coverage_report.sh | tee coverage_report.txt || true
+          tail -5 coverage_report.txt
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage_report.txt
+          if-no-files-found: warn
+
   web:
+    name: web
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    needs: changes
+    if: needs.changes.outputs.run_web == 'true' || github.event_name != 'push'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -92,3 +305,41 @@ jobs:
 
       - name: Build web
         run: npm --prefix web run build
+
+  # --------------------------------------------------------------------------
+  # Desktop shell check (cargo check + unit tests). Runs when desktop/ or the
+  # sidecar-relevant backend surfaces changed.
+  # --------------------------------------------------------------------------
+  desktop:
+    name: desktop (cargo check + test)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: changes
+    if: needs.changes.outputs.run_desktop == 'true' || github.event_name != 'push'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake git pkg-config \
+            libwebkit2gtk-4.1-dev libssl-dev libayatana-appindicator3-dev \
+            librsvg2-dev libcurl4-openssl-dev libsqlite3-dev
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      - name: Cargo check
+        working-directory: desktop/src-tauri
+        run: cargo check --locked
+
+      - name: Cargo test
+        working-directory: desktop/src-tauri
+        run: cargo test --locked
