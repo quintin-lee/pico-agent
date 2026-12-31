@@ -102,6 +102,9 @@ pico_cli_run_config(int argc, char** argv)
         else if (strcmp(key, "sandbox") == 0 || strcmp(key, "sandbox_mode") == 0) printf("%s\n", ai_sandbox_mode_to_string(cfg.has_sandbox ? cfg.sandbox : AI_SANDBOX_WORKSPACE_WRITE));
         else if (strcmp(key, "approval") == 0 || strcmp(key, "approval_policy") == 0) printf("%s\n", ai_approval_policy_to_string(cfg.has_approval ? cfg.approval : AI_APPROVAL_ON_REQUEST));
         else if (strcmp(key, "web_search") == 0) printf("%s\n", (cfg.has_web_search && cfg.web_search) ? "true" : "false");
+        else if (strcmp(key, "thinking") == 0 || strcmp(key, "enable_thinking") == 0 ||
+                 strcmp(key, "features.thinking") == 0)
+            printf("%s\n", (cfg.has_thinking && cfg.enable_thinking) ? "true" : "false");
         else if (strcmp(key, "bell") == 0) printf("%s\n", (cfg.has_bell && cfg.bell) ? "true" : "false");
         else if (strcmp(key, "tui_mouse_scroll") == 0) printf("%s\n", cfg.tui_mouse_scroll ? "true" : "false");
         else if (strcmp(key, "tui_theme") == 0 || strcmp(key, "tui.theme") == 0) printf("%s\n", cfg.tui_theme[0] ? cfg.tui_theme : "codex");
@@ -218,6 +221,7 @@ pico_cli_run_config(int argc, char** argv)
         csilk_json_add_string(o, "sandbox_mode", ai_sandbox_mode_to_string(cfg.has_sandbox ? cfg.sandbox : AI_SANDBOX_WORKSPACE_WRITE));
         csilk_json_add_string(o, "approval_policy", ai_approval_policy_to_string(cfg.has_approval ? cfg.approval : AI_APPROVAL_ON_REQUEST));
         csilk_json_add_bool(o, "web_search", cfg.has_web_search ? cfg.web_search : false);
+        csilk_json_add_bool(o, "thinking", cfg.has_thinking && cfg.enable_thinking);
         csilk_json_add_int(o, "auto_compact_pct", cfg.auto_compact_pct == 0 ? 80 : (cfg.auto_compact_pct < 0 ? 0 : cfg.auto_compact_pct));
         csilk_json_add_bool(o, "bell", cfg.has_bell ? cfg.bell : false);
         csilk_json_add_bool(o, "tui_mouse_scroll", cfg.tui_mouse_scroll);
@@ -278,6 +282,7 @@ pico_cli_run_config(int argc, char** argv)
     printf("  approval_policy:   %s\n",
            ai_approval_policy_to_string(cfg.has_approval ? cfg.approval : AI_APPROVAL_ON_REQUEST));
     printf("  web_search:        %s\n", (cfg.has_web_search && cfg.web_search) ? "on" : "off");
+    printf("  thinking:          %s\n", (cfg.has_thinking && cfg.enable_thinking) ? "on" : "off");
     printf("  auto_compact_pct:  %d\n",
            cfg.auto_compact_pct == 0 ? 80 : (cfg.auto_compact_pct < 0 ? 0 : cfg.auto_compact_pct));
     printf("  bell:              %s\n", (cfg.has_bell && cfg.bell) ? "on" : "off");

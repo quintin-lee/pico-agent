@@ -377,7 +377,7 @@ tui_render_build_transcript_lines_locked(tui_app_t* app,
                 if (prev_block != 6) {
                     vl_push_wrapped(vl, "", th->muted, "◆ Reasoning", cols);
                 }
-                tui_render_thinking_block(vl, e, app, i, cols, expand, th);
+                tui_render_thinking_block(vl, e, app, i, cols, expand || show_think, th);
                 prev_block = 6;
             }
             break;

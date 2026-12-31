@@ -2,11 +2,12 @@
  * @file coding_tui_render_thinking.c
  * @brief Thinking-block rendering for the TUI transcript.
  *
- * Renders each ENTRY_THINKING entry as a collapsed one-line preview under a
+ * Renders each ENTRY_THINKING entry as the full dim wrapped body under a
  * shared "◆ Reasoning" header (the header itself is emitted by the caller in
- * coding_tui_render_views.c), or the full dim wrapped body when expanded
- * (Ctrl+O toggles). A live streaming marker tracks the active thinking entry,
- * and the fold preview carries a char count so long folds stay scannable.
+ * coding_tui_render_views.c) while thinking is visible, or as a collapsed
+ * one-line preview when folded. Ctrl+T hides/shows reasoning entirely. A live
+ * streaming marker tracks the active thinking entry, and the fold preview
+ * carries a char count so long folds stay scannable.
  */
 
 #include "cli/tui/coding_tui_priv.h"

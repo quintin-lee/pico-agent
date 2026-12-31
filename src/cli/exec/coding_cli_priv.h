@@ -96,6 +96,7 @@ typedef struct {
     bool               json_output;
     bool               codex_events;
     bool               verbose;
+    bool               show_thinking;
     bool               interactive_tty;
     bool               had_patch_success;
     const char*        workspace_root;

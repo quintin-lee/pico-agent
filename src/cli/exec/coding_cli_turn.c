@@ -143,7 +143,7 @@ cli_on_thinking_chunk(const char* chunk, void* udata)
         csilk_json_t* o = csilk_json_object();
         csilk_json_add_string(o, "content", chunk ? chunk : "");
         emit_ndjson_event("thinking", o);
-    } else if (st->verbose) {
+    } else if (st->show_thinking || st->verbose) {
         fprintf(stderr, "%s", chunk ? chunk : "");
         fflush(stderr);
     }

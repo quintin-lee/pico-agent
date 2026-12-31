@@ -1,4 +1,5 @@
 #include "cli/exec/coding_cli.h"
+#include "cli/exec/coding_cli_priv.h"
 #include "cli/config/coding_config.h"
 #include "cli/session/coding_session.h"
 #include "cli/session/coding_session_store.h"
@@ -73,6 +74,48 @@ stdout_capture_end(stdout_capture_t* cap, char* out, size_t out_cap)
 {
     fflush(stdout);
     assert(dup2(cap->saved_fd, STDOUT_FILENO) == STDOUT_FILENO);
+    close(cap->saved_fd);
+    cap->saved_fd = -1;
+    size_t total = 0;
+    while (total + 1 < out_cap) {
+        ssize_t n = read(cap->rfd, out + total, out_cap - 1 - total);
+        if (n <= 0) {
+            break;
+        }
+        total += (size_t)n;
+    }
+    close(cap->rfd);
+    cap->rfd = -1;
+    if (out_cap > 0) {
+        out[total] = '\0';
+    }
+    return total;
+}
+
+static stdout_capture_t
+stderr_capture_begin(void)
+{
+    stdout_capture_t cap = {.saved_fd = -1, .rfd = -1};
+    int              pfd[2];
+    fflush(stderr);
+    assert(pipe(pfd) == 0);
+    int fl = fcntl(pfd[0], F_GETFL, 0);
+    if (fl >= 0) {
+        (void)fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
+    }
+    cap.saved_fd = dup(STDERR_FILENO);
+    assert(cap.saved_fd >= 0);
+    assert(dup2(pfd[1], STDERR_FILENO) == STDERR_FILENO);
+    close(pfd[1]);
+    cap.rfd = pfd[0];
+    return cap;
+}
+
+static size_t
+stderr_capture_end(stdout_capture_t* cap, char* out, size_t out_cap)
+{
+    fflush(stderr);
+    assert(dup2(cap->saved_fd, STDERR_FILENO) == STDERR_FILENO);
     close(cap->saved_fd);
     cap->saved_fd = -1;
     size_t total = 0;
@@ -1663,6 +1706,55 @@ main(void)
         }
         free(gapp->entries);
         free(gapp);
+    }
+
+    /* Thinking is rendered in plain CLI output when enabled and in TUI by default */
+    {
+        char               tbuf[256];
+        cli_stream_state_t tst = {0};
+        tst.show_thinking = true;
+        stdout_capture_t tcap = stderr_capture_begin();
+        cli_on_thinking_chunk("THINK_CLI_VISIBLE", &tst);
+        stderr_capture_end(&tcap, tbuf, sizeof(tbuf));
+        assert(strcmp(tbuf, "THINK_CLI_VISIBLE") == 0);
+
+        tst.show_thinking = false;
+        tst.verbose = false;
+        tcap = stderr_capture_begin();
+        cli_on_thinking_chunk("THINK_CLI_HIDDEN", &tst);
+        stderr_capture_end(&tcap, tbuf, sizeof(tbuf));
+        assert(tbuf[0] == '\0');
+
+        tst.verbose = true;
+        tcap = stderr_capture_begin();
+        cli_on_thinking_chunk("THINK_CLI_VERBOSE", &tst);
+        stderr_capture_end(&tcap, tbuf, sizeof(tbuf));
+        assert(strcmp(tbuf, "THINK_CLI_VERBOSE") == 0);
+
+        tui_app_t* thapp = (tui_app_t*)calloc(1, sizeof(tui_app_t));
+        assert(thapp != NULL);
+        size_t th_idx = tui_add_entry_locked(thapp, ENTRY_THINKING, "", "");
+        sb_append(&thapp->entries[th_idx].text, "THINK_TUI_FIRST\nTHINK_TUI_SECOND");
+        vlines_t thvl = {0};
+        tui_render_build_transcript_lines_locked(thapp, &thvl, 80, true, false);
+        bool th_first = false, th_second = false;
+        for (size_t i = 0; i < thvl.count; i++) {
+            if (strstr(thvl.items[i].text, "THINK_TUI_FIRST") != NULL) th_first = true;
+            if (strstr(thvl.items[i].text, "THINK_TUI_SECOND") != NULL) th_second = true;
+        }
+        assert(th_first && th_second);
+        vl_free(&thvl);
+
+        vlines_t thhidden = {0};
+        tui_render_build_transcript_lines_locked(thapp, &thhidden, 80, false, false);
+        for (size_t i = 0; i < thhidden.count; i++) {
+            assert(strstr(thhidden.items[i].text, "THINK_TUI_") == NULL);
+        }
+        vl_free(&thhidden);
+        sb_free(&thapp->entries[th_idx].text);
+        sb_free(&thapp->entries[th_idx].output);
+        free(thapp->entries);
+        free(thapp);
     }
 
     /* Cleanup */
